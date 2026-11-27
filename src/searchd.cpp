@@ -964,8 +964,8 @@ void DistributedIndex_t::GetAllHosts ( VectorAgentConn_t &dTarget ) const
 		{
 			auto * pAgent = new AgentConn_t;
 			pAgent->m_tDesc.CloneFrom ( dHost );
-			pAgent->m_iMyQueryTimeoutMs = GetAgentConnectTimeoutMs();
-			pAgent->m_iMyConnectTimeoutMs = GetAgentQueryTimeoutMs();
+			pAgent->m_iMyConnectTimeoutMs = GetAgentConnectTimeoutMs();
+			pAgent->m_iMyQueryTimeoutMs = GetAgentQueryTimeoutMs();
 			dTarget.Add ( pAgent );
 		}
 }

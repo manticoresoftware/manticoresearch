@@ -1164,12 +1164,11 @@ bool QueueCreator_c::ParseQueryItem ( const CSphQueryItem & tItem )
 		// SQL and agent projections must not overwrite the physical numeric DocID.
 		// Even an attribute-only SELECT can need it for deferred docstore reads.
 		if ( ( m_tQuery.m_eQueryType==QUERY_SQL || m_tQuery.m_bAgent ) && ( tUuidItem.m_sAlias.IsEmpty() || tUuidItem.m_sAlias==sphGetDocidName() ) )
-		{
 			tUuidItem.m_sAlias = sphGetUuidDocidName();
-			m_hQueryColumns.Add ( sphGetDocidName() );
-		}
 		else if ( tUuidItem.m_sAlias.IsEmpty() )
 			tUuidItem.m_sAlias = sphGetDocidName();
+		if ( tUuidItem.m_sAlias==sphGetUuidDocidName() )
+			m_hQueryColumns.Add ( sphGetDocidName() );
 		return ParseResolvedQueryItem ( tUuidItem );
 	}
 

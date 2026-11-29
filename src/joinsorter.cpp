@@ -2126,6 +2126,12 @@ void JoinSorter_c::AddToJoinSelectList ( const CSphString & sExpr, const CSphStr
 		sJoinExpr = AddJsonTypeConversion ( sJoinExpr, tSorterAttr.m_eAttrType );
 
 	CSphString sJoinAlias = sExpr==sAlias ? sJoinExpr : sAlias;
+	// The right-hand queue keeps the numeric id under its physical name.
+	// Map a public UUID projection from its UUID slot, never from that BIGINT.
+	if ( sJoinExpr==sphGetDocidName() && sJoinAlias==sphGetDocidName()
+		&& m_pJoinedIndex->GetMatchSchema().GetAttr ( sphGetUuidDocidName() ) )
+		sJoinAlias = sphGetUuidDocidName();
+
 	AddToAttrRemap ( sJoinAlias, tSorterAttr.m_sName );
 	AddToJoinSelectListForced ( sJoinExpr, sJoinAlias );
 }

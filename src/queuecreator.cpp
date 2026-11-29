@@ -1161,13 +1161,13 @@ bool QueueCreator_c::ParseQueryItem ( const CSphQueryItem & tItem )
 	{
 		CSphQueryItem tUuidItem = tItem;
 		tUuidItem.m_sExpr = sphGetUuidDocidName();
-		bool bNeedsDocid = m_tQuery.m_eQueryType==QUERY_SQL && m_tQuery.m_dItems.any_of ( [&] ( const CSphQueryItem & tQueryItem )
+		// SQL and agent projections must not overwrite the physical numeric DocID.
+		// Even an attribute-only SELECT can need it for deferred docstore reads.
+		if ( ( m_tQuery.m_eQueryType==QUERY_SQL || m_tQuery.m_bAgent ) && ( tUuidItem.m_sAlias.IsEmpty() || tUuidItem.m_sAlias==sphGetDocidName() ) )
 		{
-			const CSphColumnInfo * pField = m_tSettings.m_tSchema.GetField ( tQueryItem.m_sExpr.cstr() );
-			return tQueryItem.m_sExpr=="*" || ( pField && ( pField->m_uFieldFlags & CSphColumnInfo::FIELD_STORED ) );
-		} );
-		if ( bNeedsDocid )
 			tUuidItem.m_sAlias = sphGetUuidDocidName();
+			m_hQueryColumns.Add ( sphGetDocidName() );
+		}
 		else if ( tUuidItem.m_sAlias.IsEmpty() )
 			tUuidItem.m_sAlias = sphGetDocidName();
 		return ParseResolvedQueryItem ( tUuidItem );

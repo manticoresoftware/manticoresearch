@@ -34,7 +34,7 @@ static int GetUuidIdIndex ( const ISphSchema & tSchema, const CSphString & sAttr
 	if ( !bProjectUuidId )
 		return -1;
 
-	if ( sAttr.IsEmpty() || strcmp ( sAttr.cstr(), sphGetDocidName() )!=0 )
+	if ( sAttr!=sphGetDocidName() && sAttr!="@id" )
 		return -1;
 
 	int iUuid = tSchema.GetAttrIndex ( sphGetUuidDocidName() );
@@ -255,7 +255,7 @@ void FrontendSchemaBuilder_c::AddAttrs()
 			// when you perform 'select a from index order by b', the 'b' is not displayed, but need for sorting,
 			// so extra-schema in the case will contain 'b').
 			// bMagic condition added for @groupbystr in the agent mode
-			if ( !bAdded && m_bAgent && ( m_hExtraColumns[tCol.m_sName] || !m_bHaveLocals || bMagic ) )
+			if ( !bAdded && m_bAgent && ( m_hExtraColumns[tCol.m_sName] || !m_bHaveLocals || bMagic || tCol.m_sName==sphGetUuidDocidName() ) )
 			{
 				CSphColumnInfo & t = m_dFrontend.Add();
 				t.m_iIndex = iCol;

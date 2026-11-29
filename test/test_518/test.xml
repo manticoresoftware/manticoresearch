@@ -1063,6 +1063,38 @@ searchd
 	DROP TABLE uuid_disk_row;
 	DROP TABLE uuid_disk_col;
 </sphinxql>
+
+<!-- #5152: UUID columnar DocIDs and stored fields in RAM and on disk. -->
+<sphinxql>
+	CREATE TABLE uuid_col (id uuid, title text, tag string, price int) engine='columnar';
+	INSERT INTO uuid_col (id,title,tag,price) VALUES ('550e8400-e29b-41d4-a716-846655440001','First','one',10),('550e8400-e29b-41d4-a716-846655440002','Second','two',20);
+	SELECT * FROM uuid_col ORDER BY price ASC;
+	SELECT id,title,tag,price FROM uuid_col ORDER BY price ASC;
+	SELECT title FROM uuid_col ORDER BY price ASC;
+	SELECT id,title FROM uuid_col WHERE id='550e8400-e29b-41d4-a716-846655440002';
+	SELECT * FROM uuid_col ORDER BY price ASC LIMIT 1;
+	FLUSH RAMCHUNK uuid_col;
+	SELECT * FROM uuid_col ORDER BY price ASC;
+	SELECT id,title,tag,price FROM uuid_col ORDER BY price ASC;
+	SELECT title FROM uuid_col ORDER BY price ASC;
+	SELECT id,title FROM uuid_col WHERE id='550e8400-e29b-41d4-a716-846655440002';
+	SELECT * FROM uuid_col ORDER BY price ASC LIMIT 1;
+	DROP TABLE uuid_col;
+	CREATE TABLE uuid_col_noff (id uuid, title text, tag string fast_fetch='0', price int fast_fetch='0') engine='columnar';
+	INSERT INTO uuid_col_noff (id,title,tag,price) VALUES ('550e8400-e29b-41d4-a716-846655440001','First','one',10),('550e8400-e29b-41d4-a716-846655440002','Second','two',20);
+	SELECT * FROM uuid_col_noff ORDER BY price ASC;
+	SELECT id,title,tag,price FROM uuid_col_noff ORDER BY price ASC;
+	SELECT title FROM uuid_col_noff ORDER BY price ASC;
+	SELECT id,title FROM uuid_col_noff WHERE id='550e8400-e29b-41d4-a716-846655440002';
+	SELECT * FROM uuid_col_noff ORDER BY price ASC LIMIT 1;
+	FLUSH RAMCHUNK uuid_col_noff;
+	SELECT * FROM uuid_col_noff ORDER BY price ASC;
+	SELECT id,title,tag,price FROM uuid_col_noff ORDER BY price ASC;
+	SELECT title FROM uuid_col_noff ORDER BY price ASC;
+	SELECT id,title FROM uuid_col_noff WHERE id='550e8400-e29b-41d4-a716-846655440002';
+	SELECT * FROM uuid_col_noff ORDER BY price ASC LIMIT 1;
+	DROP TABLE uuid_col_noff;
+</sphinxql>
 </queries>
 
 </test>

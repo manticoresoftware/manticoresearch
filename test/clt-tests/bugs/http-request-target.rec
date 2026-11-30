@@ -1,0 +1,20 @@
+––– comment –––
+HTTP request targets in absolute form may omit the path. They must behave
+like the corresponding root URL, and invalid targets must be rejected.
+––– block: ../base/start-searchd –––
+––– input –––
+root=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:9308/) && absolute=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' --request-target 'http://127.0.0.1:9308' http://127.0.0.1:9308/) && test "$root" = "$absolute" && echo same_status
+––– output –––
+same_status
+––– input –––
+root=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' 'http://127.0.0.1:9308/?pretty=true') && absolute=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' --request-target 'http://127.0.0.1:9308?pretty=true' http://127.0.0.1:9308/) && test "$root" = "$absolute" && echo same_status
+––– output –––
+same_status
+––– input –––
+curl -sS --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://127.0.0.1:65536/' http://127.0.0.1:9308/
+––– output –––
+400
+––– input –––
+mysql -h0 -P9306 -N -e "SELECT 1"
+––– output –––
+1

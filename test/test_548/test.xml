@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>issue 5149: empty csvpipe and tsvpipe source builds an empty table</name>
+
+<requires>
+	<non-rt/>
+	<non-windows/>
+</requires>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+}
+
+source src_csv
+{
+	type = csvpipe
+	csvpipe_command = true
+	csvpipe_field = title
+}
+
+index idx_csv
+{
+	source = src_csv
+	path = <data_path/>/idx_csv
+}
+
+source src_tsv
+{
+	type = tsvpipe
+	tsvpipe_command = true
+	tsvpipe_field = title
+}
+
+index idx_tsv
+{
+	source = src_tsv
+	path = <data_path/>/idx_tsv
+}
+</config>
+
+<queries>
+	<query index="idx_csv">hello</query>
+	<query index="idx_tsv">hello</query>
+	<query>show table idx_csv status</query>
+	<query>show table idx_tsv status</query>
+</queries>
+
+</test>

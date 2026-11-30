@@ -14093,6 +14093,9 @@ void IteratorStats_t::Merge ( const IteratorStats_t & tSrc )
 
 void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 {
+	if ( sWord.IsEmpty() )
+		return;
+
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{
 		*const_cast<char *>( sWord.cstr() ) = '*';
@@ -14111,6 +14114,12 @@ void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 
 const CSphString & RemoveDictSpecials ( const CSphString & sWord, CSphString & sFixed, bool bBigram )
 {
+	if ( !sWord.cstr() )
+	{
+		sFixed = "";
+		return sFixed;
+	}
+
 	const CSphString * pFixed = &sWord;
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{

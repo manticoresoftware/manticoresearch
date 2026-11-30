@@ -1119,6 +1119,62 @@ searchd
 	SELECT id,title,tag,price FROM uuid_stream_row LIMIT -1;
 	DROP TABLE uuid_stream_row;
 </sphinxql>
+
+<!-- #5152: JOIN fetches stored fields of a UUID right table by its internal DocID: RAM, disk, disk+RAM after REPLACE/DELETE -->
+<sphinxql>
+	CREATE TABLE uuid_jl (id uuid, k int);
+	CREATE TABLE uuid_jr_row (id uuid, title text, k int) engine='rowwise';
+	CREATE TABLE uuid_jr_col (id uuid, title text, k int) engine='columnar';
+	CREATE TABLE uuid_jr_noff (id uuid fast_fetch='0', title text, k int fast_fetch='0') engine='columnar';
+	INSERT INTO uuid_jl (id,k) VALUES ('550e8400-e29b-41d4-a716-846655440051',1),('550e8400-e29b-41d4-a716-846655440052',2),('550e8400-e29b-41d4-a716-846655440053',3);
+	INSERT INTO uuid_jr_row (id,title,k) VALUES ('550e8400-e29b-41d4-a716-846655440061','right one',1),('550e8400-e29b-41d4-a716-846655440062','right two',2);
+	INSERT INTO uuid_jr_col (id,title,k) VALUES ('550e8400-e29b-41d4-a716-846655440061','right one',1),('550e8400-e29b-41d4-a716-846655440062','right two',2);
+	INSERT INTO uuid_jr_noff (id,title,k) VALUES ('550e8400-e29b-41d4-a716-846655440061','right one',1),('550e8400-e29b-41d4-a716-846655440062','right two',2);
+	SELECT uuid_jl.id, uuid_jr_row.id, uuid_jr_row.title FROM uuid_jl LEFT JOIN uuid_jr_row ON uuid_jl.k=uuid_jr_row.k ORDER BY uuid_jl.k ASC;
+	SELECT * FROM uuid_jl INNER JOIN uuid_jr_col ON uuid_jl.k=uuid_jr_col.k ORDER BY uuid_jl.k ASC;
+	SELECT uuid_jl.id, uuid_jr_noff.title FROM uuid_jl LEFT JOIN uuid_jr_noff ON uuid_jl.k=uuid_jr_noff.k ORDER BY uuid_jl.k ASC;
+	FLUSH RAMCHUNK uuid_jr_row;
+	FLUSH RAMCHUNK uuid_jr_col;
+	FLUSH RAMCHUNK uuid_jr_noff;
+	SELECT uuid_jl.id, uuid_jr_row.id, uuid_jr_row.title FROM uuid_jl LEFT JOIN uuid_jr_row ON uuid_jl.k=uuid_jr_row.k ORDER BY uuid_jl.k ASC;
+	SELECT * FROM uuid_jl INNER JOIN uuid_jr_col ON uuid_jl.k=uuid_jr_col.k ORDER BY uuid_jl.k ASC;
+	SELECT uuid_jl.id, uuid_jr_noff.title FROM uuid_jl LEFT JOIN uuid_jr_noff ON uuid_jl.k=uuid_jr_noff.k ORDER BY uuid_jl.k ASC;
+	REPLACE INTO uuid_jr_row (id,title,k) VALUES ('550e8400-e29b-41d4-a716-846655440062','right two replaced',2),('550e8400-e29b-41d4-a716-846655440063','right three',3);
+	REPLACE INTO uuid_jr_col (id,title,k) VALUES ('550e8400-e29b-41d4-a716-846655440062','right two replaced',2),('550e8400-e29b-41d4-a716-846655440063','right three',3);
+	REPLACE INTO uuid_jr_noff (id,title,k) VALUES ('550e8400-e29b-41d4-a716-846655440062','right two replaced',2),('550e8400-e29b-41d4-a716-846655440063','right three',3);
+	DELETE FROM uuid_jr_row WHERE id='550e8400-e29b-41d4-a716-846655440061';
+	DELETE FROM uuid_jr_col WHERE id='550e8400-e29b-41d4-a716-846655440061';
+	DELETE FROM uuid_jr_noff WHERE id='550e8400-e29b-41d4-a716-846655440061';
+	SELECT uuid_jl.id, uuid_jr_row.id, uuid_jr_row.title FROM uuid_jl LEFT JOIN uuid_jr_row ON uuid_jl.k=uuid_jr_row.k ORDER BY uuid_jl.k ASC;
+	SELECT * FROM uuid_jl INNER JOIN uuid_jr_col ON uuid_jl.k=uuid_jr_col.k ORDER BY uuid_jl.k ASC;
+	SELECT uuid_jl.id, uuid_jr_noff.title FROM uuid_jl LEFT JOIN uuid_jr_noff ON uuid_jl.k=uuid_jr_noff.k ORDER BY uuid_jl.k ASC;
+	DROP TABLE uuid_jl;
+	DROP TABLE uuid_jr_row;
+	DROP TABLE uuid_jr_col;
+	DROP TABLE uuid_jr_noff;
+</sphinxql>
+
+<!-- #5152: stored fields by DocID in columnar streaming (numeric and UUID ids) and in the agent fetch of a columnar UUID table -->
+<sphinxql>
+	CREATE TABLE num_col_stream (id bigint, title text, tag string, price int) engine='columnar';
+	INSERT INTO num_col_stream (id,title,tag,price) VALUES (2,'Second','two',20),(1,'First','one',10);
+	SELECT title,id FROM num_col_stream LIMIT -1;
+	FLUSH RAMCHUNK num_col_stream;
+	SELECT title,id FROM num_col_stream LIMIT -1;
+	DROP TABLE num_col_stream;
+	CREATE TABLE uuid_col_stream (id uuid, title text, tag string, price int) engine='columnar';
+	INSERT INTO uuid_col_stream (id,title,tag,price) VALUES ('550e8400-e29b-41d4-a716-846655440072','Second','two',20),('550e8400-e29b-41d4-a716-846655440071','First','one',10);
+	CREATE TABLE uuid_col_dist type='distributed' agent='<agent0_address/>:uuid_col_stream';
+	SELECT * FROM uuid_col_stream LIMIT -1;
+	SELECT title,id FROM uuid_col_stream LIMIT -1;
+	SELECT * FROM uuid_col_dist ORDER BY price ASC;
+	FLUSH RAMCHUNK uuid_col_stream;
+	SELECT * FROM uuid_col_stream LIMIT -1;
+	SELECT title,id FROM uuid_col_stream LIMIT -1;
+	SELECT * FROM uuid_col_dist ORDER BY price ASC;
+	DROP TABLE uuid_col_dist;
+	DROP TABLE uuid_col_stream;
+</sphinxql>
 </queries>
 
 </test>

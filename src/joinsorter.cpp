@@ -20,6 +20,7 @@
 #include "querycontext.h"
 #include "docstore.h"
 #include "indexsettings.h"
+#include "uuid_docid.h"
 
 static int64_t g_iJoinCacheSize = 20971520;
 static int g_iJoinBatchSize = 1000;
@@ -562,6 +563,7 @@ private:
 	const CSphIndex &					m_tRightIndex;
 	CSphString							m_sRightIndexName;
 	const CSphColumnInfo *				m_pId = nullptr;
+	bool								m_bUuidDocid = false;
 	const CSphColumnInfo *				m_pNullMaskAttr = nullptr;
 	std::unique_ptr<DocstoreSession_c>	m_pSession;
 	int64_t								m_iSessionUID = 0;
@@ -570,6 +572,7 @@ private:
 	uint64_t							m_uNullMask = 0;
 
 	void	CreateDocstoreSession();
+	DocID_t	GetDocID ( const CSphMatch & tMatch ) const;
 	void	SetupAttrRemap();
 };
 
@@ -590,13 +593,12 @@ void StoredFetch_c::Process ( CSphMatch * pMatch )
 	assert ( !m_dFieldToFetch.IsEmpty() );
 	assert(m_pId);
 
-	SphAttr_t tDocId = pMatch->GetAttr ( m_pId->m_tLocator );
-
 	// compare against a preset null mask that the join sorter uses
 	bool bNull = m_pNullMaskAttr && pMatch->GetAttr ( m_pNullMaskAttr->m_tLocator )==(SphAttr_t)m_uNullMask;
+	DocID_t tDocId = bNull ? 0 : GetDocID ( *pMatch );
 
 	DocstoreDoc_t tDoc;
-	if ( !bNull && m_tRightIndex.GetDoc ( tDoc, tDocId, &m_dFieldToFetch, m_iSessionUID, true ) )
+	if ( tDocId && m_tRightIndex.GetDoc ( tDoc, tDocId, &m_dFieldToFetch, m_iSessionUID, true ) )
 	{
 		ARRAY_FOREACH ( i, tDoc.m_dFields )
 		{
@@ -615,6 +617,20 @@ void StoredFetch_c::Process ( CSphMatch * pMatch )
 			SafeDeleteArray(pPrev);
 		}
 	}
+}
+
+
+DocID_t StoredFetch_c::GetDocID ( const CSphMatch & tMatch ) const
+{
+	if ( !m_bUuidDocid )
+		return tMatch.GetAttr ( m_pId->m_tLocator );
+
+	// a UUID right table puts its public UUID into the joined id, not the internal DocID
+	ByteBlob_t tUuid = sphUnpackPtrAttr ( (const BYTE *)tMatch.GetAttr ( m_pId->m_tLocator ) );
+	if ( !tUuid.second )
+		return 0;
+
+	return m_tRightIndex.FindAliveUuidDocid ( sphGetUuidDocidKey ( B2S ( tUuid ) ) );
 }
 
 
@@ -643,6 +659,8 @@ void StoredFetch_c::SetupAttrRemap()
 	assert(m_pId);
 
 	const ISphSchema & tRightSchema = m_tRightIndex.GetMatchSchema();
+	const CSphColumnInfo * pRightId = tRightSchema.GetAttr ( sphGetDocidName() );
+	m_bUuidDocid = pRightId && pRightId->IsUuidLinkedDocid();
 	for ( int i = 0; i < tRightSchema.GetFieldsCount(); i++ )
 	{
 		const CSphColumnInfo & tField = tRightSchema.GetField(i);

@@ -1,0 +1,172 @@
+name: Validate 3247 lock regression (temporary)
+on:
+  push:
+    branches: [test/validate-3247-mutation]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build searchd with controlled SST/save scheduling
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fixed, mutant]
+    uses: ./.github/workflows/build_template.yml
+    secrets: inherit
+    with:
+      ref: 6827cd166596c8fc2af367fc174468aaccee5b61
+      artifact_name: searchd-3247-${{ matrix.mode }}
+      artifact_list: build/src/searchd
+      cache_key: build_linux_release_tests_x86_64
+      cmake_command: |
+        set -euo pipefail
+        # Both builds receive the same bounded scheduling probe. Only mutant
+        # loses the two waits added by dba54ec (the original #3247 fix).
+        python3 - '${{ matrix.mode }}' <<'PY'
+        from pathlib import Path
+        import sys
+        mode = sys.argv[1]
+        rt = Path("src/sphinxrt.cpp")
+        text = rt.read_text()
+        def replace_once(text, old, new):
+            assert text.count(old) == 1, repr(old)
+            return text.replace(old, new, 1)
+        text = replace_once(text, "using namespace Threads;\n",
+            "using namespace Threads;\n"
+            "std::atomic<bool> g_t3247ProbeStarted {false};\n"
+            "std::atomic<bool> g_t3247SstLocked {false};\n"
+            "std::atomic<bool> g_t3247WriterFinished {false};\n")
+        text = replace_once(text,
+            "\tconst int iSaveOp = m_tWorkers.GetNextOpTicket();",
+            "\tconst int iSaveOp = m_tWorkers.GetNextOpTicket();\n"
+            "\tconst bool bProbe3247 = !bForced && LOG_LEVEL_RTSAVEDIAG && !strcmp ( GetName(), \"t2\" ) && !g_t3247ProbeStarted.exchange ( true );")
+        text = replace_once(text,
+            "\t\t// bring new disk chunk online\n\t\tauto fnFnameBuilder = GetIndexFilenameBuilder ();",
+            "\t\t// Validation only: delay publication of the first automatic disk chunk\n"
+            "\t\t// until SST has collected its file list (or a bounded timeout).\n"
+            "\t\tif ( bProbe3247 )\n\t\t{\n"
+            "\t\t\tconst auto deadline = sphMicroTimer() + 8000000;\n"
+            "\t\t\twhile ( !g_t3247SstLocked.load() && sphMicroTimer()<deadline )\n"
+            "\t\t\t\tThreads::Coro::SleepMsec ( 10 );\n\t\t}\n"
+            "\t\t// bring new disk chunk online\n\t\tauto fnFnameBuilder = GetIndexFilenameBuilder ();")
+        text = replace_once(text,
+            '\tUnlinkRAMChunk ( "SaveDiskChunk" );',
+            '\tUnlinkRAMChunk ( "SaveDiskChunk" );\n'
+            '\tif ( bProbe3247 )\n\t{\n'
+            '\t\tg_t3247WriterFinished.store ( true );\n'
+            '\t\tsphInfo ( "3247 validation: disk writer finished" );\n\t}')
+        if mode == "mutant":
+            text = replace_once(text,
+                "\t// need also to wait while all disk chunk writers get out of the m_tSaving scope to make sure there will be no new disk chunks after this function\n"
+                "\t// might be called on daemon start from the system mock functions - no need to wait there\n"
+                "\tif ( Threads::IsInsideCoroutine() )\n"
+                "\t\tm_tNSavesNow.Wait ( [] ( int iVal ) { return iVal == 0; } );\n", "")
+            text = replace_once(text,
+                "\t// need also to wait while all disk chunk writers get out of the m_tSaving scope to make sure there will be no new disk chunks after this function\n"
+                "\tm_tNSavesNow.Wait ( [] ( int iVal ) { return iVal == 0; } );\n", "")
+        rt.write_text(text)
+        repl = Path("src/replication/replicate_index.cpp")
+        text = repl.read_text()
+        text = replace_once(text, '#include "replicate_index.h"\n',
+            '#include "replicate_index.h"\n#include "coroutine.h"\n#include "mini_timer.h"\n#include <atomic>\n#include <cstring>\n'
+            'extern std::atomic<bool> g_t3247ProbeStarted;\n'
+            'extern std::atomic<bool> g_t3247SstLocked;\n'
+            'extern std::atomic<bool> g_t3247WriterFinished;\n')
+        text = replace_once(text, "\tpIndex->LockFileState ( dIndexFiles );\n",
+            "\tpIndex->LockFileState ( dIndexFiles );\n"
+            "\t// Validation only: do not hash the captured files until the already active writer has completed.\n"
+            "\tif ( g_t3247ProbeStarted.load() && !strcmp ( sIndex.cstr(), \"t2\" ) )\n\t{\n"
+            "\t\tsphInfo ( \"3247 validation: SST collected file list\" );\n"
+            "\t\tg_t3247SstLocked.store ( true );\n"
+            "\t\tconst auto deadline = sphMicroTimer() + 10000000;\n"
+            "\t\twhile ( !g_t3247WriterFinished.load() && sphMicroTimer()<deadline )\n"
+            "\t\t\tThreads::Coro::SleepMsec ( 10 );\n\t}\n")
+        repl.write_text(text)
+        PY
+        git diff --check
+        git diff -- src/sphinxrt.cpp src/replication/replicate_index.cpp
+        export CMAKE_TOOLCHAIN_FILE=$(pwd)/dist/build_dockers/cross/linux.cmake
+        export MCL_LOCAL_RUNTIME=OFF
+        ctest -VV -S misc/ctest/gltest.cmake --no-compress-output
+        test -x build/src/searchd
+
+  verify:
+    name: Verify identical CLT on each build
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fixed, mutant]
+    env:
+      MODE: ${{ matrix.mode }}
+      IMAGE: ghcr.io/manticoresoftware/manticoresearch@sha256:2eeea8b68434796447b6aacb230142867a9ef5afe4af849fb466e8c935f61bce
+      TEST: test/clt-tests/bugs/3247-rt-save-disk-chunk-race.rec
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 69d1613f5839c6fe363f0992044ff0d28d2f722d
+      - uses: actions/checkout@v5
+        with:
+          repository: manticoresoftware/clt
+          ref: c558b2792d24590d7716564ba4ed3f1d3d1d00ff
+          path: clt
+      - uses: actions/download-artifact@v7
+        with:
+          name: searchd-3247-${{ matrix.mode }}
+          path: /tmp/3247-build
+      - name: Put experimental searchd into the same test kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xf /tmp/3247-build/artifact.tar -C /tmp/3247-build
+          binary=/tmp/3247-build/build/src/searchd
+          test -x "$binary"
+          docker pull "$IMAGE"
+          target=$(docker run --rm --entrypoint /bin/bash "$IMAGE" -c 'readlink -f "$(command -v searchd)"')
+          docker create --name probe-3247 --entrypoint /bin/bash "$IMAGE" -c true
+          docker cp "$binary" "probe-3247:$target"
+          docker commit probe-3247 probe-3247:local
+          docker rm probe-3247
+          docker run --rm --entrypoint searchd probe-3247:local --version
+      - name: Require positive control to pass and mutant to hit the original error
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/3247-probe"
+          mkdir -p "$dir"
+          for i in $(seq 1 5); do
+            rm -f "${TEST%.rec}.rep" "${TEST%.rec}.cmp"
+            rc=0
+            timeout 300 clt/clt test -t "$TEST" probe-3247:local > "$dir/clt-$i.log" 2>&1 || rc=$?
+            for suffix in rep cmp; do
+              file="${TEST%.rec}.$suffix"
+              if [[ -f "$file" ]]; then cp "$file" "$dir/$i.$suffix"; cat "$file"; fi
+            done
+            echo "Run $i, exit=$rc" | tee -a "$dir/results.txt"
+            if [[ "$MODE" == fixed ]]; then
+              test "$rc" -eq 0
+            elif [[ "$rc" -ne 0 ]] && [[ -f "${TEST%.rec}.rep" ]] &&
+                 grep -q 'RT disk save started during load' "${TEST%.rec}.rep" &&
+                 grep -Eq 'ERROR 1064 .*failed to open .*t2\.ram.*No such file or directory' "${TEST%.rec}.rep"; then
+              echo "Original #3247 error reproduced by identical CLT" | tee -a "$GITHUB_STEP_SUMMARY" "$dir/results.txt"
+              exit 0
+            elif [[ "$rc" -ne 0 ]]; then
+              echo "Unrelated failure: not proof of #3247" | tee -a "$dir/results.txt"
+              exit 1
+            fi
+          done
+          if [[ "$MODE" == fixed ]]; then
+            echo "Fixed scheduling control: 5/5 passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Mutant did not reproduce #3247; inconclusive" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: clt-3247-probe-${{ matrix.mode }}
+          path: ${{ runner.temp }}/3247-probe
+          if-no-files-found: warn

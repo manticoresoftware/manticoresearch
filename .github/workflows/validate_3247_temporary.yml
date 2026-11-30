@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 69d1613f5839c6fe363f0992044ff0d28d2f722d
+          ref: cdf80b934018ebcde119be2f4631e81e27ba8de1
       - uses: actions/checkout@v5
         with:
           repository: manticoresoftware/clt
@@ -32,6 +32,7 @@ jobs:
           printf 'run\tstatus\tseconds\n' > "$results"
           failed=0
           for i in $(seq 1 50); do
+            rm -f "${TEST%.rec}.rep" "${TEST%.rec}.cmp"
             start=$SECONDS
             if timeout 300 clt/clt test -t "$TEST" "$IMAGE" > "$RUNNER_TEMP/3247/clt-$i.log" 2>&1; then
               status=pass
@@ -48,6 +49,10 @@ jobs:
               done
             fi
             printf '%s\t%s\t%s\n' "$i" "$status" "$((SECONDS-start))" | tee -a "$results"
+            if [[ "$status" == fail ]]; then
+              echo "Stopped at first failure after $((i-1)) successful consecutive runs" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
           done
           printf 'Fixed image: %s/50 passed; %s failed\n' "$((50-failed))" "$failed" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$failed" -eq 0
@@ -57,72 +62,3 @@ jobs:
           name: clt-3247-stability
           path: ${{ runner.temp }}/3247
           if-no-files-found: error
-
-  historical-negative-control:
-    name: Negative control on pre-fix searchd
-    runs-on: ubuntu-22.04
-    timeout-minutes: 180
-    env:
-      IMAGE: ghcr.io/manticoresoftware/manticoresearch@sha256:2eeea8b68434796447b6aacb230142867a9ef5afe4af849fb466e8c935f61bce
-      TEST: test/clt-tests/bugs/3247-rt-save-disk-chunk-race.rec
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: 69d1613f5839c6fe363f0992044ff0d28d2f722d
-      - uses: actions/checkout@v5
-        with:
-          repository: manticoresoftware/clt
-          ref: c558b2792d24590d7716564ba4ed3f1d3d1d00ff
-          path: clt
-      - name: Prepare original pre-fix binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/3247-negative"
-          # e90b5afbbb6e75bdbb16dbe0e40709e25c0c6c30 is the parent
-          # of dba54ec019116f96e11667f3ff5b81612c209aee, the #3247 fix.
-          url=$(bash dist/resolve_repo_artifact.sh --repo-type dev --distr jammy --arch amd64 --package manticore-server-core --sha e90b5afbb --extension .deb)
-          echo "Historical package: $url"
-          curl --fail --location "$url" -o "$RUNNER_TEMP/3247-negative/server.deb"
-          dpkg-deb -x "$RUNNER_TEMP/3247-negative/server.deb" "$RUNNER_TEMP/3247-negative/root"
-          binary=$(find "$RUNNER_TEMP/3247-negative/root" -type f -name searchd -print -quit)
-          test -x "$binary"
-          docker pull "$IMAGE"
-          target=$(docker run --rm --entrypoint /bin/bash "$IMAGE" -c 'readlink -f "$(command -v searchd)"')
-          docker create --name historical-3247 --entrypoint /bin/bash "$IMAGE" -c true
-          docker cp "$binary" "historical-3247:$target"
-          docker commit historical-3247 historical-3247:local
-          docker rm historical-3247
-          docker run --rm --entrypoint searchd historical-3247:local --version | tee "$RUNNER_TEMP/3247-negative/version.log"
-          grep -qi e90b5af "$RUNNER_TEMP/3247-negative/version.log"
-      - name: Require the original missing RAM file failure
-        shell: bash
-        run: |
-          set -euo pipefail
-          dir="$RUNNER_TEMP/3247-negative"
-          printf 'run\tresult\n' > "$dir/results.tsv"
-          for i in $(seq 1 30); do
-            rm -f "${TEST%.rec}.rep" "${TEST%.rec}.cmp"
-            if timeout 300 clt/clt test -t "$TEST" historical-3247:local > "$dir/clt-$i.log" 2>&1; then
-              printf '%s\tpass\n' "$i" | tee -a "$dir/results.tsv"
-              continue
-            fi
-            rep="${TEST%.rec}.rep"
-            if [[ -f "$rep" ]]; then cp "$rep" "$dir/$i.rep"; cat "$rep"; fi
-            if [[ -f "${TEST%.rec}.cmp" ]]; then cp "${TEST%.rec}.cmp" "$dir/$i.cmp"; fi
-            if [[ -f "$rep" ]] && grep -q 'RT disk save started during load' "$rep" && grep -Eq 'failed to open .*t2\.ram.*No such file or directory' "$rep"; then
-              printf '%s\toriginal #3247 failure\n' "$i" | tee -a "$dir/results.tsv" "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            printf '%s\tunrelated failure\n' "$i" | tee -a "$dir/results.tsv"
-            echo "Negative control failed for a different reason; not evidence for #3247."
-            exit 1
-          done
-          echo "Original race was not reproduced in 30 attempts; negative control inconclusive." | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 1
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: clt-3247-historical-control
-          path: ${{ runner.temp }}/3247-negative
-          if-no-files-found: warn

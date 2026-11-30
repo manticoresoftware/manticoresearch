@@ -1118,9 +1118,10 @@ void RWLock_c::ReadLock()
 	auto* pClient = HazardGetClient();
 	while ( true ) {
 		sph::Spinlock_lock tLock { m_tInternalMutex };
-		const bool bWriterWaiting = !m_tWaitWQueue.Empty();
-		if ( !( m_uState & ux01 ) && ( pClient ? pClient->TryAddReadLock ( this, bWriterWaiting ) : !bWriterWaiting ) )
+		if ( !( m_uState & ux01 ) && ( m_tWaitWQueue.Empty() || ( pClient && pClient->HasReadLock ( this ) ) ) )
 		{
+			if ( pClient )
+				pClient->AddReadLock ( this );
 			m_uState += ux02;
 			assert ( ( m_uState & uxFE ) != uxFE ); // hope, 31 bits is enough to count all acquired r-locks.
 			return;

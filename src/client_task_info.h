@@ -38,7 +38,7 @@ struct ClientTaskInfo_t : public MiniTaskInfo_t
 
 private:
 	mutable sph::Spinlock_c m_tReadLocksMutex;
-	CSphOrderedHash<int, uintptr_t, IdentityHash_fn, 32> m_hReadLocks GUARDED_BY ( m_tReadLocksMutex );
+	CSphOrderedHash<int, uintptr_t, IdentityHash_fn, 256> m_hReadLocks GUARDED_BY ( m_tReadLocksMutex );
 	TaskState_e m_eTaskState = TaskState_e::UNKNOWN;
 	Proto_e m_eProto = Proto_e::UNKNOWN;
 	int m_iConnID = -1;

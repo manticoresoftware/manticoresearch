@@ -305,9 +305,10 @@ bool CSphSource_BaseSV::IterateStart ( CSphString & sError )
 	m_iLine = 0;
 	m_iDataStart = 0;
 
-	// initial buffer update
+	// initial buffer update; an empty stream is a valid source that yields no documents
+	errno = 0;
 	m_iBufUsed = (int) fread ( m_dBuf.Begin(), 1, m_dBuf.GetLength(), m_pFP );
-	if ( !m_iBufUsed )
+	if ( !m_iBufUsed && ferror ( m_pFP ) )
 	{
 		sError.SetSprintf ( "source '%s': read error '%s'", m_tSchema.GetName(), strerrorm(errno) );
 		return false;

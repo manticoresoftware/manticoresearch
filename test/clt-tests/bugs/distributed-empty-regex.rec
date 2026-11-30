@@ -16,18 +16,18 @@ mysql -h0 -P2306 -e "CREATE TABLE t (title text); INSERT INTO t (id, title) VALU
 mysql -h0 -P1306 -e "CREATE TABLE d type='distributed' agent='127.0.0.1:2312:t';"
 ––– output –––
 ––– input –––
-timeout 20 mysql -h0 -P1306 -sN -e "SELECT id FROM d WHERE MATCH('test');"
+timeout 20 mysql -h0 -P1306 --skip-table --batch --raw --skip-column-names -e "SELECT id FROM d WHERE MATCH('test');"
 ––– output –––
 1
 ––– input –––
-timeout 20 mysql -h0 -P2306 -sN -e "SELECT id FROM t WHERE MATCH('REGEX(//)');" && echo OK
+timeout 20 mysql -h0 -P2306 --skip-table --batch --raw --skip-column-names -e "SELECT id FROM t WHERE MATCH('REGEX(//)');" && echo OK
 ––– output –––
 OK
 ––– input –––
-timeout 20 mysql -h0 -P1306 -sN -e "SELECT id FROM d WHERE MATCH('REGEX(//)');" && echo OK
+timeout 20 mysql -h0 -P1306 --skip-table --batch --raw --skip-column-names -e "SELECT id FROM d WHERE MATCH('REGEX(//)');" && echo OK
 ––– output –––
 OK
 ––– input –––
-timeout 20 mysql -h0 -P1306 -sN -e "SELECT id FROM d WHERE MATCH('test');"
+timeout 20 mysql -h0 -P1306 --skip-table --batch --raw --skip-column-names -e "SELECT id FROM d WHERE MATCH('test');"
 ––– output –––
 1

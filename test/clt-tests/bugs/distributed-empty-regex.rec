@@ -1,0 +1,33 @@
+––– comment –––
+Empty full-text regex must return normally when keyword statistics are merged from a remote agent.
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+mysql -h0 -P2306 -e "CREATE TABLE t (title text); INSERT INTO t (id, title) VALUES (1, 'test document');"
+––– output –––
+––– input –––
+mysql -h0 -P1306 -e "CREATE TABLE d type='distributed' agent='127.0.0.1:2312:t';"
+––– output –––
+––– input –––
+timeout 20 mysql -h0 -P1306 -sN -e "SELECT id FROM d WHERE MATCH('test');"
+––– output –––
+1
+––– input –––
+timeout 20 mysql -h0 -P2306 -sN -e "SELECT id FROM t WHERE MATCH('REGEX(//)');" && echo OK
+––– output –––
+OK
+––– input –––
+timeout 20 mysql -h0 -P1306 -sN -e "SELECT id FROM d WHERE MATCH('REGEX(//)');" && echo OK
+––– output –––
+OK
+––– input –––
+timeout 20 mysql -h0 -P1306 -sN -e "SELECT id FROM d WHERE MATCH('test');"
+––– output –––
+1

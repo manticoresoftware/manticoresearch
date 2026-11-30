@@ -11,10 +11,13 @@
 #pragma once
 
 #include "sphinxstd.h"
+#include "std/spinlock.h"
 #include "task_info.h"
 #include "task_dispatcher.h"
 
 #include <boost/intrusive/slist.hpp>
+
+namespace Threads::Coro { class RWLock_c; }
 
 enum Profile_e {
 	NONE,
@@ -34,6 +37,8 @@ struct ClientTaskInfo_t : public MiniTaskInfo_t
 	DECLARE_RENDER( ClientTaskInfo_t );
 
 private:
+	sph::Spinlock_c m_tReadLocksMutex;
+	CSphOrderedHash<int, uintptr_t, IdentityHash_fn, 32> m_hReadLocks GUARDED_BY ( m_tReadLocksMutex );
 	TaskState_e m_eTaskState = TaskState_e::UNKNOWN;
 	Proto_e m_eProto = Proto_e::UNKNOWN;
 	int m_iConnID = -1;
@@ -149,8 +154,12 @@ public:
 	ClientSession_c* GetClientSession();
 
 public:
+	bool TryAddReadLock ( const Threads::Coro::RWLock_c* pLock, bool bWriterWaiting );
+	void ReleaseReadLock ( const Threads::Coro::RWLock_c* pLock );
 	static ClientTaskInfo_t& Info ( bool bStrict = false ) noexcept;
 };
+
+ClientTaskInfo_t* HazardGetClient();
 
 inline bool operator== ( const ClientTaskInfo_t& lhs, const ClientTaskInfo_t& rhs )
 {

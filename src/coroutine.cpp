@@ -10,7 +10,7 @@
 
 #include "coroutine.h"
 #include "sphinxstd.h"
-#include "task_info.h"
+#include "client_task_info.h"
 #include "coro_stack.h"
 #include <atomic>
 
@@ -1112,12 +1112,14 @@ static constexpr DWORD ux01 = 1;			   // w-lock acquired
 static constexpr DWORD ux02 = 2;			   // r-lock bias
 Debug (static constexpr DWORD uxFE = ~ux01;)		   // mask for w-lock flag (0xFFFFFFFE)
 
-// prefer w-lock: acquire only if w-lock queue is empty
+// A client already holding a read lock can admit another reader from its task family.
 void RWLock_c::ReadLock()
 {
+	auto* pClient = HazardGetClient();
 	while ( true ) {
 		sph::Spinlock_lock tLock { m_tInternalMutex };
-		if ( !( m_uState & ux01 ) && m_tWaitWQueue.Empty() )
+		const bool bWriterWaiting = !m_tWaitWQueue.Empty();
+		if ( !( m_uState & ux01 ) && ( pClient ? pClient->TryAddReadLock ( this, bWriterWaiting ) : !bWriterWaiting ) )
 		{
 			m_uState += ux02;
 			assert ( ( m_uState & uxFE ) != uxFE ); // hope, 31 bits is enough to count all acquired r-locks.
@@ -1144,7 +1146,14 @@ void RWLock_c::Unlock()
 {
 	sph::Spinlock_lock tLock { m_tInternalMutex };
 	assert ( m_uState >= ux01 && "attempt to unlock not locked coro mutex");
-	m_uState = ( m_uState == ux01 ) ? 0 : ( m_uState - ux02 );
+	if ( m_uState == ux01 )
+		m_uState = 0;
+	else
+	{
+		if ( auto* pClient = HazardGetClient() )
+			pClient->ReleaseReadLock ( this );
+		m_uState -= ux02;
+	}
 
 	if ( m_uState )
 		return;

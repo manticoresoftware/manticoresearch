@@ -41,15 +41,17 @@ jobs:
             "\tconst int iSaveOp = m_tWorkers.GetNextOpTicket();",
             "\tconst int iSaveOp = m_tWorkers.GetNextOpTicket();\n"
             "\tconst bool bProbe3247 = !bForced && LOG_LEVEL_RTSAVEDIAG && !strcmp ( GetName(), \"t2\" ) && !g_t3247ProbeStarted.exchange ( true );")
+        # SaveMeta checks whether saving is enabled. Pause only after it
+        # succeeds, otherwise the mutant would return before unlinking .ram.
         text = replace_once(text,
-            "\t\t// bring new disk chunk online\n\t\tauto fnFnameBuilder = GetIndexFilenameBuilder ();",
-            "\t\t// Validation only: delay publication of the first automatic disk chunk\n"
-            "\t\t// until SST has collected its file list (or a bounded timeout).\n"
-            "\t\tif ( bProbe3247 )\n\t\t{\n"
-            "\t\t\tconst auto deadline = sphMicroTimer() + 8000000;\n"
-            "\t\t\twhile ( !g_t3247SstLocked.load() && sphMicroTimer()<deadline )\n"
-            "\t\t\t\tThreads::Coro::SleepMsec ( 10 );\n\t\t}\n"
-            "\t\t// bring new disk chunk online\n\t\tauto fnFnameBuilder = GetIndexFilenameBuilder ();")
+            "\tm_iSavedTID = iTID;\n\tBinlog::NotifyIndexFlush ( iTID, GetName(), Binlog::NoShutdown, Binlog::NoSave );\n\n\t// abandon .ram file",
+            "\t// Validation only: reproduce the ordering in #3247 after a successful SaveMeta.\n"
+            "\tif ( bProbe3247 )\n\t{\n"
+            "\t\tsphInfo ( \"3247 validation: disk writer paused before unlink\" );\n"
+            "\t\tconst auto deadline = sphMicroTimer() + 8000000;\n"
+            "\t\twhile ( !g_t3247SstLocked.load() && sphMicroTimer()<deadline )\n"
+            "\t\t\tThreads::Coro::SleepMsec ( 10 );\n\t}\n"
+            "\tm_iSavedTID = iTID;\n\tBinlog::NotifyIndexFlush ( iTID, GetName(), Binlog::NoShutdown, Binlog::NoSave );\n\n\t// abandon .ram file")
         text = replace_once(text,
             '\tUnlinkRAMChunk ( "SaveDiskChunk" );',
             '\tUnlinkRAMChunk ( "SaveDiskChunk" );\n'
@@ -74,6 +76,8 @@ jobs:
             'extern std::atomic<bool> g_t3247SstLocked;\n'
             'extern std::atomic<bool> g_t3247WriterFinished;\n')
         text = replace_once(text, "\tpIndex->LockFileState ( dIndexFiles );\n",
+            "\tif ( g_t3247ProbeStarted.load() && !strcmp ( sIndex.cstr(), \"t2\" ) )\n"
+            "\t\tsphInfo ( \"3247 validation: SST locking file list\" );\n"
             "\tpIndex->LockFileState ( dIndexFiles );\n"
             "\t// Validation only: do not hash the captured files until the already active writer has completed.\n"
             "\tif ( g_t3247ProbeStarted.load() && !strcmp ( sIndex.cstr(), \"t2\" ) )\n\t{\n"
@@ -107,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: 69d1613f5839c6fe363f0992044ff0d28d2f722d
+          ref: cdf80b934018ebcde119be2f4631e81e27ba8de1
       - uses: actions/checkout@v5
         with:
           repository: manticoresoftware/clt
@@ -140,12 +144,32 @@ jobs:
           for i in $(seq 1 5); do
             rm -f "${TEST%.rec}.rep" "${TEST%.rec}.cmp"
             rc=0
-            timeout 300 clt/clt test -t "$TEST" probe-3247:local > "$dir/clt-$i.log" 2>&1 || rc=$?
+            run_dir="$dir/run-$i"
+            mkdir -p "$run_dir/donor" "$run_dir/joiner"
+            CLT_RUN_ARGS="-v $run_dir/donor:/var/log/manticore-1 -v $run_dir/joiner:/var/log/manticore-2" \
+              timeout 300 clt/clt test -t "$TEST" probe-3247:local > "$dir/clt-$i.log" 2>&1 || rc=$?
+            sudo chmod -R a+rX "$run_dir"
+            grep '3247 validation:' "$run_dir/donor/searchd.log" || true
             for suffix in rep cmp; do
               file="${TEST%.rec}.$suffix"
               if [[ -f "$file" ]]; then cp "$file" "$dir/$i.$suffix"; cat "$file"; fi
             done
             echo "Run $i, exit=$rc" | tee -a "$dir/results.txt"
+            # Require actual overlap and the expected ordering of the file-list
+            # capture relative to the writer's real .ram unlink in each build.
+            awk -v mode="$MODE" '
+              /3247 validation: disk writer paused before unlink/ && !p {p=NR}
+              /3247 validation: SST locking file list/ && !l {l=NR}
+              /3247 validation: disk writer finished/ && !w {w=NR}
+              /3247 validation: SST collected file list/ && !c {c=NR}
+              END {
+                if (!p || !l || !w || !c || p>=l) exit 1
+                if (mode=="fixed") exit !(l<w && w<c)
+                exit !(l<c && c<w)
+              }' "$run_dir/donor/searchd.log" || {
+                echo "Scheduling probe did not demonstrate expected ordering" | tee -a "$GITHUB_STEP_SUMMARY"
+                exit 1
+              }
             if [[ "$MODE" == fixed ]]; then
               test "$rc" -eq 0
             elif [[ "$rc" -ne 0 ]] && [[ -f "${TEST%.rec}.rep" ]] &&

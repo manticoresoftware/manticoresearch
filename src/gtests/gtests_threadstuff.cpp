@@ -12,6 +12,7 @@
 
 #include "threadutils.h"
 #include "coroutine.h"
+#include "client_task_info.h"
 #include "task_dispatcher.h"
 
 #include <atomic>
@@ -220,6 +221,38 @@ TEST ( ThreadPool, strandr_with_mutex )
 		ASSERT_EQ( dRef[i], dRes[i] );
 	}
 	ASSERT_EQ( dRes.GetLength (), NUMS+2 );
+}
+
+TEST ( ThreadPool, family_reader_passes_waiting_writer )
+{
+	using namespace Threads;
+	CallCoroutine ( [] () NO_THREAD_SAFETY_ANALYSIS {
+		ScopedInfo_T<ClientTaskInfo_t> tClient { new ClientTaskInfo_t };
+		Coro::RWLock_c tLock;
+		auto tWaiter = DefferedRestarter();
+		std::atomic<bool> bChildRead { false };
+
+		tLock.ReadLock();
+		Coro::Co ( [&] () NO_THREAD_SAFETY_ANALYSIS {
+			tLock.WriteLock();
+			tLock.Unlock();
+		}, tWaiter );
+		while ( !tLock.TestNextWlock() )
+			Coro::SleepMsec ( 1 );
+
+		Coro::Co ( [&] () NO_THREAD_SAFETY_ANALYSIS {
+			tLock.ReadLock();
+			tLock.Unlock();
+			bChildRead = true;
+		}, tWaiter );
+
+		auto tmDeadline = sphMicroTimer() + 5000000;
+		while ( !bChildRead && sphMicroTimer() < tmDeadline )
+			Coro::SleepMsec ( 1 );
+		EXPECT_TRUE ( bChildRead.load() );
+		tLock.Unlock();
+		WaitForDeffered ( std::move ( tWaiter ) );
+	} );
 }
 
 // checks that strandr is re-enterable. I.e. that Coro::Reschedule is NOT cause stack overflow.

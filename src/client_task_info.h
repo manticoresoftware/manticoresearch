@@ -11,10 +11,13 @@
 #pragma once
 
 #include "sphinxstd.h"
+#include "std/spinlock.h"
 #include "task_info.h"
 #include "task_dispatcher.h"
 
 #include <boost/intrusive/slist.hpp>
+
+namespace Threads::Coro { class RWLock_c; }
 
 enum Profile_e {
 	NONE,
@@ -27,6 +30,10 @@ enum Profile_e {
 class ClientSession_c;
 class RowBuffer_i;
 using ClientTaskHook_t = boost::intrusive::slist_member_hook<>;
+namespace
+{
+struct PtrLockHash_fn { static uintptr_t Hash ( const Threads::Coro::RWLock_c* pK ) { return (uintptr_t) pK; } };
+}
 
 // client connection (session). Includes both state and settings.
 struct ClientTaskInfo_t : public MiniTaskInfo_t
@@ -34,6 +41,8 @@ struct ClientTaskInfo_t : public MiniTaskInfo_t
 	DECLARE_RENDER( ClientTaskInfo_t );
 
 private:
+	mutable sph::Spinlock_c m_tReadLocksMutex;
+	CSphOrderedHash<int, const Threads::Coro::RWLock_c*, PtrLockHash_fn, 256> m_hReadLocks GUARDED_BY ( m_tReadLocksMutex );
 	TaskState_e m_eTaskState = TaskState_e::UNKNOWN;
 	Proto_e m_eProto = Proto_e::UNKNOWN;
 	int m_iConnID = -1;
@@ -149,8 +158,13 @@ public:
 	ClientSession_c* GetClientSession();
 
 public:
+	bool HasReadLock ( const Threads::Coro::RWLock_c* pLock ) const;
+	void AddReadLock ( const Threads::Coro::RWLock_c* pLock );
+	void ReleaseReadLock ( const Threads::Coro::RWLock_c* pLock );
 	static ClientTaskInfo_t& Info ( bool bStrict = false ) noexcept;
 };
+
+ClientTaskInfo_t* HazardGetClient();
 
 inline bool operator== ( const ClientTaskInfo_t& lhs, const ClientTaskInfo_t& rhs )
 {

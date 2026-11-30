@@ -102,10 +102,8 @@ stop_load
 # actual SHOW TABLES vertical output instead of an assumed TSV layout.
 wait_for_document 900000000 SST
 tables=$(timeout 10 mysql -h0 -P2306 -e "SHOW TABLES LIKE 't2'\G")
-if ! grep -Eq '^[[:space:]]*Table:[[:space:]]+t2[[:space:]]*
- <<< "$tables" ||
-   ! grep -Eq '^[[:space:]]*Type:[[:space:]]+rt[[:space:]]*
- <<< "$tables"; then
+if ! grep -Eq '^[[:space:]]*Table:[[:space:]]+t2[[:space:]]*$' <<< "$tables" ||
+   ! grep -Eq '^[[:space:]]*Type:[[:space:]]+rt[[:space:]]*$' <<< "$tables"; then
     printf 'Expected RT table t2 on joiner, got:\n%s\n' "$tables"
     exit 1
 fi

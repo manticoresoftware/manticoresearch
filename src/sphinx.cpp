@@ -9347,6 +9347,9 @@ bool DiskIndexQwordSetup_c::SetupWithWrd ( const DiskIndexQwordTraits_c& tWord, 
 			return false;
 	}
 
+	if ( !iWordLen )
+		return false;
+
 	const CSphWordlistCheckpoint * pCheckpoint = pIndex->m_tWordlist.FindCheckpointWrd ( sWord, iWordLen, false );
 	if ( !pCheckpoint )
 		return false;

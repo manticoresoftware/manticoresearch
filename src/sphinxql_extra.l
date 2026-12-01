@@ -85,6 +85,7 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "FROM"				{ STORE_BOUNDS; return TOK_FROM; }
 "GLOBAL"			{ STORE_BOUNDS; return TOK_GLOBAL; }
 "LIKE"				{ STORE_BOUNDS; return TOK_LIKE; }
+"LOCAL"				{ STORE_BOUNDS; return TOK_LOCAL; }
 "LOCK"				{ STORE_BOUNDS; return TOK_LOCK; }
 "READ"				{ STORE_BOUNDS; return TOK_READ; }
 "RELOAD"			{ STORE_BOUNDS; return TOK_RELOAD; }

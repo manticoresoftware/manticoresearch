@@ -25,6 +25,7 @@
 #include "fastcount.h"
 #include "diskqword.h"
 #include "datareader.h"
+#include "queryprofile.h"
 #include "std/mm.h"
 
 #include <gmock/gmock.h>
@@ -830,6 +831,51 @@ TEST ( PrefetchGate, FactoryPrefetch )
 
 	pMapped = nullptr;
 	pFile = nullptr;
+	::unlink ( sFile.cstr() );
+}
+
+
+TEST ( DataReader, QueryProfileIsolation )
+{
+	CSphString sFile = "reader_profile_test.bin";
+	CSphString sError;
+	{
+		CSphAutofile tFile;
+		ASSERT_TRUE ( tFile.Open ( sFile, SPH_O_NEW, sError )>=0 ) << sError.cstr();
+		const BYTE dData[] = { 0x7f, 0x42 };
+		ASSERT_TRUE ( sphWrite ( tFile.GetFD(), dData, sizeof(dData) ) );
+	}
+
+	for ( auto eKind : { DataReaderFactory_c::DOCS, DataReaderFactory_c::HITS } )
+	{
+		DataReaderFactoryPtr_c pFactory ( NewProxyReader ( sFile, sError, eKind, 256*1024, FileAccess_e::FILE ) );
+		ASSERT_TRUE ( pFactory ) << sError.cstr();
+		const auto eState = eKind==DataReaderFactory_c::DOCS ? SPH_QSTATE_READ_DOCS : SPH_QSTATE_READ_HITS;
+		QueryProfile_c tFirst, tSecond;
+		tFirst.Start ( SPH_QSTATE_UNKNOWN );
+		tSecond.Start ( SPH_QSTATE_UNKNOWN );
+
+		// Interleave reader creation and reads from two profiled queries
+		// and one unprofiled query sharing the same preopened factory.
+		FileBlockReaderPtr_c pFirst ( pFactory->MakeReader ( nullptr, 0, &tFirst ) );
+		FileBlockReaderPtr_c pSecond ( pFactory->MakeReader ( nullptr, 0, &tSecond ) );
+		FileBlockReaderPtr_c pUnprofiled ( pFactory->MakeReader ( nullptr, 0 ) );
+
+		EXPECT_EQ ( pUnprofiled->GetByte(), 0x7f );
+		EXPECT_EQ ( tFirst.m_dSwitches[eState], 0 );
+		EXPECT_EQ ( tSecond.m_dSwitches[eState], 0 );
+
+		EXPECT_EQ ( pFirst->GetByte(), 0x7f );
+		EXPECT_EQ ( tFirst.m_dSwitches[eState], 1 );
+		EXPECT_EQ ( tSecond.m_dSwitches[eState], 0 );
+
+		EXPECT_EQ ( pSecond->GetByte(), 0x7f );
+		EXPECT_EQ ( tFirst.m_dSwitches[eState], 1 );
+		EXPECT_EQ ( tSecond.m_dSwitches[eState], 1 );
+		EXPECT_EQ ( tFirst.m_eState, SPH_QSTATE_UNKNOWN );
+		EXPECT_EQ ( tSecond.m_eState, SPH_QSTATE_UNKNOWN );
+	}
+
 	::unlink ( sFile.cstr() );
 }
 

@@ -17,39 +17,6 @@
 #include "tokenizer/tokenizer.h"
 
 
-// Find the end of a field selector without interpreting its names as text.
-// Leave validation and schema lookup to the query parser.
-static const BYTE * GetFieldSpecEnd ( const BYTE * pAt, const BYTE * pEnd )
-{
-	const BYTE * p = pAt+1;
-	if ( p<pEnd && *p=='!' )
-		++p;
-
-	bool bBlock = p<pEnd && *p=='(';
-	if ( bBlock )
-		++p;
-
-	while ( true )
-	{
-		const BYTE * pName = p;
-		while ( p<pEnd && sphIsFieldSpecChar ( *p ) )
-			++p;
-
-		if ( p==pName )
-			return pAt;
-		if ( !bBlock )
-			return p;
-		if ( p==pEnd )
-			return pAt;
-		if ( *p==')' )
-			return p+1;
-		if ( *p!=',' )
-			return pAt;
-		++p;
-	}
-}
-
-
 bool CJKPreprocessor_c::Process ( const BYTE * pBuffer, int iLength, CSphVector<BYTE> & dOut, FieldFilterMode_e eMode )
 {
 	if ( !pBuffer || !iLength )

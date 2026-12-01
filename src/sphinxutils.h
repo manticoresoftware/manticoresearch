@@ -35,6 +35,9 @@ inline bool sphIsFieldSpecChar ( char c )
 	return (unsigned char)c>=0x80 || sphIsAlpha ( c ) || c=='.' || c=='-';
 }
 
+// End of a full-text field selector (@name, @!name, @(a,b), @!(a,b)) starting at pAt; pAt if it is not a selector
+const BYTE * GetFieldSpecEnd ( const BYTE * pAt, const BYTE * pEnd );
+
 inline int sphIsAlphaOnly ( int c )
 {
 	return ( c>='0' && c<='9' ) || ( c>='a' && c<='z' ) || ( c>='A' && c<='Z' );

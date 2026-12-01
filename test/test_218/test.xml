@@ -170,9 +170,11 @@ index cjk_regexp
 	type = rt
 	path = <data_path/>/cjk_regexp
 	rt_field = title
+	rt_field = shared_notes
 	charset_table = non_cont,chinese
 	morphology = icu_chinese
 	regexp_filter = x => xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+	regexp_filter = (blue|red) => color
 }
 
 </config>
@@ -336,6 +338,10 @@ CALL PQ('pq5140', '{"中文列":"橙黄苹果 needle", "title":"other"}', 1 AS d
 INSERT INTO cjk_regexp (id, title) VALUES (1, '中文 x tailword');
 SELECT id AS regexp_tail FROM cjk_regexp WHERE MATCH('tailword');
 CALL KEYWORDS('中文 x tailword', 'cjk_regexp');
+
+<!-- regression: regexp_filter must not rewrite field names in @field selectors on CJK tables -->
+INSERT INTO cjk_regexp (id, title, shared_notes) VALUES (2, 'other', '中文 red 苹果');
+SELECT id AS regexp_field FROM cjk_regexp WHERE MATCH('@shared_notes 中文 red');
 </sphinxql>
 
 <!-- Regression #5140: CJK field names in JSON keys and query_string must not be segmented. -->
@@ -348,6 +354,7 @@ CALL KEYWORDS('中文 x tailword', 'cjk_regexp');
 <query endpoint="json/search">{ "table":"gh5140", "query":{ "query_string":"@中文列 苹果" }, "sort":[{ "id":"asc" }] }</query>
 <query endpoint="json/search">{ "table":"gh5140", "query":{ "query_string":"@(中文列,title) needle" }, "sort":[{ "id":"asc" }] }</query>
 <query endpoint="json/search">{ "table":"gh5140", "query":{ "match":{ "中文列":"苹果" } }, "highlight":{} }</query>
+<query endpoint="json/search">{ "table":"cjk_regexp", "query":{ "query_string":"@shared_notes 苹果" } }</query>
 </queries>
 
 </test>

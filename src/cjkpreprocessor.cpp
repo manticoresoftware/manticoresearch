@@ -25,34 +25,28 @@ static const BYTE * GetFieldSpecEnd ( const BYTE * pAt, const BYTE * pEnd )
 	if ( p<pEnd && *p=='!' )
 		++p;
 
-	if ( p==pEnd )
-		return pAt;
+	bool bBlock = p<pEnd && *p=='(';
+	if ( bBlock )
+		++p;
 
-	if ( *p!='(' )
-	{
-		const BYTE * pName = p;
-		while ( p<pEnd && sphIsFieldSpecChar ( *p ) )
-			++p;
-		return p==pName ? pAt : p;
-	}
-
-	++p;
-	while ( p<pEnd )
+	while ( true )
 	{
 		const BYTE * pName = p;
 		while ( p<pEnd && sphIsFieldSpecChar ( *p ) )
 			++p;
 
-		if ( p==pName || p==pEnd )
-			break;
+		if ( p==pName )
+			return pAt;
+		if ( !bBlock )
+			return p;
+		if ( p==pEnd )
+			return pAt;
 		if ( *p==')' )
 			return p+1;
 		if ( *p!=',' )
-			break;
+			return pAt;
 		++p;
 	}
-
-	return pAt;
 }
 
 

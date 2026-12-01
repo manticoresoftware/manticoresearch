@@ -5,6 +5,7 @@
 
 <requires>
 <icu/>
+<http/>
 </requires>
 
 <config>
@@ -150,6 +151,16 @@ index gh5140
 	rt_field = 中文列
 	rt_field = title
 	rt_field = mixed中文field
+	charset_table = non_cont,chinese
+	morphology = icu_chinese
+}
+
+index pq5140
+{
+	type = percolate
+	path = <data_path/>/pq5140
+	rt_field = 中文列
+	rt_field = title
 	charset_table = non_cont,chinese
 	morphology = icu_chinese
 }
@@ -309,6 +320,22 @@ SELECT id AS position_limit FROM gh5140 WHERE MATCH('@中文列[10] needle') ORD
 SELECT COUNT(*) AS position_rejected FROM gh5140 WHERE MATCH('@中文列[1] needle');
 SELECT id AS all_fields FROM gh5140 WHERE MATCH('@* needle') ORDER BY id ASC;
 SELECT id AS quoted_text FROM gh5140 WHERE MATCH('@中文列 "苹果 needle"') ORDER BY id ASC;
-</sphinxql></queries>
+CALL KEYWORDS('@中文列 橙黄苹果', 'gh5140');
+INSERT INTO pq5140 (id, query) VALUES (1, '橙黄苹果'), (2, '@中文列 苹果'), (3, '@title 苹果');
+SELECT id, query FROM pq5140 ORDER BY id ASC;
+CALL PQ('pq5140', '{"中文列":"橙黄苹果 needle", "title":"other"}', 1 AS docs_json, 1 AS query);
+</sphinxql>
+
+<!-- Regression #5140: CJK field names in JSON keys and query_string must not be segmented. -->
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "match":{ "中文列":"needle" } }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "match":{ "中文列,title":"needle" } }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "match":{ "mixed中文field":"needle" } }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "match_phrase":{ "中文列":"苹果 needle" } }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "match":{ "title":"橙黄苹果" } }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "match":{ "title":"@橙黄苹果" } }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "query_string":"@中文列 苹果" }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "query_string":"@(中文列,title) needle" }, "sort":[{ "id":"asc" }] }</query>
+<query endpoint="json/search">{ "table":"gh5140", "query":{ "match":{ "中文列":"苹果" } }, "highlight":{} }</query>
+</queries>
 
 </test>

@@ -50,7 +50,7 @@ static const BYTE * GetFieldSpecEnd ( const BYTE * pAt, const BYTE * pEnd )
 }
 
 
-bool CJKPreprocessor_c::Process ( const BYTE * pBuffer, int iLength, CSphVector<BYTE> & dOut, bool bQuery )
+bool CJKPreprocessor_c::Process ( const BYTE * pBuffer, int iLength, CSphVector<BYTE> & dOut, FieldFilterMode_e eMode )
 {
 	if ( !pBuffer || !iLength )
 		return false;
@@ -61,6 +61,8 @@ bool CJKPreprocessor_c::Process ( const BYTE * pBuffer, int iLength, CSphVector<
 	dOut.Resize(0);
 
 	const BYTE * pBufferMax = pBuffer+iLength;
+	const bool bQuery = eMode!=FieldFilterMode_e::DOCUMENT;
+	const bool bSyntax = eMode==FieldFilterMode_e::QUERY; // only query syntax has field selectors, phrases and escapes
 
 	bool bWasChineseCode = false;
 	const BYTE * pChunkStart = pBuffer;
@@ -75,7 +77,7 @@ bool CJKPreprocessor_c::Process ( const BYTE * pBuffer, int iLength, CSphVector<
 		// Field selectors are syntax, not searchable text. Keep the entire
 		// selector in the non-CJK chunk so neither its name nor its delimiters
 		// are changed by segmentation or space insertion.
-		const BYTE * pFieldEnd = bQuery && !bQuoted && !bEscaped && *pBuffer=='@'
+		const BYTE * pFieldEnd = bSyntax && !bQuoted && !bEscaped && *pBuffer=='@'
 			? GetFieldSpecEnd ( pBuffer, pBufferMax ) : pBuffer;
 		if ( pFieldEnd!=pBuffer )
 			pBuffer = pFieldEnd;
@@ -84,7 +86,7 @@ bool CJKPreprocessor_c::Process ( const BYTE * pBuffer, int iLength, CSphVector<
 			int iCode = sphUTF8Decode ( pBuffer );
 			bIsChineseCode = sphIsChineseCode(iCode);
 
-			if ( bQuery )
+			if ( bSyntax )
 			{
 				if ( !bEscaped && iCode=='"' )
 					bQuoted = !bQuoted;
@@ -159,16 +161,16 @@ bool FieldFilterCJK_c::Init ( CSphString & sError )
 }
 
 
-int FieldFilterCJK_c::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, bool bQuery )
+int FieldFilterCJK_c::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, FieldFilterMode_e eMode )
 {
 	if ( m_pParent )
 	{
-		int iResultLength = m_pParent->Apply ( sField, iLength, dStorage, bQuery );
+		int iResultLength = m_pParent->Apply ( sField, iLength, dStorage, eMode );
 		if ( iResultLength ) // can't use dStorage.GetLength() because of the safety gap
 		{
 			CSphFixedVector<BYTE> dTmp ( iResultLength );
 			memcpy ( dTmp.Begin(), dStorage.Begin(), dStorage.GetLength() );
-			if ( !m_pPreprocessor->Process ( dTmp.Begin(), iLength, dStorage, bQuery ) )
+			if ( !m_pPreprocessor->Process ( dTmp.Begin(), iLength, dStorage, eMode ) )
 				return iResultLength;
 
 			// add safety gap
@@ -183,7 +185,7 @@ int FieldFilterCJK_c::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE>
 		}
 	}
 
-	if ( !m_pPreprocessor->Process ( sField, iLength, dStorage, bQuery ) )
+	if ( !m_pPreprocessor->Process ( sField, iLength, dStorage, eMode ) )
 		return 0;
 
 	int iStorageLength = dStorage.GetLength();

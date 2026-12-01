@@ -23,7 +23,7 @@ public:
 	virtual bool			Init ( CSphString & sError ) = 0;
 	virtual CJKPreprocessor_c * Clone ( const FieldFilterOptions_t * pOptions ) = 0;
 
-	bool					Process ( const BYTE * pBuffer, int iLength, CSphVector<BYTE> & dOut, bool bQuery );
+	bool					Process ( const BYTE * pBuffer, int iLength, CSphVector<BYTE> & dOut, FieldFilterMode_e eMode );
 	bool					SetBlendChars ( const char * szBlendChars, CSphString & sError );
 
 protected:
@@ -72,7 +72,7 @@ public:
 			FieldFilterCJK_c ( std::unique_ptr<CJKPreprocessor_c> pPreprocessor );
 
 	bool	Init ( CSphString & sError );
-	int		Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, bool bQuery ) final;
+	int		Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, FieldFilterMode_e eMode ) final;
 	void	GetSettings ( CSphFieldFilterSettings & tSettings ) const final;
 	std::unique_ptr<ISphFieldFilter> Clone ( const FieldFilterOptions_t * pOptions ) const final;
 

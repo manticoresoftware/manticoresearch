@@ -35,12 +35,12 @@ bool FilterAndStripText ( const VecTraits_T<BYTE> & dSourceText, CSphVector<BYTE
 	{
 		int iGot;
 		if ( bUseOriginal )
-			iGot = pFilter->Apply ( dSourceText, dDestText, false );
+			iGot = pFilter->Apply ( dSourceText, dDestText, FieldFilterMode_e::DOCUMENT );
 		else
 		{
 			CSphVector<BYTE> dTmp;
 			dTmp.Append ( dSourceText );
-			iGot = pFilter->Apply ( dTmp, dDestText, false );
+			iGot = pFilter->Apply ( dTmp, dDestText, FieldFilterMode_e::DOCUMENT );
 		}
 
 		if ( iGot )

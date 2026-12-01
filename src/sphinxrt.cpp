@@ -9379,12 +9379,8 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	// bind weights
 	tCtx.BindWeights ( tQueryToRun, m_tSchema, tMeta.m_sWarning );
 
-	CSphVector<BYTE> dFiltered;
-	const BYTE * sModifiedQuery = (const BYTE *)tQueryToRun.m_sQuery.cstr();
 	FieldFilterOptions_t tFFOptions { tQueryToRun.m_eJiebaMode };
-
-	if ( m_pFieldFilter && sModifiedQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
-		sModifiedQuery = dFiltered.Begin();
+	std::unique_ptr<ISphFieldFilter> pFieldFilter = m_pFieldFilter ? m_pFieldFilter->Clone ( &tFFOptions ) : nullptr;
 
 	// parse query
 	SwitchProfile ( pProfiler, SPH_QSTATE_PARSE );
@@ -9407,7 +9403,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	if ( !bFullscan )
 	{
 		assert ( m_pQueryTokenizer.Ptr() && m_pQueryTokenizerJson.Ptr() );
-		if ( !pQueryParser->ParseQuery ( tParsed, (const char *)sModifiedQuery, &tQueryToRun, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields ) )
+		if ( !pQueryParser->ParseQuery ( tParsed, tQueryToRun.m_sQuery.cstr(), &tQueryToRun, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields, pFieldFilter.get() ) )
 		{
 			tMeta.m_sError = tParsed.m_sParseError;
 			iStackNeed = 0;
@@ -9630,7 +9626,7 @@ bool RtIndex_c::DoGetKeywords ( CSphVector<CSphKeywordInfo> & dKeywords, const c
 	const BYTE * sModifiedQuery = (const BYTE *)sQuery;
 	FieldFilterOptions_t tFFOptions { tSettings.m_eJiebaMode };
 
-	if ( m_pFieldFilter && sQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
+	if ( m_pFieldFilter && sQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, FieldFilterMode_e::KEYWORDS ) )
 		sModifiedQuery = dFiltered.Begin();
 
 	// FIXME!!! missing bigram

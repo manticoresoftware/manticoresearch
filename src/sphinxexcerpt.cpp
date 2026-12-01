@@ -1472,18 +1472,13 @@ bool SnippetBuilder_c::Impl_c::SetQuery ( const CSphString & sQuery, bool bIgnor
 	assert( m_pState->m_pIndex);
 	assert( m_pState->m_pQuerySettings);
 
-	CSphVector<BYTE> dFiltered;
-	const BYTE * szModifiedQuery = (const BYTE *)sQuery.cstr();
-	if ( m_pFieldFilter && szModifiedQuery && m_pFieldFilter->Apply ( szModifiedQuery, dFiltered, true ) )
-		szModifiedQuery = dFiltered.Begin();
-
 	m_pState->m_pExtQuery = std::make_unique<XQQuery_t>();
 
 	const CSphIndexSettings & tIndexSettings = m_pState->m_pIndex->GetSettings();
 
 	// OPTIMIZE? double lightweight clone here? but then again it's lightweight
-	if ( !m_pState->m_pQueryParser->ParseQuery ( *m_pState->m_pExtQuery, (const char*)szModifiedQuery, nullptr,
-			m_pQueryTokenizer, m_pState->m_pTokenizerJson, &m_pState->m_pIndex->GetMatchSchema(), m_pDict, tIndexSettings, &m_pState->m_pIndex->GetMorphFields() ) )
+	if ( !m_pState->m_pQueryParser->ParseQuery ( *m_pState->m_pExtQuery, sQuery.cstr(), nullptr,
+			m_pQueryTokenizer, m_pState->m_pTokenizerJson, &m_pState->m_pIndex->GetMatchSchema(), m_pDict, tIndexSettings, &m_pState->m_pIndex->GetMorphFields(), m_pFieldFilter.get() ) )
 	{
 		sError = m_pState->m_pExtQuery->m_sParseError;
 		return false;

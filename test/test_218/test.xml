@@ -165,6 +165,16 @@ index pq5140
 	morphology = icu_chinese
 }
 
+index cjk_regexp
+{
+	type = rt
+	path = <data_path/>/cjk_regexp
+	rt_field = title
+	charset_table = non_cont,chinese
+	morphology = icu_chinese
+	regexp_filter = x => xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+}
+
 </config>
 
 <db_create>
@@ -321,6 +331,11 @@ CALL KEYWORDS('@中文列 橙黄苹果', 'gh5140');
 INSERT INTO pq5140 (id, query) VALUES (1, '橙黄苹果'), (2, '@中文列 苹果'), (3, '@title 苹果');
 SELECT id, query FROM pq5140 ORDER BY id ASC;
 CALL PQ('pq5140', '{"中文列":"橙黄苹果 needle", "title":"other"}', 1 AS docs_json, 1 AS query);
+
+<!-- regression: CJK segmentation must get the whole regexp_filter result, not the original text length -->
+INSERT INTO cjk_regexp (id, title) VALUES (1, '中文 x tailword');
+SELECT id AS regexp_tail FROM cjk_regexp WHERE MATCH('tailword');
+CALL KEYWORDS('中文 x tailword', 'cjk_regexp');
 </sphinxql>
 
 <!-- Regression #5140: CJK field names in JSON keys and query_string must not be segmented. -->

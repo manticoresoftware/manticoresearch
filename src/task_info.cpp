@@ -165,7 +165,6 @@ Threads::Handler myinfo::OwnMini ( Threads::Handler fnHandler )
 
 Threads::Handler myinfo::OwnMiniNoCount ( Threads::Handler fnHandler )
 {
-	// ExecuteN calls this handler immediately, in the parent's own context.
 	auto pParent = myinfo::HazardTaskInfo();
 	return [pParent, fnHandler = std::move ( fnHandler )] {
 		Threads::MyThd().m_pTaskInfo.store ( pParent, std::memory_order_release );

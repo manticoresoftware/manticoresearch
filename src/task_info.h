@@ -104,24 +104,23 @@ struct TaskInfo_t
 	DECLARE_RENDER ( TaskInfo_t );
 
 	std::atomic<void *> m_pPrev { nullptr }; // parent, kept alive until this node is reclaimed
-	BYTE m_eType;
 	std::atomic<int> m_iOwners { 1 };
-	hazard::Deleter_fn m_fnDelete = nullptr;
-	RefCountedRefPtr_T<TaskInfo_t> m_pParent; // keep the entire ancestry alive
+	BYTE m_eType;
+//	BYTE m_uPad[3]; // wasted space from alignment; feel free to use it for anything
 
-	void AddRef() noexcept { m_iOwners.fetch_add ( 1, std::memory_order_relaxed ); }
+	virtual ~TaskInfo_t()
+	{
+		if ( auto * pParent = static_cast<TaskInfo_t *> ( m_pPrev.load ( std::memory_order_acquire ) ) )
+			pParent->Release();
+	}
+
+	void AddRef() noexcept { m_iOwners.fetch_add ( 1, std::memory_order_release ); }
 	void Release() noexcept
 	{
 		if ( m_iOwners.fetch_sub ( 1, std::memory_order_acq_rel )==1 )
-			hazard::Retire ( static_cast<void *> ( this ), m_fnDelete );
+			hazard::Retire ( this );
 	}
 };
-
-template<typename TASKINFO>
-void DestroyTaskInfo ( void * pSrc )
-{
-	delete static_cast<TASKINFO *> ( pSrc );
-}
 
 struct RefCount_t {
 	static void Inc ( BYTE eType );
@@ -150,12 +149,10 @@ public:
 	explicit ScopedInfo_T ( TASKINFO* pInfo )
 		: m_pInfo ( pInfo )
 	{
-		pInfo->m_fnDelete = &DestroyTaskInfo<TASKINFO>;
 		auto * pParent = static_cast<TaskInfo_t *> ( Threads::MyThd().m_pTaskInfo.load ( std::memory_order_relaxed ) );
 		SafeAddRef ( pParent );
-		pInfo->m_pParent = pParent; // takes ownership of the retained reference
-		pInfo->m_pPrev.store ( pParent, std::memory_order_relaxed );
-		Threads::MyThd().m_pTaskInfo.store ( pInfo, std::memory_order_release );
+		pInfo->m_pPrev.store ( pParent, std::memory_order_release );
+		Threads::MyThd().m_pTaskInfo.store ( pInfo, std::memory_order_relaxed );
 		REFCOUNT::Inc ( TASKINFO::Task() );
 	}
 
@@ -167,7 +164,7 @@ public:
 
 	~ScopedInfo_T ()
 	{
-		Threads::MyThd ().m_pTaskInfo.store ( m_pInfo->m_pPrev.load ( std::memory_order_relaxed ), std::memory_order_release );
+		Threads::MyThd ().m_pTaskInfo.store ( m_pInfo->m_pPrev.load ( std::memory_order_relaxed ), std::memory_order_relaxed );
 		REFCOUNT::Dec ( TASKINFO::Task() );
 	}
 };

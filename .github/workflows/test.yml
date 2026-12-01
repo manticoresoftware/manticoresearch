@@ -57,6 +57,7 @@ jobs:
       source: ${{ steps.detect.outputs.source }}
       test: ${{ steps.detect.outputs.test }}
       clt: ${{ steps.detect.outputs.clt }}
+      mariadb_dump: ${{ steps.detect.outputs.mariadb_dump }}
       changes_detected: ${{ steps.calc.outputs.changes_detected }} # any relevant change (source/test/clt)
       skip_builds: ${{ steps.calc.outputs.skip_builds }} # only CLT tests changed and cached test-kit image exists
       run_builds: ${{ steps.calc.outputs.run_builds }} # build/ubertest jobs
@@ -219,6 +220,15 @@ jobs:
               fh.write(f"source={'true' if source else 'false'}\n")
               fh.write(f"test={'true' if test else 'false'}\n")
               fh.write(f"clt={'true' if clt else 'false'}\n")
+              mariadb_dump = any(
+                  p == "__force_all__"
+                  or p.startswith(("src/sphinxql", "src/searchdsql", "test/clt-tests/mysqldump/versions/mariadb/"))
+                  or p in ("test/clt-tests/scripts/generate-records.sh",
+                           "test/clt-tests/base/dind/init.recb",
+                           ".github/workflows/test.yml", ".github/workflows/nightly_dumps.yml")
+                  for p in files
+              )
+              fh.write(f"mariadb_dump={'true' if mariadb_dump else 'false'}\n")
           PY
       - name: Finalize MCL detection
         id: mcl_detect
@@ -991,6 +1001,36 @@ jobs:
       repository: ${{ github.repository }}
       ref: ${{ github.sha }}
 
+  mariadb_dump:
+    name: MariaDB dump and restore (candidate image)
+    needs: [meta, test_kit_docker_build, test_kit_docker_reuse]
+    if: always() && needs.meta.outputs.mariadb_dump == 'true' && (needs.test_kit_docker_build.result == 'success' || needs.test_kit_docker_reuse.result == 'success')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      MANTICORE_DUMP_IMAGE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork && 'test-kit:img' || needs.test_kit_docker_build.outputs.candidate_image || needs.test_kit_docker_reuse.outputs.candidate_image }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prepare candidate image directory
+        run: |
+          test -n "$MANTICORE_DUMP_IMAGE"
+          mkdir -p "${{ runner.temp }}/mariadb-candidate"
+      - name: Download candidate image for fork PRs
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork
+        uses: actions/download-artifact@v7
+        with:
+          name: manticore_test_kit.img
+          path: ${{ runner.temp }}/mariadb-candidate
+      - name: Unpack candidate image for fork PRs
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork
+        run: tar -xf "${{ runner.temp }}/mariadb-candidate/artifact.tar" -C "${{ runner.temp }}/mariadb-candidate"
+      - uses: manticoresoftware/clt@0.7.9
+        with:
+          image: manticoresearch/dind:v1
+          test_prefix: test/clt-tests/mysqldump/versions/mariadb/
+          run_args: --privileged -e MANTICORE_DUMP_IMAGE -v $(pwd)/manual:/manual -v ${{ runner.temp }}/mariadb-candidate:/candidate:ro
+          ui_host: "https://clt.manticoresearch.com"
+
   test_kit_docker_push:
     # A skip_clt tag is an intentional CLT bypass; it must not block an otherwise validated image update.
     if: >-
@@ -1207,6 +1247,7 @@ jobs:
       - build_freebsd
       - build_aarch64
       - clt
+      - mariadb_dump
       - meta
     if: always()
     runs-on: ubuntu-22.04
@@ -1284,6 +1325,13 @@ jobs:
             result="${{ needs.clt.result }}"
             if [[ "$result" == "failure" || "$result" == "cancelled" || "$result" == "abandoned" || "$result" == "timed_out" || "$result" == "action_required" || "$result" == "startup_failure" ]]; then
               echo "clt: $result"
+              failed=1
+            fi
+          fi
+          if [[ "${{ needs.meta.outputs.mariadb_dump }}" == "true" ]]; then
+            echo "* mariadb_dump: ${{ needs.mariadb_dump.result }}" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "${{ needs.mariadb_dump.result }}" != "success" ]]; then
+              echo "mariadb_dump: required but result was ${{ needs.mariadb_dump.result }}"
               failed=1
             fi
           fi

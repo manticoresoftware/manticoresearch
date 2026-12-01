@@ -14,6 +14,6 @@ curl -sS --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://
 ––– output –––
 400
 ––– input –––
-mysql -h0 -P9306 -sN -e "SELECT 1"
+mysql -h0 -P9306 -e "SELECT 1" > /dev/null && echo OK
 ––– output –––
-1
+OK

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>support SQL_NO_CACHE without a versioned comment</name>
+<skip_indexer/>
+<requires><http/><force-rt/></requires>
+<config>
+searchd
+{
+    <searchd_settings/>
+    data_dir = <data_path/>
+}
+</config>
+<queries>
+    <var name="fld"/>
+    <repeat count="25" vars="i" init="1" inc="1">
+        <var name="fld" delimiter=",">(<i/>,<i/>0)</var>
+    </repeat>
+<sphinxql>
+CREATE TABLE dump_limit (id bigint, n int);
+INSERT INTO dump_limit VALUES (27,230),(100,91),<fld/>;
+SELECT SQL_NO_CACHE * FROM dump_limit;
+SELECT /*!40001 SQL_NO_CACHE */ * FROM dump_limit;
+<!-- list of fields are not implemented for SQL_NO_CACHE - it always returns all the records with default schema -->
+SELECT SQL_NO_CACHE n FROM dump_limit;
+SELECT SQL_NO_CACHE id FROM dump_limit;
+SELECT SQL_NO_CACHE n, id FROM dump_limit;
+<!-- ordering is not applicable to no-cache, and that is by design -->
+SELECT SQL_NO_CACHE * FROM dump_limit ORDER BY id desc;
+<!-- internal detail: since no-cache implemented as 'LIMIT -1', explicit limit overrides the mode -->
+SELECT SQL_NO_CACHE * FROM dump_limit ORDER BY id desc LIMIT 5;
+drop table dump_limit;
+</sphinxql>
+</queries>
+</test>
+
+

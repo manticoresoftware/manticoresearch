@@ -169,8 +169,8 @@ int FieldFilterCJK_c::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE>
 		if ( iResultLength ) // can't use dStorage.GetLength() because of the safety gap
 		{
 			CSphFixedVector<BYTE> dTmp ( iResultLength );
-			memcpy ( dTmp.Begin(), dStorage.Begin(), dStorage.GetLength() );
-			if ( !m_pPreprocessor->Process ( dTmp.Begin(), iLength, dStorage, eMode ) )
+			memcpy ( dTmp.Begin(), dStorage.Begin(), iResultLength );
+			if ( !m_pPreprocessor->Process ( dTmp.Begin(), iResultLength, dStorage, eMode ) )
 				return iResultLength;
 
 			// add safety gap

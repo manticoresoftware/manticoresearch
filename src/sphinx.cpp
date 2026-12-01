@@ -13222,6 +13222,8 @@ private:
 
 	CSphVector<RegExp_t>	m_dRegexps;
 	bool					m_bCloned = true;
+
+	bool				AddFiltered ( const BYTE * pText, const BYTE * pEnd, std::string & sText, CSphVector<BYTE> & dStorage ) const;
 };
 
 CSphFieldRegExps::CSphFieldRegExps ( const StrVec_t &dRegexps, CSphString &sError )
@@ -13244,26 +13246,70 @@ CSphFieldRegExps::~CSphFieldRegExps ()
 }
 
 
-int CSphFieldRegExps::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, FieldFilterMode_e )
+// '@' after this byte is text (inside a word, e.g. an e-mail, or escaped), not a field selector
+static bool IsAtText ( BYTE cPrev )
+{
+	return sphIsAlphaOnly ( cPrev ) || cPrev=='_' || cPrev>=0x80 || cPrev=='\\';
+}
+
+
+// append the text filtered by all rules to dStorage; true if any rule matched (a match may keep the length)
+// sText is a reusable buffer: RE2 rewrites std::string only
+bool CSphFieldRegExps::AddFiltered ( const BYTE * pText, const BYTE * pEnd, std::string & sText, CSphVector<BYTE> & dStorage ) const
+{
+	sText.assign ( (const char *) pText, pEnd-pText );
+	bool bReplaced = false;
+	for ( const auto & tRegExp : m_dRegexps )
+	{
+		assert ( tRegExp.m_pRE2 );
+		bReplaced |= ( RE2::GlobalReplace ( &sText, *tRegExp.m_pRE2, tRegExp.m_sTo.cstr() )>0 );
+	}
+	dStorage.Append ( sText.data(), (int) sText.length() );
+	return bReplaced;
+}
+
+
+int CSphFieldRegExps::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, FieldFilterMode_e eMode )
 {
 	dStorage.Resize ( 0 );
 	if ( !sField || !*sField )
 		return 0;
 
+	if ( !iLength )
+		iLength = (int) strlen ( (const char *) sField );
+
 	bool bReplaced = false;
-	std::string sRe2 = ( iLength ? std::string ( (const char *) sField, iLength ) : (const char *) sField );
-	ARRAY_FOREACH ( i, m_dRegexps )
+	std::string sText;
+	const BYTE * pEnd = sField+iLength;
+	const BYTE * pText = sField;
+	// field selectors name the schema, not text: keep them as written and filter only the text between them
+	if ( eMode==FieldFilterMode_e::QUERY )
 	{
-		assert ( m_dRegexps[i].m_pRE2 );
-		bReplaced |= ( RE2::GlobalReplace ( &sRe2, *m_dRegexps[i].m_pRE2, m_dRegexps[i].m_sTo.cstr() )>0 );
+		for ( const BYTE * p = sField; p<pEnd; )
+		{
+			bool bSelector = *p=='@' && ( p==sField || !IsAtText ( p[-1] ) );
+			const BYTE * pSpecEnd = bSelector ? GetFieldSpecEnd ( p, pEnd ) : p;
+			if ( pSpecEnd==p )
+			{
+				++p;
+				continue;
+			}
+
+			bReplaced |= AddFiltered ( pText, p, sText, dStorage );
+			dStorage.Append ( p, int ( pSpecEnd-p ) );
+			p = pText = pSpecEnd;
+		}
 	}
+	bReplaced |= AddFiltered ( pText, pEnd, sText, dStorage );
 
 	if ( !bReplaced )
+	{
+		dStorage.Resize ( 0 );
 		return 0;
+	}
 
-	auto iDstLen = (int) sRe2.length();
-	dStorage.Resize ( iDstLen+4 ); // string SAFETY_GAP
-	strncpy ( (char *)dStorage.Begin(), sRe2.c_str(), dStorage.GetLength() );
+	int iDstLen = dStorage.GetLength();
+	memset ( dStorage.AddN ( 4 ), 0, 4 ); // string SAFETY_GAP
 	return iDstLen;
 }
 

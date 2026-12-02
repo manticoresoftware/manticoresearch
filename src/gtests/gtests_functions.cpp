@@ -950,6 +950,14 @@ TEST ( functions, string_split )
 	ASSERT_STREQ ( dStr[2].cstr (), "split" );
 	ASSERT_STREQ ( dStr[3].cstr (), "trying" );
 
+	// non-ASCII names stay whole
+	dStr.Reset();
+	sphSplitNames ( dStr, "café, 中文列;тег1" );
+	ASSERT_EQ ( dStr.GetLength (), 3 );
+	ASSERT_STREQ ( dStr[0].cstr (), "café" );
+	ASSERT_STREQ ( dStr[1].cstr (), "中文列" );
+	ASSERT_STREQ ( dStr[2].cstr (), "тег1" );
+
 	dStr.Reset();
 	sphSplit ( dStr, ":start:finish:", ":" );
 	ASSERT_EQ ( dStr.GetLength (), 3 );

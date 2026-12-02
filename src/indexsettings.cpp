@@ -1018,7 +1018,7 @@ bool CSphIndexSettings::ParseColumnarSettings ( const CSphConfigSection & hIndex
 			m_dColumnarAttrs.Add("*");
 		else
 		{
-			sphSplit ( m_dColumnarAttrs, sAttrs.cstr() );
+			sphSplitNames ( m_dColumnarAttrs, sAttrs.cstr() );
 			m_dColumnarAttrs.Uniq();
 		}
 	}
@@ -1026,21 +1026,21 @@ bool CSphIndexSettings::ParseColumnarSettings ( const CSphConfigSection & hIndex
 	{
 		CSphString sAttrs = hIndex.GetStr ( "columnar_no_fast_fetch" );
 		sAttrs.ToLower();
-		sphSplit ( m_dColumnarNonStoredAttrs, sAttrs.cstr() );
+		sphSplitNames ( m_dColumnarNonStoredAttrs, sAttrs.cstr() );
 		m_dColumnarNonStoredAttrs.Uniq();
 	}
 
 	{
 		CSphString sAttrs = hIndex.GetStr ( "rowwise_attrs" );
 		sAttrs.ToLower();
-		sphSplit ( m_dRowwiseAttrs, sAttrs.cstr() );
+		sphSplitNames ( m_dRowwiseAttrs, sAttrs.cstr() );
 		m_dRowwiseAttrs.Uniq();
 	}
 
 	{
 		CSphString sAttrs = hIndex.GetStr ( "columnar_strings_no_hash" );
 		sAttrs.ToLower();
-		sphSplit ( m_dColumnarStringsNoHash, sAttrs.cstr() );
+		sphSplitNames ( m_dColumnarStringsNoHash, sAttrs.cstr() );
 		m_dColumnarStringsNoHash.Uniq();
 	}
 
@@ -1077,7 +1077,7 @@ bool CSphIndexSettings::ParseSISettings ( const CSphConfigSection & hIndex, CSph
 	{
 		CSphString sAttrs = hIndex.GetStr ( "json_secondary_indexes" );
 		sAttrs.ToLower();
-		sphSplit ( m_dJsonSIAttrs, sAttrs.cstr() );
+		sphSplitNames ( m_dJsonSIAttrs, sAttrs.cstr() );
 		m_dJsonSIAttrs.Uniq();
 	}
 
@@ -1190,11 +1190,11 @@ bool CSphIndexSettings::Setup ( const CSphConfigSection & hIndex, const char * s
 
 	sFields = hIndex.GetStr ( "prefix_fields" );
 	sFields.ToLower();
-	sphSplit ( m_dPrefixFields, sFields.cstr() );
+	sphSplitNames ( m_dPrefixFields, sFields.cstr() );
 
 	sFields = hIndex.GetStr ( "infix_fields" );
 	sFields.ToLower();
-	sphSplit ( m_dInfixFields, sFields.cstr() );
+	sphSplitNames ( m_dInfixFields, sFields.cstr() );
 
 	ParseStoredFields(hIndex);
 

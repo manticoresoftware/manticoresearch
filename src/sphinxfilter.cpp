@@ -479,7 +479,7 @@ void StringTags_c::SetTags ( const CSphString * pRef, int iCount )
 bool StringTags_c::Match ( ByteBlob_t tStr, bool bAll ) const
 {
 	m_dMatchTags.Resize ( 0 );
-	sphSplitApply ( ( const char * ) tStr.first, tStr.second, [this] ( const char * pTag, int iLen ) {
+	sphSplitNamesApply ( ( const char * ) tStr.first, tStr.second, [this] ( const char * pTag, int iLen ) {
 		m_dMatchTags.Add ( sphFNV64 ( pTag, iLen, SPH_FNV64_SEED ) );
 	} );
 	m_dMatchTags.Uniq ();

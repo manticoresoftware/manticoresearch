@@ -917,7 +917,7 @@ TEST_F ( RT, DiskQwordProfileIsolation )
 		InsertDocData_c tDoc ( pSource->GetMatchSchema() );
 		tDoc.SetID ( 101 );
 		const char * szTitle = "alpha alpha";
-		tDoc.m_dFields.Add ( { szTitle, (int64_t)strlen ( szTitle ) } );
+		tDoc.m_dFields[0] = { szTitle, (int64_t)strlen ( szTitle ) };
 		RtAccum_t tAcc;
 		CSphString sFilter;
 		ASSERT_TRUE ( pSource->AddDocument ( tDoc, false, sFilter, sError, sWarning, &tAcc ) );
@@ -963,7 +963,9 @@ TEST_F ( RT, DiskQwordProfileIsolation )
 		tUnprofiled.m_pIndex = pPlain.get();
 		XQKeyword_t tTerm ( "alpha", 1 );
 		auto pProbe = fnSpawn ( tUnprofiled, tTerm );
-		ASSERT_TRUE ( pProbe );
+		ASSERT_TRUE ( pProbe ); // the fixture must contain the indexed term
+		ASSERT_EQ ( pProbe->m_iDocs, 1 );
+		ASSERT_EQ ( pProbe->m_iHits, 2 );
 		auto * pDiskWord = static_cast<DiskIndexQwordTraits_c *>( pProbe.get() );
 		DiskSubstringPayload_t tPayload ( 1 );
 		tPayload.m_iTotalDocs = pProbe->m_iDocs;

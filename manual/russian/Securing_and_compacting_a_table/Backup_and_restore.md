@@ -365,7 +365,7 @@ Manticore config
 
 ## Резервное копирование и восстановление с помощью mysqldump
 
-Manticore поддерживает утилиту `mysqldump` из MySQL до версии 26.10 включительно и утилиту `mariadb-dump` из MariaDB до версии 13.0 включительно.
+Manticore поддерживает клиент `mysqldump` из MySQL до версии 26.10 и клиент `mariadb-dump` из MariaDB до версии 13.1.
 
 <!-- example mysqldump_backup -->
 
@@ -378,10 +378,12 @@ Manticore поддерживает утилиту `mysqldump` из MySQL до в
 <!-- request Basic -->
 ```bash
 mysqldump -h0 -P9306 manticore > manticore_backup.sql
-mariadb-dump -h0 -P9306 manticore > manticore_backup.sql
+mariadb-dump --compatible=no_key_options -h0 -P9306 manticore > manticore_backup.sql
 ```
 
 Выполнение этой команды создаст файл резервной копии с именем `manticore_backup.sql`. Этот файл будет содержать все данные и схемы таблиц.
+
+Используйте `--compatible=no_key_options` с `mariadb-dump`, чтобы гарантировать возможность восстановления резервной копии в Manticore. Этот параметр обязателен для `mariadb-dump` 13.1.
 
 <!-- request Replace mode -->
 ```bash
@@ -393,7 +395,7 @@ mysqldump -h0 -P9306 --replace --net-buffer-length=16m -etc manticore tbl > tbl.
 <!-- request Replication mode -->
 ```bash
 mysqldump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
-mariadb-dump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
+mariadb-dump --compatible=no_key_options -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
 ```
 
 В этом случае `mysqldump` сгенерирует команды вида `REPLACE INTO cluster:table ...`, которые будут напрямую отправлены в экземпляр Manticore, в результате чего документы будут повторно вставлены.
@@ -403,7 +405,7 @@ mariadb-dump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cl
 
 Чтобы применить изменённые настройки полнотекстового поиска к существующим документам, см. [Переиндексация существующих документов после изменения настроек FT](../Updating_table_schema_and_settings.md#Reindexing-existing-documents-after-changing-FT-settings).
 
-При прямой передаче дампа в `mysql` для переиндексации той же таблицы требуется `--skip-lock-tables`. При экспорте в файл и последующем воспроизведении после выхода `mysqldump` это не требуется.
+При передаче дампа напрямую в `mysql` для переиндексации той же таблицы параметр `--skip-lock-tables` обязателен. Обычно он не требуется при экспорте в файл и последующем выполнении дампа после завершения работы `mysqldump`.
 
 <!-- example mysqldump_restore -->
 ### Восстановление

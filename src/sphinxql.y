@@ -161,7 +161,7 @@
 %token	TOK_SESSION
 %token	TOK_SHOW
 %token	TOK_SONAME
-%token	TOK_SQL_NO_CACHE
+%token	TOK_SELECT_SQL_NO_CACHE "SELECT SQL_NO_CACHE"
 %token	TOK_START
 %token	TOK_STATUS
 %token	TOK_STRING
@@ -670,7 +670,7 @@ select_from:
 
 // SELECT SQL_NO_CACHE ... - special stream select. No sorting/grouping, no options/hints/indexes, just raw dump. Order/limit settings ignored.
 select_from_no_cache:
-	TOK_SELECT TOK_SQL_NO_CACHE { pParser->SetLimit ( 0, -1 ); }
+	TOK_SELECT_SQL_NO_CACHE { pParser->SetLimit ( 0, -1 ); }
 	select_items_list
 	TOK_FROM target_in_select_from opt_table_alias { pParser->m_pStmt->m_eStmt = STMT_SELECT; } // set stmt here to check the option below
 	opt_order_clause

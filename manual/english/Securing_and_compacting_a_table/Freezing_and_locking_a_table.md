@@ -124,13 +124,13 @@ SHOW TABLE `foo` STATUS LIKE 'locked';
 <!-- example lock -->
 
 ```sql
-lock tables tbl1 read[, tbl2 read, ...]
+lock tables tbl1 read [local][, tbl2 read [local], ...]
 ```
 
 You can explicitly lock tables in an SQL client session to coordinate access with other sessions or to stop other sessions from changing data while you need exclusive access. A session can only lock or unlock tables for itself. It cannot lock or unlock tables on behalf of another session. Locks can be used only in SQL sessions connected through the MySQL protocol. While a table is locked, no protocol is allowed to change its data (SQL / HTTP / binary). Locks also don't work for tables that belong to a replication cluster.
 
 
-Manticore supports only **read (shared)** locks. **Write (exclusive)** locks are not supported.
+Manticore supports only **read (shared)** locks. `READ LOCAL` is treated as `READ` for MySQL/MariaDB client compatibility: concurrent writes are not allowed while the lock is held. **Write (exclusive)** locks are not supported.
 
 When a session requests a read lock, Manticore:
 1. Checks that the connection uses the MySQL protocol.

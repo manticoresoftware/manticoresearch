@@ -183,6 +183,11 @@ using StrFunctor = std::function<void ( const char*, int )>;
 void sphSplitApply ( const char * sIn, int iSize, StrFunctor &&dFunc );
 void sphSplitApply ( const char * sIn, int iSize, const char * sBounds, StrFunctor && dFunc );
 
+/// same as sphSplit/sphSplitApply without bounds, but non-ASCII (UTF-8) bytes are token chars too;
+/// for lists of field, attribute and tag names
+void sphSplitNames ( StrVec_t & dOut, const char * sIn );
+void sphSplitNamesApply ( const char * sIn, int iSize, StrFunctor && dFunc );
+
 enum class WildcardBufMode_e
 {
 	Legacy,

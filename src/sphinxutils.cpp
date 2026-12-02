@@ -119,7 +119,8 @@ void sphSplit ( StrVec_t & dOut, const char * sIn )
 	}
 }
 
-template<bool BOUNDS>
+// NAMES: non-ASCII (UTF-8) bytes are token chars too, so names like 'café' stay whole
+template<bool BOUNDS, bool NAMES=false>
 void SplitApply_T ( const char * sIn, int iSize, const char * sBounds, StrFunctor && dFunc )
 {
 	if ( !sIn )
@@ -127,6 +128,8 @@ void SplitApply_T ( const char * sIn, int iSize, const char * sBounds, StrFuncto
 
 	if (!dFunc)
 		return;
+
+	auto IsTokenChar = [] ( char c ) { return sphIsAlpha ( c ) || ( NAMES && (BYTE)c>=0x80 ); };
 
 	const char * p = sIn;
 	if ( iSize<0 ) iSize = (int) strlen (p);
@@ -140,7 +143,7 @@ void SplitApply_T ( const char * sIn, int iSize, const char * sBounds, StrFuncto
 				p++;
 		} else
 		{
-			while ( ( p<pEnd ) && !sphIsAlpha ( *p ) )
+			while ( ( p<pEnd ) && !IsTokenChar ( *p ) )
 				p++;
 		}
 
@@ -148,7 +151,7 @@ void SplitApply_T ( const char * sIn, int iSize, const char * sBounds, StrFuncto
 			break;
 
 		// this is my next token
-		assert ( sphIsAlpha ( *p ) || ( sBounds && strchr ( sBounds, *p )==nullptr ) );
+		assert ( IsTokenChar ( *p ) || ( sBounds && strchr ( sBounds, *p )==nullptr ) );
 		const char * sNext = p;
 		if constexpr ( BOUNDS )
 		{
@@ -156,7 +159,7 @@ void SplitApply_T ( const char * sIn, int iSize, const char * sBounds, StrFuncto
 				++p;
 		} else
 		{
-			while ( ( p<pEnd ) && sphIsAlpha ( *p ) )
+			while ( ( p<pEnd ) && IsTokenChar ( *p ) )
 				++p;
 		}
 
@@ -168,6 +171,16 @@ void SplitApply_T ( const char * sIn, int iSize, const char * sBounds, StrFuncto
 void sphSplitApply ( const char * sIn, int iSize, StrFunctor && dFunc )
 {
 	SplitApply_T<false> ( sIn, iSize, nullptr, std::move( dFunc ) );
+}
+
+void sphSplitNamesApply ( const char * sIn, int iSize, StrFunctor && dFunc )
+{
+	SplitApply_T<false, true> ( sIn, iSize, nullptr, std::move ( dFunc ) );
+}
+
+void sphSplitNames ( StrVec_t & dOut, const char * sIn )
+{
+	sphSplitNamesApply ( sIn, -1, [&dOut] ( const char * sToken, int iLen ) { dOut.Add().SetBinary ( sToken, iLen ); } );
 }
 
 void sphSplitApply ( const char * sIn, int iSize, const char * sBounds, StrFunctor && dFunc )

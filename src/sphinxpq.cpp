@@ -676,7 +676,7 @@ static void PercolateTags ( const char * szTags, CSphFixedVector<uint64_t> & dDs
 		return;
 
 	StrVec_t dTagStrings;
-	sphSplit ( dTagStrings, szTags );
+	sphSplitNames ( dTagStrings, szTags );
 	if ( dTagStrings.IsEmpty() )
 		return;
 
@@ -695,7 +695,7 @@ static void PercolateAppendTags ( const CSphString& sTags, CSphVector<uint64_t>&
 		return;
 
 	StrVec_t dTagStrings;
-	sphSplit ( dTagStrings, sTags.cstr() );
+	sphSplitNames ( dTagStrings, sTags.cstr() );
 	if ( dTagStrings.IsEmpty() )
 		return;
 

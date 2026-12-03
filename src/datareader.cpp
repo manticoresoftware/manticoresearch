@@ -240,7 +240,7 @@ public:
 	}
 
 	// returns depended reader sharing same FD as maker
-	FileBlockReader_c * MakeReader ( BYTE * pBuf, int iSize ) final
+	FileBlockReader_c * MakeReader ( BYTE * pBuf, int iSize, QueryProfile_c * pProfile ) final
 	{
 		auto pFileReader = new DirectFileReader_c ( pBuf, iSize, m_dReader.GetFilename().cstr() );
 		pFileReader->SetFile ( m_dReader.GetFD(), m_dReader.GetFilename().cstr() );
@@ -248,14 +248,9 @@ public:
 		if ( m_iPos )
 			pFileReader->SeekTo ( m_iPos, READ_NO_SIZE_HINT );
 
-		pFileReader->m_pProfile = m_dReader.m_pProfile;
+		pFileReader->m_pProfile = pProfile;
 		pFileReader->m_eProfileState = m_eWorkState;
 		return pFileReader;
-	}
-
-	void SetProfile ( QueryProfile_c * pProfile ) final
-	{
-		m_dReader.m_pProfile = pProfile;
 	}
 
 protected:
@@ -355,7 +350,7 @@ public:
 	}
 
 	// returns depended reader sharing same mmap as maker
-	FileBlockReader_c * MakeReader ( BYTE *, int ) final
+	FileBlockReader_c * MakeReader ( BYTE *, int, QueryProfile_c * ) final
 	{
 		auto pReader = new ThinMMapReader_c ( m_tBackendFile.GetReadPtr(),
 			m_tBackendFile.GetLength64(), m_tBackendFile.GetFileName() );

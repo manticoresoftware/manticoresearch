@@ -21,10 +21,12 @@
 #include "accumulator.h"
 #include "sphinxudf.h"
 #include "sphinxquery/xqparser.h"
+#include "sphinxquery/sphinxquery.h"
 #include "indexfiles.h"
 #include "fastcount.h"
 #include "diskqword.h"
 #include "datareader.h"
+#include "queryprofile.h"
 #include "std/mm.h"
 
 #include <gmock/gmock.h>
@@ -831,6 +833,192 @@ TEST ( PrefetchGate, FactoryPrefetch )
 	pMapped = nullptr;
 	pFile = nullptr;
 	::unlink ( sFile.cstr() );
+}
+
+
+TEST ( DataReader, QueryProfileIsolation )
+{
+	CSphString sFile = "reader_profile_test.bin";
+	CSphString sError;
+	{
+		CSphAutofile tFile;
+		ASSERT_TRUE ( tFile.Open ( sFile, SPH_O_NEW, sError )>=0 ) << sError.cstr();
+		const BYTE dData[] = { 0x7f, 0x42 };
+		ASSERT_TRUE ( sphWrite ( tFile.GetFD(), dData, sizeof(dData) ) );
+	}
+
+	for ( auto eKind : { DataReaderFactory_c::DOCS, DataReaderFactory_c::HITS } )
+	{
+		SCOPED_TRACE ( eKind );
+		DataReaderFactoryPtr_c pFactory ( NewProxyReader ( sFile, sError, eKind, 256*1024, FileAccess_e::FILE ) );
+		ASSERT_TRUE ( pFactory ) << sError.cstr();
+		const auto eState = eKind==DataReaderFactory_c::DOCS ? SPH_QSTATE_READ_DOCS : SPH_QSTATE_READ_HITS;
+		BYTE uBuf = 0; // force another read from the file after the profiles are destroyed
+		FileBlockReaderPtr_c pUnprofiled;
+		{
+			QueryProfile_c tFirst, tSecond;
+			tFirst.Start ( SPH_QSTATE_UNKNOWN );
+			tSecond.Start ( SPH_QSTATE_UNKNOWN );
+
+			// Interleave reader creation and reads from two profiled queries
+			// and one unprofiled query sharing the same preopened factory.
+			FileBlockReaderPtr_c pFirst ( pFactory->MakeReader ( nullptr, 0, &tFirst ) );
+			FileBlockReaderPtr_c pSecond ( pFactory->MakeReader ( nullptr, 0, &tSecond ) );
+			pUnprofiled = pFactory->MakeReader ( &uBuf, 1 );
+
+			EXPECT_EQ ( pUnprofiled->GetByte(), 0x7f );
+			ASSERT_EQ ( tFirst.m_dSwitches[eState], 0 );
+			ASSERT_EQ ( tSecond.m_dSwitches[eState], 0 );
+
+			EXPECT_EQ ( pFirst->GetByte(), 0x7f );
+			EXPECT_EQ ( tFirst.m_dSwitches[eState], 1 );
+			EXPECT_EQ ( tSecond.m_dSwitches[eState], 0 );
+
+			EXPECT_EQ ( pSecond->GetByte(), 0x7f );
+			EXPECT_EQ ( tFirst.m_dSwitches[eState], 1 );
+			EXPECT_EQ ( tSecond.m_dSwitches[eState], 1 );
+			EXPECT_EQ ( tFirst.m_eState, SPH_QSTATE_UNKNOWN );
+			EXPECT_EQ ( tSecond.m_eState, SPH_QSTATE_UNKNOWN );
+		}
+
+		// The other queries have finished; the unprofiled reader must still work.
+		EXPECT_EQ ( pUnprofiled->GetByte(), 0x42 );
+	}
+
+	::unlink ( sFile.cstr() );
+}
+
+
+TEST_F ( RT, DiskQwordProfileIsolation )
+{
+	static constexpr const char * INDEX_PATH = "test_profile_qword";
+	DeleteAttachTestFiles ( INDEX_PATH );
+
+	Threads::CallCoroutine ( [&] {
+		CSphSchema tSchema;
+		tSchema.AddField ( "title" );
+		tSchema.AddAttr ( CSphColumnInfo ( "id", SPH_ATTR_BIGINT ), false );
+
+		auto pDict = sphCreateDictionaryCRC ( tDictSettings, nullptr, pTok, "profile_qword", false, 32, nullptr, sError );
+		ASSERT_TRUE ( pDict );
+		auto pSource = sphCreateIndexRT ( "profile_qword", INDEX_PATH, tSchema, 128*1024 );
+		pSource->SetTokenizer ( pTok->Clone ( SPH_CLONE_INDEX ) );
+		pSource->SetDictionary ( pDict->Clone() );
+		pSource->PostSetup();
+		StrVec_t dWarnings;
+		ASSERT_TRUE ( pSource->Prealloc ( false, nullptr, dWarnings ) );
+
+		// Two hits for one word force actual hitlist reads, rather than inline hits.
+		InsertDocData_c tDoc ( pSource->GetMatchSchema() );
+		tDoc.SetID ( 101 );
+		const char * szTitle = "alpha alpha";
+		tDoc.m_dFields[0] = { szTitle, (int64_t)strlen ( szTitle ) };
+		RtAccum_t tAcc;
+		CSphString sFilter;
+		ASSERT_TRUE ( pSource->AddDocument ( tDoc, false, sFilter, sError, sWarning, &tAcc ) );
+		ASSERT_TRUE ( pSource->Commit ( nullptr, &tAcc, &sError ) );
+		ASSERT_TRUE ( pSource->ForceDiskChunk() );
+		pSource.reset();
+
+		auto pPlain = sphCreateIndexPhrase ( "profile_plain", SphSprintf ( "%s.0", INDEX_PATH ) );
+		dWarnings.Reset();
+		ASSERT_TRUE ( pPlain->Prealloc ( false, nullptr, dWarnings ) );
+
+		// Share the same file factories across independent query setups, as preopen_tables does.
+		DataReaderFactoryPtr_c pDocs ( NewProxyReader ( SphSprintf ( "%s.0.spd", INDEX_PATH ), sError, DataReaderFactory_c::DOCS, 256*1024, FileAccess_e::FILE ) );
+		DataReaderFactoryPtr_c pHits ( NewProxyReader ( SphSprintf ( "%s.0.spp", INDEX_PATH ), sError, DataReaderFactory_c::HITS, 256*1024, FileAccess_e::FILE ) );
+		ASSERT_TRUE ( pDocs ) << sError.cstr();
+		ASSERT_TRUE ( pHits ) << sError.cstr();
+		const int iSkipBlock = pPlain->GetSettings().m_iSkiplistBlockSize;
+		const auto uWordID = pPlain->GetDictionary()->GetWordID ( (const BYTE*)"alpha", 5, true );
+		ASSERT_NE ( uWordID, 0 );
+
+		auto fnSpawn = [&] ( const DiskIndexQwordSetup_c & tSetup, const XQKeyword_t & tKeyword ) -> std::unique_ptr<ISphQword> {
+			std::unique_ptr<ISphQword> pWord ( tSetup.QwordSpawn ( tKeyword ) );
+			pWord->m_sWord = tKeyword.m_sWord;
+			pWord->m_sDictWord = "alpha";
+			pWord->m_uWordID = uWordID;
+			if ( !tSetup.QwordSetup ( pWord.get() ) )
+				return {};
+			return pWord;
+		};
+
+		auto fnRead = [] ( ISphQword & tWord ) {
+			ASSERT_EQ ( tWord.GetNextDoc().m_tRowID, RowID_t(0) );
+			ASSERT_EQ ( tWord.m_uMatchHits, 2u );
+			tWord.SeekHitlist ( tWord.m_iHitlistPos );
+			EXPECT_NE ( tWord.GetNextHit(), EMPTY_HIT );
+			EXPECT_NE ( tWord.GetNextHit(), EMPTY_HIT );
+			EXPECT_EQ ( tWord.GetNextHit(), EMPTY_HIT );
+		};
+
+		// Use a real doclist offset from the dictionary to exercise the wildcard
+		// payload path separately, without depending on the expansion heuristic.
+		DiskIndexQwordSetup_c tUnprofiled ( pDocs, pHits, nullptr, iSkipBlock, true, 1 );
+		tUnprofiled.m_pIndex = pPlain.get();
+		XQKeyword_t tTerm ( "alpha", 1 );
+		auto pProbe = fnSpawn ( tUnprofiled, tTerm );
+		ASSERT_TRUE ( pProbe ); // the fixture must contain the indexed term
+		ASSERT_EQ ( pProbe->m_iDocs, 1 );
+		ASSERT_EQ ( pProbe->m_iHits, 2 );
+		auto * pDiskWord = static_cast<DiskIndexQwordTraits_c *>( pProbe.get() );
+		DiskSubstringPayload_t tPayload ( 1 );
+		tPayload.m_iTotalDocs = pProbe->m_iDocs;
+		tPayload.m_iTotalHits = pProbe->m_iHits;
+		tPayload.m_dDoclist[0] = { (uint64_t)pDiskWord->GetDocReaderPos(), READ_NO_SIZE_HINT };
+		pProbe.reset();
+
+		for ( bool bPayload : { false, true } )
+		{
+			SCOPED_TRACE ( bPayload ? "wildcard payload" : "ordinary term" );
+			XQKeyword_t tKeyword ( bPayload ? "alph*" : "alpha", 1 );
+			tKeyword.m_bExpanded = bPayload;
+			tKeyword.m_pPayload = bPayload ? &tPayload : nullptr;
+			std::unique_ptr<ISphQword> pDelayed;
+			{
+				QueryProfile_c tFirst, tSecond;
+				tFirst.Start ( SPH_QSTATE_UNKNOWN );
+				tSecond.Start ( SPH_QSTATE_UNKNOWN );
+
+				DiskIndexQwordSetup_c tSecondSetup ( pDocs, pHits, nullptr, iSkipBlock, true, 1, &tSecond );
+				DiskIndexQwordSetup_c tFirstSetup ( pDocs, pHits, nullptr, iSkipBlock, true, 1, &tFirst );
+				tSecondSetup.m_pIndex = pPlain.get();
+				tFirstSetup.m_pIndex = pPlain.get();
+
+				// The unprofiled query started first, but creates its readers
+				// only after the two profiled queries have started.
+				auto pUnprofiled = fnSpawn ( tUnprofiled, tKeyword );
+				auto pFirst = fnSpawn ( tFirstSetup, tKeyword );
+				auto pSecond = fnSpawn ( tSecondSetup, tKeyword );
+				pDelayed = fnSpawn ( tUnprofiled, tKeyword );
+				ASSERT_TRUE ( pUnprofiled && pFirst && pSecond && pDelayed );
+
+				ASSERT_NO_FATAL_FAILURE ( fnRead ( *pUnprofiled ) );
+				ASSERT_EQ ( tFirst.m_dSwitches[SPH_QSTATE_READ_DOCS], 0 );
+				ASSERT_EQ ( tFirst.m_dSwitches[SPH_QSTATE_READ_HITS], 0 );
+				ASSERT_EQ ( tSecond.m_dSwitches[SPH_QSTATE_READ_DOCS], 0 );
+				ASSERT_EQ ( tSecond.m_dSwitches[SPH_QSTATE_READ_HITS], 0 );
+
+				ASSERT_NO_FATAL_FAILURE ( fnRead ( *pFirst ) );
+				ASSERT_EQ ( tFirst.m_dSwitches[SPH_QSTATE_READ_DOCS], 1 );
+				ASSERT_EQ ( tFirst.m_dSwitches[SPH_QSTATE_READ_HITS], 1 );
+				ASSERT_EQ ( tSecond.m_dSwitches[SPH_QSTATE_READ_DOCS], 0 );
+				ASSERT_EQ ( tSecond.m_dSwitches[SPH_QSTATE_READ_HITS], 0 );
+
+				ASSERT_NO_FATAL_FAILURE ( fnRead ( *pSecond ) );
+				ASSERT_EQ ( tFirst.m_dSwitches[SPH_QSTATE_READ_DOCS], 1 );
+				ASSERT_EQ ( tFirst.m_dSwitches[SPH_QSTATE_READ_HITS], 1 );
+				ASSERT_EQ ( tSecond.m_dSwitches[SPH_QSTATE_READ_DOCS], 1 );
+				ASSERT_EQ ( tSecond.m_dSwitches[SPH_QSTATE_READ_HITS], 1 );
+			}
+
+			// A reader created during the overlapping queries must not keep
+			// either of their now-destroyed profiles.
+			ASSERT_NO_FATAL_FAILURE ( fnRead ( *pDelayed ) );
+		}
+	} );
+
+	DeleteAttachTestFiles ( INDEX_PATH );
 }
 
 

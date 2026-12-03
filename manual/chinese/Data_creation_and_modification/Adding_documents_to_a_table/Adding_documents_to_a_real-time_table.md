@@ -1202,6 +1202,9 @@ PURGE BULK_IMPORT FROM TABLE products;
 * 目标必须是一个已存在、未冻结的本地实时表，也可以是复制集群中的表，请参阅[向复制表批量导入](../../Data_creation_and_modification/Adding_documents_to_a_table/Adding_documents_to_a_real-time_table.md#Bulk-import-into-a-replicated-table)。
 * 对于 Manticore `/bulk` 和 SQL，目标也可以是分片表，请参阅[将数据共享批量导入分片表](../../Data_creation_and_modification/Adding_documents_to_a_table/Adding_documents_to_a_real-time_table.md#Shared-bulk-import-into-a-sharded-table)。
 * 不支持分布式表、透视表和普通表。
+* 不支持包含 [`float_vector_array`](../../Creating_a_table/Data_types.md#Float-vector-array) 属性的表：加载开始时会被拒绝。请使用 `INSERT` 加载此类表。
+* 不支持包含嵌入模型（[自动嵌入](../../Searching/KNN.md#Auto-Embeddings-%28Recommended%29)）的表：由于加载过程不会计算嵌入向量，加载开始时会被拒绝。请使用 `INSERT` 加载此类表。
+* 不支持包含列式字段长度（表或 `searchd` 的列式引擎中的 [`index_field_lengths`](../../Creating_a_table/NLP_and_tokenization/Low-level_tokenization.md#index_field_lengths)）的表：加载开始时会被拒绝。
 * SQL 仅支持 `INSERT`。Manticore `/bulk` 接受 `insert`、`create` 和直接提供的文档；`index`、`replace`、`update` 和 `delete` 均会被拒绝。
 * 文档 ID 的转换方式与常规 `INSERT` 相同，包括遵循 [attr_autoconv_strict](../../Server_settings/Searchd.md#attr_autoconv_strict)。没有 ID 或 ID 转换后为 0 的行会获得[自动生成的 ID](../../Data_creation_and_modification/Adding_documents_to_a_table/Adding_documents_to_a_real-time_table.md#Auto-ID)；响应不会返回生成的 ID，重复加载会再次添加这些行。不支持 UUID 文档 ID。
 * 不支持静态构建版本。

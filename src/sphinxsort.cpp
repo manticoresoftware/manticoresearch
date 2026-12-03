@@ -22,6 +22,7 @@
 #include "knnmisc.h"
 #include "joinsorter.h"
 #include "querycontext.h"
+#include "indexsettings.h"
 
 #include <ctime>
 
@@ -697,12 +698,13 @@ void SendSqlSchema ( const ISphSchema& tSchema, RowBuffer_i* pRows, const VecTra
 	{
 		const int iAttr = dOrder[i];
 		const CSphColumnInfo& tCol = tSchema.GetAttr ( iAttr );
-		if ( sphIsInternalAttr ( tCol ) )
+		bool bUuidId = i==0 && tCol.m_sName==sphGetUuidDocidName();
+		if ( sphIsInternalAttr ( tCol ) && !bUuidId )
 			continue;
 		if ( i == 0 )
 		{
-			assert (tCol.m_sName == "id");
-			pRows->HeadColumn ( "id", pRows->ESphAttr2MysqlColumnStreamed ( SPH_ATTR_UINT64 ) );
+			assert ( bUuidId || tCol.m_sName==sphGetDocidName() );
+			pRows->HeadColumn ( sphGetDocidName(), pRows->ESphAttr2MysqlColumnStreamed ( bUuidId ? tCol.m_eAttrType : SPH_ATTR_UINT64 ) );
 			continue;
 		}
 		if ( ( iFirstFieldLen>=0 && iAttr>=iFirstFieldLen && iAttr<=iLastFieldLen ) || tCol.m_eAttrType==SPH_ATTR_TOKENCOUNT )
@@ -715,7 +717,7 @@ void SendSqlSchema ( const ISphSchema& tSchema, RowBuffer_i* pRows, const VecTra
 
 using SqlEscapedBuilder_c = EscapedStringBuilder_T<BaseQuotation_T<SqlQuotator_t>>;
 
-void SendSqlMatch ( const ISphSchema& tSchema, RowBuffer_i* pRows, CSphMatch& tMatch, const BYTE* pBlobPool, const VecTraits_T<int>& dOrder, bool bDynamicDocid )
+void SendSqlMatch ( const ISphSchema& tSchema, RowBuffer_i* pRows, CSphMatch& tMatch, const BYTE* pBlobPool, const VecTraits_T<int>& dOrder )
 {
 	const int iFirstFieldLen = tSchema.GetAttrId_FirstFieldLen();
 	const int iLastFieldLen = tSchema.GetAttrId_LastFieldLen();
@@ -724,7 +726,8 @@ void SendSqlMatch ( const ISphSchema& tSchema, RowBuffer_i* pRows, CSphMatch& tM
 	{
 		const int iAttr = dOrder[i];
 		const CSphColumnInfo& dAttr = tSchema.GetAttr ( iAttr );
-		if ( sphIsInternalAttr ( dAttr ) )
+		bool bUuidId = i==0 && dAttr.m_sName==sphGetUuidDocidName();
+		if ( sphIsInternalAttr ( dAttr ) && !bUuidId )
 			continue;
 		if ( ( iFirstFieldLen>=0 && iAttr>=iFirstFieldLen && iAttr<=iLastFieldLen ) || dAttr.m_eAttrType==SPH_ATTR_TOKENCOUNT )
 			continue;
@@ -732,7 +735,7 @@ void SendSqlMatch ( const ISphSchema& tSchema, RowBuffer_i* pRows, CSphMatch& tM
 		CSphAttrLocator tLoc = dAttr.m_tLocator;
 		ESphAttr eAttrType = dAttr.m_eAttrType;
 
-		if ( i == 0 )
+		if ( i==0 && !bUuidId )
 			eAttrType = SPH_ATTR_UINT64;
 
 		switch ( eAttrType )
@@ -746,17 +749,7 @@ void SendSqlMatch ( const ISphSchema& tSchema, RowBuffer_i* pRows, CSphMatch& tM
 				const BYTE* pStr = nullptr;
 				if ( dAttr.m_eStage == SPH_EVAL_POSTLIMIT )
 				{
-					if ( bDynamicDocid )
-					{
-						dAttr.m_pExpr->StringEval ( tMatch, &pStr );
-					} else
-					{
-						auto pDynamic = tMatch.m_pDynamic;
-						if ( tMatch.m_pStatic )
-							tMatch.m_pDynamic = nullptr;
-						dAttr.m_pExpr->StringEval ( tMatch, &pStr );
-						tMatch.m_pDynamic = pDynamic;
-					}
+					dAttr.m_pExpr->StringEval ( tMatch, &pStr );
 					dRows.PutString ( (const char*)pStr );
 					SafeDeleteArray ( pStr );
 				} else {
@@ -952,7 +945,6 @@ private:
 	CSphQueryContext			m_dCtx;
 	StrVec_t					m_dColumns;
 	CSphVector<int>				m_dOrder;
-	bool						m_bDynamicDocid;
 	bool						m_bNotYetFinalized = true;
 
 	inline bool			PushMatch ( CSphMatch & tEntry );
@@ -983,7 +975,9 @@ void DirectSqlQueue_c::SendSchemaOnce()
 	assert ( !m_iDocs );
 	for ( const auto& sColumn : m_dColumns )
 	{
-		auto iIdx = m_pSchema->GetAttrIndex ( sColumn.cstr() );
+		int iIdx = sColumn==sphGetDocidName() ? m_pSchema->GetAttrIndex ( sphGetUuidDocidName() ) : -1;
+		if ( iIdx<0 )
+			iIdx = m_pSchema->GetAttrIndex ( sColumn.cstr() );
 		if ( iIdx >= 0 )
 			m_dOrder.Add ( iIdx );
 	}
@@ -991,9 +985,6 @@ void DirectSqlQueue_c::SendSchemaOnce()
 	for ( int i = 0; i < m_pSchema->GetAttrsCount(); ++i )
 	{
 		auto& tCol = const_cast< CSphColumnInfo &>(m_pSchema->GetAttr ( i ));
-		if ( tCol.m_sName == sphGetDocidName() )
-			m_bDynamicDocid = tCol.m_tLocator.m_bDynamic;
-
 		if ( !tCol.m_pExpr )
 			continue;
 		switch ( tCol.m_eStage )
@@ -1030,6 +1021,11 @@ bool DirectSqlQueue_c::PushMatch ( CSphMatch & tEntry )
 			DocstoreSession_c::InfoDocID_t tSessionInfo;
 			tSessionInfo.m_pDocstore = (const DocstoreReader_i *)pDocstoreReader;
 			tSessionInfo.m_iSessionId = -1;
+			// Streaming matches are not transformed into a standalone schema.
+			// The physical DocID can be at any static/dynamic row offset.
+			const auto * pDocid = m_pSchema->GetAttr ( sphGetDocidName() );
+			assert ( pDocid && pDocid->m_eAttrType==SPH_ATTR_BIGINT && !pDocid->IsColumnar() );
+			tSessionInfo.m_tDocidLocator = pDocid->m_tLocator;
 
 			// value is copied; no leak of pointer to local here.
 			m_dDocstores.for_each ( [&tSessionInfo] ( ISphExpr* pExpr ) { pExpr->Command ( SPH_EXPR_SET_DOCSTORE_DOCID, &tSessionInfo ); } );
@@ -1052,7 +1048,7 @@ bool DirectSqlQueue_c::PushMatch ( CSphMatch & tEntry )
 
 	m_dCtx.CalcFinal(tEntry);
 
-	SendSqlMatch ( *m_pSchema, m_pOutput, tEntry, m_pBlobPool, m_dOrder, m_bDynamicDocid );
+	SendSqlMatch ( *m_pSchema, m_pOutput, tEntry, m_pBlobPool, m_dOrder );
 	return true;
 }
 

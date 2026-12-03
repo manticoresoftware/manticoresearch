@@ -14,7 +14,7 @@ Manticore Search 使用 HNSW 库支持 k 近邻（KNN）向量搜索。该功能
 
 ### 为 KNN 搜索配置表
 
-要运行 KNN 搜索，首先必须配置你的表。浮点向量和 KNN 搜索仅支持实时表（不支持普通表）。表中需要至少有一个 [float_vector](../Creating_a_table/Data_types.md#Float-vector) 属性，它充当数据向量。你需要指定以下属性：
+要执行 KNN 搜索，必须先配置表。实时表以及由 `indexer` 根据 [TSV 或 CSV 数据源](../Data_creation_and_modification/Adding_data_from_external_storages/Fetching_from_CSV,TSV.md) 构建的普通表都支持浮点向量和 KNN 搜索；`indexer` 会在为普通表建立索引时构建 KNN 索引。普通表不能使用 embeddings 模型（`indexer` 会拒绝该模型），只能使用向量进行搜索；带文本的 KNN 查询可用于实时表。表中至少需要有一个 [float_vector](../Creating_a_table/Data_types.md#Float-vector) 属性，用作数据向量。需要指定以下属性：
 * `knn_type`：必填设置；目前仅支持 `hnsw`。
 * `knn_dims`：必填设置，用于指定被索引向量的维度。
 * `hnsw_similarity`：必填设置，用于指定 HNSW 索引使用的距离函数。可接受的值有：

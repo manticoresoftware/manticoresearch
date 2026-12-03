@@ -29,6 +29,15 @@ inline int sphIsAlpha ( int c )
 	return ( c>='0' && c<='9' ) || ( c>='a' && c<='z' ) || ( c>='A' && c<='Z' ) || c=='-' || c=='_';
 }
 
+// Characters accepted in full-text field specifications (including UTF-8 bytes).
+inline bool sphIsFieldSpecChar ( char c )
+{
+	return (unsigned char)c>=0x80 || sphIsAlpha ( c ) || c=='.' || c=='-';
+}
+
+// End of a full-text field selector (@name, @!name, @(a,b), @!(a,b)) starting at pAt; pAt if it is not a selector
+const BYTE * GetFieldSpecEnd ( const BYTE * pAt, const BYTE * pEnd );
+
 inline int sphIsAlphaOnly ( int c )
 {
 	return ( c>='0' && c<='9' ) || ( c>='a' && c<='z' ) || ( c>='A' && c<='Z' );
@@ -173,6 +182,11 @@ StrVec_t sphSplit ( const char * sIn, int iLen, const char * sBounds );
 using StrFunctor = std::function<void ( const char*, int )>;
 void sphSplitApply ( const char * sIn, int iSize, StrFunctor &&dFunc );
 void sphSplitApply ( const char * sIn, int iSize, const char * sBounds, StrFunctor && dFunc );
+
+/// same as sphSplit/sphSplitApply without bounds, but non-ASCII (UTF-8) bytes are token chars too;
+/// for lists of field, attribute and tag names
+void sphSplitNames ( StrVec_t & dOut, const char * sIn );
+void sphSplitNamesApply ( const char * sIn, int iSize, StrFunctor && dFunc );
 
 enum class WildcardBufMode_e
 {

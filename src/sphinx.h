@@ -311,18 +311,26 @@ struct FieldFilterOptions_t
 	JiebaMode_e	m_eJiebaMode = JiebaMode_e::NONE;
 };
 
+/// what a field filter gets: document text, query keywords, or query syntax (field selectors, phrases, escapes)
+enum class FieldFilterMode_e : BYTE
+{
+	DOCUMENT,
+	KEYWORDS,
+	QUERY
+};
+
 /// field filter
 class ISphFieldFilter
 {
 public:
 	virtual			~ISphFieldFilter() = default;
 
-	virtual	int		Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, bool bQuery ) = 0;
+	virtual	int		Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, FieldFilterMode_e eMode ) = 0;
 	virtual	void	GetSettings ( CSphFieldFilterSettings & tSettings ) const = 0;
 	virtual std::unique_ptr<ISphFieldFilter> Clone ( const FieldFilterOptions_t * pOptions=nullptr ) const = 0;
 
-	int				Apply ( const void * szField, CSphVector<BYTE> & dStorage, bool bQuery )	{ return Apply ( (const BYTE*)szField, (int) strlen ( (const char*)szField ), dStorage, bQuery ); }
-	int				Apply ( ByteBlob_t sField, CSphVector<BYTE> & dStorage, bool bQuery )		{ return Apply ( sField.first, sField.second, dStorage, bQuery ); }
+	int				Apply ( const void * szField, CSphVector<BYTE> & dStorage, FieldFilterMode_e eMode )	{ return Apply ( (const BYTE*)szField, (int) strlen ( (const char*)szField ), dStorage, eMode ); }
+	int				Apply ( ByteBlob_t sField, CSphVector<BYTE> & dStorage, FieldFilterMode_e eMode )		{ return Apply ( sField.first, sField.second, dStorage, eMode ); }
 };
 
 /// create a regexp field filter

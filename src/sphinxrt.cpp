@@ -1695,6 +1695,7 @@ public:
 	int					Kill ( DocID_t tDocID ) final;
 	int					KillMulti ( const VecTraits_T<DocID_t> & dKlist ) final;
 	bool				IsAlive ( DocID_t tDocID ) const final;
+	DocID_t				FindAliveUuidDocid ( const UuidDocidKey_t & tKey ) const final { return LookupCommittedUuidDocid ( tKey ); }
 
 	bool				Prealloc ( bool bStripPath, FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings ) final;
 	void				Preread () final;
@@ -1857,7 +1858,7 @@ private:
 	RtActionResult_e		SaveDiskChunk ( bool bForced, bool bEmergent=false ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 	void						ConditionalDiskChunk ();
 
-	std::unique_ptr<CSphIndex>	PreallocDiskChunk ( const CSphString& sChunk, int iChunk, FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings, CSphString & sError, const char * szName=nullptr ) const;
+	std::unique_ptr<CSphIndex>	PreallocDiskChunk ( const CSphString& sChunk, int iChunk, FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings, CSphString & sError, const char * szName=nullptr ) const final;
 	bool						LoadRamChunk ( DWORD uVersion, bool bRebuildInfixes, bool bFixup = true );
 	bool						SaveRamChunk ();
 
@@ -1955,13 +1956,14 @@ private:
 	bool						AlterRebuild ( AlterOp_fn && operation, CSphString & sError, const char * sTrace );
 
 	bool						CanAttach ( const CSphIndex * pIndex, bool bCheckFT, CSphString & sError ) const;
-	DiskAttachRes_e	AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTruncate, bool & bFatal, CSphString & sError );
+	DiskAttachRes_e	AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTruncate, bool & bFatal, CSphString & sError, bool bKeepDefinition=false );
 	bool						AttachDiskChunkMove ( CSphIndex * pIndex, bool & bFatal, CSphString & sError ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 	void						AttachSetSettings ( CSphIndex * pIndex );
 	bool						AttachSaveDiskChunk ();
 	ConstDiskChunkRefPtr_t		PopDiskChunk();
 	int							GetChunkId () const override { return m_tChunkID.GetChunkId ( m_tRtChunks ); }
 	void						SetGlobalIDFPath ( const CSphString & sPath ) override;
+	void						SetChunkRuntimeSettings ( CSphIndex & tChunk ) const;
 	void						DebugDumpDict ( FILE * fp, bool bDumpOnly ) final;
 	bool						AttachRtChunksExtCopy ( RtIndex_c * pSrcRtIndex, bool & bFatal, ExtFiles_h & hExtCache, CSphString & sError );
 	bool						AttachRtChunksNoExtCopy ( RtIndex_c * pSrcRtIndex, bool & bFatal, CSphString & sError );
@@ -9377,12 +9379,8 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	// bind weights
 	tCtx.BindWeights ( tQueryToRun, m_tSchema, tMeta.m_sWarning );
 
-	CSphVector<BYTE> dFiltered;
-	const BYTE * sModifiedQuery = (const BYTE *)tQueryToRun.m_sQuery.cstr();
 	FieldFilterOptions_t tFFOptions { tQueryToRun.m_eJiebaMode };
-
-	if ( m_pFieldFilter && sModifiedQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
-		sModifiedQuery = dFiltered.Begin();
+	std::unique_ptr<ISphFieldFilter> pFieldFilter = m_pFieldFilter ? m_pFieldFilter->Clone ( &tFFOptions ) : nullptr;
 
 	// parse query
 	SwitchProfile ( pProfiler, SPH_QSTATE_PARSE );
@@ -9405,7 +9403,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	if ( !bFullscan )
 	{
 		assert ( m_pQueryTokenizer.Ptr() && m_pQueryTokenizerJson.Ptr() );
-		if ( !pQueryParser->ParseQuery ( tParsed, (const char *)sModifiedQuery, &tQueryToRun, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields ) )
+		if ( !pQueryParser->ParseQuery ( tParsed, tQueryToRun.m_sQuery.cstr(), &tQueryToRun, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields, pFieldFilter.get() ) )
 		{
 			tMeta.m_sError = tParsed.m_sParseError;
 			iStackNeed = 0;
@@ -9628,7 +9626,7 @@ bool RtIndex_c::DoGetKeywords ( CSphVector<CSphKeywordInfo> & dKeywords, const c
 	const BYTE * sModifiedQuery = (const BYTE *)sQuery;
 	FieldFilterOptions_t tFFOptions { tSettings.m_eJiebaMode };
 
-	if ( m_pFieldFilter && sQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
+	if ( m_pFieldFilter && sQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, FieldFilterMode_e::KEYWORDS ) )
 		sModifiedQuery = dFiltered.Begin();
 
 	// FIXME!!! missing bigram
@@ -10297,10 +10295,10 @@ bool RtIndex_c::AttachDiskIndex ( CSphIndex * pIndex, bool bTruncate, bool & bFa
 
 DiskAttachRes_e RtIndex_c::AttachDiskIndexWithMeta ( CSphIndex * pIndex, bool bTruncate, bool & bFatal, CSphString & sError )
 {
-	return AttachDiskIndexImpl ( pIndex, bTruncate, bFatal, sError );
+	return AttachDiskIndexImpl ( pIndex, bTruncate, bFatal, sError, true );
 }
 
-DiskAttachRes_e RtIndex_c::AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTruncate, bool & bFatal, CSphString & sError )
+DiskAttachRes_e RtIndex_c::AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTruncate, bool & bFatal, CSphString & sError, bool bKeepDefinition )
 {
 	// from the next line we work in index simple scheduler. That made everything much simpler
 	// (no need to care about locks and order of access to ram segments and disk chunks)
@@ -10337,8 +10335,11 @@ DiskAttachRes_e RtIndex_c::AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTrunc
 		tNewSet.m_pNewDiskChunks->Add ( DiskChunk_c::make ( pIndex ) );
 	}
 
-	AttachSetSettings ( pIndex );
-	PostSetup();
+	if ( !bKeepDefinition )
+	{
+		AttachSetSettings ( pIndex );
+		PostSetup();
+	}
 
 	// resave header file
 	const bool bMetaSaved = SaveMeta();
@@ -11083,9 +11084,14 @@ bool RtIndex_c::PublishMergedChunks ( const char* szParentAction, std::function<
 	auto pChunks = m_tRtChunks.DiskChunks();
 	for ( auto& pChunk : *pChunks )
 	{
+		int iFirstNew = tChangeset.m_pNewDiskChunks->GetLength();
 		if ( fnPusher ( pChunk->Cidx().m_iChunk, *tChangeset.m_pNewDiskChunks ) )
+		{
 			bReplaced = true;
-		else
+			// a new chunk took the table settings at its prealloc, before the merge; an ALTER may have changed them since
+			for ( int i = iFirstNew; i < tChangeset.m_pNewDiskChunks->GetLength(); ++i )
+				SetChunkRuntimeSettings ( ( *tChangeset.m_pNewDiskChunks )[i]->CastIdx() );
+		} else
 			tChangeset.m_pNewDiskChunks->Add ( pChunk );
 	}
 
@@ -12302,6 +12308,10 @@ RtActionResult_e RtIndex_c::ReconfigureResult ( CSphReconfigureSetup & tSetup )
 	{
 		m_tMutableSettings.Combine ( tSetup.m_tMutableSettings );
 		SetMemLimit ( m_tMutableSettings.m_iMemLimit );
+
+		auto pChunks = m_tRtChunks.DiskChunks();
+		for ( auto & pChunk : *pChunks )
+			SetChunkRuntimeSettings ( pChunk->CastIdx() );
 	}
 
 	bool bWasBinlog = m_tSettings.m_bBinlog;
@@ -13054,6 +13064,15 @@ void RtIndex_c::SetGlobalIDFPath ( const CSphString & sPath )
 	auto pChunks = m_tRtChunks.DiskChunks();
 	for ( auto & pChunk : *pChunks )
 		pChunk->CastIdx().SetGlobalIDFPath ( m_sGlobalIDFPath );
+}
+
+// a chunk keeps the file access its files were opened with
+void RtIndex_c::SetChunkRuntimeSettings ( CSphIndex & tChunk ) const
+{
+	MutableIndexSettings_c tChunkSettings = m_tMutableSettings;
+	tChunkSettings.m_tFileAccess = tChunk.GetMutableSettings().m_tFileAccess;
+	tChunk.SetMutableSettings ( tChunkSettings );
+	tChunk.SetGlobalIDFPath ( m_sGlobalIDFPath );
 }
 
 void RtIndex_c::DebugDumpDict ( FILE * fp, bool bDumpOnly )

@@ -48,6 +48,31 @@ ClientTaskInfo_t * HazardGetClient ()
 	return (ClientTaskInfo_t *) myinfo::GetHazardTypedNode ( ClientTaskInfo_t::Task() );
 }
 
+bool ClientTaskInfo_t::HasReadLock ( const Threads::Coro::RWLock_c* pLock ) const
+{
+	sph::Spinlock_lock tGuard { m_tReadLocksMutex };
+	const int* pCount = m_hReadLocks ( pLock );
+	return pCount && *pCount > 0;
+}
+
+void ClientTaskInfo_t::AddReadLock ( const Threads::Coro::RWLock_c* pLock )
+{
+	sph::Spinlock_lock tGuard { m_tReadLocksMutex };
+	++m_hReadLocks.AddUnique ( pLock );
+}
+
+void ClientTaskInfo_t::ReleaseReadLock ( const Threads::Coro::RWLock_c* pLock )
+{
+	int iCount = 0;
+	{
+		sph::Spinlock_lock tGuard { m_tReadLocksMutex };
+		if ( auto* pCount = m_hReadLocks ( pLock ) )
+			iCount = --*pCount;
+	}
+	if ( iCount < 0 )
+		sphWarning ( "negative client read-lock count %d for %p", iCount, pLock );
+}
+
 ClientTaskInfo_t & ClientTaskInfo_t::Info ( bool bStrict ) noexcept
 {
 	auto * pInfo = HazardGetClient();
@@ -80,15 +105,15 @@ ClientSession_c* ClientTaskInfo_t::GetClientSession()
 
 void ClientTaskInfo_t::SetBuddy ( bool bBuddy )
 {
-	// FIXME!!! remove inconsistency increase counter here but decrease at the ~ScopedClientInfo_c
-	if ( bBuddy!=m_bBuddy )
-	{
-		m_bBuddy = bBuddy;
-		if ( bBuddy )
-			m_iBuddy.fetch_add ( 1, std::memory_order_relaxed );
-		else
-			m_iBuddy.fetch_sub ( 1, std::memory_order_relaxed );
-	}
+	if ( bBuddy==m_bBuddy )
+		return;
+
+	m_bBuddy = bBuddy;
+	// a non-VIP connection moves between ordinary clients and Buddy
+	int iDelta = bBuddy ? 1 : -1;
+	m_iBuddy.fetch_add ( iDelta, std::memory_order_relaxed );
+	if ( !m_bVip )
+		m_iClients.fetch_sub ( iDelta, std::memory_order_relaxed );
 }
 
 namespace {

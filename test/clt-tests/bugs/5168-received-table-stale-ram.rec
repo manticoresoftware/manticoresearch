@@ -1,0 +1,62 @@
+A node that receives a table it already has must load only the files the donor sent (#5168). The donor has no .ram in both cases: its RAM chunk went to a disk chunk and nothing was written after that, while node 2 has a saved RAM chunk of its own copy. Case 1: node 2 rejoins by full SST; it must not keep its old .ram (it got the old documents on top). Case 2: ALTER CLUSTER ADD of a table re-created on node 1 with one more attribute; node 2 must not load its old .ram (it got the old documents on top and crashed at the next RAM segment merge).
+––– block: ../base/replication/rejoin-diag –––
+––– input –––
+for n in 1 2; do export INSTANCE=$n; mkdir -p /var/{run,lib,log}/manticore-$n; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-$n/searchd.log); then echo "node $n started"; else echo "node $n: timeout or failed"; fi; done
+––– output –––
+node 1 started
+node 2 started
+––– input –––
+cnt() { mysql -h0 -P$1 -N -e "SELECT COUNT(*) FROM t" | grep -Eo "[0-9]+"; }; wcnt() { local i; for i in $(seq 30); do [ "$(cnt $1)" = "$2" ] && return 0; sleep 0.5; done; return 1; }; ins() { local v="" k; for k in $(seq $3 $4); do v="$v${v:+,}($k,'title $k','string $k',$k)"; done; rj_q $1 "INSERT INTO $2 (id,title,s,a) VALUES $v"; }; fill() { local b; for b in $(seq 0 $(($3-1))); do ins $1 $2 $(($4+b*20)) $(($4+b*20+19)) || return 1; done; }; ram() { stat -c %s /var/log/manticore-$1/t/t.ram 2>/dev/null || echo none; }; echo ok
+––– output –––
+ok
+––– input –––
+rj_q 1306 "CREATE TABLE t (title text, s string, a int)" && rj_q 1306 "CREATE CLUSTER v1" && rj_q 1306 "ALTER CLUSTER v1 ADD t" && rj_q 2306 "JOIN CLUSTER v1 AT '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– input –––
+fill 1306 v1:t 30 1; wcnt 2306 600; echo "node 1 $(cnt 1306), node 2 $(cnt 2306)"
+––– output –––
+node 1 600, node 2 600
+––– comment –––
+Case 1: node 2 stops cleanly and saves its RAM chunk; node 1 moves its RAM chunk into a disk chunk; without grastate.dat node 2 rejoins by full SST
+––– input –––
+export INSTANCE=2; stdbuf -oL searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; echo "stopped $?"; rm /var/log/manticore-2/grastate.dat; L2=$(wc -l < /var/log/manticore-2/searchd.log)
+––– output –––
+stopped 0
+––– input –––
+rj_q 1306 "FLUSH RAMCHUNK t"; echo "node 1 ram $(ram 1), node 2 ram $(ram 2)"
+––– output –––
+node 1 ram none, node 2 ram #!/[0-9]{4,}/!#
+––– input –––
+export INSTANCE=2; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; echo "started $?"; rj_wait 2306 90 '[ "$(rj_v 2306 node_state)" = synced ]'; echo "synced $?"
+––– output –––
+started 0
+synced 0
+––– input –––
+wcnt 2306 600; A=$(tail -n +$((L2+1)) /var/log/manticore-2/searchd.log); echo "node 1 $(cnt 1306), node 2 $(cnt 2306), full SST $(echo "$A" | grep -c "join sync 'v1', .*, ist 0,"), wrong count warnings $(echo "$A" | grep -c 'Detected wrong count of indexed documents'), .old files $(ls /var/log/manticore-2/t | grep -c '\.old$')"
+––– output –––
+node 1 600, node 2 600, full SST 1, wrong count warnings 0, .old files 0
+––– comment –––
+Case 2: more writes into the cluster table; then it leaves the cluster and stays local on both nodes; node 2 saves the RAM chunk of its copy; node 1 re-creates the table with one more attribute, fills it and moves its RAM chunk into a disk chunk
+––– input –––
+fill 1306 v1:t 30 2001; wcnt 2306 1200; echo "node 1 $(cnt 1306), node 2 $(cnt 2306)"
+––– output –––
+node 1 1200, node 2 1200
+––– input –––
+rj_q 1306 "ALTER CLUSTER v1 DROP t" && rj_q 2306 "FLUSH TABLE t" && rj_q 1306 "DROP TABLE t" && rj_q 1306 "CREATE TABLE t (title text, s string, a int, b bigint)" && fill 1306 t 15 3001 && rj_q 1306 "FLUSH RAMCHUNK t"; echo "$? node 1 $(cnt 1306) ram $(ram 1), node 2 $(cnt 2306) ram $(ram 2)"; L2=$(wc -l < /var/log/manticore-2/searchd.log)
+––– output –––
+0 node 1 300 ram none, node 2 1200 ram #!/[0-9]{4,}/!#
+––– input –––
+rj_q 1306 "ALTER CLUSTER v1 ADD t"; echo $?
+––– output –––
+0
+––– input –––
+wcnt 2306 300; echo "node 1 $(cnt 1306), node 2 $(cnt 2306), wrong count warnings $(tail -n +$((L2+1)) /var/log/manticore-2/searchd.log | grep -c 'Detected wrong count of indexed documents'), .old files $(ls /var/log/manticore-2/t | grep -c '\.old$')"
+––– output –––
+node 1 300, node 2 300, wrong count warnings 0, .old files 0
+––– comment –––
+Writes after the ADD reach node 2 and make it merge RAM segments; with the old RAM chunk loaded this crashed node 2
+––– input –––
+for k in $(seq 1 20); do rj_q 1306 "INSERT INTO v1:t (id,title,s,a,b) VALUES ($((5000+k)),'new $k','new string $k',$k,$k)" || break; done; wcnt 2306 320; echo "node 1 $(cnt 1306), node 2 $(cnt 2306), crash dumps $(grep -c 'CRASH DUMP' /var/log/manticore-2/searchd.log)"
+––– output –––
+node 1 320, node 2 320, crash dumps 0

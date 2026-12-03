@@ -310,7 +310,7 @@ private:
 	sph::StringSet				m_hExtra;
 
 	bool	ParseQueryItem ( const CSphQueryItem & tItem );
-	bool	ParseResolvedQueryItem ( const CSphQueryItem & tItem );
+	bool	ParseResolvedQueryItem ( const CSphQueryItem & tItem, bool bPhysicalAttr = false );
 	bool	MaybeAddGeodistColumn();
 	bool	MaybeAddExprColumn();
 	bool	MaybeAddExpressionsFromSelectList();
@@ -1161,15 +1161,14 @@ bool QueueCreator_c::ParseQueryItem ( const CSphQueryItem & tItem )
 	{
 		CSphQueryItem tUuidItem = tItem;
 		tUuidItem.m_sExpr = sphGetUuidDocidName();
-		bool bNeedsDocid = m_tQuery.m_eQueryType==QUERY_SQL && m_tQuery.m_dItems.any_of ( [&] ( const CSphQueryItem & tQueryItem )
-		{
-			const CSphColumnInfo * pField = m_tSettings.m_tSchema.GetField ( tQueryItem.m_sExpr.cstr() );
-			return tQueryItem.m_sExpr=="*" || ( pField && ( pField->m_uFieldFlags & CSphColumnInfo::FIELD_STORED ) );
-		} );
-		if ( bNeedsDocid )
+		// SQL and agent projections must not overwrite the physical numeric DocID.
+		// Even an attribute-only SELECT can need it for deferred docstore reads.
+		if ( ( m_tQuery.m_eQueryType==QUERY_SQL || m_tQuery.m_bAgent ) && ( tUuidItem.m_sAlias.IsEmpty() || tUuidItem.m_sAlias==sphGetDocidName() ) )
 			tUuidItem.m_sAlias = sphGetUuidDocidName();
 		else if ( tUuidItem.m_sAlias.IsEmpty() )
 			tUuidItem.m_sAlias = sphGetDocidName();
+		if ( tUuidItem.m_sAlias==sphGetUuidDocidName() )
+			m_hQueryColumns.Add ( sphGetDocidName() );
 		return ParseResolvedQueryItem ( tUuidItem );
 	}
 
@@ -1177,7 +1176,7 @@ bool QueueCreator_c::ParseQueryItem ( const CSphQueryItem & tItem )
 }
 
 
-bool QueueCreator_c::ParseResolvedQueryItem ( const CSphQueryItem & tItem )
+bool QueueCreator_c::ParseResolvedQueryItem ( const CSphQueryItem & tItem, bool bPhysicalAttr )
 {
 	assert ( m_pSorterSchema );
 	const CSphString & sExpr = tItem.m_sExpr;
@@ -1284,6 +1283,7 @@ bool QueueCreator_c::ParseResolvedQueryItem ( const CSphQueryItem & tItem )
 	tExprParseArgs.m_pEvalStage = &tExprCol.m_eStage;
 	tExprParseArgs.m_pStoredField = &tExprCol.m_uFieldFlags;
 	tExprParseArgs.m_pNeedDocIds = &bExprsNeedDocids;
+	tExprParseArgs.m_bResolveUuidDocid = !bPhysicalAttr;
 
 	// tricky bit
 	// GROUP_CONCAT() adds an implicit TO_STRING() conversion on top of its argument
@@ -1321,6 +1321,11 @@ bool QueueCreator_c::ParseResolvedQueryItem ( const CSphQueryItem & tItem )
 	tExprCol.m_iIndex = iSorterAttr>= 0 ? m_pSorterSchema->GetAttrIndexOriginal ( tItem.m_sAlias.cstr() ) : -1;
 	if ( !tExprCol.m_pExpr )
 		return Err ( "parse error: %s", m_sError.cstr() );
+
+	// Retain the link on the materialized numeric DocID so later public
+	// expressions can still resolve it to the UUID.
+	if ( bPhysicalAttr && iAttrIdx>=0 && m_tSettings.m_tSchema.GetAttr(iAttrIdx).IsUuidLinkedDocid() )
+		tExprCol.m_uAttrFlags |= CSphColumnInfo::ATTR_UUID_LINK;
 
 	if ( !SetupAggregateExpr ( tExprCol, tItem.m_sExpr, uQueryPackedFactorFlags ) )
 		return false;
@@ -1516,8 +1521,8 @@ bool QueueCreator_c::AddColumnarAttributeExpressions()
 
 		CSphQueryItem tItem;
 		tItem.m_sExpr = tItem.m_sAlias = tAttr.m_sName;
-		bool bParsed = bUuidAttr ? ParseResolvedQueryItem ( tItem ) : ParseQueryItem ( tItem );
-		if ( !bParsed )
+		// These names come from the storage schema, not from the SELECT list.
+		if ( !ParseResolvedQueryItem ( tItem, true ) )
 			return false;
 
 		// copy knn settings

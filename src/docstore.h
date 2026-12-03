@@ -95,6 +95,8 @@ public:
 	{
 		const DocstoreReader_i *	m_pDocstore = nullptr;
 		int64_t						m_iSessionId = 0;
+		// Streaming uses the original sorter schema, not a standalone row.
+		std::optional<CSphAttrLocator> m_tDocidLocator;
 	};
 
 	struct InfoRowID_t

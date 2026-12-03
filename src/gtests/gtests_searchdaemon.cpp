@@ -18,6 +18,7 @@
 #include "searchdssl.h"
 #include "searchdreplication.h"
 #include "searchdddl.h"
+#include "searchdbuddy.h"
 #include "replication/wsrep_cxx.h"
 #include "replication/cluster_binlog.h"
 
@@ -224,6 +225,62 @@ TEST ( functions, DdlGenericIdentifiersValidateUtf8 )
 	sError = "";
 	EXPECT_FALSE ( ParseDdlForTest ( sMalformed.c_str(), sError ) );
 	EXPECT_NE ( strstr ( sError.cstr(), "invalid UTF-8 in identifier" ), nullptr ) << sError.cstr();
+}
+
+
+TEST ( MysqlCompatibility, prefixes )
+{
+	const char * dPrefixes[] =
+	{
+		"SET sql_quote_show_create", "SET @saved_cs_client", "SET @@session",
+		"SET character_set_client", "SET SESSION character_set_results",
+		"SET SESSION TRANSACTION", "SET sql_select_limit", "CREATE DATABASE"
+	};
+	for ( const char * sPrefix : dPrefixes )
+	{
+		SCOPED_TRACE ( sPrefix );
+		EXPECT_TRUE ( IsMysqlCompatibilityQuery ( FromSz ( sPrefix ) ) );
+		CSphString sQuery = SphSprintf ( "%s_suffix=invalid; SELECT 1", sPrefix );
+		EXPECT_TRUE ( IsMysqlCompatibilityQuery ( FromStr ( sQuery ) ) );
+	}
+}
+
+
+TEST ( MysqlCompatibility, comments_and_whitespace )
+{
+	const char * dAccepted[] =
+	{
+		" ; /** comment */ SeT character_set_client_suffix=utf8mb4; ",
+		"s/***/et character_set_client_suffix=1",
+		"set/***/ character_set_client_suffix=1",
+		"set character_set_/** comment */client_suffix=1",
+		"create data/** comment */base_suffix"
+	};
+	for ( const char * sQuery : dAccepted )
+		EXPECT_TRUE ( IsMysqlCompatibilityQuery ( FromSz ( sQuery ) ) ) << sQuery;
+
+	const char * dRejected[] =
+	{
+		"", "; ;", "SET", "SET  character_set_client=1", "SET\tcharacter_set_client=1",
+		"\nSET character_set_client=1", "\tSET character_set_client=1",
+		"set/**/ character_set_client=1", "/*! ignored */ SET character_set_client=1",
+		"-- comment\nSET character_set_client=1", "# comment\rSET character_set_client=1",
+		"-- comment\"SET character_set_client=1", "'/* quoted */'SET character_set_client=1",
+		"SET character_set_'-comment'client=1", "SET @@global.sql_mode=1",
+		"CREATE  DATABASE test", "SELECT 1; SET character_set_client=1"
+	};
+	for ( const char * sQuery : dRejected )
+		EXPECT_FALSE ( IsMysqlCompatibilityQuery ( FromSz ( sQuery ) ) ) << sQuery;
+}
+
+
+TEST ( MysqlCompatibility, elastic_normalization )
+{
+	EXPECT_TRUE ( IsMysqlCompatibilityQuery ( FROMS ( "\t\n\r\v SET character_set_client_suffix=1" ), false ) );
+	EXPECT_TRUE ( IsMysqlCompatibilityQuery ( FROMS ( "\0SET character_set_client_suffix=1" ), false ) );
+	EXPECT_FALSE ( IsMysqlCompatibilityQuery ( FROMS ( ";SET character_set_client_suffix=1" ), false ) );
+	EXPECT_FALSE ( IsMysqlCompatibilityQuery ( FROMS ( "/* comment */SET character_set_client_suffix=1" ), false ) );
+	EXPECT_FALSE ( IsMysqlCompatibilityQuery ( FROMS ( "s/***/et character_set_client_suffix=1" ), false ) );
 }
 
 

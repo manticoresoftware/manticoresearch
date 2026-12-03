@@ -4,7 +4,7 @@ Hybrid search combines [full-text (BM25) search](../Searching/Full_text_matching
 
 Full-text search excels at exact keyword matching and rare terms but misses conceptually similar content. Vector search captures semantic meaning but can be noisy on ambiguous queries. Hybrid search combines both, so documents that score well on **either or both** signals are surfaced.
 
-To use hybrid retrieval in `CALL CHAT` or an HTTP `chat` request, see [Conversational search](Conversational_search.md).
+To use hybrid retrieval in `CALL CHAT` or an HTTP `chat` request, see [Conversational search](../Searching/Conversational_search.md).
 
 ## Reciprocal Rank Fusion (RRF)
 

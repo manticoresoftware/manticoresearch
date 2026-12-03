@@ -4,6 +4,8 @@ Hybrid search combines [full-text (BM25) search](../Searching/Full_text_matching
 
 Full-text search excels at exact keyword matching and rare terms but misses conceptually similar content. Vector search captures semantic meaning but can be noisy on ambiguous queries. Hybrid search combines both, so documents that score well on **either or both** signals are surfaced.
 
+To use hybrid retrieval in `CALL CHAT` or an HTTP `chat` request, see [Conversational search](Conversational_search.md).
+
 ## Reciprocal Rank Fusion (RRF)
 
 RRF is a rank-based fusion algorithm. It operates on **rank positions** rather than raw scores, which avoids the need to normalize incompatible score scales (BM25 scores are unbounded; KNN distances have a different scale).

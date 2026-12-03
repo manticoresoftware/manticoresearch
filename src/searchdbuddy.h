@@ -22,6 +22,9 @@ bool HasBuddy();
 bool HasBuddyConfigured ( const std::optional<CSphString> & sConfigPath );
 bool IsBuddyQuery ( const OptionsHash_t & hOptions );
 
+bool IsMysqlCompatibilityQuery ( Str_t sQuery, bool bRemoveComments = true );
+bool ProcessSqlQueryCompatibility ( Str_t sSrcQuery, RowBuffer_i* pRows );
+
 bool ProcessHttpQueryBuddy ( HttpProcessResult_t & tRes, Str_t sSrcQuery, OptionsHash_t& hOptions, CSphVector<BYTE>& dResult, bool bNeedHttpResponse, http_method eRequestType );
 void ProcessSqlQueryBuddy ( Str_t sSrcQuery, RowBuffer_i* pRows );
 void BuddySetLogLevel ( ESphLogLevel eLogLevel );

@@ -828,10 +828,151 @@ static bool SetSessionMeta ( const JsonObj_c & tBudyyReply )
 	return true;
 }
 
+bool IsMysqlCompatibilityQuery ( Str_t sQuery, bool bRemoveComments )
+{
+	// Preserve Buddy Request::removeComments(), including its narrow trim
+	// and comment rules. SQL tokenization would change which failed requests match.
+	std::string sNormalized;
+	bool bBlockEndPossible = true;
+	int iFailedQuoteEnd = 0;
+	for ( int i=0; i<sQuery.second; )
+	{
+		const char * s = sQuery.first;
+		int iEnd = i;
+		if ( bRemoveComments && i>=iFailedQuoteEnd && s[i]=='\'' )
+		{
+			int j = i+1;
+			for ( ; j<sQuery.second; ++j )
+			{
+				if ( s[j]=='\'' )
+				{
+					iEnd = j+1;
+					break;
+				}
+				if ( s[j]=='\\' && ( ++j>=sQuery.second || s[j]=='\n' ) )
+					break;
+			}
+			// Escaped quotes in this failed span cannot close a string either.
+			if ( iEnd==i )
+				iFailedQuoteEnd = j;
+		}
+		if ( iEnd>i )
+		{
+			sNormalized.append ( s+i, iEnd-i );
+			i = iEnd;
+			continue;
+		}
+		if ( bRemoveComments && ( s[i]=='#' || ( s[i]=='-' && i+1<sQuery.second && s[i+1]=='-' ) ) )
+		{
+			while ( i<sQuery.second && s[i]!='"' && s[i]!='\r' && s[i]!='\n' )
+				++i;
+			continue;
+		}
+		if ( bRemoveComments && bBlockEndPossible && i+2<sQuery.second && s[i]=='/' && s[i+1]=='*' && s[i+2]!='!' )
+		{
+			for ( int j=i+3; j+1<sQuery.second; ++j )
+				if ( s[j]=='*' && s[j+1]=='/' )
+				{
+					iEnd = j+2;
+					break;
+				}
+			if ( iEnd>i )
+			{
+				i = iEnd;
+				continue;
+			}
+			bBlockEndPossible = false;
+		}
+		sNormalized += s[i++];
+	}
+
+	const char * sTrim = bRemoveComments ? "; " : " \t\n\r\v\0";
+	size_t iStart = sNormalized.find_first_not_of ( sTrim, 0, bRemoveComments ? 2 : 6 );
+	if ( iStart==std::string::npos )
+		return false;
+
+	const char * dPrefixes[] =
+	{
+		"set sql_quote_show_create", "set @saved_cs_client", "set @@session",
+		"set character_set_client", "set session character_set_results",
+		"set session transaction", "set sql_select_limit", "create database"
+	};
+	for ( const char * sPrefix : dPrefixes )
+	{
+		size_t iLen = strlen ( sPrefix );
+		if ( sNormalized.size()-iStart>=iLen && !strncasecmp ( sNormalized.data()+iStart, sPrefix, iLen ) )
+			return true;
+	}
+	return false;
+}
+
+bool ProcessSqlQueryCompatibility ( Str_t sSrcQuery, RowBuffer_i* pRows )
+{
+	auto pSession = session::GetClientSession();
+	if ( !pSession || pSession->m_tIndexerRtBulk.IsEnabled() || !IsMysqlCompatibilityQuery ( sSrcQuery ) )
+		return false;
+
+	pRows->RestoreLastPositionState();
+	pRows->Ok();
+	pSession->m_tLastMeta = CSphQueryResultMeta();
+	return true;
+}
+
+static bool IsHttpCompatibilityQuery ( Str_t sQuery, const OptionsHash_t & hOptions, bool & bCli )
+{
+	// Buddy validates the path before applying EmptyString, and uses whitespace
+	// trimming without comment removal for Elastic and bulk requests.
+	CSphString sEndpoint = hOptions["endpoint"];
+	const CSphString * pUrl = hOptions ( "full_url" );
+	if ( pUrl && pUrl->Begins ( "//" ) )
+	{
+		// PHP parse_url treats //host/path as a network-path URL.
+		CSphString sUrl = SphSprintf ( "http:%s", pUrl->cstr() );
+		http_parser_url tUrl;
+		if ( http_parser_parse_url ( sUrl.cstr(), sUrl.Length(), 0, &tUrl ) || !( tUrl.field_set & ( 1UL<<UF_PATH ) ) )
+			return false;
+		sEndpoint.SetBinary ( sUrl.cstr()+tUrl.field_data[UF_PATH].off, tUrl.field_data[UF_PATH].len );
+	}
+	const char * sPath = sEndpoint.cstr();
+	while ( *sPath=='/' )
+		++sPath;
+	Str_t tPath = FromSz ( sPath );
+	bCli = StrEq ( tPath, "cli" );
+	bool bKibana = !strncmp ( sPath, ".kibana/", 8 );
+	if ( Ends ( tPath, "/_bulk" ) && !bKibana )
+		return IsMysqlCompatibilityQuery ( sQuery, false );
+
+	const char * dElasticPrefixes[] =
+	{
+		"_index_template/", "_data_stream/", "_xpack", ".kibana/", "_cluster", "_mget",
+		".kibana_task_manager", "_aliases", "_alias/", "_template/", "_cat/", "_field_caps", "_plugins", "_resolve"
+	};
+	for ( const char * sPrefix : dElasticPrefixes )
+		if ( !strncmp ( sPath, sPrefix, strlen ( sPrefix ) ) )
+			return IsMysqlCompatibilityQuery ( sQuery, false );
+
+	const char * dElasticSuffixes[] = { "_nodes", "/_mapping", "/_search", ".kibana", "/_field_caps" };
+	for ( const char * sSuffix : dElasticSuffixes )
+		if ( Ends ( tPath, sSuffix ) )
+			return IsMysqlCompatibilityQuery ( sQuery, false );
+
+	if ( StrEq ( tPath, "_license" ) || StrEq ( tPath, "bulk" ) || StrEq ( tPath, "_bulk" ) )
+		return IsMysqlCompatibilityQuery ( sQuery, false );
+
+	if ( strstr ( sPath, "/_doc/" ) || strstr ( sPath, "/_create/" ) || Ends ( tPath, "/_doc" ) || strstr ( sPath, "/_update/" ) )
+		return IsMysqlCompatibilityQuery ( sQuery );
+
+	const char * dEndpoints[] = { "", "sql", "cli", "cli_json", "search", "insert", "replace", "update", "delete", "metrics", "autocomplete" };
+	for ( const char * sKnown : dEndpoints )
+		if ( StrEq ( tPath, sKnown ) )
+			return IsMysqlCompatibilityQuery ( sQuery );
+	return false;
+}
+
 // we call it ALWAYS, because even with absolutely correct result, we still might reject it for '/cli' endpoint if buddy is not available or prohibited
 bool ProcessHttpQueryBuddy ( HttpProcessResult_t & tRes, Str_t sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType )
 {
-	if ( tRes.m_bOk || !HasBuddy() || tRes.m_eEndpoint==EHTTP_ENDPOINT::INDEX || tRes.m_eEndpoint==EHTTP_ENDPOINT::TOKEN || IsBuddyQuery ( hOptions ) || tRes.m_bSkipBuddy )
+	if ( tRes.m_bOk || tRes.m_eEndpoint==EHTTP_ENDPOINT::INDEX || tRes.m_eEndpoint==EHTTP_ENDPOINT::TOKEN || IsBuddyQuery ( hOptions ) || tRes.m_bSkipBuddy )
 	{
 		if ( tRes.m_eEndpoint==EHTTP_ENDPOINT::CLI && !tRes.m_bSkipBuddy )
 		{
@@ -873,6 +1014,30 @@ bool ProcessHttpQueryBuddy ( HttpProcessResult_t & tRes, Str_t sSrcQuery, Option
 			}
 		}
 	}
+	bool bCli = false;
+	if ( IsHttpCompatibilityQuery ( sSrcQuery, hOptions, bCli ) )
+	{
+		const char * sReply = bCli
+			? "Query OK, 0 rows affected (0.000 sec)\n\n"
+			: "[{\"total\":0,\"error\":\"\",\"warning\":\"\"}]";
+		dResult.Resize ( 0 );
+		HttpReplyTrait_t tReply { EHTTP_STATUS::_200, FromSz ( sReply ) };
+		tReply.m_bSendHeaders = bNeedHttpResponse;
+		ReplyBuf ( tReply, dResult );
+		if ( auto pSession = session::GetClientSession() )
+			pSession->m_tLastMeta = CSphQueryResultMeta();
+		return true;
+	}
+	if ( !HasBuddy() )
+	{
+		if ( tRes.m_eEndpoint==EHTTP_ENDPOINT::CLI )
+		{
+			tRes.m_sError.SetSprintf ( "can not process /cli endpoint without buddy" );
+			sphHttpErrorReply ( dResult, EHTTP_STATUS::_501, tRes.m_sError.cstr() );
+		}
+		return tRes.m_bOk;
+	}
+
 	auto tReplyRaw = BuddyQuery ( bHttpEndpoint, FromStr ( tRes.m_sError ), FromStr ( hOptions["full_url"] ), sSrcQuery, eRequestType, dResult );
 	if ( !tReplyRaw.first )
 	{

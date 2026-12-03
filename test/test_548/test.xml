@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>Native MySQL compatibility: Buddy EmptyString behavior</name>
+
+<requires>
+	<http/>
+	<force-rt/>
+</requires>
+<skip_indexer/>
+<skip_db/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+}
+</config>
+
+<queries>
+<sphinxql>
+CREATE TABLE compat_rt (s string);
+INSERT INTO compat_rt VALUES (1,'Привет'),(2,'world');
+
+<!-- EmptyString matches prefixes, including suffixes and incomplete SQL. -->
+SET sql_quote_show_create=2;
+SET @saved_cs_client=@@character_set_client;
+SET @saved_cs_client_suffix incomplete;
+SET @@session.sql_mode=@@global.sql_mode;
+SET @@session_suffix incomplete;
+SET character_set_client_suffix=utf8mb4;
+SET character_set_client=latin1;
+SET SESSION character_set_results=NULL;
+SET SESSION character_set_results_suffix incomplete;
+SET SESSION TRANSACTION READ ONLY;
+SET SESSION TRANSACTION READ ONLY, READ WRITE;
+SET sql_select_limit=1;
+SET sql_select_limit_suffix incomplete;
+CREATE DATABASE IF NOT EXISTS compatibility_noop DEFAULT CHARACTER SET utf8mb4;
+CREATE DATABASE_suffix incomplete;
+CREATE DATABASE;
+
+<!-- Compatibility statements leave encoding, limits and writes unchanged. -->
+INSERT INTO compat_rt VALUES (3,'after');
+SELECT id,s FROM compat_rt ORDER BY id ASC;
+SHOW TABLES;
+
+<!-- Preserve native assignment results and session effects, including mixed SET. -->
+SET sql_quote_show_create=0;
+SHOW CREATE TABLE compat_rt;
+SET SESSION sql_select_limit=1000, SESSION sql_quote_show_create=1;
+SHOW CREATE TABLE compat_rt;
+SET sql_quote_show_create=2;
+SHOW CREATE TABLE compat_rt;
+
+<!-- Matching retains Buddy's case, comment and whitespace handling. -->
+/* client */ SeT character_set_client_suffix=utf8mb4;
+SET /* client */character_set_client_suffix=utf8mb4;
+SET  character_set_client_suffix=utf8mb4;
+SET SESSION character_set_client_suffix=utf8mb4;
+SET unrelated_compatibility_setting=0;
+</sphinxql>
+
+<!-- The fallback handles the original request, including its full batch. -->
+<sphinxql>SET character_set_client_suffix=utf8mb4; INSERT INTO compat_rt VALUES (4,'batch')</sphinxql>
+<sphinxql>SELECT id,s FROM compat_rt ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT 1; SET character_set_client_suffix=utf8mb4</sphinxql>
+<sphinxql>SELECT id FROM compat_rt ORDER BY id ASC</sphinxql>
+
+<!-- Preserve endpoint-specific status and response bodies. -->
+<query endpoint="sql" method="post">SET character_set_client_suffix=utf8mb4</query>
+<query endpoint="sql" method="post">query=SET+sql_quote_show_create%3D0</query>
+<query endpoint="sql" method="post">CREATE DATABASE</query>
+<query endpoint="sql" method="post">SET unrelated_compatibility_setting=0</query>
+<query endpoint="sql?mode=raw" method="post">SET character_set_client_suffix=utf8mb4</query>
+<query endpoint="sql?mode=raw" method="post">SET sql_quote_show_create=0</query>
+<query endpoint="sql?mode=raw" method="post">SET character_set_client_suffix=1; SET autocommit=1</query>
+<query endpoint="sql?mode=raw" method="post">SET @saved_cs_client=@@character_set_client; SELECT id FROM compat_rt ORDER BY id ASC</query>
+<query endpoint="sql?mode=raw" method="post">SELECT 1; SET character_set_client_suffix=utf8mb4</query>
+<query endpoint="sql?mode=raw" method="post">SET unrelated_compatibility_setting=0</query>
+<query endpoint="cli_json" method="post">SET character_set_client_suffix=utf8mb4</query>
+<query endpoint="cli_json" method="post">SET sql_quote_show_create=0</query>
+<query endpoint="cli_json" method="post">SET @saved_cs_client=@@character_set_client; SELECT id FROM compat_rt ORDER BY id ASC</query>
+<query endpoint="cli_json" method="post">SET unrelated_compatibility_setting=0</query>
+<query endpoint="search" method="post">SET character_set_client_suffix=utf8mb4</query>
+<query endpoint="unknown_compatibility_endpoint" method="post">SET character_set_client_suffix=utf8mb4</query>
+<sphinxql>DROP TABLE compat_rt</sphinxql>
+</queries>
+</test>

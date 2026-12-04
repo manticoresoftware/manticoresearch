@@ -1,0 +1,43 @@
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/silent_agent.py <<'PY'
+import os, socket, threading, time
+# Accepts agent connections and never replies. For each connection it logs the request size
+# and how long the daemon kept the connection open before closing it.
+threading.Timer(300, lambda: os._exit(0)).start()
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 9399))
+s.listen(16)
+open("/tmp/silent_agent.ready", "w").close()
+def serve(c):
+    start, size = time.monotonic(), 0
+    with c:
+        while True:
+            data = c.recv(65536)
+            if not data:
+                break
+            size += len(data)
+    with open("/tmp/silent_agent.log", "a") as f:
+        f.write("%d %d\n" % (size, (time.monotonic() - start) * 1000))
+while True:
+    c, _ = s.accept()
+    threading.Thread(target=serve, args=(c,), daemon=True).start()
+PY
+rm -f /tmp/silent_agent.ready /tmp/silent_agent.log; python3 /tmp/silent_agent.py > /dev/null 2>&1 & echo $! > /tmp/silent_agent.pid; for i in $(seq 50); do [ -f /tmp/silent_agent.ready ] && break; sleep 0.1; done; [ -f /tmp/silent_agent.ready ] && echo "silent agent listening"
+––– output –––
+silent agent listening
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE silent_agent TYPE='distributed' AGENT='127.0.0.1:9399:t' agent_connect_timeout='6s' agent_query_timeout='300ms'"
+––– output –––
+––– input –––
+for p in "SELECT|SELECT * FROM silent_agent" "UPDATE|UPDATE silent_agent SET a=1 WHERE id=1" "DELETE|DELETE FROM silent_agent WHERE id=1" "CALL KEYWORDS|CALL KEYWORDS('abc', 'silent_agent')" "CALL SUGGEST|CALL SUGGEST('abc', 'silent_agent')"; do q=${p#*|}; before=$(cat /tmp/silent_agent.log 2>/dev/null | wc -l); out=$(mysql -h0 -P9306 -e "$q; SHOW WARNINGS" 2>&1); for i in $(seq 100); do [ "$(cat /tmp/silent_agent.log 2>/dev/null | wc -l)" -gt "$before" ] && break; sleep 0.1; done; held=$(tail -n +$((before+1)) /tmp/silent_agent.log 2>/dev/null | awk '$1>0 {print $2}' | sort -n | tail -1); if [ -n "$held" ] && [ "$held" -ge 150 ] && [ "$held" -lt 3000 ]; then r="closed after agent_query_timeout"; else r="held for ${held:-no request} ms"; fi; case "$out" in *"query timed out"*) t=", reports query timed out";; *) t="";; esac; echo "${p%%|*}: $r$t"; done
+––– output –––
+SELECT: closed after agent_query_timeout, reports query timed out
+UPDATE: closed after agent_query_timeout, reports query timed out
+DELETE: closed after agent_query_timeout
+CALL KEYWORDS: closed after agent_query_timeout, reports query timed out
+CALL SUGGEST: closed after agent_query_timeout
+––– input –––
+kill $(cat /tmp/silent_agent.pid); rm -f /tmp/silent_agent.py /tmp/silent_agent.log /tmp/silent_agent.ready /tmp/silent_agent.pid; mysql -h0 -P9306 -e "DROP TABLE silent_agent"
+––– output –––

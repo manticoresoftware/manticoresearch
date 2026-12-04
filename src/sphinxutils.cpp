@@ -1029,6 +1029,7 @@ static KeyDesc_t g_dKeysIndex[] =
 	{ "bigram_freq_words",		0, NULL },
 	{ "bigram_index",			0, NULL },
 	{ "bigram_delimiter",		0, NULL },
+	{ "postings_format", 0, NULL },
 	{ "index_field_lengths",	0, NULL },
 	{ "divide_remote_ranges",	KEY_HIDDEN, NULL },
 	{ "stopwords_unstemmed",	0, NULL },
@@ -1209,6 +1210,7 @@ static KeyDesc_t g_dKeysSearchd[] =
 	{ "buddy_path",				0, nullptr },
 	{ "telemetry",				0, nullptr },
 	{ "auto_schema",			0, nullptr },
+	{ "postings_format",			0, nullptr },
 	{ "engine",					0, nullptr },
 	{ "join_cache_size",		0, nullptr },
 	{ "replication_connect_timeout",	0, NULL },
@@ -3433,6 +3435,13 @@ void sphCheckDuplicatePaths ( const CSphConfig & hConf )
 
 void sphConfigureCommon ( const CSphConfig & hConf, FixPathAbsolute_fn && fnPathFix )
 {
+	CSphString sPostings = "legacy";
+	if ( hConf("searchd") && hConf["searchd"]("searchd") )
+		sPostings = hConf["searchd"]["searchd"].GetStr ( "postings_format", "legacy" );
+
+	if ( !SetDefaultPostingsFormat(sPostings) )
+		sphDie ( "searchd.postings_format must be legacy or block" );
+
 	if ( !hConf("common") || !hConf["common"]("common") )
 	{
 		sphPluginInit ( nullptr );

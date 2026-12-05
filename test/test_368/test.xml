@@ -127,6 +127,12 @@ SELECT id, highlight({limit=0}) as hi1 FROM rt1 WHERE MATCH (' do ') and id=1;
 INSERT INTO rt1 (id, title) VALUES (40, 'placement description press release is ready'), (41, 'update the descriptional PR document now'), (42, 'the short description PRO version only');
 SELECT id, highlight({limit=0}) as hi1 FROM rt1 WHERE MATCH (' REGEX(/descriptio.*/) REGEX(/pre?.*/) ') and id in (40,41,42);
 
+<!-- empty regex keyword statistics from a remote agent -->
+SELECT id FROM rt1 WHERE MATCH('REGEX(//)');
+SELECT id FROM test_d WHERE MATCH('REGEX(//)');
+SHOW META LIKE 'keyword%';
+SELECT id FROM test_d WHERE MATCH('test') AND id=1;
+
 </sphinxql></queries>
 
 </test>

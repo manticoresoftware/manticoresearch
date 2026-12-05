@@ -22,6 +22,48 @@
 #include "replication/cluster_binlog.h"
 
 
+TEST ( functions, RemoveDictSpecialsEmptyWord )
+{
+	for ( bool bBigram : { false, true } )
+	{
+		for ( const char * sValue : { static_cast<const char *>( nullptr ), "", "word" } )
+		{
+			CSphString sWord ( sValue );
+			CSphString sFixed;
+			const CSphString & sResult = RemoveDictSpecials ( sWord, sFixed, bBigram );
+			EXPECT_STREQ ( sValue ? sValue : "", sResult.cstr() );
+
+			RemoveDictSpecials ( sWord, bBigram );
+			EXPECT_STREQ ( sValue ? sValue : "", sWord.scstr() );
+		}
+	}
+}
+
+TEST ( functions, EmptyWordStatsRoundTrip )
+{
+	ISphOutputBuffer tOut;
+	tOut.SendString ( "" );
+	InputBuffer_c tIn ( tOut.m_dBuf );
+	const CSphString sWord = tIn.GetString();
+	ASSERT_FALSE ( tIn.GetError() );
+	ASSERT_EQ ( 0, tIn.HasBytes() );
+	ASSERT_TRUE ( sWord.IsEmpty() );
+
+	for ( bool bBigram : { false, true } )
+	{
+		CSphQueryResultMeta tMeta;
+		tMeta.m_bBigram = bBigram;
+		tMeta.AddStat ( sWord, 1, 2 );
+		tMeta.AddStat ( "", 3, 4 );
+
+		auto dWords = tMeta.MakeSortedWordStat();
+		ASSERT_EQ ( 1, dWords.GetLength() );
+		EXPECT_STREQ ( "", dWords[0]->first.cstr() );
+		EXPECT_EQ ( 4, dWords[0]->second.first );
+		EXPECT_EQ ( 6, dWords[0]->second.second );
+	}
+}
+
 // QueryStatElement_t uses default ctr with inline initializer;
 // this test is just to be sure it works correctly
 TEST ( functions, QueryStatElement_t_ctr )

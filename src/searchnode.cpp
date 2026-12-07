@@ -3850,6 +3850,7 @@ ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::ExtMultiAnd_T ( const VecTrait
 		tNode.m_pQword = CreateQueryWord ( tXQNode.dWord(0), tSetup );
 		assert ( tNode.m_pQword );
 		tNode.m_iAtomPos = tNode.m_pQword->m_iAtomPos;
+		m_iAtomPos = i ? Min ( m_iAtomPos, tNode.m_iAtomPos ) : tNode.m_iAtomPos; // the node starts at its first word, as other nodes do
 		tNode.m_uNodepos = (WORD)i;
 		tNode.m_bNotWeighted = tXQNode.m_bNotWeighted;
 		tNode.m_dQueriedFields = tXQNode.m_dSpec.m_dFieldMask;

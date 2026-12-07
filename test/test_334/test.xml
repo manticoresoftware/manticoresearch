@@ -46,7 +46,7 @@ index test2
 
 index test_wf
 {
-  source    = src1
+  source    = src2
   path      = <data_path/>/test_dummy_wf
   wordforms = <this_test/>/wordforms.txt
 }
@@ -412,6 +412,10 @@ insert into test_table10 values
 <query endpoint="json/search">{ "table": "dist_gr2", "aggs":{ "gr_small": { "terms": { "field": "gid" } }, "gr_tag": { "terms": { "field": "tag" } }} }</query>
 
 <query endpoint="json/search">{"table":"test_wf","query":{"match":{"content":"quite"}}}</query>
+<!-- gh4206: match_phrase with a multi-word wordform destination -->
+<query endpoint="json/search">{"table":"test_wf","query":{"match_phrase":{"content":"grown quite"}}}</query>
+<query endpoint="json/search">{"table":"test_wf","query":{"match_phrase":{"content":"quite certain"}}}</query>
+<query endpoint="json/search">{"table":"test_wf","query":{"match_phrase":{"content":"grown quite"}},"highlight":{}}</query>
 
 <query endpoint="json/search">
 {

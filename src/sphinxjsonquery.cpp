@@ -144,7 +144,7 @@ void QueryTreeBuilder_c::CollectKeywords ( const char * szStr, XQNode_t * pNode,
 		bool bMultiDest = false;
 		int iDestCount = 0;
 		// do nothing inside phrase
-		if ( !m_pTokenizer->IsPhraseMode() )
+		if ( pNode->GetOp()!=SPH_QUERY_PHRASE )
 			bMultiDest = m_pTokenizer->WasTokenMultiformDestination ( bMultiDestHead, iDestCount );
 
 		// check for stopword, and create that node

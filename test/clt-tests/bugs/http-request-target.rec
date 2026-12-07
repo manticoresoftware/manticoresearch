@@ -1,0 +1,102 @@
+––– comment –––
+Validate HTTP request targets, including absolute URLs without a path.
+Invalid and unsupported requests must not crash or restart searchd.
+CONNECT and OPTIONS are not recognized by the protocol probe; it closes
+those connections without an HTTP response (curl exit code 52).
+––– block: ../base/start-searchd –––
+––– input –––
+searchd_pids=$(pgrep -x searchd | sort -n); test -n "$searchd_pids" && echo OK
+––– output –––
+OK
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target '/' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://127.0.0.1:9308/' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://127.0.0.1:9308' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://127.0.0.1:9308?pretty=true' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://localhost' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://[::1]:9308' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://127.0.0.1:9308/index.html' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' -I --request-target 'http://127.0.0.1:9308' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target '/missing_http_target_table' http://127.0.0.1:9308/
+––– output –––
+404
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://127.0.0.1:65536/' http://127.0.0.1:9308/
+––– output –––
+400
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http:///index.html' http://127.0.0.1:9308/
+––– output –––
+400
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target 'http://[::1/index.html' http://127.0.0.1:9308/
+––– output –––
+400
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target ' ' http://127.0.0.1:9308/
+––– output –––
+400
+––– input –––
+curl -s --http1.1 --max-time 5 -o /dev/null -X CONNECT --request-target '127.0.0.1:9308' http://127.0.0.1:9308/; echo $?
+––– output –––
+52
+––– input –––
+curl -s --http1.1 --max-time 5 -o /dev/null -X OPTIONS --request-target '*' http://127.0.0.1:9308/; echo $?
+––– output –––
+52
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' -X POST --data '' --request-target 'http://127.0.0.1:9308' http://127.0.0.1:9308/ | grep -Eq '^(400|404|405|501)$' && echo OK
+––– output –––
+OK
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' -X PUT --data '' --request-target 'http://127.0.0.1:9308' http://127.0.0.1:9308/ | grep -Eq '^(400|404|405|501)$' && echo OK
+––– output –––
+OK
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target '/?pretty=%ZZ' http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' --request-target "/?padding=$(printf '%65500s' '' | tr ' ' a)" http://127.0.0.1:9308/
+––– output –––
+200
+––– input –––
+curl -sS --http1.1 --max-time 5 -o /dev/null -w '%{http_code}\n' -H 'Content-Length: invalid' --request-target '/' http://127.0.0.1:9308/
+––– output –––
+400
+––– input –––
+mysql -h0 -P9306 -e "SELECT 1" > /dev/null && echo OK
+––– output –––
+OK
+––– input –––
+test "$searchd_pids" = "$(pgrep -x searchd | sort -n)" && echo OK
+––– output –––
+OK
+––– input –––
+if grep -qE 'FATAL: CRASH DUMP|Handling signal' /var/log/manticore/searchd.log; then echo crash; else echo no_crash; fi
+––– output –––
+no_crash

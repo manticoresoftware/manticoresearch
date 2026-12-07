@@ -211,6 +211,11 @@ CREATE TABLE test_field
 	select * from fl where match (' (@title we are) (@body live there) from time ');
 	select * from fl where match (' are (@body we) from time ');
 	select * from fl where match (' are (@body we) from (@title time the) here ');
+
+	<!-- regression of field end marker in highlight of multi-field documents -->
+	select id, highlight() from fl where match (' "live there all the" ');
+	select id, highlight() from fl where match (' time$ ');
+	select id, highlight() from fl where match (' here$ ');
 	
 	<!-- regression of field end marker vs blended -->
 	select * from idx_blend_crc where match (' x-com NEAR/10 valid');

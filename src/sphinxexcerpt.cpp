@@ -233,16 +233,15 @@ private:
 class SnippetsFastQword_c : public ISphQword
 {
 public:
-	explicit SnippetsFastQword_c ( const CSphVector<DWORD> * pHits )
+	SnippetsFastQword_c ( const CSphVector<DWORD> * pHits, const SnippetsDocIndex_i & tIndex )
 		: m_pHits ( pHits )
-		, m_uLastPos ( 0 )
+		, m_tIndex ( tIndex )
 	{}
 
-	void Setup ( DWORD uLastPos )
+	void Setup ()
 	{
 		m_iDocs = 0;
 		m_iHits = 0;
-		m_uLastPos = uLastPos;
 		if ( m_pHits && m_pHits->GetLength() )
 		{
 			m_iDocs = 1;
@@ -270,15 +269,15 @@ public:
 			return EMPTY_HIT;
 
 		DWORD uPosition = *( m_pHits->Begin() + m_uMatchHits++ );
-		return HITMAN::Create ( HITMAN::GetField(uPosition), HITMAN::GetPos(uPosition), (m_uLastPos==uPosition) );
+		return HITMAN::Create ( HITMAN::GetField(uPosition), HITMAN::GetPos(uPosition), m_tIndex.IsLastPos(uPosition) );
 	}
 
 	void SeekHitlist ( SphOffset_t ) override {}
 
 private:
 	const CSphVector<DWORD> *	m_pHits;
+	const SnippetsDocIndex_i &	m_tIndex;
 	CSphMatch					m_tMatch;
-	DWORD						m_uLastPos;
 };
 
 
@@ -292,13 +291,13 @@ public:
 
 	ISphQword * QwordSpawn ( const XQKeyword_t & tWord ) const final
 	{
-		return new SnippetsFastQword_c ( m_tIndex.GetHitlist ( tWord, m_pDict ) );
+		return new SnippetsFastQword_c ( m_tIndex.GetHitlist ( tWord, m_pDict ), m_tIndex );
 	}
 
 	bool QwordSetup ( ISphQword * pQword ) const final
 	{
 		SnippetsFastQword_c * pWord = (SnippetsFastQword_c *)pQword;
-		pWord->Setup ( m_tIndex.GetLastPos() );
+		pWord->Setup();
 		return true;
 	}
 
@@ -736,7 +735,7 @@ bool SnippetBuilder_c::Impl_c::DoHighlighting ( TextSource_i & tSource, SnippetR
 	const SnippetQuerySettings_t & tQuerySettings = *m_pState->m_pQuerySettings;
 
 	// create query and hit lists container, parse query
-	std::unique_ptr<SnippetsDocIndex_i> pContainer { CreateSnippetsDocIndex ( *m_pState->m_pExtQuery ) };
+	std::unique_ptr<SnippetsDocIndex_i> pContainer { CreateSnippetsDocIndex ( *m_pState->m_pExtQuery, tSource.GetNumFields() ) };
 	pContainer->ParseQuery ( m_pDict, m_pState->m_eExtQuerySPZ );
 
 	ScopedStreamers_t tStreamers ( tSource.GetNumFields() );

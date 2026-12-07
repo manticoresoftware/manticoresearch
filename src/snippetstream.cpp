@@ -619,6 +619,30 @@ CacheStreamer_i * CreateCacheStreamer ( int iDocLen )
 }
 
 
+// multi word-form destination word; with index_exact_words its exact form goes to the same position, as at indexing
+static void AddDestWord ( BYTE * szWord, int iDelta, bool bIndexExactWords, const ISphTokenizer & tTokenizer, CSphDict & tDict,
+	CSphVector<SphWordID_t> & dTokens, CSphVector<int> & dPosDelta )
+{
+	SphWordID_t uExact = 0;
+	if ( bIndexExactWords && tTokenizer.GetTokenMorph()!=SPH_TOKEN_MORPH_GUESS )
+	{
+		BYTE sTmpBuf [ 3*SPH_MAX_WORD_LEN+4];
+		sTmpBuf[0] = MAGIC_WORD_HEAD_NONSTEMMED;
+		CopyString ( sTmpBuf+1, szWord, (int) strlen ( (const char *)szWord ) );
+		uExact = tDict.GetWordIDNonStemmed ( sTmpBuf );
+	}
+
+	SphWordID_t uWord = tDict.GetWordID ( szWord ); // after the exact form, it can stem szWord
+	dTokens.Add ( uWord );
+	dPosDelta.Add ( iDelta );
+	if ( uWord && uExact )
+	{
+		dTokens.Add ( uExact );
+		dPosDelta.Add ( 0 );
+	}
+}
+
+
 void TokenizeDocument ( HitCollector_i & tFunctor, const CSphHTMLStripper * pStripper, DWORD iSPZ )
 {
 	TokenizerRefPtr_c pTokenizer = tFunctor.GetTokenizer();
@@ -708,8 +732,7 @@ void TokenizeDocument ( HitCollector_i & tFunctor, const CSphHTMLStripper * pStr
 
 			// blended from destination wordform means multiple lemma from appropriate destination token
 			bool bWasBlended = pTokenizer->TokenIsBlended ();
-			dMultiToken.Add ( pDict->GetWordID ( sWord ) );
-			dMultiPosDelta.Add ( 0 );
+			AddDestWord ( sWord, 0, tIndexSettings.m_bIndexExactWords, *pTokenizer, *pDict, dMultiToken, dMultiPosDelta );
 
 			int iToken = ( bWasBlended ? 0 : 1 );
 			while (true)
@@ -720,8 +743,7 @@ void TokenizeDocument ( HitCollector_i & tFunctor, const CSphHTMLStripper * pStr
 				if ( iToken==iLastToken && !bBlended )
 					break;
 
-				dMultiToken.Add ( pDict->GetWordID ( sWord ) );
-				dMultiPosDelta.Add ( bWasBlended ? 0 : 1 );
+				AddDestWord ( sWord, bWasBlended ? 0 : 1, tIndexSettings.m_bIndexExactWords, *pTokenizer, *pDict, dMultiToken, dMultiPosDelta );
 
 				bWasBlended = bBlended;
 				if ( !bBlended )
@@ -879,6 +901,10 @@ void TokenizeDocument ( HitCollector_i & tFunctor, const CSphHTMLStripper * pStr
 			CopyString ( sTmpBuf+1, sWord, iWordLen );
 			dMultiToken.Add ( pDict->GetWordIDNonStemmed ( sTmpBuf ) );
 			bPopExactMulti = true;
+
+			// last word of a multi word-form: the exact form takes the step to it, the word itself stays there
+			if ( tTok.m_iMultiPosLen )
+				dMultiPosDelta.Add ( 0 );
 		}
 
 		// must be last because it can change (stem) sWord

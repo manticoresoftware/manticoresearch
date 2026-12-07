@@ -127,6 +127,11 @@ index test_milti
 	charset_table = english, 0..9
 }
 
+index test_milti_exact : test_milti
+{
+	index_exact_words = 1
+}
+
 index dist_all1
 {
 	type = distributed
@@ -256,6 +261,16 @@ INSERT INTO `test_table` VALUES
 	CALL SNIPPETS('17 64 15 tripple and true 1 12 11 11 11 11', 'test_milti', '"for test2"', 1 AS query_mode, 0 as limit );
 	CALL SNIPPETS('17 64 15 dou true 1 12 11 11 11 11', 'test_milti', '"time3 for"', 1 AS query_mode, 25 as limit );
 	CALL SNIPPETS('17 64 15 dou true 1 12 11 11 11 11', 'test_milti', '"time3 for"', 1 AS query_mode, 0 as limit );
+
+	<!-- index_exact_words: destination words and their exact forms at the index positions -->
+	CALL SNIPPETS('tried and true 1 12', 'test_milti_exact', '"time1 test1 1"', 1 AS query_mode, 0 as limit );
+	CALL SNIPPETS('tried and true 1 12', 'test_milti_exact', '=time1', 1 AS query_mode, 0 as limit );
+	CALL SNIPPETS('17 64 15 tripple and true 1 12', 'test_milti_exact', '"time2 for test2 1"', 1 AS query_mode, 0 as limit );
+	CALL SNIPPETS('17 64 15 tripple and true 1 12', 'test_milti_exact', '=for', 1 AS query_mode, 0 as limit );
+
+	<!-- a word right after a multi-word wordform does not mark the wordform -->
+	CALL SNIPPETS('tried and true 1 12', 'test_milti', '1', 1 AS query_mode, 0 as limit );
+	CALL SNIPPETS('17 64 15 tripple and true 1 12', 'test_milti', '1', 1 AS query_mode, 0 as limit );
 
 	select *, SNIPPET(body, 'las') from dist_all1 order by id asc;
 	select *, SNIPPET(body, 'las') from dist_all1 order by id asc limit 1,2;

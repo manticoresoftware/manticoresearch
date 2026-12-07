@@ -153,8 +153,8 @@ static bool IsTokenHit ( const TokenInfo_t & tTok, DWORD uHitPos, int iHitSpan, 
 		return ( uTokenPos>=uHitPos && uTokenPos<=uHitPos + iHitSpan );
 
 	// 1d segments intersection
-	// token.pos + token.len vs hit.pos + hit.spanLen
-	return ( ( (int)(Min ( uTokenPos + tTok.m_iMultiPosLen, uHitPos + iHitSpan )) - (int)(Max ( uTokenPos, uHitPos )) )>=0 );
+	// token.pos + token.len - 1 (its last position) vs hit.pos + hit.spanLen
+	return ( ( (int)(Min ( uTokenPos + tTok.m_iMultiPosLen - 1, uHitPos + iHitSpan )) - (int)(Max ( uTokenPos, uHitPos )) )>=0 );
 }
 
 
@@ -1102,7 +1102,7 @@ bool PassageHighlighter_c::OnToken ( const TokenInfo_t & tTok, const CSphVector<
 		ResultEmit ( *m_pCurPassageText, m_pDoc+tTok.m_iStart, tTok.m_iLen );
 	}
 
-	m_iLastPos = tTok.m_uPosition;
+	m_iLastPos = tTok.m_uPosition + Max ( tTok.m_iMultiPosLen-1, 0 );
 	m_iCurToken++;
 	return true;
 }
@@ -1471,7 +1471,8 @@ bool HitCollector_c::OnToken ( const TokenInfo_t & tTok, const CSphVector<SphWor
 		bReal = true;
 	}
 
-	m_tContainer.SetLastPos ( bReal ? iPos : m_tContainer.GetLastPos() );
+	if ( bReal )
+		m_tContainer.SetLastPos ( HITMAN::Create ( m_iField, iPos ) );
 
 	int iTermIndex = m_tContainer.FindWord ( tTok.m_uWordId, tTok.m_sWord, tTok.m_iLen );
 	ARRAY_FOREACH_COND ( i, dTokens, iTermIndex==-1 )
@@ -1511,7 +1512,7 @@ void HitCollector_c::OnSPZ ( BYTE iSPZ, DWORD uPosition, const char * sZoneName,
 	default: assert ( 0 && "impossible SPZ" );
 	}
 
-	m_tContainer.SetLastPos(uPosition);
+	m_tContainer.SetLastPos ( HITMAN::Create ( m_iField, uPosition ) );
 
 	m_tTokenContainer.StoreSPZ ( iSPZ, uPosition, sZoneName, iZone );
 }

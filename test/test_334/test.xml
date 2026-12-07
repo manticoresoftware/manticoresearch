@@ -51,6 +51,20 @@ index test_wf
   wordforms = <this_test/>/wordforms.txt
 }
 
+source src_short
+{
+  type      = mysql
+  <sql_settings/>
+  sql_query = SELECT 1 AS id, 'alpha xy beta' AS content UNION SELECT 2, 'alpha beta' UNION SELECT 3, 'alpha gamma delta beta'
+}
+
+index test_short
+{
+  source       = src_short
+  path         = <data_path/>/test_dummy_short
+  min_word_len = 3
+}
+
 index dist2
 {
   type	= distributed
@@ -416,6 +430,12 @@ insert into test_table10 values
 <query endpoint="json/search">{"table":"test_wf","query":{"match_phrase":{"content":"grown quite"}}}</query>
 <query endpoint="json/search">{"table":"test_wf","query":{"match_phrase":{"content":"quite certain"}}}</query>
 <query endpoint="json/search">{"table":"test_wf","query":{"match_phrase":{"content":"grown quite"}},"highlight":{}}</query>
+<!-- overshort words and phrase stars keep their positions, as in SQL -->
+<query endpoint="json/search">{"table":"test_short","query":{"match_phrase":{"content":"alpha xy beta"}}}</query>
+<query endpoint="json/search">{"table":"test_short","query":{"match_phrase":{"content":"alpha * * beta"}}}</query>
+<query endpoint="json/search">{"table":"test_short","query":{"match":{"content":"alpha xy beta"}}}</query>
+<query endpoint="json/search">{"table":"test_short","query":{"match_phrase":{"content":"alpha xy * beta"}}}</query>
+<sphinxql>select id from test_short where match('"alpha xy * beta"')</sphinxql>
 
 <query endpoint="json/search">
 {

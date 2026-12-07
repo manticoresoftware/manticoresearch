@@ -107,11 +107,34 @@ const char * QueryTreeBuilder_c::FilterText ( const char * szText, FieldFilterMo
 }
 
 
+// standalone stars [ * ] between two phrase words; each one stands for any one word, as in the SQL phrase
+static int CountPhraseStars ( const char * pStart, const char * pEnd )
+{
+	int iStars = 0;
+	int iSpace = 0;
+	int iStar = 0;
+	for ( const char * sCur = pStart; sCur<pEnd; sCur++ )
+	{
+		int iCur = int ( sCur - pStart );
+		if ( *sCur=='*' )
+			iStar = iCur;
+		else if ( *sCur==' ' )
+		{
+			if ( iSpace+2==iCur && iStar+1==iCur )
+				iStars++;
+			iSpace = iCur;
+		}
+	}
+	return iStars;
+}
+
+
 void QueryTreeBuilder_c::CollectKeywords ( const char * szStr, XQNode_t * pNode, const XQLimitSpec_t & tLimitSpec, float fBoost )
 {
 	szStr = FilterText ( szStr, FieldFilterMode_e::KEYWORDS ); // match values have no query syntax, '@' is not a field selector here
 	m_pTokenizer->SetBuffer ( (const BYTE*)szStr, (int) strlen ( szStr ) );
 
+	const char * pLastTokenEnd = nullptr;
 	while (true)
 	{
 		int iSkippedPosBeforeToken = 0;
@@ -138,7 +161,11 @@ void QueryTreeBuilder_c::CollectKeywords ( const char * szStr, XQNode_t * pNode,
 		if ( m_pPlugin && m_pPlugin->m_fnPushToken )
 			sToken = m_pPlugin->m_fnPushToken ( m_pPluginData, const_cast<char*>(sToken), &iPrevDeltaPos, m_pTokenizer->GetTokenStart(), int ( m_pTokenizer->GetTokenEnd() - m_pTokenizer->GetTokenStart() ) );
 
-		m_iAtomPos += 1 + iPrevDeltaPos;
+		// overshort words before the token keep their positions, as in SQL
+		m_iAtomPos += 1 + iPrevDeltaPos + m_pTokenizer->GetOvershortCount() * m_tSettings.m_iOvershortStep;
+		if ( pNode->GetOp()==SPH_QUERY_PHRASE && pLastTokenEnd )
+			m_iAtomPos += CountPhraseStars ( pLastTokenEnd, m_pTokenizer->GetTokenStart() );
+		pLastTokenEnd = m_pTokenizer->GetTokenEnd();
 
 		bool bMultiDestHead = false;
 		bool bMultiDest = false;

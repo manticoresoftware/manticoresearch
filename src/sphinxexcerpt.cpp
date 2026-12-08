@@ -1493,6 +1493,7 @@ bool SnippetBuilder_c::Impl_c::SetQuery ( const CSphString & sQuery, bool bIgnor
 
 	CSphString sWarning; // FIXME!!! report warning
 	TransformExtendedQueryArgs_t tTranformArgs { GetBooleanSimplify(), m_pState->m_pExtQuery->m_bNeedPhraseTransform, nullptr };
+	tTranformArgs.m_bTransformBigrams = false;
 	if ( !sphTransformExtendedQuery ( &m_pState->m_pExtQuery->m_pRoot, tIndexSettings, sError, tTranformArgs, sWarning ) )
 		return false;
 

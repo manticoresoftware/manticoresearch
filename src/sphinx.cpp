@@ -9347,6 +9347,9 @@ bool DiskIndexQwordSetup_c::SetupWithWrd ( const DiskIndexQwordTraits_c& tWord, 
 			return false;
 	}
 
+	if ( !iWordLen )
+		return false;
+
 	const CSphWordlistCheckpoint * pCheckpoint = pIndex->m_tWordlist.FindCheckpointWrd ( sWord, iWordLen, false );
 	if ( !pCheckpoint )
 		return false;
@@ -14138,6 +14141,9 @@ void IteratorStats_t::Merge ( const IteratorStats_t & tSrc )
 
 void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 {
+	if ( sWord.IsEmpty() )
+		return;
+
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{
 		*const_cast<char *>( sWord.cstr() ) = '*';
@@ -14156,6 +14162,12 @@ void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 
 const CSphString & RemoveDictSpecials ( const CSphString & sWord, CSphString & sFixed, bool bBigram )
 {
+	if ( !sWord.cstr() )
+	{
+		sFixed = "";
+		return sFixed;
+	}
+
 	const CSphString * pFixed = &sWord;
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{

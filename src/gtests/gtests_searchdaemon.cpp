@@ -22,6 +22,23 @@
 #include "replication/cluster_binlog.h"
 
 
+TEST ( functions, RemoveDictSpecialsEmptyWord )
+{
+	for ( bool bBigram : { false, true } )
+	{
+		for ( const char * sValue : { static_cast<const char *>( nullptr ), "", "word" } )
+		{
+			CSphString sWord ( sValue );
+			CSphString sFixed;
+			const CSphString & sResult = RemoveDictSpecials ( sWord, sFixed, bBigram );
+			EXPECT_STREQ ( sValue ? sValue : "", sResult.cstr() );
+
+			RemoveDictSpecials ( sWord, bBigram );
+			EXPECT_STREQ ( sValue ? sValue : "", sWord.scstr() );
+		}
+	}
+}
+
 // QueryStatElement_t uses default ctr with inline initializer;
 // this test is just to be sure it works correctly
 TEST ( functions, QueryStatElement_t_ctr )

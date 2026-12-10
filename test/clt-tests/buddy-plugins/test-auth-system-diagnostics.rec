@@ -23,12 +23,22 @@ for query in \
         code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql?mode=raw')
         test "$code" = 403
         grep -q 'Permission denied' /tmp/diagnostics-response
+        case "$query" in SELECT*)
+            code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql')
+            test "$code" = 403
+            grep -q 'Permission denied' /tmp/diagnostics-response;;
+        esac
     else
         out=$(MYSQL_PWD=diagpass123 mysql -udiagnostics -h0 -P9306 -e "$query" 2>&1)
         test -n "$out"
         code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql?mode=raw')
         test "$code" = 200
         grep -q '"data"' /tmp/diagnostics-response
+        case "$query" in SELECT*)
+            code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql')
+            test "$code" = 200
+            grep -q '"hits"' /tmp/diagnostics-response;;
+        esac
     fi
 done
 echo "$1: OK"

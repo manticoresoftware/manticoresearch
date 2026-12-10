@@ -402,8 +402,10 @@ target_link_libraries ( lextra INTERFACE xxHash::xxhash )
 
 with_get ( jieba "Jieba" "Chinese text segmentation tool" )
 
-# Support for OpenSSL
-set ( OPENSSL_USE_STATIC_LIBS ON )
+# Support for OpenSSL; link it statically unless the user chose otherwise (e.g. -DOPENSSL_USE_STATIC_LIBS=OFF)
+if (NOT DEFINED OPENSSL_USE_STATIC_LIBS)
+	set ( OPENSSL_USE_STATIC_LIBS ON )
+endif ()
 include ( GetSSL )
 with_menu_comp ( OpenSSL SSL "OpenSSL" "for encrypted networking" )
 win_install_c ( OpenSSL SSL daemon )

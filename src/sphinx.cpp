@@ -11625,7 +11625,7 @@ bool sphTransformExtendedQuery ( XQNode_t ** ppNode, const CSphIndexSettings & t
 	( *ppNode )->Check ( true );
 	TransformNear ( ppNode );
 	( *ppNode )->Check ( true );
-	if ( tSettings.m_eBigramIndex!=SPH_BIGRAM_NONE && tSettings.m_eBigramDelimiter!=BigramDelimiter_e::BOTH )
+	if ( tArgs.m_bTransformBigrams && tSettings.m_eBigramIndex!=SPH_BIGRAM_NONE && tSettings.m_eBigramDelimiter!=BigramDelimiter_e::BOTH )
 		TransformBigrams ( *ppNode, tSettings );
 	TagExcluded ( *ppNode, false );
 	( *ppNode )->Check ( true );

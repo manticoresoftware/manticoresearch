@@ -824,6 +824,7 @@ struct TransformExtendedQueryArgs_t
 	bool m_bHasBooleanOptimization = CSphQuery::m_bDefaultSimplify;
 	bool m_bNeedPhraseTransform = false;
 	const ISphKeywordsStat * m_pKeywords = nullptr;
+	bool m_bTransformBigrams = true;
 };
 
 bool			sphTransformExtendedQuery ( XQNode_t ** ppNode, const CSphIndexSettings & tSettings, CSphString & sError, const TransformExtendedQueryArgs_t & tArgs, CSphString & sWarning );

@@ -1581,6 +1581,10 @@ static bool ExecuteSqlQuery ( SqlRowBufferTraits_t * pRows, BYTE uMysqlCmd, Str_
 	if ( !pRows->IsError() )
 		return bKeepProfile;
 
+	// Match the original request only after native execution has failed, as Buddy did.
+	if ( !pRows->WasFlushed() && !SqlSkipBuddy() && ProcessSqlQueryCompatibility ( tSrcQueryReference, pRows ) )
+		return bKeepProfile;
+
 	if ( !HasBuddy() || pRows->WasFlushed() || SqlSkipBuddy() )
 	{
 		LogSphinxqlError ( myinfo::UnsafeDescription().first, FromStr ( pRows->GetError() ) );

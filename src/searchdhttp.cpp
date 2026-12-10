@@ -30,6 +30,7 @@
 #include "sphinxquery/xqparser.h"
 #include "aggrexpr.h"
 #include "auth/auth_proto_http.h"
+#include "auth/auth_proto_mysql.h"
 #include "netfetch.h"
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
@@ -1257,7 +1258,7 @@ public:
 		}
 		SetStmt ( tHandler );
 
-		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
+		if ( !CheckReadPerms() )
 			return false;
 
 		QueryProfile_c tProfile;
@@ -1313,6 +1314,10 @@ protected:
 		return sphEncodeResultJson ( dRes, m_tParsed.m_tQuery, pProfile, ResultSetFormat_e::MntSearch );
 	}
 	virtual void			SetStmt ( SearchHandler_c & tHandler ) {};
+	virtual bool CheckReadPerms()
+	{
+		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData );
+	}
 };
 
 static void AddAggs ( const VecTraits_T<SqlStmt_t> & dStmt, JsonQuery_c & tQuery )
@@ -1383,6 +1388,16 @@ protected:
 		m_eQueryType = QUERY_SQL;
 
 		return sphCreatePlainQueryParser();
+	}
+
+	// same statement rules as over MySQL, e.g. server-wide diagnostics need more than READ on @@system
+	bool CheckReadPerms() final
+	{
+		if ( SqlCheckPerms ( session::GetUser(), m_dStmt, m_sError ) )
+			return true;
+
+		ReportError ( EHTTP_STATUS::_403 );
+		return false;
 	}
 
 	void SetStmt ( SearchHandler_c & tHandler )

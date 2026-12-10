@@ -1,0 +1,45 @@
+––– comment –––
+Server-wide diagnostics require unrestricted SCHEMA, independent of READ.
+––– comment –––
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'diagnostics' IDENTIFIED BY 'diagpass123';" >/dev/null && MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT READ ON * TO 'diagnostics';"
+––– output –––
+––– block: ../base/auth-diagnostics-helpers –––
+––– input –––
+bash /tmp/check-diagnostics-permissions.sh denied
+––– output –––
+denied: OK
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT SCHEMA ON diagnostics_table TO 'diagnostics';" && bash /tmp/check-diagnostics-permissions.sh denied
+––– output –––
+denied: OK
+––– comment –––
+A partial wildcard must not be treated as an explicit global grant.
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT SCHEMA ON '?' TO 'diagnostics';"
+––– output –––
+––– input –––
+bash /tmp/check-diagnostics-permissions.sh denied
+––– output –––
+denied: OK
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "REVOKE SCHEMA ON '?' FROM 'diagnostics';"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "REVOKE READ ON * FROM 'diagnostics'; REVOKE SCHEMA ON diagnostics_table FROM 'diagnostics'; GRANT SCHEMA ON * TO 'diagnostics';" && bash /tmp/check-diagnostics-permissions.sh allowed
+––– output –––
+allowed: OK
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT SCHEMA ON diagnostics_table TO 'diagnostics' WITH ALLOW 0;" && bash /tmp/check-diagnostics-permissions.sh denied
+––– output –––
+denied: OK
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "REVOKE SCHEMA ON diagnostics_table FROM 'diagnostics';" && bash /tmp/check-diagnostics-permissions.sh allowed
+––– output –––
+allowed: OK
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "REVOKE SCHEMA ON * FROM 'diagnostics';" && bash /tmp/check-diagnostics-permissions.sh denied
+––– output –––
+denied: OK

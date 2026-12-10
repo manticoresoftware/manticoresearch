@@ -4,7 +4,7 @@
 
 [Filebeat](https://www.elastic.co/beats/filebeat) 是一个轻量级的转发器，用于转发和集中日志数据。安装并作为代理运行后，它会监控您指定的日志文件或位置，收集日志事件，并将它们转发进行索引，通常到Elasticsearch或Logstash。
 
-现在，Manticore 也支持使用 Filebeat 作为处理管道。这允许收集和转换后的数据像发送到 Elasticsearch 一样发送到 Manticore。目前支持的版本为 7.17-9.5。
+现在，Manticore 也支持使用 Filebeat 作为处理管道。这允许收集和转换后的数据像发送到 Elasticsearch 一样发送到 Manticore。目前支持的版本为 7.17-9.6。
 
 ## Filebeat配置
 
@@ -98,9 +98,7 @@ setup.template.pattern: "dpkg_log"
 
 ### Filebeat 9.0+的配置
 
-Filebeat 9.0引入了主要的架构更改，用`filestream`替换`log`输入类型。从版本9.0开始，文件识别方法也已更改，使用指纹法，这需要文件至少为1024字节（请参阅[issue #44780](https://github.com/elastic/beats/issues/44780)）。为了与任何大小的文件兼容，您必须禁用指纹识别。
-
-以下是Filebeat 9.0及更高版本所需的配置：
+Filebeat 9.0引入了主要的架构更改，用`filestream`替换`log`输入类型。Filebeat 9.0–9.4 默认会等文件达到 [1024 字节](https://github.com/elastic/beats/issues/44780)后才生成指纹。要在这些版本中立即采集小文件，请禁用扫描器指纹识别。Filebeat 9.5 及更高版本可以在小文件增长时生成指纹。
 
 ```
 filebeat.inputs:
@@ -110,6 +108,7 @@ filebeat.inputs:
   paths:
     - /var/log/dpkg.log
   prospector.scanner.check_interval: 1s
+  # 仅适用于 Filebeat 9.0–9.4。9.5 及更高版本请省略此设置。
   prospector.scanner.fingerprint.enabled: false
 
 output.elasticsearch:
@@ -126,7 +125,6 @@ setup.template.pattern: "dpkg_log"
 
 **Filebeat 9.0+的重要注意事项:**
 - `type: filestream`输入替换旧的`type: log`
-- `prospector.scanner.fingerprint.enabled: false`设置是**必需的**，以禁用基于指纹的文件识别，确保可靠处理小于1024字节的文件
 - `id`字段是filestream输入所需的，并且必须是唯一的
 
 ## Filebeat结果

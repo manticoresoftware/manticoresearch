@@ -32,6 +32,8 @@ The Fuzzy Search feature allows for more flexible matching by accounting for sli
 
 > NOTE: The `fuzzy` option is not available for [multi-queries](../Searching/Multi-queries.md).
 
+> NOTE: The table must have [min_infix_len](../Creating_a_table/NLP_and_tokenization/Wildcard_searching_settings.md#min_infix_len) set, for example `min_infix_len='2'`. Otherwise the query fails with `Fuzzy search requires min_infix_len to be set`.
+
 ## General syntax
 
 ### SQL
@@ -193,6 +195,19 @@ Note: If you use the [query_string](../Searching/Full_text_matching/Basic_usage.
   - `ua` - Ukrainian JCUKEN layout
   - `us` - American QWERTY layout
 
+### Fuzzy search or prefix matching
+
+Both help users find a word they haven't typed exactly. They differ in what they catch and in what each query costs, which matters most on a small server.
+
+- **Prefix matching** (`MATCH('meet*')`) finds words that start with what the user typed, so results can appear as they type. It doesn't fix typos: `meetp*` doesn't find "meetup". The search daemon runs it as one query, without Buddy. It needs [min_prefix_len](../Creating_a_table/NLP_and_tokenization/Wildcard_searching_settings.md#min_prefix_len) or `min_infix_len`.
+- **Fuzzy search** (`OPTION fuzzy=1`) also finds words with typos, up to `distance` edits away: `meetp` finds "meetup". It needs `min_infix_len` and a running Buddy. For each query, Buddy first looks up spelling variants of every word in the table's dictionary, then runs the rewritten query. So a fuzzy query does more work than a prefix query, and each extra table or keyboard layout adds a variant lookup.
+
+How to choose:
+
+- If users mostly need results while they type, prefix matching is enough and keeps all the work inside the search daemon.
+- If users often mistype words, use fuzzy search.
+- To support both, create the table with `min_infix_len='2'`. It allows fuzzy queries and `word*` prefix queries, so you can use fuzzy search and fall back to prefix matching when Buddy isn't available. Send fuzzy queries without wildcards: see the note on full-text operators above.
+- Very short prefixes such as `a*` can expand to many words. A higher `min_prefix_len` or [expansion_limit](../Server_settings/Searchd.md#expansion_limit) limits that.
 
 ### Links
 

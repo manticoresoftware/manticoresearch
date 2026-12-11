@@ -100,7 +100,7 @@ jobs:
           rm -rf "${dest}"
           mkdir -p "${dest}"
           curl --fail --show-error --location --retry 5 --retry-all-errors --retry-delay 2 "${url}" -o "${RUNNER_TEMP}/protoc.zip"
-          unzip -q "${RUNNER_TEMP}/protoc.zip" -d "${dest}"
+          (cd "${dest}" && cmake -E tar xf "${RUNNER_TEMP}/protoc.zip")
           echo "${dest}/bin" >> "${GITHUB_PATH}"
 
       - name: Cache cargo registry
@@ -311,7 +311,7 @@ jobs:
           rm -rf "${dest}"
           mkdir -p "${dest}"
           curl --fail --show-error --location --retry 5 --retry-all-errors --retry-delay 2 "${url}" -o "${RUNNER_TEMP}/protoc.zip"
-          unzip -q "${RUNNER_TEMP}/protoc.zip" -d "${dest}"
+          (cd "${dest}" && cmake -E tar xf "${RUNNER_TEMP}/protoc.zip")
           echo "${dest}/bin" >> "${GITHUB_PATH}"
 
       - name: Extract git metadata
@@ -442,7 +442,7 @@ jobs:
             fi
             curl -sL "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ort_version}/${ort_name}.tar.bz2" -o ort.tar.bz2
             mkdir -p ort-lib
-            tar xjf ort.tar.bz2 -C ort-lib
+            (cd ort-lib && cmake -E tar xf ../ort.tar.bz2)
             echo "ORT_LIB_LOCATION=${{ github.workspace }}/ort-lib/${ort_name}/lib" >> $GITHUB_ENV
           fi
 

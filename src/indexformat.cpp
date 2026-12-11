@@ -46,22 +46,22 @@ DiskIndexQwordTraits_c::DiskIndexQwordTraits_c ( bool bUseMini, bool bExcluded )
 }
 
 
-void DiskIndexQwordTraits_c::SetDocReader ( DataReaderFactory_c * pReader )
+void DiskIndexQwordTraits_c::SetDocReader ( DataReaderFactory_c * pReader, QueryProfile_c * pProfile )
 {
 	if ( !pReader )
 		return;
 
-	m_rdDoclist = pReader->MakeReader ( m_pDocsBuf, MINIBUFFER_LEN );
+	m_rdDoclist = pReader->MakeReader ( m_pDocsBuf, MINIBUFFER_LEN, pProfile );
 	OnDocReaderChanged();
 }
 
 
-void DiskIndexQwordTraits_c::SetHitReader ( DataReaderFactory_c * pReader )
+void DiskIndexQwordTraits_c::SetHitReader ( DataReaderFactory_c * pReader, QueryProfile_c * pProfile )
 {
 	if ( !pReader )
 		return;
 
-	m_rdHitlist = pReader->MakeReader ( m_pHitsBuf, MINIBUFFER_LEN );
+	m_rdHitlist = pReader->MakeReader ( m_pHitsBuf, MINIBUFFER_LEN, pProfile );
 	m_pHitFactory = pReader;
 	OnHitReaderChanged();
 }

@@ -9431,7 +9431,7 @@ bool DiskIndexQwordSetup_c::Setup ( ISphQword * pWord ) const
 	if ( m_bSetupReaders )
 	{
 		PrefetchDoclist ( tRes.m_iDoclistOffset, tRes.m_iDoclistHint );
-		tWord.SetDocReader ( m_pDoclist );
+		tWord.SetDocReader ( m_pDoclist, m_pProfile );
 
 		// read in skiplist
 		// OPTIMIZE? maybe add an option to decompress on preload instead?
@@ -9453,7 +9453,7 @@ bool DiskIndexQwordSetup_c::Setup ( ISphQword * pWord ) const
 		}
 
 		tWord.SeekDocReader ( tRes.m_iDoclistOffset, tRes.m_iDoclistHint );
-		tWord.SetHitReader ( m_pHitlist );
+		tWord.SetHitReader ( m_pHitlist, m_pProfile );
 	}
 
 	return true;
@@ -12325,13 +12325,10 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 			return false;
 	}
 
-	pDoclist->SetProfile ( pProfile );
-	pHitlist->SetProfile ( pProfile );
-
 	SwitchProfile ( pProfile, SPH_QSTATE_INIT );
 
 	// setup search terms
-	DiskIndexQwordSetup_c tTermSetup ( pDoclist, pHitlist, m_tSkiplists.GetReadPtr(), m_tSettings.m_iSkiplistBlockSize, true, RowID_t(m_iDocinfo) );
+	DiskIndexQwordSetup_c tTermSetup ( pDoclist, pHitlist, m_tSkiplists.GetReadPtr(), m_tSettings.m_iSkiplistBlockSize, true, RowID_t(m_iDocinfo), pProfile );
 
 	tTermSetup.SetDict ( std::move ( pDict ) );
 	tTermSetup.m_pIndex = this;

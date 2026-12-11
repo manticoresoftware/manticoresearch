@@ -67,14 +67,13 @@ public:
 	virtual SphOffset_t			GetFilesize () const = 0;
 	virtual SphOffset_t			GetPos () const = 0;
 	virtual void				SeekTo ( SphOffset_t ) = 0;
-	virtual FileBlockReader_i *	MakeReader ( BYTE * pBuf, int iSize ) = 0;
+	virtual FileBlockReader_i *	MakeReader ( BYTE * pBuf, int iSize, QueryProfile_c * pProfile = nullptr ) = 0;
 	virtual bool				IsMapped () const = 0;
 	// ask the OS to bring ranges of a mapped file into memory; returns true when a read was actually issued,
 	// false when a sample of the ranges (first, middle, last) is resident already, the map is locked, or the
 	// backend is not a map
 	virtual bool				Prefetch ( const FileRange_t * pRanges, int iRanges ) { return false; }
 	bool						Prefetch ( SphOffset_t iOff, SphOffset_t iLen ) { FileRange_t tRange { iOff, iLen }; return Prefetch ( &tRange, 1 ); }
-	virtual void				SetProfile ( QueryProfile_c * ) {}
 
 protected:
 								~DataReaderFactory_c () override {}

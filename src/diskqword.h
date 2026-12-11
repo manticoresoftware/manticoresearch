@@ -56,7 +56,7 @@ struct DiskSubstringPayload_t : public ISphSubstringPayload
 class DiskIndexQwordSetup_c final : public ISphQwordSetup
 {
 public:
-						DiskIndexQwordSetup_c ( DataReaderFactoryPtr_c pDoclist, DataReaderFactoryPtr_c pHitlist, const BYTE * pSkips, int iSkiplistBlockSize, bool bSetupReaders, RowID_t iRowsCount );
+						DiskIndexQwordSetup_c ( DataReaderFactoryPtr_c pDoclist, DataReaderFactoryPtr_c pHitlist, const BYTE * pSkips, int iSkiplistBlockSize, bool bSetupReaders, RowID_t iRowsCount, QueryProfile_c * pProfile = nullptr );
 
 	ISphQword *			QwordSpawn ( const XQKeyword_t & tWord ) const final;
 	bool				QwordSetup ( ISphQword * ) const final;
@@ -76,6 +76,7 @@ private:
 	int							m_iSkiplistBlockSize = 0;
 	bool						m_bSetupReaders = false;
 	RowID_t						m_iRowsCount = INVALID_ROWID;
+	QueryProfile_c * const		m_pProfile;
 
 private:
 	bool SetupWithWrd ( const DiskIndexQwordTraits_c& tWord, DictEntry_t& tRes ) const;
@@ -534,7 +535,7 @@ class DiskPayloadQword_c : public DiskIndexQword_c<INLINE_HITS, false, READER>
 	typedef DiskIndexQword_c<INLINE_HITS, false, READER> BASE;
 
 public:
-	DiskPayloadQword_c ( const DiskSubstringPayload_t * pPayload, bool bExcluded, DataReaderFactory_c * pDoclist, DataReaderFactory_c * pHitlist, int64_t iIndexId )
+	DiskPayloadQword_c ( const DiskSubstringPayload_t * pPayload, bool bExcluded, DataReaderFactory_c * pDoclist, DataReaderFactory_c * pHitlist, int64_t iIndexId, QueryProfile_c * pProfile )
 		: BASE ( true, bExcluded, iIndexId )
 	{
 		m_pPayload = pPayload;
@@ -542,8 +543,8 @@ public:
 		this->m_iHits = m_pPayload->m_iTotalHits;
 		m_iDoclist = 0;
 
-		this->SetDocReader ( pDoclist );
-		this->SetHitReader ( pHitlist );
+		this->SetDocReader ( pDoclist, pProfile );
+		this->SetHitReader ( pHitlist, pProfile );
 	}
 
 	const CSphMatch & GetNextDoc() final

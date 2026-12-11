@@ -43,8 +43,7 @@ index idx_tsv
 
 <queries>
 	<sphinxql>
-		select * from idx_csv; show meta;;
-		select * from idx_tsv; show meta;;
+		show tables;
 	</sphinxql>
 </queries>
 

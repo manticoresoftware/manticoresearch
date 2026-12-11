@@ -1,0 +1,1 @@
+a:1:{i:0;a:1:{i:0;a:3:{s:8:"sphinxql";s:11:"show tables";s:10:"total_rows";i:2;s:4:"rows";a:2:{i:0;a:2:{s:5:"Table";s:7:"idx_csv";s:4:"Type";s:5:"local";}i:1;a:2:{s:5:"Table";s:7:"idx_tsv";s:4:"Type";s:5:"local";}}}}}

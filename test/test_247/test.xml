@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <test>
 <name>discard uncommitted txns if index altered</name>
+<requires><columnar/></requires>
 <skip_indexer/>
 
 <config>
@@ -35,6 +36,65 @@ searchd
     select * from t;
     drop table t;
 </sphinxql>
+
+<!-- regression ATTACH replaced the definition of the empty target, the txn was lost on commit (gh5148) -->
+<sphinxql>
+    create table src (title text, b uint);
+    insert into src (id, title, b) values (1, 'src running', 7);
+    create table t (title text, a uint);
+    begin;
+    insert into t (id, title, a) values (10, 'txn running', 1);
+    attach table src to table t;
+    commit;
+    insert into t (id, title, b) values (11, 'after commit', 2);
+    select id, b from t order by id asc;
+    drop table t;
+    drop table src;
+</sphinxql>
+
+<!-- regression same schema, other morphology: the txn was committed with the old tokenization (gh5148) -->
+<sphinxql>
+    create table src (title text) morphology='stem_en';
+    insert into src (id, title) values (1, 'src running');
+    create table t (title text);
+    begin;
+    insert into t (id, title) values (10, 'txn running');
+    attach table src to table t;
+    commit;
+    select id from t where match('running') order by id asc;
+    select id from t order by id asc;
+    drop table t;
+    drop table src;
+</sphinxql>
+
+<!-- regression crash of daemon on commit after ATTACH of a columnar table (gh5148) -->
+<sphinxql>
+    create table src (title text, a uint) engine='columnar';
+    insert into src (id, title, a) values (1, 'src', 7);
+    create table t (title text, a uint);
+    begin;
+    insert into t (id, title, a) values (10, 'one', 1), (12, 'three', 3), (11, 'two', 2);
+    attach table src to table t;
+    commit;
+    select id, a from t order by id asc;
+    drop table t;
+    drop table src;
+</sphinxql>
+<!-- regression rollback kept the txn after ATTACH, the next insert failed (gh5148) -->
+<sphinxql>
+    create table src (title text, b uint);
+    insert into src (id, title, b) values (1, 'src running', 7);
+    create table t (title text, a uint);
+    begin;
+    insert into t (id, title, a) values (10, 'txn running', 1);
+    attach table src to table t;
+    rollback;
+    insert into t (id, title, b) values (11, 'after rollback', 2);
+    select id, b from t order by id asc;
+    drop table t;
+    drop table src;
+</sphinxql>
+
 </queries>
 
 </test>

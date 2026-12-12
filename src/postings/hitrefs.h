@@ -14,6 +14,16 @@
 namespace postings
 {
 
+constexpr uint32_t PackSingleFieldHit ( uint32_t uHit )
+{
+	return ((uHit & 0x7fffffU)<<1) | ((uHit>>23)&1);
+}
+
+constexpr uint32_t UnpackInlineHit ( uint32_t uHit, uint32_t uField )
+{
+	return uField==MAX_FIELDS ? uHit : (uField<<24) | ((uHit&1)<<23) | (uHit>>1);
+}
+
 // Random access to the compact inline and external arrays of one leaf.
 class HitRefView_c
 {
@@ -31,7 +41,7 @@ private:
 	std::vector<uint8_t> &	GetReadBuffer()	{ return m_dBuffer; }
 
 	void		UseDecodedRefs ( const uint64_t * pRefs );
-	void		UseInlineBytes ( const uint8_t * pHits );
+	void		UseInlineBytes ( const uint8_t * pHits, uint32_t uField );
 	uint64_t *	PrepareDecodedRefs();
 	uint64_t *	PrepareMixedRefs ( const uint8_t * pBitmap, unsigned int uCount, unsigned int uNumExternal );
 
@@ -40,6 +50,7 @@ private:
 	std::array<uint8_t,MAX_VALUES>			m_dIndices;	// For mixed leaves, entry i is the slot in m_dValues for posting i.
 	const uint64_t *	m_pRefs = nullptr;				// Points to m_dValues or the reader's decoded references in posting order.
 	const uint8_t *		m_pIndices = nullptr;			// Points to m_dIndices when a mixed leaf needs ordinal lookup.
+	uint32_t			m_uInlineField = MAX_FIELDS;	// Shared field for one-byte hits, or MAX_FIELDS for packed hits.
 	const uint8_t *		m_pInlineBytes = nullptr;		// Points directly to encoded hits when every posting has a one-byte inline hit.
 };
 
@@ -48,7 +59,7 @@ inline uint64_t HitRefView_c::Get ( unsigned int iIdx ) const
 	if ( m_pIndices )
 		return m_pRefs[m_pIndices[iIdx]];
 
-	return m_pInlineBytes ? INLINE_HIT | m_pInlineBytes[iIdx] : m_pRefs[iIdx];
+	return m_pInlineBytes ? INLINE_HIT | UnpackInlineHit ( m_pInlineBytes[iIdx], m_uInlineField ) : m_pRefs[iIdx];
 }
 
 // Decode a packed 32-bit hit from up to five canonical LEB128 bytes.
@@ -77,15 +88,15 @@ bool InlineHitValue ( Bytes_t & tData, uint32_t & uValue, std::string & sError )
 // Split a mixed section into its selection bitmap, inline values and external references.
 // Count the inline postings so each compact array can be decoded independently.
 template<bool CHECKED>
-bool ReadMixedHitRefsHeader ( Bytes_t & tData, unsigned uCount, const uint8_t * & pBitmap, unsigned & uInline, Bytes_t & tHits, std::string & sError )
+bool ReadMixedHitRefsHeader ( Bytes_t & tData, uint32_t uCount, const uint8_t * & pBitmap, uint32_t & uInline, Bytes_t & tHits, std::string & sError )
 {
-	unsigned uBytes = (uCount+7)/8;
+	uint32_t uBytes = (uCount+7)/8;
 	if ( !ShortCheck<CHECKED> ( tData.m_iSize>=uBytes+2, sError ) )
 		return false;
 
 	pBitmap = tData.m_pData;
-	unsigned uHitBytes = pBitmap[uBytes] | (unsigned(pBitmap[uBytes+1])<<8);
-	uInline = unsigned(bitmap::CountBytes ( pBitmap, uBytes ));
+	uint32_t uHitBytes = pBitmap[uBytes] | (uint32_t(pBitmap[uBytes+1])<<8);
+	uInline = uint32_t(bitmap::CountBytes ( pBitmap, uBytes ));
 
 	if ( !ShortCheck<CHECKED> ( uInline && uInline<uCount && (!(uCount%8) || !(pBitmap[uBytes-1]>>(uCount%8))) && uHitBytes<=tData.m_iSize-uBytes-2, sError ) )
 		return false;
@@ -150,10 +161,10 @@ bool ReadExternalHitRefs ( Bytes_t & tData, unsigned uCount, bool bShort, uint64
 // Restore posting order, tagging inline hits and interleaving decoded external offsets.
 // All-inline sections fill every output entry directly from the inline values.
 template<bool CHECKED>
-bool MergeInlineHitRefs ( Bytes_t & tHits, HitRefMode_e eMode, const uint8_t * pBitmap, unsigned uCount, const uint64_t * pExternal, uint64_t * pRefs, std::string & sError )
+bool MergeInlineHitRefs ( Bytes_t & tHits, HitRefMode_e eMode, const uint8_t * pBitmap, uint32_t uCount, const uint64_t * pExternal, uint64_t * pRefs, std::string & sError, uint32_t uField )
 {
-	unsigned uNext = 0;
-	for ( unsigned i=0; i<uCount; ++i )
+	uint32_t uNext = 0;
+	for ( uint32_t i=0; i<uCount; ++i )
 	{
 		if ( eMode==HitRefMode_e::ALL_INLINE || (pBitmap && (pBitmap[i/8] & (1U<<(i%8)))) )
 		{
@@ -168,6 +179,10 @@ bool MergeInlineHitRefs ( Bytes_t & tHits, HitRefMode_e eMode, const uint8_t * p
 			} else if ( !InlineHitValue<CHECKED> ( tHits, uHit, sError ) )
 				return false;
 
+			if ( !ShortCheck<CHECKED> ( uField==MAX_FIELDS || uHit<=0xffffffU, sError ) )
+				return false;
+
+			uHit = UnpackInlineHit ( uHit, uField );
 			if ( !ShortCheck<CHECKED> ( uHit!=0, sError ) )
 				return false;
 
@@ -181,7 +196,7 @@ bool MergeInlineHitRefs ( Bytes_t & tHits, HitRefMode_e eMode, const uint8_t * p
 
 // Read inline positions and external bookmarks without reading the TF column.
 template<bool CHECKED, typename FRAME>
-bool ReadInlineHitRefs ( Bytes_t tData, unsigned uCount, bool bShort, uint64_t * pRefs, FRAME fnFrame, std::string & sError )
+bool ReadInlineHitRefs ( Bytes_t tData, uint32_t uCount, bool bShort, uint64_t * pRefs, FRAME fnFrame, std::string & sError, uint32_t uField )
 {
 	if ( !ShortCheck<CHECKED> ( tData.m_iSize && tData.m_pData[0]<=uint8_t(HitRefMode_e::MIXED), sError ) )
 		return false;
@@ -190,7 +205,7 @@ bool ReadInlineHitRefs ( Bytes_t tData, unsigned uCount, bool bShort, uint64_t *
 	--tData.m_iSize;
 
 	const uint8_t * pBitmap = nullptr;
-	unsigned uInline = eMode==HitRefMode_e::ALL_INLINE ? uCount : 0;
+	uint32_t uInline = eMode==HitRefMode_e::ALL_INLINE ? uCount : 0;
 	Bytes_t tHits;
 	if ( eMode==HitRefMode_e::MIXED )
 	{
@@ -209,7 +224,7 @@ bool ReadInlineHitRefs ( Bytes_t tData, unsigned uCount, bool bShort, uint64_t *
 	if ( !ReadExternalHitRefs<CHECKED> ( tData, uCount-uInline, bShort, pExternal, fnFrame, sError ) )
 		return false;
 
-	if ( uInline && !MergeInlineHitRefs<CHECKED> ( tHits, eMode, pBitmap, uCount, pExternal, pRefs, sError ) )
+	if ( uInline && !MergeInlineHitRefs<CHECKED> ( tHits, eMode, pBitmap, uCount, pExternal, pRefs, sError, uField ) )
 		return false;
 
 	return ShortCheck<CHECKED> ( !tData.m_iSize, sError );

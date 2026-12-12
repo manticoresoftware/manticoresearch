@@ -47,11 +47,12 @@ void HitRefView_c::UseDecodedRefs ( const uint64_t * pRefs )
 }
 
 
-void HitRefView_c::UseInlineBytes ( const uint8_t * pHits )
+void HitRefView_c::UseInlineBytes ( const uint8_t * pHits, uint32_t uField )
 {
 	m_pRefs = nullptr;
 	m_pIndices = nullptr;
 	m_pInlineBytes = pHits;
+	m_uInlineField = uField;
 }
 
 

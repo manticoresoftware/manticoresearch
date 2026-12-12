@@ -446,7 +446,7 @@ bool ReaderValidation_c::ReadHitRefs ( std::string & sError )
 	std::fill_n ( m_dHitRefs.begin(), m_tLeaf.m_uCount, 0 );
 	if ( m_tDesc.m_bPositions && m_tDesc.m_tHitRefs.m_eCodec==Codec_e::INLINE_HITS )
 	{
-		if ( !ReadInlineHitRefs<true> ( tData, m_tLeaf.m_uCount, m_tLeaf.m_bShort, m_dHitRefs.data(), Frame, sError ) )
+		if ( !ReadInlineHitRefs<true> ( tData, m_tLeaf.m_uCount, m_tLeaf.m_bShort, m_dHitRefs.data(), Frame, sError, m_tLeaf.m_uSingleField ) )
 			return Fail ( sError, "invalid inline posting hit references" );
 
 		m_dLoaded[3] = true;

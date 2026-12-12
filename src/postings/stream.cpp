@@ -67,10 +67,10 @@ void AppendShortValue ( std::vector<uint8_t> & dOutput, uint64_t uValue )
 }
 
 
-unsigned SingleField ( const Posting_t * pPostings, unsigned uCount, unsigned uFields )
+uint32_t GetSingleFieldId ( const Posting_t * pPostings, uint32_t uCount, uint32_t uFields )
 {
-	unsigned uField = MAX_FIELDS;
-	for ( unsigned f=0; f<uFields; ++f )
+	uint32_t uField = MAX_FIELDS;
+	for ( uint32_t f=0; f<uFields; ++f )
 		if ( pPostings[0].m_dFields[f/32] & (1U<<(f%32)) )
 		{
 			if ( uField!=MAX_FIELDS )
@@ -79,7 +79,7 @@ unsigned SingleField ( const Posting_t * pPostings, unsigned uCount, unsigned uF
 			uField = f;
 		}
 
-	for ( unsigned i=1; i<uCount; ++i )
+	for ( uint32_t i=1; i<uCount; ++i )
 		if ( pPostings[i].m_dFields!=pPostings[0].m_dFields )
 			return MAX_FIELDS;
 
@@ -273,7 +273,7 @@ bool Writer_c::EncodeHitRefs ( std::vector<uint8_t> & dOutput, std::string & sEr
 }
 
 // Compare actual reference bytes plus omitted hitlist bytes before choosing a leaf mode.
-bool Writer_c::PrepareHitRefs ( bool bShort, std::vector<uint8_t> & dOutput, std::string & sError )
+bool Writer_c::PrepareHitRefs ( bool bShort, uint32_t uSingleField, std::vector<uint8_t> & dOutput, std::string & sError )
 {
 	if ( !m_tDesc.m_bPositions )
 		return true;
@@ -287,13 +287,13 @@ bool Writer_c::PrepareHitRefs ( bool bShort, std::vector<uint8_t> & dOutput, std
 		for ( size_t i=0; i<m_iCount; ++i )
 			dRefs[i] = m_dPostings[i].m_uHitRef;
 
-		return EncodeExternalRefs ( dRefs.data(), unsigned(m_iCount), true, dOutput, sError );
+		return EncodeExternalRefs ( dRefs.data(), uint32_t(m_iCount), true, dOutput, sError );
 	}
 
 	std::array<uint64_t,MAX_VALUES> dExternal, dAll;
 	std::array<uint8_t,MAX_VALUES/8> dBitmap {};
 	std::vector<uint8_t> dInline, dHits;
-	unsigned int uNumExternal = 0;
+	uint32_t uNumExternal = 0;
 	for ( size_t i=0; i<m_iCount; ++i )
 	{
 		uint64_t uRef = m_dPostings[i].m_uHitRef;
@@ -301,7 +301,14 @@ bool Writer_c::PrepareHitRefs ( bool bShort, std::vector<uint8_t> & dOutput, std
 		{
 			assert(m_pHits);
 			dBitmap[i/8] |= 1U<<(i%8);
-			AppendShortValue ( dInline, uint32_t(uRef) );
+			uint32_t uHit = uint32_t(uRef);
+			if ( uSingleField<MAX_FIELDS )
+			{
+				assert ( (uHit>>24)==uSingleField );
+				uHit = PackSingleFieldHit(uHit);
+			}
+
+			AppendShortValue ( dInline, uHit );
 			dAll[i] = m_pHits->GetPos()+dHits.size();
 			AppendExternalHit ( dHits, uint32_t(uRef) );
 		} else
@@ -311,7 +318,7 @@ bool Writer_c::PrepareHitRefs ( bool bShort, std::vector<uint8_t> & dOutput, std
 	if ( uNumExternal==m_iCount )
 	{
 		dOutput.push_back(uint8_t(HitRefMode_e::ALL_EXTERNAL));
-		return EncodeExternalRefs ( dAll.data(), unsigned(m_iCount), bShort, dOutput, sError );
+		return EncodeExternalRefs ( dAll.data(), uint32_t(m_iCount), bShort, dOutput, sError );
 	}
 
 	// Build the candidate .spd hit-reference section, starting with its mode byte:
@@ -333,7 +340,7 @@ bool Writer_c::PrepareHitRefs ( bool bShort, std::vector<uint8_t> & dOutput, std
 		return false;
 
 	std::vector<uint8_t> dFallback {uint8_t(HitRefMode_e::ALL_EXTERNAL)};
-	if ( !EncodeExternalRefs ( dAll.data(), unsigned(m_iCount), bShort, dFallback, sError ) )
+	if ( !EncodeExternalRefs ( dAll.data(), uint32_t(m_iCount), bShort, dFallback, sError ) )
 		return false;
 
 	if ( dOutput.size()>=dFallback.size()+dHits.size() )
@@ -350,7 +357,7 @@ bool Writer_c::PrepareHitRefs ( bool bShort, std::vector<uint8_t> & dOutput, std
 bool Writer_c::WriteShort ( std::string & sError )
 {
 	std::array<std::vector<uint8_t>,COLUMNS> dColumns;
-	unsigned uSingleField = SingleField ( m_dPostings.data(), unsigned(m_iCount), m_tDesc.m_uFields );
+	const uint32_t uSingleField = GetSingleFieldId ( m_dPostings.data(), uint32_t(m_iCount), m_tDesc.m_uFields );
 	uint32_t uMaxTF = 0, uPrevious = 0;
 	bool bConstantTF = true;
 	for ( size_t i=0; i<m_iCount; ++i )
@@ -363,7 +370,7 @@ bool Writer_c::WriteShort ( std::string & sError )
 	}
 
 	if ( uSingleField==MAX_FIELDS )
-		for ( unsigned f=0; f<(m_tDesc.m_uFields+31)/32; ++f )
+		for ( uint32_t f=0; f<(m_tDesc.m_uFields+31)/32; ++f )
 			for ( size_t i=0; i<m_iCount; ++i )
 				AppendShortValue ( dColumns[1], m_dPostings[i].m_dFields[f] );
 
@@ -371,7 +378,7 @@ bool Writer_c::WriteShort ( std::string & sError )
 		for ( size_t i=0; i<m_iCount; ++i )
 			AppendShortValue ( dColumns[2], m_dPostings[i].m_uTF );
 
-	if ( !PrepareHitRefs ( true, dColumns[3], sError ) )
+	if ( !PrepareHitRefs ( true, uSingleField, dColumns[3], sError ) )
 		return false;
 
 	Leaf_t tLeaf;
@@ -435,9 +442,9 @@ bool Writer_c::Flush ( std::string & sError )
 	if ( !EncodeRows ( m_tDesc.m_tRows, dValues.data(), m_iCount, dColumns[0], sError ) )
 		return false;
 
-	unsigned uWords = (m_tDesc.m_uFields+31)/32;
-	unsigned uSingleField = SingleField ( m_dPostings.data(), unsigned(m_iCount), m_tDesc.m_uFields );
-	for ( unsigned f=0; uSingleField==MAX_FIELDS && f<uWords; ++f )
+	uint32_t uWords = (m_tDesc.m_uFields+31)/32;
+	const uint32_t uSingleField = GetSingleFieldId ( m_dPostings.data(), uint32_t(m_iCount), m_tDesc.m_uFields );
+	for ( uint32_t f=0; uSingleField==MAX_FIELDS && f<uWords; ++f )
 	{
 		for ( size_t i=0; i<m_iCount; ++i )
 			dValues[i] = m_dPostings[i].m_dFields[f];
@@ -456,7 +463,7 @@ bool Writer_c::Flush ( std::string & sError )
 	if ( !std::all_of ( dValues.begin(), dValues.begin()+m_iCount, [uMaxTF] ( uint32_t uTF ) { return uTF==uMaxTF; } ) && !AddFrame ( m_tDesc.m_tTF, dValues.data(), m_iCount, dColumns[2], sError ) )
 		return false;
 
-	if ( !PrepareHitRefs ( false, dColumns[3], sError ) )
+	if ( !PrepareHitRefs ( false, uSingleField, dColumns[3], sError ) )
 		return false;
 
 	Leaf_t tLeaf;
@@ -519,7 +526,7 @@ bool Writer_c::FinishDictionarySingleton ( int64_t & iLocator, const uint8_t * &
 		p += ZipToPtrBE ( p, t.m_uTF );
 		p += ZipToPtrBE ( p, t.m_uRow );
 
-		unsigned int uField = SingleField ( &t, 1, m_tDesc.m_uFields );
+		const uint32_t uField = GetSingleFieldId ( &t, 1, m_tDesc.m_uFields );
 		if ( uField<MAX_FIELDS )
 			p += ZipToPtrBE ( p, uField );
 		else
@@ -579,7 +586,7 @@ void Reader_c::OpenDictionarySingleton ( uint64_t uLocator, const uint8_t * pRec
 	uint32_t uTF = 1;
 	uint32_t uRow = SingletonRow(uLocator);
 	uint64_t uRef = INLINE_HIT | SingletonHit(uLocator);
-	unsigned int uField = SingletonHit(uLocator)>>24;
+	uint32_t uField = SingletonHit(uLocator)>>24;
 	m_dFields[0].fill(0);
 	if ( pRecord )
 	{
@@ -978,7 +985,7 @@ bool Reader_c::ReadHitRefs ( std::string & sError )
 	std::fill_n ( m_dHitRefs.begin(), m_tLeaf.m_uCount, 0 );
 	if ( m_tDesc.m_bPositions && m_tDesc.m_tHitRefs.m_eCodec==Codec_e::INLINE_HITS )
 	{
-		if ( !ReadInlineHitRefs<false> ( tData, m_tLeaf.m_uCount, m_tLeaf.m_bShort, m_dHitRefs.data(), Frame, sError ) )
+		if ( !ReadInlineHitRefs<false> ( tData, m_tLeaf.m_uCount, m_tLeaf.m_bShort, m_dHitRefs.data(), Frame, sError, m_tLeaf.m_uSingleField ) )
 			return Fail ( sError, "invalid inline posting hit references" );
 
 		m_dLoaded[3] = true;
@@ -1057,21 +1064,22 @@ bool Reader_c::ReadHitRefView ( HitRefView_c & tView, std::string & sError )
 	auto eMode = HitRefMode_e(*tData.m_pData++);
 	--tData.m_iSize;
 
-	unsigned int uCount = m_tLeaf.m_uCount;
+	const uint32_t uField = m_tLeaf.m_uSingleField;
+	uint32_t uCount = m_tLeaf.m_uCount;
 	if ( eMode==HitRefMode_e::ALL_INLINE )
 	{
 		if ( tData.m_iSize==uCount )
-			tView.UseInlineBytes(tData.m_pData);
-		else if ( !MergeInlineHitRefs<false> ( tData, eMode, nullptr, uCount, nullptr, tView.PrepareDecodedRefs(), sError ) )
+			tView.UseInlineBytes ( tData.m_pData, uField );
+		else if ( !MergeInlineHitRefs<false> ( tData, eMode, nullptr, uCount, nullptr, tView.PrepareDecodedRefs(), sError, uField ) )
 			return false;
 	} else
 	{
-		unsigned int uNumExternal = uCount;
+		uint32_t uNumExternal = uCount;
 		uint64_t * pRefs;
 		if ( eMode==HitRefMode_e::MIXED )
 		{
 			const uint8_t * pBitmap = nullptr;
-			unsigned int uInline = 0;
+			uint32_t uInline = 0;
 			Bytes_t tHits;
 			if ( !ReadMixedHitRefsHeader<false> ( tData, uCount, pBitmap, uInline, tHits, sError ) )
 				return false;
@@ -1082,9 +1090,9 @@ bool Reader_c::ReadHitRefView ( HitRefView_c & tView, std::string & sError )
 			uint64_t * pInline = pRefs+uNumExternal;
 			if ( tHits.m_iSize==uInline )
 			{
-				for ( unsigned int i=0; i<uInline; ++i )
-					pInline[i] = INLINE_HIT | tHits.m_pData[i];
-			} else if ( !MergeInlineHitRefs<false> ( tHits, HitRefMode_e::ALL_INLINE, nullptr, uInline, nullptr, pInline, sError ) )
+				for ( uint32_t i=0; i<uInline; ++i )
+					pInline[i] = INLINE_HIT | UnpackInlineHit ( tHits.m_pData[i], uField );
+			} else if ( !MergeInlineHitRefs<false> ( tHits, HitRefMode_e::ALL_INLINE, nullptr, uInline, nullptr, pInline, sError, uField ) )
 				return false;
 		} else
 		{

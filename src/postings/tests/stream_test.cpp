@@ -285,7 +285,7 @@ static void TestAdjacentTerms()
 }
 
 
-static void CheckInlineCorruption ( Bytes_t tData, unsigned uCount, bool bShort )
+static void CheckInlineCorruption ( Bytes_t tData, uint32_t uCount, bool bShort, uint32_t uField )
 {
 	auto fnFrame = [] ( StreamDesc_t tStream, Bytes_t & tFrame, uint32_t * pValues, size_t iCount, std::string & sError )
 	{
@@ -293,7 +293,7 @@ static void CheckInlineCorruption ( Bytes_t tData, unsigned uCount, bool bShort 
 			return false;
 
 		uint32_t uBytes = 0;
-		for ( unsigned i=0; i<4; ++i )
+		for ( uint32_t i=0; i<4; ++i )
 			uBytes |= uint32_t(tFrame.m_pData[i])<<(i*8);
 
 		if ( uBytes>tFrame.m_iSize-4 )
@@ -312,11 +312,11 @@ static void CheckInlineCorruption ( Bytes_t tData, unsigned uCount, bool bShort 
 	uint64_t dRefs[MAX_VALUES];
 	std::string sError;
 	for ( size_t i=0; i<tData.m_iSize; ++i )
-		Check ( !ReadInlineHitRefs<true> ( {tData.m_pData,i}, uCount, bShort, dRefs, fnFrame, sError ) );
+		Check ( !ReadInlineHitRefs<true> ( {tData.m_pData,i}, uCount, bShort, dRefs, fnFrame, sError, uField ) );
 
 	std::vector<uint8_t> dExtra ( tData.m_pData, tData.m_pData+tData.m_iSize );
 	dExtra.push_back(0);
-	Check ( !ReadInlineHitRefs<true> ( {dExtra.data(),dExtra.size()}, uCount, bShort, dRefs, fnFrame, sError ) );
+	Check ( !ReadInlineHitRefs<true> ( {dExtra.data(),dExtra.size()}, uCount, bShort, dRefs, fnFrame, sError, uField ) );
 }
 
 
@@ -355,39 +355,39 @@ static void TestInlineValues()
 		} while ( uValue );
 
 		uint64_t uChecked, uTrusted;
-		Check ( ReadInlineHitRefs<true> ( {dData.data(),dData.size()}, 1, true, &uChecked, fnNoFrame, sError ) );
-		Check ( ReadInlineHitRefs<false> ( {dData.data(),dData.size()}, 1, true, &uTrusted, fnNoFrame, sError ) );
+		Check ( ReadInlineHitRefs<true> ( {dData.data(),dData.size()}, 1, true, &uChecked, fnNoFrame, sError, MAX_FIELDS ) );
+		Check ( ReadInlineHitRefs<false> ( {dData.data(),dData.size()}, 1, true, &uTrusted, fnNoFrame, sError, MAX_FIELDS ) );
 		Check ( uChecked==(INLINE_HIT | uHit) && uTrusted==uChecked );
-		CheckInlineCorruption ( {dData.data(),dData.size()}, 1, true );
+		CheckInlineCorruption ( {dData.data(),dData.size()}, 1, true, MAX_FIELDS );
 	}
 
 	const auto uInlineMode = uint8_t(HitRefMode_e::ALL_INLINE);
 	for ( const std::vector<uint8_t> & dData : std::vector<std::vector<uint8_t>> { {uInlineMode,0}, {uInlineMode,128,0}, {uInlineMode,129,0}, {uInlineMode,128,128,128,128,16}, {uInlineMode,128,128,128,128,128,1}, {uInlineMode,255,255,255,255,255} } )
 	{
 		uint64_t uHit;
-		Check ( !ReadInlineHitRefs<true> ( {dData.data(),dData.size()}, 1, true, &uHit, fnNoFrame, sError ) );
+		Check ( !ReadInlineHitRefs<true> ( {dData.data(),dData.size()}, 1, true, &uHit, fnNoFrame, sError, MAX_FIELDS ) );
 	}
 }
 
 
-static void TestInline ( unsigned int n, unsigned int k, bool bMapped, bool bWide, bool bHigh, bool bScatter=false )
+static void TestInline ( uint32_t n, uint32_t k, bool bMapped, bool bWide, bool bHigh, bool bScatter=false, uint32_t uField=0 )
 {
 	Memory_c tMemory, tHits;
 	tMemory.m_bMapped = bMapped;
 	Writer_c tWriter ( tMemory, &tHits );
 	TermDesc_t tDesc;
-	tDesc.m_uFields = bWide ? 256 : 1;
+	tDesc.m_uFields = bWide ? 256 : uField+1;
 	tDesc.m_tHitRefs = {Codec_e::INLINE_HITS};
 	std::string sError;
 	Check ( tWriter.Begin ( tDesc, sError ) );
 
 	std::vector<Posting_t> dPostings;
-	for ( unsigned i=0; i<n; ++i )
+	for ( uint32_t i=0; i<n; ++i )
 	{
 		Posting_t t;
 		t.m_uRow = i*3;
 		t.m_uTF = (bScatter ? i*97%256 : i%256)<k ? 1 : 2;
-		unsigned f = bWide ? i%256 : 0;
+		uint32_t f = bWide ? i%256 : uField;
 		t.m_dFields[f/32] = 1U<<(f%32);
 		t.m_uHitRef = t.m_uTF==1 ? INLINE_HIT | (uint64_t(f)<<24) | ((i&1) ? (1U<<23) : 0) | (i%449+1) : (bHigh ? uint64_t(1)<<35 : 4096)+i*20;
 		if ( bScatter && !bWide && t.m_uTF==1 )
@@ -403,7 +403,7 @@ static void TestInline ( unsigned int n, unsigned int k, bool bMapped, bool bWid
 	ReaderValidation_c tChecked(tMemory);
 	Check ( tReader.Open ( 1, sError ) && tChecked.Open ( 1, sError ) );
 	HitRefView_c tView;
-	unsigned uRead = 0;
+	uint32_t uRead = 0;
 	while ( true )
 	{
 		Check ( tReader.Next ( 0, sError ) && tChecked.Next ( 0, sError ) );
@@ -415,7 +415,7 @@ static void TestInline ( unsigned int n, unsigned int k, bool bMapped, bool bWid
 		Check ( tReader.ReadHitRefs(sError) && !tReader.GetDecodeCounts()[2] );
 		Check ( tChecked.Validate(sError) );
 		const auto & tLeaf = tReader.GetLeaf();
-		for ( unsigned i=0; i<tLeaf.m_uCount; ++i, ++uRead )
+		for ( uint32_t i=0; i<tLeaf.m_uCount; ++i, ++uRead )
 		{
 			uint64_t uRef = tReader.GetHitRefs()[i];
 			Check ( tView.Get(i)==uRef );
@@ -441,17 +441,17 @@ static void TestInline ( unsigned int n, unsigned int k, bool bMapped, bool bWid
 		if ( uRead==n )
 		{
 			Check ( tReader.ReadHitRefView ( tView, sError ) );
-			for ( unsigned int i=0; i<tLeaf.m_uCount; ++i )
+			for ( uint32_t i=0; i<tLeaf.m_uCount; ++i )
 				Check ( tView.Get(i)==tReader.GetHitRefs()[i] );
 		}
 
 		// Verify the selected modes and reject an unknown mode.
-		unsigned uOffset = unsigned(tLeaf.m_uOffset+tLeaf.m_uHeaderSize);
-		for ( unsigned c=0; c<3; ++c )
+		uint32_t uOffset = uint32_t(tLeaf.m_uOffset+tLeaf.m_uHeaderSize);
+		for ( uint32_t c=0; c<3; ++c )
 			uOffset += tLeaf.m_dSizes[c];
 
 		if ( !bWide && !bHigh && !bMapped )
-			CheckInlineCorruption ( {tMemory.m_dData.data()+uOffset,tLeaf.m_dSizes[3]}, tLeaf.m_uCount, tLeaf.m_bShort );
+			CheckInlineCorruption ( {tMemory.m_dData.data()+uOffset,tLeaf.m_dSizes[3]}, tLeaf.m_uCount, tLeaf.m_bShort, tLeaf.m_uSingleField );
 
 		if ( n==256 && !bWide && !bHigh && !bMapped )
 		{
@@ -552,6 +552,20 @@ int main()
 {
 	TestDictionarySingleton();
 	TestInlineBitmap();
+	for ( uint32_t uField : {0U,1U,255U} )
+		for ( uint32_t uPos : {1U,63U,64U,127U,8191U,8192U,0x7fffffU} )
+			for ( uint32_t uEnd : {0U,1U} )
+			{
+				uint32_t uHit = (uField<<24) | (uEnd<<23) | uPos;
+				Check ( UnpackInlineHit ( PackSingleFieldHit(uHit), uField )==uHit );
+			}
+
+	for ( bool bMapped : {false,true} )
+		for ( uint32_t uField : {0U,1U,255U} )
+			for ( uint32_t n : {8U,256U,513U} )
+				for ( uint32_t k : {128U,192U,256U} )
+					TestInline ( n, k, bMapped, false, true, false, uField );
+
 	TestInlineValues();
 	TestAdjacentTerms();
 	for ( unsigned n : {1u,2u,16u,17u,127u,128u,129u,255u,256u,257u,513u} )

@@ -55,13 +55,15 @@ namespace postings
 //            | 2 inline-bitmap inline-byte-length:u16 inline-values external-offsets
 //   Each inline value is one unsigned LEB128 packed hit. In mixed mode, bit i (LSB first)
 //   selects posting i for the inline array. Both arrays preserve posting order.
+//   INLINE_HITS stores (position << 1) | field-end when
+//   the leaf names one field. All other leaves store the original packed hit.
 //   External offsets are base-relative and resolve to absolute byte offsets in .spp.
 //
 // .spp positions for one term in one document
 //   hitlist-entry = packed-hit-delta+ 0
 //   Each delta is a big-endian base-128 varint, starting from packed hit zero per document.
 //   A packed hit has the field ID in bits 31..24, field-end flag in bit 23 and word
-//   position in bits 22..0. Dictionary and leaf inline values store that hit directly.
+//   position in bits 22..0. Dictionary singletons store that hit directly.
 //
 // .spe leaf directory for each .spd doclist
 //   directory-entry = "SKP1" leaf-count:u32 (first-row:u32 last-row:u32 spd-offset:u64 max-tf:u32)+
@@ -159,7 +161,7 @@ private:
 	bool	WriteShort ( std::string & sError );
 	bool	Flush ( std::string & sError );
 	bool	EncodeHitRefs ( std::vector<uint8_t> & dOutput, std::string & sError ) const;
-	bool	PrepareHitRefs ( bool bShort, std::vector<uint8_t> & dOutput, std::string & sError );
+	bool	PrepareHitRefs ( bool bShort, uint32_t uSingleField, std::vector<uint8_t> & dOutput, std::string & sError );
 
 	Output_i &	m_tOutput;
 	Output_i *	m_pHits;

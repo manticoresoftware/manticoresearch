@@ -537,11 +537,15 @@ static void TestDirectHits ( uint32_t uCount, uint32_t uField, bool bMapped, boo
 				Check ( uRef==t.m_uHitRef );
 			else if ( !bWide )
 			{
-				Check ( IsSingleInlineHit(uRef)==(t.m_uTF==1) );
-				for ( uint32_t j=0; j<t.m_uTF; ++j )
-					Check ( PopInlineHit(uRef)==(t.m_uTF==1 ? uint32_t(t.m_uHitRef) : t.m_dHits[j]) );
+				postings::HitRef_c tRef(uRef);
+				Check ( tRef.IsInline() && tRef.IsSingle()==(t.m_uTF==1) );
+				if ( tRef.IsSingle() )
+					Check ( tRef.GetSingleHit()==uint32_t(t.m_uHitRef) );
 
-				Check ( !uRef );
+				for ( uint32_t j=0; j<t.m_uTF; ++j )
+					Check ( tRef.PopHit()==(t.m_uTF==1 ? uint32_t(t.m_uHitRef) : t.m_dHits[j]) );
+
+				Check ( !tRef.IsInline() );
 			}
 		}
 	}

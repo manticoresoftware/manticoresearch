@@ -36,7 +36,7 @@ class PostingProducer_i
 public:
 	virtual ~PostingProducer_i() = default;
 
-	// A tagged reference contains the posting's only hit in its low 32 bits.
+	// Whether hit references can be read as postings::HitRef_c values.
 	virtual bool HasTaggedHitRefs() const { return false; }
 
 	// Produce the next batch of matching rows, up to iCapacity entries.

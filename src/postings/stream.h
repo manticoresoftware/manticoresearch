@@ -9,6 +9,7 @@
 #pragma once
 
 #include "codec.h"
+#include "hitref.h"
 #include "singleton.h"
 #include <array>
 #include <memory>
@@ -77,24 +78,6 @@ namespace postings
 //   then the component version as a u32.
 
 constexpr unsigned COMPONENT_VERSION = 4;
-constexpr uint64_t INLINE_HIT = uint64_t(1)<<63;
-constexpr uint32_t MAX_DIRECT_HITS = 3;
-
-// The low word holds the first packed hit. Two optional bytes above it hold
-// subsequent positions and end markers in the same field. Bit 63 tags both forms.
-constexpr bool IsSingleInlineHit ( uint64_t uRef )
-{
-	return (uRef>>32)==(INLINE_HIT>>32);
-}
-
-// Consume a copied bookmark without referring back to the leaf that produced it.
-inline uint32_t PopInlineHit ( uint64_t & uRef )
-{
-	uint32_t uHit = uint32_t(uRef);
-	uint32_t uNext = uint8_t(uRef>>32);
-	uRef = uNext ? (uHit & 0xff000000U) | ((uNext&1)<<23) | (uNext>>1) | (uint64_t(uint8_t(uRef>>40))<<32) : 0;
-	return uHit;
-}
 
 constexpr size_t MAX_FIELDS = 256;
 constexpr size_t FIELD_WORDS = MAX_FIELDS/32;

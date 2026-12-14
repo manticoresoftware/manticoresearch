@@ -11,7 +11,7 @@
 //
 
 #include "searchnode.h"
-#include "postings/stream.h"
+#include "postings/hitcursor.h"
 #include "postingsproducers/termproducer.h"
 #include "postingsproducers/andproducer.h"
 #include "sphinxquery/sphinxquery.h"
@@ -549,7 +549,7 @@ private:
 	DWORD				MatchHitlistPositions ( const StoredMultiHit_t & tStored, int iMaxGap, DWORD & uReads, int64_t & iHits );
 
 	// Use a single inline hit as the anchor and search the other list within iMaxGap in the same field.
-	std::optional<DWORD>	TryMatchMixedProximity ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits );
+	std::optional<DWORD>	TryMatchAnchoredProximity ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits );
 
 	// Check one position per term. Return nullopt if any posting needs a position cursor.
 	template<bool PROXIMITY>
@@ -6041,57 +6041,33 @@ PositionalMatcher_fn ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetPositionalMatcher (
 
 
 template <bool USE_BM25,bool TEST_FIELDS>
-std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::TryMatchMixedProximity ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits )
+std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::TryMatchAnchoredProximity ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits )
 {
-	const bool bFirstSingle = postings::IsSingleInlineHit(pRefs[0]);
-	if ( bFirstSingle==postings::IsSingleInlineHit(pRefs[1]) )
+	postings::HitRef_c dRefs[] { postings::HitRef_c(pRefs[0]), postings::HitRef_c(pRefs[1]) };
+	if ( dRefs[0].IsSingle()==dRefs[1].IsSingle() )
 		return {};
 
-	const int iInline = bFirstSingle ? 0 : 1;
-	const Hitpos_t uAnchor = Hitpos_t(pRefs[iInline]);
+	const int iAnchor = dRefs[0].IsSingle() ? 0 : 1;
+	const Hitpos_t uAnchor = dRefs[iAnchor].GetSingleHit();
 	const int iField = HITMAN::GetField(uAnchor);
 	if constexpr ( TEST_FIELDS )
-		if ( !m_dNodes[iInline].m_dQueriedFields.Test(iField) )
+		if ( !m_dNodes[iAnchor].m_dQueriedFields.Test(iField) )
 			return 0;
 
 	++iHits;
-	const auto & tExternal = m_dNodes[1-iInline];
+	const auto & tOther = m_dNodes[1-iAnchor];
 	if constexpr ( TEST_FIELDS )
-		if ( !tExternal.m_dQueriedFields.Test(iField) )
+		if ( !tOther.m_dQueriedFields.Test(iField) )
 			return 0;
 
 	// Only hits in the anchor's field and within the inclusive distance can match.
 	const int iPos = HITMAN::GetPos(uAnchor);
 	const Hitpos_t uMin = HITMAN::Create ( iField, std::max ( 0, iPos-iMaxGap ) );
 	const Hitpos_t uMax = HITMAN::Create ( iField, std::min ( HITMAN::GetPos(UINT32_MAX), iPos+iMaxGap ) );
-	uint64_t uOther = pRefs[1-iInline];
-	if ( uOther & postings::INLINE_HIT )
-	{
-		// The entire opposite list is already in the bookmark.
-		do
-		{
-			++iHits;
-			const Hitpos_t uPos = HITMAN::GetPosWithField ( postings::PopInlineHit(uOther) );
-			if ( uPos>=uMin )
-				return uPos<=uMax ? 1U<<iField : 0;
-		} while ( uOther );
 
-		return 0;
-	}
-
-	tExternal.m_pQword->SeekHitlist ( pRefs[1-iInline] );
-
-	for ( ;; )
-	{
-		const Hitpos_t uHit = tExternal.m_pQword->GetNextHit();
-		if ( uHit==EMPTY_HIT || (!(++uReads & 4095) && !CheckContinue()) )
-			return 0;
-
-		++iHits;
-		const Hitpos_t uPos = HITMAN::GetPosWithField(uHit);
-		if ( uPos>=uMin )
-			return uPos<=uMax ? 1U<<iField : 0;
-	}
+	postings::HitCursor_c tCursor ( *tOther.m_pQword, dRefs[1-iAnchor] );
+	const Hitpos_t uPos = tCursor.AdvanceTo ( uMin, uReads, iHits, [this]() { return CheckContinue(); } );
+	return uPos!=EMPTY_HIT && uPos<=uMax ? 1U<<iField : 0;
 }
 
 
@@ -6104,12 +6080,12 @@ std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchInlinePositions (
 	int iHits = 0;
 	ARRAY_FOREACH ( i, m_dNodes )
 	{
-		const SphOffset_t iRef = tStored.m_dHitlistOffsets[i];
-		if ( !postings::IsSingleInlineHit(iRef) )
+		const postings::HitRef_c tRef ( tStored.m_dHitlistOffsets[i] );
+		if ( !tRef.IsSingle() )
 			return {}; // Multiple positions need a cursor even when stored inline.
 
 		const auto & tNode = m_dNodes[i];
-		Hitpos_t uHit = Hitpos_t(iRef);
+		Hitpos_t uHit = tRef.GetSingleHit();
 		int iField = HITMAN::GetField(uHit);
 		if constexpr ( TEST_FIELDS )
 			if ( !tNode.m_dQueriedFields.Test(iField) )
@@ -6190,7 +6166,7 @@ DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocPositions ( const StoredMulti
 		return MatchHitlistPositions<PROXIMITY> ( tStored, iMaxGap, uReads, iHits );
 
 	if constexpr ( PROXIMITY )
-		if ( auto uFields = TryMatchMixedProximity ( tStored.m_dHitlistOffsets.Begin(), iMaxGap, uReads, iHits ) )
+		if ( auto uFields = TryMatchAnchoredProximity ( tStored.m_dHitlistOffsets.Begin(), iMaxGap, uReads, iHits ) )
 			return *uFields;
 
 	if ( auto uFields = MatchInlinePositions<PROXIMITY> ( tStored, iMaxGap, iHits ) )

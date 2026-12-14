@@ -54,7 +54,7 @@ void BlockIndexQword_T<MAPPED>::ResetCursor()
 {
 	m_tDoc.m_tRowID = INVALID_ROWID;
 	m_bHitEOF = true;
-	m_uInlineHits = 0;
+	m_tInlineHits = {};
 	m_bOpen = false;
 	m_bEOF = false;
 	m_iOrdinal = 0;
@@ -285,15 +285,16 @@ template<bool MAPPED>
 void BlockIndexQword_T<MAPPED>::SeekHitlist ( SphOffset_t uOffset )
 {
 	m_iHitPos = EMPTY_HIT;
-	m_uInlineHits = 0;
+	m_tInlineHits = {};
 	m_bHitEOF = true;
 
 	if ( !m_bHasHitlist )
 		return;
 
-	if ( uint64_t(uOffset) & postings::INLINE_HIT )
+	const postings::HitRef_c tRef { uint64_t(uOffset) };
+	if ( tRef.IsInline() )
 	{
-		m_uInlineHits = uint64_t(uOffset);
+		m_tInlineHits = tRef;
 		m_bHitEOF = false;
 		return;
 	}
@@ -314,10 +315,10 @@ Hitpos_t BlockIndexQword_T<MAPPED>::GetNextHit()
 	if ( m_bHitEOF || !m_bHasHitlist || !m_sError.empty() )
 		return EMPTY_HIT;
 
-	if ( m_uInlineHits )
+	if ( m_tInlineHits.IsInline() )
 	{
-		DWORD uHit = postings::PopInlineHit(m_uInlineHits);
-		m_bHitEOF = !m_uInlineHits;
+		DWORD uHit = m_tInlineHits.PopHit();
+		m_bHitEOF = !m_tInlineHits.IsInline();
 		return uHit;
 	}
 

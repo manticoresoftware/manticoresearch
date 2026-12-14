@@ -36,6 +36,7 @@ private:
 	void						ExtractRows ( RowID_t tBase, const DWORD * pBits, int iWords );
 	bool						SubtractRows();
 
+	int							MergeBalancedRows ( const DecodedPostingRows_t & tLeft, const DecodedPostingRows_t & tRight, uint64_t uEnd );
 	bool						IntersectRowsWithOrdinals ( const PostingWindow_t & tWindow );
 
 	using RowOrdinals_t = std::array<std::array<uint16_t,postings::MAX_VALUES>,2>;
@@ -72,6 +73,54 @@ PostingCandidateBatch_t BlockAndProducer_c::NextCandidates ( int iCapacity )
 }
 
 
+// Skewed lists usually advance the same cursor, making the branching merge cheaper.
+static bool CanUseBranchlessMerge ( const DecodedPostingRows_t & tLeft, const DecodedPostingRows_t & tRight )
+{
+	constexpr int MAX_DENSITY_RATIO = 3;
+	const int i = tLeft.m_iBegin;
+	const int j = tRight.m_iBegin;
+	const int iLeft = tLeft.m_iEnd-i;
+	const int iRight = tRight.m_iEnd-j;
+	if ( tLeft.m_pFields || tRight.m_pFields || iLeft<2 || iRight<2 )
+		return false;
+
+	// Compare the densities (remaining rows / row ID span) by cross multiplication.
+	const int64_t iLeftSpan = int64_t(tLeft.m_pRows[tLeft.m_iEnd-1])-tLeft.m_pRows[i]+1;
+	const int64_t iRightSpan = int64_t(tRight.m_pRows[tRight.m_iEnd-1])-tRight.m_pRows[j]+1;
+	const int64_t iA = iLeft*iRightSpan;
+	const int64_t iB = iRight*iLeftSpan;
+	return std::max ( iA, iB )<=MAX_DENSITY_RATIO*std::min ( iA, iB );
+}
+
+
+int BlockAndProducer_c::MergeBalancedRows ( const DecodedPostingRows_t & tLeft, const DecodedPostingRows_t & tRight, uint64_t uEnd )
+{
+	auto & dOrdinals = *m_pOrdinals;
+	int iCount = 0;
+	int i = tLeft.m_iBegin;
+	int j = tRight.m_iBegin;
+
+	// Overwrite the same output slot until the row IDs agree. Each match consumes
+	// one row from both leaves, so an active pair always has a free slot.
+	while ( i<tLeft.m_iEnd && j<tRight.m_iEnd )
+	{
+		const RowID_t tA = tLeft.m_pRows[i];
+		const RowID_t tB = tRight.m_pRows[j];
+		if ( tA>=uEnd || tB>=uEnd )
+			break;
+
+		dOrdinals[0][iCount] = uint16_t(i);
+		dOrdinals[1][iCount] = uint16_t(j);
+		m_dRows[iCount] = tA;
+		iCount += ( tA==tB );
+		i += ( tA<=tB );
+		j += ( tB<=tA );
+	}
+
+	return iCount;
+}
+
+
 bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const PostingWindow_t & tWindow )
 {
 	const auto & tPayloads = m_tSetup.m_tPayloads;
@@ -86,6 +135,12 @@ bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const PostingWindow_t & tWi
 	if ( !m_pOrdinals )
 		m_pOrdinals = std::make_unique<RowOrdinals_t>();
 
+	if ( CanUseBranchlessMerge ( tLeft, tRight ) )
+	{
+		m_iCount = MergeBalancedRows ( tLeft, tRight, tWindow.m_uEnd );
+		return true;
+	}
+
 	m_iCount = 0;
 	int i = tLeft.m_iBegin;
 	int j = tRight.m_iBegin;
@@ -98,13 +153,13 @@ bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const PostingWindow_t & tWi
 
 		if ( tA<tB )
 		{
-			++i;
+			do { ++i; } while ( i<tLeft.m_iEnd && tLeft.m_pRows[i]<tB );
 			continue;
 		}
 
 		if ( tB<tA )
 		{
-			++j;
+			do { ++j; } while ( j<tRight.m_iEnd && tRight.m_pRows[j]<tA );
 			continue;
 		}
 

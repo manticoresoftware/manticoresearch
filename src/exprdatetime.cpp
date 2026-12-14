@@ -614,17 +614,20 @@ int Expr_DateAdd_c::IntEval ( const CSphMatch & tMatch ) const
 
 	case TimeUnit_e::MONTH:
 	case TimeUnit_e::QUARTER:
-	{
-		iAdd *= m_eUnit==TimeUnit_e::QUARTER ? 3 : 1;
-
-		const auto tNextMonth = cctz::civil_month(tCS) + iAdd;
-		const auto tLastDayOfNextMonth = cctz::civil_second ( cctz::civil_day(tNextMonth + 1) - 1 );
-		const auto tNormalized = cctz::civil_second ( tCS.year(), tCS.month() + iAdd, tCS.day(), tCS.hour(), tCS.minute(), tCS.second() );
-		return ConvertTime ( std::min ( tNormalized, tLastDayOfNextMonth ) );
-	}
-
 	case TimeUnit_e::YEAR:
-		return ConvertTime ( cctz::civil_second ( tCS.year() + iAdd, tCS.month(), tCS.day(), tCS.hour(), tCS.minute(), tCS.second() ) );
+	{
+		int64_t iMonths = iAdd;
+		if ( m_eUnit==TimeUnit_e::QUARTER )
+			iMonths *= 3;
+		else if ( m_eUnit==TimeUnit_e::YEAR )
+			iMonths *= 12;
+
+		// clamp the day to the last day of the target month (e.g. Jan 31 + 1 month = Feb 28), keep the time of day
+		const auto tNextMonth = cctz::civil_month(tCS) + iMonths;
+		const auto tLastDayOfNextMonth = cctz::civil_day(tNextMonth + 1) - 1;
+		const int iDay = std::min ( tCS.day(), tLastDayOfNextMonth.day() );
+		return ConvertTime ( cctz::civil_second ( tNextMonth.year(), tNextMonth.month(), iDay, tCS.hour(), tCS.minute(), tCS.second() ) );
+	}
 
 	default:
 		assert ( 0 && "Unknown time unit" );

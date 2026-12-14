@@ -41,20 +41,21 @@ public:
 	const uint8_t *	GetMappedData() const final	{ return m_bMapped ? m_dData.data() : nullptr; }
 	uint64_t		GetSize() const final		{ return m_dData.size(); }
 	uint64_t		GetPos() const final		{ return m_dData.size(); }
+	void		Rewind ( uint64_t uOffset ) final	{ Check ( uOffset<=m_dData.size() ); m_dData.resize(uOffset); }
 
-	bool			Write ( Bytes_t t, std::string & ) final
+	bool			Write ( VecTraits_T<const BYTE> t, std::string & ) final
 	{
-		if ( t.m_iSize )
-			m_dData.insert ( m_dData.end(), t.m_pData, t.m_pData+t.m_iSize );
+		if ( !t.IsEmpty() )
+			m_dData.insert ( m_dData.end(), t.Begin(), t.End() );
 
 		return true;
 	}
 
 
-	bool			Patch ( uint64_t uOffset, Bytes_t t, std::string & ) final
+	bool			Patch ( uint64_t uOffset, VecTraits_T<const BYTE> t, std::string & ) final
 	{
-		Check ( uOffset<=m_dData.size() && t.m_iSize<=m_dData.size()-uOffset );
-		std::memcpy ( m_dData.data()+uOffset, t.m_pData, t.m_iSize );
+		Check ( uOffset<=m_dData.size() && t.GetLengthBytes()<=m_dData.size()-uOffset );
+		std::memcpy ( m_dData.data()+uOffset, t.Begin(), t.GetLengthBytes() );
 		return true;
 	}
 
@@ -117,12 +118,12 @@ static void Test ( unsigned n, unsigned uFields, Codec_e eCodec, bool bPositions
 		Check ( tReader.ReadRowBlock ( tBlock, sError ) );
 
 		std::vector<uint8_t> dPayload;
-		if ( tBlock.m_tPayload.m_iSize )
-			dPayload.assign ( tBlock.m_tPayload.m_pData, tBlock.m_tPayload.m_pData+tBlock.m_tPayload.m_iSize );
+		if ( !tBlock.m_tPayload.IsEmpty() )
+			dPayload.assign ( tBlock.m_tPayload.Begin(), tBlock.m_tPayload.End() );
 
 		alignas(16) std::array<uint32_t,MAX_VALUES> dLowFields;
 		Check ( tReader.ReadLowFields ( dLowFields.data(), sError ) );
-		Check ( std::equal ( dPayload.begin(), dPayload.end(), tBlock.m_tPayload.m_pData ) );
+		Check ( std::equal ( dPayload.begin(), dPayload.end(), tBlock.m_tPayload.Begin() ) );
 		Check ( tReader.ReadRows(sError) && tReader.ReadFields(sError) );
 		Check ( tReader.GetDecodeCounts()[2]==0 && tReader.GetDecodeCounts()[3]==0 );
 		for ( unsigned i=0; i<tReader.GetLeaf().m_uCount; ++i, ++iRow )
@@ -285,38 +286,37 @@ static void TestAdjacentTerms()
 }
 
 
-static void CheckInlineCorruption ( Bytes_t tData, uint32_t uCount, bool bShort, uint32_t uField )
+static void CheckInlineCorruption ( VecTraits_T<const BYTE> tData, uint32_t uCount, bool bShort, uint32_t uField )
 {
-	auto fnFrame = [] ( StreamDesc_t tStream, Bytes_t & tFrame, uint32_t * pValues, size_t iCount, std::string & sError )
+	auto fnFrame = [] ( StreamDesc_t tStream, VecTraits_T<const BYTE> & tFrame, uint32_t * pValues, size_t iCount, std::string & sError )
 	{
-		if ( tFrame.m_iSize<4 )
+		if ( tFrame.GetLengthBytes()<4 )
 			return false;
 
 		uint32_t uBytes = 0;
 		for ( uint32_t i=0; i<4; ++i )
-			uBytes |= uint32_t(tFrame.m_pData[i])<<(i*8);
+			uBytes |= uint32_t(tFrame[i])<<(i*8);
 
-		if ( uBytes>tFrame.m_iSize-4 )
+		if ( uBytes>tFrame.GetLengthBytes()-4 )
 			return false;
 
 		IntegerDesc_t tDesc;
-		Bytes_t tInts { tFrame.m_pData+4, uBytes };
+		const auto tInts = tFrame.Slice ( 4, uBytes );
 		if ( !InspectIntegers ( tStream, tInts, tDesc, sError ) || tDesc.m_uCount!=iCount || !DecodeIntegersInto ( tStream, tInts, pValues, iCount, sError ) )
 			return false;
 
-		tFrame.m_pData += 4+uBytes;
-		tFrame.m_iSize -= 4+uBytes;
+		tFrame = tFrame.Slice(4+uBytes);
 		return true;
 	};
 
 	uint64_t dRefs[MAX_VALUES];
 	std::string sError;
-	for ( size_t i=0; i<tData.m_iSize; ++i )
-		Check ( !ReadInlineHitRefs<true> ( {tData.m_pData,i}, uCount, bShort, dRefs, fnFrame, sError, uField ) );
+	for ( size_t i=0; i<tData.GetLengthBytes(); ++i )
+		Check ( !ReadInlineHitRefs<true> ( tData.Slice ( 0, i ), uCount, bShort, dRefs, fnFrame, sError, uField ) );
 
-	std::vector<uint8_t> dExtra ( tData.m_pData, tData.m_pData+tData.m_iSize );
+	std::vector<uint8_t> dExtra ( tData.Begin(), tData.End() );
 	dExtra.push_back(0);
-	Check ( !ReadInlineHitRefs<true> ( {dExtra.data(),dExtra.size()}, uCount, bShort, dRefs, fnFrame, sError, uField ) );
+	Check ( !ReadInlineHitRefs<true> ( Bytes(dExtra), uCount, bShort, dRefs, fnFrame, sError, uField ) );
 }
 
 
@@ -341,7 +341,7 @@ static void TestInlineBitmap()
 
 static void TestInlineValues()
 {
-	auto fnNoFrame = [] ( StreamDesc_t, Bytes_t &, uint32_t *, size_t, std::string & ) { return false; };
+	auto fnNoFrame = [] ( StreamDesc_t, VecTraits_T<const BYTE> &, uint32_t *, size_t, std::string & ) { return false; };
 	std::string sError;
 	for ( uint32_t uHit : {1u,127u,128u,16383u,16384u,2097151u,2097152u,268435455u,268435456u,UINT32_MAX} )
 	{
@@ -355,17 +355,17 @@ static void TestInlineValues()
 		} while ( uValue );
 
 		uint64_t uChecked, uTrusted;
-		Check ( ReadInlineHitRefs<true> ( {dData.data(),dData.size()}, 1, true, &uChecked, fnNoFrame, sError, MAX_FIELDS ) );
-		Check ( ReadInlineHitRefs<false> ( {dData.data(),dData.size()}, 1, true, &uTrusted, fnNoFrame, sError, MAX_FIELDS ) );
+		Check ( ReadInlineHitRefs<true> ( Bytes(dData), 1, true, &uChecked, fnNoFrame, sError, MAX_FIELDS ) );
+		Check ( ReadInlineHitRefs<false> ( Bytes(dData), 1, true, &uTrusted, fnNoFrame, sError, MAX_FIELDS ) );
 		Check ( uChecked==(INLINE_HIT | uHit) && uTrusted==uChecked );
-		CheckInlineCorruption ( {dData.data(),dData.size()}, 1, true, MAX_FIELDS );
+		CheckInlineCorruption ( Bytes(dData), 1, true, MAX_FIELDS );
 	}
 
 	const auto uInlineMode = uint8_t(HitRefMode_e::ALL_INLINE);
 	for ( const std::vector<uint8_t> & dData : std::vector<std::vector<uint8_t>> { {uInlineMode,0}, {uInlineMode,128,0}, {uInlineMode,129,0}, {uInlineMode,128,128,128,128,16}, {uInlineMode,128,128,128,128,128,1}, {uInlineMode,255,255,255,255,255} } )
 	{
 		uint64_t uHit;
-		Check ( !ReadInlineHitRefs<true> ( {dData.data(),dData.size()}, 1, true, &uHit, fnNoFrame, sError, MAX_FIELDS ) );
+		Check ( !ReadInlineHitRefs<true> ( Bytes(dData), 1, true, &uHit, fnNoFrame, sError, MAX_FIELDS ) );
 	}
 }
 
@@ -465,7 +465,7 @@ static void TestInline ( uint32_t n, uint32_t k, bool bMapped, bool bWide, bool 
 			if ( k==192 )
 				Check ( eMode==HitRefMode_e::MIXED );
 
-			tMemory.m_dData[uOffset] = 3;
+			tMemory.m_dData[uOffset] = 0xff;
 			ReaderValidation_c tBad(tMemory);
 			Check ( tBad.Open ( 1, sError ) && tBad.Next ( 0, sError ) && !tBad.ReadHitRefs(sError) );
 			tMemory.m_dData[uOffset] = uint8_t(eMode);
@@ -473,6 +473,87 @@ static void TestInline ( uint32_t n, uint32_t k, bool bMapped, bool bWide, bool 
 	}
 
 	Check ( uRead==n );
+}
+
+
+static void TestDirectHits ( uint32_t uCount, uint32_t uField, bool bMapped, bool bWide )
+{
+	Memory_c tDocs, tHits;
+	tDocs.m_bMapped = bMapped;
+	Writer_c tWriter ( tDocs, &tHits );
+	TermDesc_t tDesc;
+	tDesc.m_uFields = uField+1;
+	tDesc.m_tHitRefs = {Codec_e::INLINE_HITS};
+
+	std::string sError;
+	Check ( tWriter.Begin ( tDesc, sError ) );
+
+	const uint32_t uBase = uField<<24;
+	std::vector<Posting_t> dExpected;
+	for ( uint32_t i=0; i<uCount; ++i )
+	{
+		Posting_t t;
+		t.m_uRow = i;
+		t.m_uTF = 1+i%3;
+		t.m_dFields[uField>>5] = 1U<<(uField&31);
+		if ( t.m_uTF==1 )
+			t.m_uHitRef = INLINE_HIT | uBase | 0x80003f;
+		else
+		{
+			t.m_uHitRef = tHits.GetPos();
+			t.m_dHits[0] = uBase | 63;
+			t.m_dHits[1] = uBase | 64;
+			t.m_dHits[t.m_uTF-1] = uBase | 0x800000 | (bWide && i==uCount-1 ? 128 : 127);
+			tHits.m_dData.insert ( tHits.m_dData.end(), t.m_uTF+1, 0 );
+		}
+
+		dExpected.push_back(t);
+		Check ( tWriter.Add ( t, sError ) );
+	}
+
+	Check ( tWriter.Finish(sError) );
+	Check ( (tHits.GetSize()==1)==!bWide );
+
+	Reader_c tReader(tDocs);
+	ReaderValidation_c tChecked(tDocs);
+	Check ( tReader.Open ( 1, sError ) && tChecked.Open ( 1, sError ) );
+
+	HitRefView_c tView;
+	uint32_t uRead = 0;
+	while ( uRead<uCount )
+	{
+		Check ( tReader.Next ( 0, sError ) && tChecked.Next ( 0, sError ) && !tReader.IsEOF() );
+		Check ( tReader.ReadHitRefView ( tView, sError ) && tReader.ReadHitRefs(sError) );
+		Check ( !tReader.GetDecodeCounts()[2] && tChecked.Validate(sError) );
+
+		const auto & tLeaf = tReader.GetLeaf();
+		for ( uint32_t i=0; i<tLeaf.m_uCount; ++i, ++uRead )
+		{
+			uint64_t uRef = tView.Get(i);
+			Check ( uRef==tReader.GetHitRefs()[i] && uRef==tChecked.GetHitRefs()[i] );
+
+			const auto & t = dExpected[uRead];
+			if ( bWide && t.m_uTF>1 )
+				Check ( uRef==t.m_uHitRef );
+			else if ( !bWide )
+			{
+				Check ( IsSingleInlineHit(uRef)==(t.m_uTF==1) );
+				for ( uint32_t j=0; j<t.m_uTF; ++j )
+					Check ( PopInlineHit(uRef)==(t.m_uTF==1 ? uint32_t(t.m_uHitRef) : t.m_dHits[j]) );
+
+				Check ( !uRef );
+			}
+		}
+	}
+}
+
+
+static void TestInvalidDirectHits()
+{
+	std::string sError;
+	uint64_t uRef;
+	for ( const auto & dData : std::vector<std::vector<uint8_t>> { {}, {0}, {0x81}, {4,0xc1}, {4,0x82}, {5,6,0xc1}, {6,4,0xc1}, {1,2} } )
+		Check ( !ReadDirectHits<true> ( Bytes(dData), 1, 0, &uRef, sError ) );
 }
 
 
@@ -550,6 +631,16 @@ static void TestDictionarySingleton()
 
 int main()
 {
+	TestInvalidDirectHits();
+	for ( bool bMapped : {false,true} )
+		for ( uint32_t uField : {0U,1U,255U} )
+		{
+			for ( uint32_t n : {3U,17U,256U,513U} )
+				TestDirectHits ( n, uField, bMapped, false );
+
+			TestDirectHits ( 3, uField, bMapped, true );
+		}
+
 	TestDictionarySingleton();
 	TestInlineBitmap();
 	for ( uint32_t uField : {0U,1U,255U} )

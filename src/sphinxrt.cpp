@@ -4878,10 +4878,14 @@ static bool WriteBlockPosting ( postings::DiskWriter_c & tBlockWriter, CSphWrite
 	if ( bHasHitlist )
 	{
 		DWORD uLastHit = 0;
+		uint32_t iHit = 0;
 		auto fnWriteHit = [&] ( DWORD uValue )
 		{
 			unsigned f = HITMAN::GetField(uValue);
 			tPosting.m_dFields[f/32] |= 1U<<(f%32);
+			if ( iHit<postings::MAX_DIRECT_HITS )
+				tPosting.m_dHits[iHit++] = uValue;
+
 			tWriterHits.ZipInt ( uValue-std::exchange(uLastHit,uValue) );
 		};
 

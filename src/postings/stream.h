@@ -53,10 +53,15 @@ namespace postings
 //   hit-refs = 0 external-offsets
 //            | 1 inline-values
 //            | 2 inline-bitmap inline-byte-length:u16 inline-values external-offsets
-//   Each inline value is one unsigned LEB128 packed hit. In mixed mode, bit i (LSB first)
-//   selects posting i for the inline array. Both arrays preserve posting order.
-//   INLINE_HITS stores (position << 1) | field-end when
-//   the leaf names one field. All other leaves store the original packed hit.
+//            | 3 extra-positions first-positions[count]
+//   first-position = (0:1 end:1 position:6) for TF 1 or (tf:2 position:6) for TF 2 or 3.
+//   extra-positions = (position:7 end:1) for each subsequent hit in posting order.
+//   Mode 3 uses a shared field and one byte per hit. Positions are absolute.
+//   In modes 1 and 2 each inline value is one unsigned LEB128 packed hit.
+//   In mixed mode, bit i (LSB first) selects posting i for the inline array.
+//   Both arrays preserve posting order.
+//   In modes 1 and 2 a single-field leaf stores (position << 1) | field-end.
+//   Other leaves store the original packed hit.
 //   External offsets are base-relative and resolve to absolute byte offsets in .spp.
 //
 // .spp positions for one term in one document
@@ -73,6 +78,24 @@ namespace postings
 
 constexpr unsigned COMPONENT_VERSION = 4;
 constexpr uint64_t INLINE_HIT = uint64_t(1)<<63;
+constexpr uint32_t MAX_DIRECT_HITS = 3;
+
+// The low word holds the first packed hit. Two optional bytes above it hold
+// subsequent positions and end markers in the same field. Bit 63 tags both forms.
+constexpr bool IsSingleInlineHit ( uint64_t uRef )
+{
+	return (uRef>>32)==(INLINE_HIT>>32);
+}
+
+// Consume a copied bookmark without referring back to the leaf that produced it.
+inline uint32_t PopInlineHit ( uint64_t & uRef )
+{
+	uint32_t uHit = uint32_t(uRef);
+	uint32_t uNext = uint8_t(uRef>>32);
+	uRef = uNext ? (uHit & 0xff000000U) | ((uNext&1)<<23) | (uNext>>1) | (uint64_t(uint8_t(uRef>>40))<<32) : 0;
+	return uHit;
+}
+
 constexpr size_t MAX_FIELDS = 256;
 constexpr size_t FIELD_WORDS = MAX_FIELDS/32;
 constexpr size_t TERM_HEADER_SIZE = 32;
@@ -80,7 +103,7 @@ constexpr size_t LEAF_HEADER_SIZE = 40;
 constexpr size_t MAX_LEAF_BYTES = 512*1024;
 
 // Hit-reference layout within a leaf.
-enum class HitRefMode_e : uint8_t { ALL_EXTERNAL = 0, ALL_INLINE = 1, MIXED = 2 };
+enum class HitRefMode_e : uint8_t { ALL_EXTERNAL = 0, ALL_INLINE = 1, MIXED = 2, DIRECT = 3 };
 
 enum class Column_e { ROWS, FIELDS, TF, HITREFS, COUNT };
 constexpr size_t COLUMNS = size_t(Column_e::COUNT);
@@ -101,6 +124,9 @@ struct Posting_t
 	uint32_t	m_uRow = 0;		// Internal row ID within the disk index or chunk.
 	uint32_t	m_uTF = 0;		// Number of occurrences of this term in the document.
 	uint64_t	m_uHitRef = 0;	// Absolute .spp byte offset, or INLINE_HIT | packed 32-bit hit when TF is 1.
+
+	// Candidate positions for a short multi-hit list. Its .spp offset stays valid until the leaf closes.
+	std::array<uint32_t,MAX_DIRECT_HITS>	m_dHits {};
 
 	// Fields containing the term: field f is bit f%32 in word f/32.
 	std::array<uint32_t,FIELD_WORDS>	m_dFields {};
@@ -128,9 +154,11 @@ public:
 	virtual ~Output_i() = default;
 
 	virtual uint64_t	GetPos() const = 0;
-	virtual bool		Write ( Bytes_t tData, std::string & sError ) = 0;
+	virtual bool		Write ( VecTraits_T<const BYTE> tData, std::string & sError ) = 0;
+	// Discard the tail when the entire leaf can carry its own hitlists.
+	virtual void		Rewind ( uint64_t uOffset ) = 0;
 	// Patch already-written bytes without truncating or moving the append position.
-	virtual bool		Patch ( uint64_t uOffset, Bytes_t tData, std::string & sError ) = 0;
+	virtual bool		Patch ( uint64_t uOffset, VecTraits_T<const BYTE> tData, std::string & sError ) = 0;
 };
 
 class Input_i
@@ -161,6 +189,7 @@ private:
 	bool	WriteShort ( std::string & sError );
 	bool	Flush ( std::string & sError );
 	bool	EncodeHitRefs ( std::vector<uint8_t> & dOutput, std::string & sError ) const;
+	bool	TryDirectHits ( std::vector<uint8_t> & dOutput ) const;
 	bool	PrepareHitRefs ( bool bShort, uint32_t uSingleField, std::vector<uint8_t> & dOutput, std::string & sError );
 
 	Output_i &	m_tOutput;
@@ -218,7 +247,7 @@ public:
 
 private:
 	// The view borrows the input mapping or dBuffer; consume it before either is replaced.
-	bool	ReadColumn ( Column_e eColumn, Bytes_t & tData, std::vector<uint8_t> & dBuffer, std::string & sError );
+	bool	ReadColumn ( Column_e eColumn, VecTraits_T<const BYTE> & tData, std::vector<uint8_t> & dBuffer, std::string & sError );
 	void	OpenDictionarySingleton ( uint64_t uLocator, const uint8_t * pRecord );
 	bool	Fail ( std::string & sError, const char * sMessage );
 	bool	CheckFields ( std::string & sError );
@@ -228,7 +257,7 @@ private:
 	Input_i &						m_tInput;
 	std::vector<uint8_t>			m_dReadBuffer;
 	std::vector<uint8_t>			m_dRowBuffer;
-	Bytes_t						m_tRowData;
+	VecTraits_T<const BYTE>			m_tRowData;
 	TermDesc_t						m_tDesc;
 	Leaf_t							m_tLeaf;
 

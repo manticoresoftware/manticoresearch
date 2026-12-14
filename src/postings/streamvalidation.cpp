@@ -35,26 +35,25 @@ bool Error ( std::string & sError, const char * sMessage )
 }
 
 
-bool Frame ( StreamDesc_t tStream, Bytes_t & tData, uint32_t * pValues, size_t iCount, std::string & sError )
+bool Frame ( StreamDesc_t tStream, VecTraits_T<const BYTE> & tData, uint32_t * pValues, size_t iCount, std::string & sError )
 {
-	if ( tData.m_iSize<4 )
+	if ( tData.GetLengthBytes()<4 )
 		return Error ( sError, "truncated posting column" );
 
-	assert ( tData.m_iSize>=4 );
-	size_t iSize = size_t(Get(tData.m_pData,4));
-	if ( iSize>tData.m_iSize-4 )
+	assert ( tData.GetLengthBytes()>=4 );
+	size_t iSize = size_t(Get(tData.Begin(),4));
+	if ( iSize>tData.GetLengthBytes()-4 )
 		return Error ( sError, "posting frame exceeds column" );
 
-	assert ( iSize<=tData.m_iSize-4 );
-	Bytes_t tFrame { tData.m_pData+4, iSize };
+	assert ( iSize<=tData.GetLengthBytes()-4 );
+	const auto tFrame = tData.Slice ( 4, iSize );
 	IntegerDesc_t tDesc;
 	if ( !InspectIntegers ( tStream, tFrame, tDesc, sError ) || tDesc.m_uCount!=iCount )
 		return Error ( sError, "posting frame count/encoding mismatch" );
 
-	assert ( tFrame.m_iSize>=INTEGER_HEADER_SIZE && Get(tFrame.m_pData+2,2)==iCount );
+	assert ( tFrame.GetLengthBytes()>=INTEGER_HEADER_SIZE && Get(tFrame.Begin()+2,2)==iCount );
 	DecodeIntegersInto ( tStream, tFrame, pValues, iCount, sError );
-	tData.m_pData += 4+iSize;
-	tData.m_iSize -= 4+iSize;
+	tData = tData.Slice(4+iSize);
 	return true;
 }
 
@@ -282,7 +281,7 @@ bool ReaderValidation_c::Next ( uint32_t uMinRow, std::string & sError )
 }
 
 
-bool ReaderValidation_c::ReadColumn ( Column_e eColumn, Bytes_t & tData, std::vector<uint8_t> & dBuffer, std::string & sError )
+bool ReaderValidation_c::ReadColumn ( Column_e eColumn, VecTraits_T<const BYTE> & tData, std::vector<uint8_t> & dBuffer, std::string & sError )
 {
 	CHECK_DATA ( !(m_bError || m_bEOF || !m_bHaveLeaf), "no current posting leaf" );
 
@@ -291,7 +290,7 @@ bool ReaderValidation_c::ReadColumn ( Column_e eColumn, Bytes_t & tData, std::ve
 	for ( size_t i=0; i<iColumn; ++i )
 		uOffset += m_tLeaf.m_dSizes[i];
 
-	size_t iSize = m_tLeaf.m_dSizes[iColumn];
+	const uint32_t iSize = m_tLeaf.m_dSizes[iColumn];
 	CHECK_DATA ( uOffset<=m_tInput.GetSize() && iSize<=m_tInput.GetSize()-uOffset, "posting column outside file" );
 
 	if ( const uint8_t * pMap = m_tInput.GetMappedData() )
@@ -302,7 +301,7 @@ bool ReaderValidation_c::ReadColumn ( Column_e eColumn, Bytes_t & tData, std::ve
 		if ( iSize && !m_tInput.Read ( uOffset, dBuffer.data(), iSize, sError ) )
 			return Fail ( sError, "posting column read failed" );
 
-		tData = { dBuffer.data(), dBuffer.size() };
+		tData = Bytes(dBuffer);
 	}
 
 	return true;
@@ -316,7 +315,7 @@ bool ReaderValidation_c::ReadRows ( std::string & sError )
 
 	if ( m_tLeaf.m_bShort )
 	{
-		Bytes_t tData;
+		VecTraits_T<const BYTE> tData;
 		if ( !ReadColumn ( Column_e::ROWS, tData, m_dReadBuffer, sError ) || !ShortRows<true> ( tData, m_tLeaf.m_uCount, m_dRows.data(), sError ) )
 			return Fail ( sError, "invalid short posting rows" );
 
@@ -327,7 +326,7 @@ bool ReaderValidation_c::ReadRows ( std::string & sError )
 		return true;
 	}
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::ROWS, tData, m_dReadBuffer, sError ) )
 		return false;
 
@@ -336,7 +335,7 @@ bool ReaderValidation_c::ReadRows ( std::string & sError )
 		return Fail ( sError, "invalid posting row column" );
 
 	DecodeRowsInto ( m_tDesc.m_tRows, tData, m_dRows.data(), MAX_VALUES, sError );
-	assert ( Get(tData.m_pData+6,2)==m_tLeaf.m_uCount && m_dRows[0]==m_tLeaf.m_uFirst && m_dRows[m_tLeaf.m_uCount-1]==m_tLeaf.m_uLast );
+	assert ( Get(tData.Begin()+6,2)==m_tLeaf.m_uCount && m_dRows[0]==m_tLeaf.m_uFirst && m_dRows[m_tLeaf.m_uCount-1]==m_tLeaf.m_uLast );
 
 	m_dLoaded[0] = true;
 	++m_dDecodeCounts[0];
@@ -360,11 +359,11 @@ bool ReaderValidation_c::ReadFields ( std::string & sError )
 		return true;
 	}
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::FIELDS, tData, m_dReadBuffer, sError ) )
 		return false;
 
-	Bytes_t t = tData;
+	VecTraits_T<const BYTE> t = tData;
 	std::fill_n ( m_dFields.begin(), m_tLeaf.m_uCount, std::array<uint32_t,FIELD_WORDS>{} );
 
 	alignas(16) std::array<uint32_t,MAX_VALUES> dValues;
@@ -389,7 +388,7 @@ bool ReaderValidation_c::ReadFields ( std::string & sError )
 
 	CHECK_DATA ( CheckFields(sError), "posting fields outside schema/empty" );
 
-	CHECK_DATA ( !(t.m_iSize), "trailing posting field data" );
+	CHECK_DATA ( t.IsEmpty(), "trailing posting field data" );
 
 	m_dLoaded[1] = true;
 	++m_dDecodeCounts[1];
@@ -410,21 +409,21 @@ bool ReaderValidation_c::ReadTF ( std::string & sError )
 		return true;
 	}
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::TF, tData, m_dReadBuffer, sError ) )
 		return false;
 
-	Bytes_t t = tData;
+	VecTraits_T<const BYTE> t = tData;
 	if ( m_tLeaf.m_bShort )
 	{
 		if ( !ShortIntegers<true> ( t, m_tLeaf.m_uCount, m_dTF.data(), sError ) )
 			return Fail ( sError, "invalid short posting frequencies" );
 
-		t.m_iSize = 0;
+		t = {};
 	} else if ( !Frame ( m_tDesc.m_tTF, t, m_dTF.data(), m_tLeaf.m_uCount, sError ) )
 		return Fail ( sError, "invalid posting TF column" );
 
-	CHECK_DATA ( !t.m_iSize, "trailing posting TF data" );
+	CHECK_DATA ( t.IsEmpty(), "trailing posting TF data" );
 
 	CHECK_DATA ( CheckTF(sError), "invalid posting frequency/maximum" );
 
@@ -439,7 +438,7 @@ bool ReaderValidation_c::ReadHitRefs ( std::string & sError )
 	if ( m_dLoaded[3] )
 		return !m_bError;
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::HITREFS, tData, m_dReadBuffer, sError ) )
 		return false;
 
@@ -464,18 +463,17 @@ bool ReaderValidation_c::ReadHitRefs ( std::string & sError )
 		return true;
 	}
 
-	Bytes_t t = tData;
+	VecTraits_T<const BYTE> t = tData;
 	StreamDesc_t tStream = m_tDesc.m_tHitRefs;
 	uint64_t uBase = 0;
 	unsigned uParts = 2;
 	if ( m_tDesc.m_bPositions && tStream.m_eCodec==Codec_e::BASE_DELTA )
 	{
-		CHECK_DATA ( t.m_iSize>=9 && t.m_pData[8]<=1, "invalid base-relative hit reference header" );
-		uBase = Get ( t.m_pData, 8 );
-		uParts = 1+t.m_pData[8];
+		CHECK_DATA ( t.GetLengthBytes()>=9 && t[8]<=1, "invalid base-relative hit reference header" );
+		uBase = Get ( t.Begin(), 8 );
+		uParts = 1+t[8];
 		CHECK_DATA ( uBase && uBase<=INT64_MAX, "invalid hit reference base" );
-		t.m_pData += 9;
-		t.m_iSize -= 9;
+		t = t.Slice(9);
 		tStream = {Codec_e::PFOR};
 	}
 
@@ -497,7 +495,7 @@ bool ReaderValidation_c::ReadHitRefs ( std::string & sError )
 			m_dHitRefs[i] += uBase;
 		}
 
-	CHECK_DATA ( !(t.m_iSize), "trailing posting hit reference data" );
+	CHECK_DATA ( t.IsEmpty(), "trailing posting hit reference data" );
 
 	CHECK_DATA ( CheckHitRefs(sError), "invalid external posting hit reference" );
 
@@ -558,8 +556,15 @@ bool ReaderValidation_c::Validate ( std::string & sError )
 		return false;
 
 	for ( unsigned i=0; m_tDesc.m_bPositions && i<m_tLeaf.m_uCount; ++i )
-		if ( (m_dHitRefs[i] & INLINE_HIT) && (m_dTF[i]!=1 || (uint32_t(m_dHitRefs[i])>>24)>=m_tDesc.m_uFields) )
+	{
+		const uint64_t uRef = m_dHitRefs[i];
+		if ( !(uRef & INLINE_HIT) )
+			continue;
+
+		const uint32_t uHits = 1 + (uint8_t(uRef>>32)!=0) + (uint8_t(uRef>>40)!=0);
+		if ( m_dTF[i]!=uHits || (uint32_t(uRef)>>24)>=m_tDesc.m_uFields )
 			return Fail ( sError, "inline hit frequency/field mismatch" );
+	}
 
 	return true;
 }

@@ -24,6 +24,42 @@ constexpr uint32_t UnpackInlineHit ( uint32_t uHit, uint32_t uField )
 	return uField==MAX_FIELDS ? uHit : (uField<<24) | ((uHit&1)<<23) | (uHit>>1);
 }
 
+// Decode the DIRECT leaf into one 64-bit hit reference per posting.
+// pRefs[i] holds posting i's first hit with its field ID and up to two compact extra hits.
+template<bool CHECKED>
+bool ReadDirectHits ( VecTraits_T<const BYTE> tData, uint32_t uCount, uint32_t uField, uint64_t * pRefs, std::string & sError )
+{
+	if ( !ShortCheck<CHECKED> ( uField<MAX_FIELDS && tData.GetLengthBytes()>uCount, sError ) )
+		return false;
+
+	const uint8_t * pExtra = tData.Begin();
+	const uint8_t * pFirst = pExtra+tData.GetLengthBytes()-uCount;
+	constexpr uint32_t dMasks[] = { 0, 0, 0xff, 0xffff };
+	for ( uint32_t i=0; i<uCount; ++i )
+	{
+		const uint32_t uCode = pFirst[i]>>6;
+		const uint32_t uPos = pFirst[i] & 63;
+		const uint32_t uExtra = uCode - (uCode!=0);
+		if constexpr ( CHECKED )
+		{
+			if ( !ShortCheck<true> ( uPos && pFirst-pExtra>=uExtra, sError ) )
+				return false;
+
+			if ( uExtra && !ShortCheck<true> ( (pExtra[0]>>1)>uPos && (uExtra==1 || (!(pExtra[0]&1) && (pExtra[1]>>1)>(pExtra[0]>>1))), sError ) )
+				return false;
+		}
+
+		// The first-position array follows the extras, so a two-byte load
+		// can cross their boundary safely. Mask out unrelated positions.
+		const uint32_t uTail = (pExtra[0] | (pExtra[1]<<8)) & dMasks[uCode];
+		const uint32_t uHit = (uField<<24) | (uint32_t(uCode==1)<<23) | uPos;
+		pRefs[i] = INLINE_HIT | (uint64_t(uTail)<<32) | uHit;
+		pExtra += uExtra;
+	}
+
+	return ShortCheck<CHECKED> ( pExtra==pFirst, sError );
+}
+
 // Random access to the compact inline and external arrays of one leaf.
 class HitRefView_c
 {
@@ -64,16 +100,16 @@ inline uint64_t HitRefView_c::Get ( unsigned int iIdx ) const
 
 // Decode a packed 32-bit hit from up to five canonical LEB128 bytes.
 template<bool CHECKED>
-bool InlineHitValue ( Bytes_t & tData, uint32_t & uValue, std::string & sError )
+bool InlineHitValue ( VecTraits_T<const BYTE> & tData, uint32_t & uValue, std::string & sError )
 {
 	uValue = 0;
 	for ( unsigned i=0; i<5; ++i )
 	{
-		if ( !ShortCheck<CHECKED> ( tData.m_iSize!=0, sError ) )
+		if ( !ShortCheck<CHECKED> ( !tData.IsEmpty(), sError ) )
 			return false;
 
-		uint8_t uByte = *tData.m_pData++;
-		--tData.m_iSize;
+		uint8_t uByte = tData[0];
+		tData = tData.Slice(1);
 		if ( !ShortCheck<CHECKED> ( i!=4 || uByte<=15, sError ) )
 			return false;
 
@@ -88,28 +124,27 @@ bool InlineHitValue ( Bytes_t & tData, uint32_t & uValue, std::string & sError )
 // Split a mixed section into its selection bitmap, inline values and external references.
 // Count the inline postings so each compact array can be decoded independently.
 template<bool CHECKED>
-bool ReadMixedHitRefsHeader ( Bytes_t & tData, uint32_t uCount, const uint8_t * & pBitmap, uint32_t & uInline, Bytes_t & tHits, std::string & sError )
+bool ReadMixedHitRefsHeader ( VecTraits_T<const BYTE> & tData, uint32_t uCount, const uint8_t * & pBitmap, uint32_t & uInline, VecTraits_T<const BYTE> & tHits, std::string & sError )
 {
 	uint32_t uBytes = (uCount+7)/8;
-	if ( !ShortCheck<CHECKED> ( tData.m_iSize>=uBytes+2, sError ) )
+	if ( !ShortCheck<CHECKED> ( tData.GetLengthBytes()>=uBytes+2, sError ) )
 		return false;
 
-	pBitmap = tData.m_pData;
+	pBitmap = tData.Begin();
 	uint32_t uHitBytes = pBitmap[uBytes] | (uint32_t(pBitmap[uBytes+1])<<8);
 	uInline = uint32_t(bitmap::CountBytes ( pBitmap, uBytes ));
 
-	if ( !ShortCheck<CHECKED> ( uInline && uInline<uCount && (!(uCount%8) || !(pBitmap[uBytes-1]>>(uCount%8))) && uHitBytes<=tData.m_iSize-uBytes-2, sError ) )
+	if ( !ShortCheck<CHECKED> ( uInline && uInline<uCount && (!(uCount%8) || !(pBitmap[uBytes-1]>>(uCount%8))) && uHitBytes<=tData.GetLengthBytes()-uBytes-2, sError ) )
 		return false;
 
-	tHits = { pBitmap+uBytes+2, uHitBytes };
-	tData.m_pData += uBytes+2+uHitBytes;
-	tData.m_iSize -= uBytes+2+uHitBytes;
+	tHits = tData.Slice ( uBytes+2, uHitBytes );
+	tData = tData.Slice(uBytes+2+uHitBytes);
 	return true;
 }
 
 // Decode absolute .spp offsets from short-list varints or a base plus PFOR frames.
 template<bool CHECKED, typename FRAME>
-bool ReadExternalHitRefs ( Bytes_t & tData, unsigned uCount, bool bShort, uint64_t * pExternal, FRAME fnFrame, std::string & sError )
+bool ReadExternalHitRefs ( VecTraits_T<const BYTE> & tData, unsigned uCount, bool bShort, uint64_t * pExternal, FRAME fnFrame, std::string & sError )
 {
 	std::fill_n ( pExternal, uCount, 0 );
 	if ( !uCount )
@@ -120,20 +155,19 @@ bool ReadExternalHitRefs ( Bytes_t & tData, unsigned uCount, bool bShort, uint64
 		if ( !ShortHitRefs<CHECKED> ( tData, uCount, pExternal, sError ) )
 			return false;
 
-		tData.m_iSize = 0;
+		tData = {};
 		return true;
 	}
 
-	if ( !ShortCheck<CHECKED> ( tData.m_iSize>=9 && tData.m_pData[8]<=1, sError ) )
+	if ( !ShortCheck<CHECKED> ( tData.GetLengthBytes()>=9 && tData[8]<=1, sError ) )
 		return false;
 
 	uint64_t uBase = 0;
 	for ( unsigned i=0; i<8; ++i )
-		uBase |= uint64_t(tData.m_pData[i])<<(8*i);
+		uBase |= uint64_t(tData[i])<<(8*i);
 
-	unsigned uParts = 1+tData.m_pData[8];
-	tData.m_pData += 9;
-	tData.m_iSize -= 9;
+	unsigned uParts = 1+tData[8];
+	tData = tData.Slice(9);
 	if ( !ShortCheck<CHECKED> ( uBase && uBase<=INT64_MAX, sError ) )
 		return false;
 
@@ -161,21 +195,20 @@ bool ReadExternalHitRefs ( Bytes_t & tData, unsigned uCount, bool bShort, uint64
 // Restore posting order, tagging inline hits and interleaving decoded external offsets.
 // All-inline sections fill every output entry directly from the inline values.
 template<bool CHECKED>
-bool MergeInlineHitRefs ( Bytes_t & tHits, HitRefMode_e eMode, const uint8_t * pBitmap, uint32_t uCount, const uint64_t * pExternal, uint64_t * pRefs, std::string & sError, uint32_t uField )
+bool MergeInlineHitRefs ( VecTraits_T<const BYTE> & tHits, HitRefMode_e eMode, const uint8_t * pBitmap, uint32_t uCount, const uint64_t * pExternal, uint64_t * pRefs, std::string & sError, uint32_t uField )
 {
 	uint32_t uNext = 0;
 	for ( uint32_t i=0; i<uCount; ++i )
 	{
 		if ( eMode==HitRefMode_e::ALL_INLINE || (pBitmap && (pBitmap[i/8] & (1U<<(i%8)))) )
 		{
-			if ( !ShortCheck<CHECKED> ( tHits.m_iSize!=0, sError ) )
+			if ( !ShortCheck<CHECKED> ( !tHits.IsEmpty(), sError ) )
 				return false;
 
-			uint32_t uHit = *tHits.m_pData;
+			uint32_t uHit = tHits[0];
 			if ( uHit<128 )
 			{
-				++tHits.m_pData;
-				--tHits.m_iSize;
+				tHits = tHits.Slice(1);
 			} else if ( !InlineHitValue<CHECKED> ( tHits, uHit, sError ) )
 				return false;
 
@@ -191,22 +224,25 @@ bool MergeInlineHitRefs ( Bytes_t & tHits, HitRefMode_e eMode, const uint8_t * p
 			pRefs[i] = pExternal[uNext++];
 	}
 
-	return ShortCheck<CHECKED> ( !tHits.m_iSize, sError );
+	return ShortCheck<CHECKED> ( tHits.IsEmpty(), sError );
 }
 
 // Read inline positions and external bookmarks without reading the TF column.
 template<bool CHECKED, typename FRAME>
-bool ReadInlineHitRefs ( Bytes_t tData, uint32_t uCount, bool bShort, uint64_t * pRefs, FRAME fnFrame, std::string & sError, uint32_t uField )
+bool ReadInlineHitRefs ( VecTraits_T<const BYTE> tData, uint32_t uCount, bool bShort, uint64_t * pRefs, FRAME fnFrame, std::string & sError, uint32_t uField )
 {
-	if ( !ShortCheck<CHECKED> ( tData.m_iSize && tData.m_pData[0]<=uint8_t(HitRefMode_e::MIXED), sError ) )
+	if ( !ShortCheck<CHECKED> ( !tData.IsEmpty() && tData[0]<=uint8_t(HitRefMode_e::DIRECT), sError ) )
 		return false;
 
-	auto eMode = HitRefMode_e(*tData.m_pData++);
-	--tData.m_iSize;
+	auto eMode = HitRefMode_e(tData[0]);
+	tData = tData.Slice(1);
+
+	if ( eMode==HitRefMode_e::DIRECT )
+		return ReadDirectHits<CHECKED> ( tData, uCount, uField, pRefs, sError );
 
 	const uint8_t * pBitmap = nullptr;
 	uint32_t uInline = eMode==HitRefMode_e::ALL_INLINE ? uCount : 0;
-	Bytes_t tHits;
+	VecTraits_T<const BYTE> tHits;
 	if ( eMode==HitRefMode_e::MIXED )
 	{
 		if ( !ReadMixedHitRefsHeader<CHECKED> ( tData, uCount, pBitmap, uInline, tHits, sError ) )
@@ -214,7 +250,7 @@ bool ReadInlineHitRefs ( Bytes_t tData, uint32_t uCount, bool bShort, uint64_t *
 	} else if ( eMode==HitRefMode_e::ALL_INLINE )
 	{
 		tHits = tData;
-		tData.m_iSize = 0;
+		tData = {};
 	}
 
 	// External-only sections decode directly into the output; mixed sections
@@ -227,7 +263,7 @@ bool ReadInlineHitRefs ( Bytes_t tData, uint32_t uCount, bool bShort, uint64_t *
 	if ( uInline && !MergeInlineHitRefs<CHECKED> ( tHits, eMode, pBitmap, uCount, pExternal, pRefs, sError, uField ) )
 		return false;
 
-	return ShortCheck<CHECKED> ( !tData.m_iSize, sError );
+	return ShortCheck<CHECKED> ( tData.IsEmpty(), sError );
 }
 
 }

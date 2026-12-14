@@ -32,7 +32,7 @@ void BlockIndexQwordValidation_c::ResetCursor()
 {
 	m_tDoc.m_tRowID = INVALID_ROWID;
 	m_bHitEOF = true;
-	m_uInlineHit = 0;
+	m_uInlineHits = 0;
 	m_bOpen = false;
 	m_bEOF = false;
 	m_iOrdinal = 0;
@@ -165,7 +165,7 @@ const CSphMatch & BlockIndexQwordValidation_c::GetNextDoc()
 void BlockIndexQwordValidation_c::SeekHitlist ( SphOffset_t uOffset )
 {
 	m_iHitPos = EMPTY_HIT;
-	m_uInlineHit = 0;
+	m_uInlineHits = 0;
 	m_bHitEOF = true;
 	m_tValidation.m_dHitTF.fill(0);
 
@@ -174,7 +174,7 @@ void BlockIndexQwordValidation_c::SeekHitlist ( SphOffset_t uOffset )
 
 	if ( uint64_t(uOffset) & postings::INLINE_HIT )
 	{
-		m_uInlineHit = DWORD(uOffset);
+		m_uInlineHits = uint64_t(uOffset);
 		m_bHitEOF = false;
 		return;
 	}
@@ -197,13 +197,12 @@ Hitpos_t BlockIndexQwordValidation_c::GetNextHit()
 	if ( m_bHitEOF || !m_bHasHitlist || !m_sError.empty() )
 		return EMPTY_HIT;
 
-	if ( m_uInlineHit )
+	if ( m_uInlineHits )
 	{
-		DWORD uHit = m_uInlineHit;
-		m_uInlineHit = 0;
-		m_bHitEOF = true;
+		DWORD uHit = postings::PopInlineHit(m_uInlineHits);
+		m_bHitEOF = !m_uInlineHits;
 		++m_tValidation.m_dHitTF[HITMAN::GetField(uHit)];
-		if ( !ValidateHits() )
+		if ( m_bHitEOF && !ValidateHits() )
 		{
 			Fail();
 			return EMPTY_HIT;

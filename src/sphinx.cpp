@@ -3645,6 +3645,11 @@ void CSphHitBuilder::DoclistBeginEntry ( RowID_t tRowid )
 
 	// begin doclist entry
 	m_wrDoclist.ZipInt ( tRowid - m_tLastHit.m_tRowID );
+
+	// Only legacy doclists encode offsets relative to the preceding hitlist.
+	assert ( m_wrHitlist.GetPos()>=m_iLastHitlistPos );
+	m_iLastHitlistDelta = m_wrHitlist.GetPos() - m_iLastHitlistPos;
+	m_iLastHitlistPos = m_wrHitlist.GetPos();
 }
 
 
@@ -3667,7 +3672,8 @@ void CSphHitBuilder::DoclistEndEntry ( Hitpos_t uLastPos )
 		{
 			m_wrHitlist.SeekTo(m_tPosting.m_uHitRef);
 			m_tPosting.m_uHitRef = postings::INLINE_HIT | uLastPos;
-		}
+		} else if ( m_uLastDocHits>=2 && m_uLastDocHits<=postings::MAX_DIRECT_HITS )
+			m_tPosting.m_dHits[m_uLastDocHits-1] = uLastPos;
 
 		m_tPosting.m_uTF = m_uLastDocHits;
 		for ( unsigned i=0; i<postings::FIELD_WORDS; ++i )
@@ -3884,13 +3890,8 @@ void CSphHitBuilder::cidxHit ( AggregateHit_t * pHit )
 	{
 		// begin new doclist entry for new doc id
 		assert ( m_tLastHit.m_tRowID==INVALID_ROWID || pHit->m_tRowID>m_tLastHit.m_tRowID );
-		assert ( m_wrHitlist.GetPos()>=m_iLastHitlistPos );
-
 		DoclistBeginEntry ( pHit->m_tRowID );
-		m_iLastHitlistDelta = m_wrHitlist.GetPos() - m_iLastHitlistPos;
-
 		m_tLastHit.m_tRowID = pHit->m_tRowID;
-		m_iLastHitlistPos = m_wrHitlist.GetPos();
 	}
 
 	///////////
@@ -3956,6 +3957,10 @@ void CSphHitBuilder::cidxHit ( AggregateHit_t * pHit )
 			m_iPrevHitPos = m_tLastHit.m_iWordPos;
 			m_tLastHit.m_iWordPos = HITMAN::GetPosWithField ( pHit->m_iWordPos );
 		}
+
+		// The last hit gets its final field-end marker in DoclistEndEntry.
+		if ( m_pBlockWriter && m_uLastDocHits<postings::MAX_DIRECT_HITS-1 )
+			m_tPosting.m_dHits[m_uLastDocHits] = iHitPosPure;
 
 		// update matched fields mask
 		m_dLastDocFields.Set ( HITMAN::GetField ( pHit->m_iWordPos ) );

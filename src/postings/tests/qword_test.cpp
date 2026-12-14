@@ -39,18 +39,20 @@ public:
 	std::vector<uint8_t>	m_dData = std::vector<uint8_t>(postings::FILE_HEADER_SIZE);
 
 	uint64_t	GetPos() const final	{ return m_dData.size(); }
+	void		Rewind ( uint64_t uOffset ) final	{ Check ( uOffset<=m_dData.size() ); m_dData.resize(uOffset); }
 
-	bool		Write ( postings::Bytes_t tData, std::string & ) final
+	bool		Write ( VecTraits_T<const BYTE> tData, std::string & ) final
 	{
-		m_dData.insert ( m_dData.end(), tData.m_pData, tData.m_pData+tData.m_iSize );
+		if ( !tData.IsEmpty() )
+			m_dData.insert ( m_dData.end(), tData.Begin(), tData.End() );
 		return true;
 	}
 
 
-	bool		Patch ( uint64_t uOffset, postings::Bytes_t tData, std::string & ) final
+	bool		Patch ( uint64_t uOffset, VecTraits_T<const BYTE> tData, std::string & ) final
 	{
-		Check ( uOffset+tData.m_iSize<=m_dData.size() );
-		std::copy_n ( tData.m_pData, tData.m_iSize, m_dData.data()+uOffset );
+		Check ( uOffset+tData.GetLengthBytes()<=m_dData.size() );
+		std::copy_n ( tData.Begin(), tData.GetLengthBytes(), m_dData.data()+uOffset );
 		return true;
 	}
 };
@@ -962,6 +964,13 @@ static void TestHitReader ( const char * sFile, std::initializer_list<FileAccess
 				Check ( tWord.GetHitReaderPos()==dPositions[iDoc].back() );
 				Check ( tWord.GetNextHit()==EMPTY_HIT && !tWord.GetReadError() );
 			}
+
+		const uint64_t uTriple = postings::INLINE_HIT | (uint64_t(15)<<40) | (uint64_t(8)<<32) | 0x01000002;
+		tWord.SeekHitlist(uTriple);
+		Check ( tWord.GetNextHit()==0x01000002 );
+		tWord.SeekHitlist(uTriple);
+		Check ( tWord.GetNextHit()==0x01000002 && tWord.GetNextHit()==0x01000004 );
+		Check ( tWord.GetNextHit()==0x01800007 && tWord.GetNextHit()==EMPTY_HIT );
 
 		for ( DWORD uHit : {1u,127u,128u,0x800001u,0xff800123u} )
 		{

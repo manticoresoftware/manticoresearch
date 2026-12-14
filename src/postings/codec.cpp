@@ -106,7 +106,7 @@ void Unpack ( const uint8_t * pInput, size_t iCount, unsigned uWidth, uint32_t *
 }
 
 
-bool ReadVarints ( Bytes_t tInput, size_t iCount, uint32_t * pOutput )
+bool ReadVarints ( VecTraits_T<const BYTE> tInput, size_t iCount, uint32_t * pOutput )
 {
 	size_t iPos = 0;
 	for ( size_t i=0; i<iCount; ++i )
@@ -115,10 +115,10 @@ bool ReadVarints ( Bytes_t tInput, size_t iCount, uint32_t * pOutput )
 		unsigned j = 0;
 		for ( ; j<5; ++j )
 		{
-			if ( iPos==tInput.m_iSize )
+			if ( iPos==tInput.GetLengthBytes() )
 				return false;
 
-			const uint8_t uByte = tInput.m_pData[iPos++];
+			const uint8_t uByte = tInput[iPos++];
 			if ( j==4 && uByte>15 )
 				return false;
 
@@ -139,7 +139,7 @@ bool ReadVarints ( Bytes_t tInput, size_t iCount, uint32_t * pOutput )
 			pOutput[i] = uValue;
 	}
 
-	return iPos==tInput.m_iSize;
+	return iPos==tInput.GetLengthBytes();
 }
 
 struct Choice_t
@@ -195,9 +195,9 @@ void AppendVarint ( std::vector<uint8_t> & dOutput, uint32_t uValue )
 }
 
 
-void DecodeVarints ( Bytes_t tInput, size_t iCount, uint32_t * pOutput )
+void DecodeVarints ( VecTraits_T<const BYTE> tInput, size_t iCount, uint32_t * pOutput )
 {
-	const uint8_t * p = tInput.m_pData;
+	const uint8_t * p = tInput.Begin();
 	for ( unsigned i=0; i<iCount; ++i )
 	{
 		uint32_t uValue = 0;
@@ -205,7 +205,7 @@ void DecodeVarints ( Bytes_t tInput, size_t iCount, uint32_t * pOutput )
 		uint8_t uByte;
 		do
 		{
-			assert ( p<tInput.m_pData+tInput.m_iSize && uShift<35 );
+			assert ( p<tInput.End() && uShift<35 );
 			uByte = *p++;
 			uValue |= uint32_t(uByte&127)<<uShift;
 			uShift += 7;
@@ -225,20 +225,27 @@ void DecodePayload ( StreamDesc_t tStream, const IntegerDesc_t & tDesc, uint32_t
 		DecodeVarints ( tPayload, 1, &uValue );
 		std::fill_n ( pOutput, tDesc.m_uCount, uValue );
 	} else if ( tStream.m_eCodec==Codec_e::CONSTANT )
-		std::fill_n ( pOutput, tDesc.m_uCount, ReadLE ( tPayload.m_pData, 4 ) );
+		std::fill_n ( pOutput, tDesc.m_uCount, ReadLE ( tPayload.Begin(), 4 ) );
 	else if ( tStream.m_eCodec==Codec_e::VARINT || (bPacked && tDesc.m_uWidth==PACKED_VARINT) )
 		DecodeVarints ( tPayload, tDesc.m_uCount, pOutput );
 	else
 	{
-		size_t iPackedCount = tDesc.m_uCount/128*128;
-		Unpack ( tPayload.m_pData, iPackedCount, tDesc.m_uWidth, pOutput, tPacking );
+		const size_t iPackedCount = tDesc.m_uCount/128*128;
+		if ( tPayload.IsEmpty() )
+		{
+			std::fill_n ( pOutput, iPackedCount, 0 );
+			return;
+		}
 
-		const uint8_t * pExceptions = tPayload.m_pData+PackedBytes ( iPackedCount, tDesc.m_uWidth );
+		Unpack ( tPayload.Begin(), iPackedCount, tDesc.m_uWidth, pOutput, tPacking );
+
+		const size_t iPacked = PackedBytes ( iPackedCount, tDesc.m_uWidth );
+		const uint8_t * pExceptions = tPayload.Begin()+iPacked;
 		for ( unsigned i=0; i<tDesc.m_uExceptions; ++i )
 			pOutput[pExceptions[2*i]] |= uint32_t(pExceptions[2*i+1])<<tDesc.m_uWidth;
 
-		const uint8_t * pTail = pExceptions+tDesc.m_uExceptions*2;
-		DecodeVarints ( { pTail, size_t(tPayload.m_pData+tPayload.m_iSize-pTail) }, tDesc.m_uCount-iPackedCount, pOutput+iPackedCount );
+		const size_t iTail = iPacked+tDesc.m_uExceptions*2;
+		DecodeVarints ( tPayload.Slice(iTail), tDesc.m_uCount-iPackedCount, pOutput+iPackedCount );
 	}
 }
 
@@ -258,12 +265,12 @@ bool WriteStreamDescriptor ( StreamDesc_t tStream, std::vector<uint8_t> & dOutpu
 }
 
 
-bool ReadStreamDescriptor ( Bytes_t tInput, StreamDesc_t & tStream, std::string & sError )
+bool ReadStreamDescriptor ( VecTraits_T<const BYTE> tInput, StreamDesc_t & tStream, std::string & sError )
 {
 	sError.clear();
-	assert ( tInput.m_pData && tInput.m_iSize==STREAM_DESCRIPTOR_SIZE );
+	assert ( tInput.Begin() && tInput.GetLengthBytes()==STREAM_DESCRIPTOR_SIZE );
 
-	const Codec_e eCodec = Codec_e(ReadLE ( tInput.m_pData, STREAM_DESCRIPTOR_SIZE ));
+	const Codec_e eCodec = Codec_e(ReadLE ( tInput.Begin(), STREAM_DESCRIPTOR_SIZE ));
 	if ( !IsKnownCodec(eCodec) )
 		return Fail ( sError, "Unknown stream codec" );
 
@@ -336,18 +343,18 @@ bool EncodeIntegers ( StreamDesc_t tStream, const uint32_t * pValues, size_t iCo
 }
 
 
-bool InspectIntegers ( StreamDesc_t tStream, Bytes_t tInput, IntegerDesc_t & tDesc, std::string & sError )
+bool InspectIntegers ( StreamDesc_t tStream, VecTraits_T<const BYTE> tInput, IntegerDesc_t & tDesc, std::string & sError )
 {
 	sError.clear();
-	if ( !tInput.m_pData || tInput.m_iSize<INTEGER_HEADER_SIZE )
+	if ( !tInput.Begin() || tInput.GetLengthBytes()<INTEGER_HEADER_SIZE )
 		return Fail ( sError, "Truncated integer header" );
 
-	const auto * p = tInput.m_pData;
+	const auto * p = tInput.Begin();
 	IntegerDesc_t tParsed { p[0], p[1], uint16_t(ReadLE ( p+2, 2 )), { p+6, ReadLE ( p+4, 2 ) } };
 	if ( !IsKnownCodec(tStream.m_eCodec) || tStream.m_eCodec==Codec_e::BASE_DELTA || tStream.m_eCodec==Codec_e::INLINE_HITS )
 		return Fail ( sError, "Unknown stream codec" );
 
-	if ( !tParsed.m_uCount || tParsed.m_uCount>MAX_VALUES || tParsed.m_tPayload.m_iSize!=tInput.m_iSize-INTEGER_HEADER_SIZE )
+	if ( !tParsed.m_uCount || tParsed.m_uCount>MAX_VALUES || tParsed.m_tPayload.GetLengthBytes()!=tInput.GetLengthBytes()-INTEGER_HEADER_SIZE )
 		return Fail ( sError, "Invalid integer count or payload length" );
 
 	bool bPacked = tStream.m_eCodec==Codec_e::FOR || tStream.m_eCodec==Codec_e::PFOR;
@@ -369,10 +376,10 @@ bool InspectIntegers ( StreamDesc_t tStream, Bytes_t tInput, IntegerDesc_t & tDe
 		const size_t iPackedCount = tParsed.m_uCount/128*128;
 		const size_t iPacked = PackedBytes ( iPackedCount, tParsed.m_uWidth );
 		const size_t iPrefix = iPacked+tParsed.m_uExceptions*2;
-		if ( !iPackedCount || iPrefix>tParsed.m_tPayload.m_iSize )
+		if ( !iPackedCount || iPrefix>tParsed.m_tPayload.GetLengthBytes() )
 			return Fail ( sError, "Invalid packed payload length" );
 
-		const uint8_t * pExceptions = tParsed.m_tPayload.m_pData+iPacked;
+		const uint8_t * pExceptions = p+INTEGER_HEADER_SIZE+iPacked;
 		int iPrevious = -1;
 		for ( unsigned i=0; i<tParsed.m_uExceptions; ++i )
 		{
@@ -383,7 +390,7 @@ bool InspectIntegers ( StreamDesc_t tStream, Bytes_t tInput, IntegerDesc_t & tDe
 			iPrevious = int(uOrdinal);
 		}
 
-		if ( !ReadVarints ( { tParsed.m_tPayload.m_pData+iPrefix, tParsed.m_tPayload.m_iSize-iPrefix }, tParsed.m_uCount-iPackedCount, nullptr ) )
+		if ( !ReadVarints ( tInput.Slice ( INTEGER_HEADER_SIZE+iPrefix ), tParsed.m_uCount-iPackedCount, nullptr ) )
 			return Fail ( sError, "Invalid varint tail" );
 	} else
 	{
@@ -392,7 +399,7 @@ bool InspectIntegers ( StreamDesc_t tStream, Bytes_t tInput, IntegerDesc_t & tDe
 
 		if ( tStream.m_eCodec==Codec_e::CONSTANT )
 		{
-			if ( tParsed.m_tPayload.m_iSize!=4 )
+			if ( tParsed.m_tPayload.GetLengthBytes()!=4 )
 				return Fail ( sError, "Invalid constant length" );
 		} else if ( tStream.m_eCodec==Codec_e::VARINT )
 		{
@@ -407,29 +414,29 @@ bool InspectIntegers ( StreamDesc_t tStream, Bytes_t tInput, IntegerDesc_t & tDe
 }
 
 
-bool DecodeIntegersInto ( StreamDesc_t tStream, Bytes_t tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
+bool DecodeIntegersInto ( StreamDesc_t tStream, VecTraits_T<const BYTE> tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
 {
 #ifndef NDEBUG
 	IntegerDesc_t tChecked;
 	assert ( InspectIntegers ( tStream, tInput, tChecked, sError ) );
 #endif
-	const auto * p = tInput.m_pData;
+	const auto * p = tInput.Begin();
 	IntegerDesc_t tDesc { p[0], p[1], uint16_t(ReadLE(p+2,2)), { p+INTEGER_HEADER_SIZE, ReadLE(p+4,2) } };
 	const auto * pPacking = GetPacking(eBackend);
 	assert ( pOutput && pPacking && iCapacity>=tDesc.m_uCount );
 	(void)iCapacity;
 	(void)sError;
-	assert ( uintptr_t(pOutput)>=uintptr_t(p) ? uintptr_t(pOutput)-uintptr_t(p)>=tInput.m_iSize : uintptr_t(p)-uintptr_t(pOutput)>=size_t(tDesc.m_uCount)*sizeof(uint32_t) );
+	assert ( uintptr_t(pOutput)>=uintptr_t(p) ? uintptr_t(pOutput)-uintptr_t(p)>=tInput.GetLengthBytes() : uintptr_t(p)-uintptr_t(pOutput)>=size_t(tDesc.m_uCount)*sizeof(uint32_t) );
 	DecodePayload ( tStream, tDesc, pOutput, *pPacking );
 	return true;
 }
 
 
-bool DecodeIntegers ( StreamDesc_t tStream, Bytes_t tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
+bool DecodeIntegers ( StreamDesc_t tStream, VecTraits_T<const BYTE> tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
 {
 	alignas(16) uint32_t dValues[MAX_VALUES];
 	DecodeIntegersInto ( tStream, tInput, dValues, MAX_VALUES, sError, eBackend );
-	unsigned uCount = ReadLE(tInput.m_pData+2,2);
+	unsigned uCount = ReadLE(tInput.Begin()+2,2);
 	assert ( pOutput && iCapacity>=uCount );
 	(void)iCapacity;
 	std::copy_n ( dValues, uCount, pOutput );
@@ -501,19 +508,19 @@ bool EncodeRows ( StreamDesc_t tStream, const uint32_t * pRows, size_t iCount, s
 }
 
 
-static bool ParseRows ( StreamDesc_t tStream, Bytes_t tInput, RowBlock_t & tBlock, uint32_t * pRows, std::string & sError, const Packing_t & tPacking )
+static bool ParseRows ( StreamDesc_t tStream, VecTraits_T<const BYTE> tInput, RowBlock_t & tBlock, uint32_t * pRows, std::string & sError, const Packing_t & tPacking )
 {
 	sError.clear();
-	if ( !tInput.m_pData || tInput.m_iSize<ROW_HEADER_SIZE || std::memcmp ( tInput.m_pData, "PST1", 4 ) || tInput.m_pData[4]!=1 )
+	if ( !tInput.Begin() || tInput.GetLengthBytes()<ROW_HEADER_SIZE || std::memcmp ( tInput.Begin(), "PST1", 4 ) || tInput[4]!=1 )
 		return Fail ( sError, "Invalid row block magic/version or truncated header" );
 
 	if ( !IsKnownCodec(tStream.m_eCodec) || tStream.m_eCodec==Codec_e::BASE_DELTA || tStream.m_eCodec==Codec_e::INLINE_HITS )
 		return Fail ( sError, "Unknown stream codec" );
 
-	const auto * p = tInput.m_pData;
+	const auto * p = tInput.Begin();
 	RowBlock_t tParsed { Rows_e(p[5]), uint16_t(ReadLE ( p+6, 2 )), ReadLE ( p+8, 4 ), ReadLE ( p+12, 4 ), { p+20, ReadLE ( p+16, 4 ) } };
 	if ( !tParsed.m_uCount || tParsed.m_uCount>MAX_VALUES || tParsed.m_uFirst>tParsed.m_uLast ||
-		tParsed.m_uLast==UINT32_MAX || tParsed.m_tPayload.m_iSize!=tInput.m_iSize-20 )
+		tParsed.m_uLast==UINT32_MAX || tParsed.m_tPayload.GetLengthBytes()!=tInput.GetLengthBytes()-20 )
 		return Fail ( sError, "Invalid row bounds, count or length" );
 
 	const uint64_t uSpan = uint64_t(tParsed.m_uLast)-tParsed.m_uFirst+1;
@@ -549,7 +556,7 @@ static bool ParseRows ( StreamDesc_t tStream, Bytes_t tInput, RowBlock_t & tBloc
 			return Fail ( sError, "Row endpoint mismatch" );
 	} else if ( tParsed.m_eKind==Rows_e::RANGE )
 	{
-		if ( uSpan!=tParsed.m_uCount || tParsed.m_tPayload.m_iSize )
+		if ( uSpan!=tParsed.m_uCount || !tParsed.m_tPayload.IsEmpty() )
 			return Fail ( sError, "Invalid range" );
 
 		if ( pRows )
@@ -558,13 +565,13 @@ static bool ParseRows ( StreamDesc_t tStream, Bytes_t tInput, RowBlock_t & tBloc
 	} else if ( tParsed.m_eKind==Rows_e::BITMAP )
 	{
 		const auto & tPayload = tParsed.m_tPayload;
-		if ( uSpan>MAX_BITMAP_BITS || uSpan>tParsed.m_uCount*32u || tPayload.m_iSize!=(uSpan+7)/8 ||
-			!(tPayload.m_pData[0] & 1) || !(tPayload.m_pData[(uSpan-1)/8] & (1u<<((uSpan-1)%8))) )
+		if ( uSpan>MAX_BITMAP_BITS || uSpan>tParsed.m_uCount*32u || tPayload.GetLengthBytes()!=(uSpan+7)/8 ||
+			!(tPayload[0] & 1) || !(tPayload[(uSpan-1)/8] & (1u<<((uSpan-1)%8))) )
 			return Fail ( sError, "Invalid bitmap span, size or endpoints" );
 
 		unsigned uCount = 0;
-		for ( size_t i=0; i<tPayload.m_iSize*8; ++i )
-			if ( tPayload.m_pData[i/8] & (1u<<(i%8)) )
+		for ( size_t i=0; i<tPayload.GetLengthBytes()*8; ++i )
+			if ( tPayload[i/8] & (1u<<(i%8)) )
 			{
 				if ( i>=uSpan || uCount==tParsed.m_uCount )
 					return Fail ( sError, "Invalid bitmap padding or cardinality" );
@@ -583,26 +590,26 @@ static bool ParseRows ( StreamDesc_t tStream, Bytes_t tInput, RowBlock_t & tBloc
 	return true;
 }
 
-bool InspectRows ( StreamDesc_t tStream, Bytes_t tInput, RowBlock_t & tBlock, std::string & sError )
+bool InspectRows ( StreamDesc_t tStream, VecTraits_T<const BYTE> tInput, RowBlock_t & tBlock, std::string & sError )
 {
 	return ParseRows ( tStream, tInput, tBlock, nullptr, sError, *GetPacking(Backend_e::AUTO) );
 }
 
 
-bool DecodeRowsInto ( StreamDesc_t tStream, Bytes_t tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
+bool DecodeRowsInto ( StreamDesc_t tStream, VecTraits_T<const BYTE> tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
 {
 #ifndef NDEBUG
 	RowBlock_t tChecked;
 	assert ( InspectRows ( tStream, tInput, tChecked, sError ) );
 #endif
-	const uint8_t * p = tInput.m_pData;
+	const uint8_t * p = tInput.Begin();
 	unsigned uCount = ReadLE(p+6,2);
 	uint32_t uFirst = ReadLE(p+8,4);
 	const auto * pPacking = GetPacking(eBackend);
 	assert ( pOutput && pPacking && iCapacity>=uCount );
 	(void)iCapacity;
 	(void)sError;
-	assert ( uintptr_t(pOutput)>=uintptr_t(p) ? uintptr_t(pOutput)-uintptr_t(p)>=tInput.m_iSize : uintptr_t(p)-uintptr_t(pOutput)>=size_t(uCount)*sizeof(uint32_t) );
+	assert ( uintptr_t(pOutput)>=uintptr_t(p) ? uintptr_t(pOutput)-uintptr_t(p)>=tInput.GetLengthBytes() : uintptr_t(p)-uintptr_t(pOutput)>=size_t(uCount)*sizeof(uint32_t) );
 	if ( Rows_e(p[5])==Rows_e::DELTA )
 	{
 		const uint8_t * q = p+ROW_HEADER_SIZE;
@@ -637,11 +644,11 @@ bool DecodeRowsInto ( StreamDesc_t tStream, Bytes_t tInput, uint32_t * pOutput, 
 }
 
 
-bool DecodeRows ( StreamDesc_t tStream, Bytes_t tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
+bool DecodeRows ( StreamDesc_t tStream, VecTraits_T<const BYTE> tInput, uint32_t * pOutput, size_t iCapacity, std::string & sError, Backend_e eBackend )
 {
 	alignas(16) uint32_t dRows[MAX_VALUES];
 	DecodeRowsInto ( tStream, tInput, dRows, MAX_VALUES, sError, eBackend );
-	unsigned uCount = ReadLE(tInput.m_pData+6,2);
+	unsigned uCount = ReadLE(tInput.Begin()+6,2);
 	assert ( pOutput && iCapacity>=uCount );
 	(void)iCapacity;
 	std::copy_n ( dRows, uCount, pOutput );

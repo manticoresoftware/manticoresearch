@@ -43,7 +43,7 @@ public:
 
 private:
 	// The view borrows the input mapping or dBuffer; consume it before either is replaced.
-	bool	ReadColumn ( Column_e eColumn, Bytes_t & tData, std::vector<uint8_t> & dBuffer, std::string & sError );
+	bool	ReadColumn ( Column_e eColumn, VecTraits_T<const BYTE> & tData, std::vector<uint8_t> & dBuffer, std::string & sError );
 	bool	Fail ( std::string & sError, const char * sMessage );
 	bool	CheckFields ( std::string & sError );
 	bool	CheckTF ( std::string & sError );

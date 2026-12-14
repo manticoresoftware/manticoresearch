@@ -24,8 +24,9 @@ public:
 	explicit DiskOutput_c ( CSphWriter & tWriter ) :	m_tWriter(tWriter) {}
 
 	uint64_t	GetPos() const final	{ return m_tWriter.GetPos(); }
-	bool		Write ( Bytes_t tData, std::string & sError ) final;
-	bool		Patch ( uint64_t uOffset, Bytes_t tData, std::string & sError ) final;
+	void		Rewind ( uint64_t uOffset ) final	{ m_tWriter.SeekTo ( uOffset, true ); }
+	bool		Write ( VecTraits_T<const BYTE> tData, std::string & sError ) final;
+	bool		Patch ( uint64_t uOffset, VecTraits_T<const BYTE> tData, std::string & sError ) final;
 
 private:
 	CSphWriter &	m_tWriter;

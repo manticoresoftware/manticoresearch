@@ -36,16 +36,16 @@ bool ShortCheck ( bool bValid, std::string & sError )
 }
 
 template<bool CHECKED>
-bool ShortValue ( Bytes_t & tData, uint64_t & uValue, std::string & sError )
+bool ShortValue ( VecTraits_T<const BYTE> & tData, uint64_t & uValue, std::string & sError )
 {
 	uValue = 0;
 	for ( unsigned i=0; i<10; ++i )
 	{
-		if ( !ShortCheck<CHECKED> ( tData.m_iSize!=0, sError ) )
+		if ( !ShortCheck<CHECKED> ( !tData.IsEmpty(), sError ) )
 			return false;
 
-		uint8_t uByte = *tData.m_pData++;
-		--tData.m_iSize;
+		uint8_t uByte = tData[0];
+		tData = tData.Slice(1);
 		if ( !ShortCheck<CHECKED> ( i!=9 || uByte<=1, sError ) )
 			return false;
 
@@ -58,7 +58,7 @@ bool ShortValue ( Bytes_t & tData, uint64_t & uValue, std::string & sError )
 }
 
 template<bool CHECKED>
-bool ShortRows ( Bytes_t tData, unsigned uCount, uint32_t * pRows, std::string & sError )
+bool ShortRows ( VecTraits_T<const BYTE> tData, unsigned uCount, uint32_t * pRows, std::string & sError )
 {
 	uint64_t uRow = 0;
 	for ( unsigned i=0; i<uCount; ++i )
@@ -71,11 +71,11 @@ bool ShortRows ( Bytes_t tData, unsigned uCount, uint32_t * pRows, std::string &
 		pRows[i] = uint32_t(uRow);
 	}
 
-	return ShortCheck<CHECKED> ( !tData.m_iSize, sError );
+	return ShortCheck<CHECKED> ( tData.IsEmpty(), sError );
 }
 
 template<bool CHECKED>
-bool ShortIntegers ( Bytes_t tData, unsigned uCount, uint32_t * pValues, std::string & sError )
+bool ShortIntegers ( VecTraits_T<const BYTE> tData, unsigned uCount, uint32_t * pValues, std::string & sError )
 {
 	for ( unsigned i=0; i<uCount; ++i )
 	{
@@ -86,11 +86,11 @@ bool ShortIntegers ( Bytes_t tData, unsigned uCount, uint32_t * pValues, std::st
 		pValues[i] = uint32_t(uValue);
 	}
 
-	return ShortCheck<CHECKED> ( !tData.m_iSize, sError );
+	return ShortCheck<CHECKED> ( tData.IsEmpty(), sError );
 }
 
 template<bool CHECKED>
-bool ShortHitRefs ( Bytes_t tData, unsigned uCount, uint64_t * pRefs, std::string & sError )
+bool ShortHitRefs ( VecTraits_T<const BYTE> tData, unsigned uCount, uint64_t * pRefs, std::string & sError )
 {
 	uint64_t uBase;
 	if ( !ShortValue<CHECKED> ( tData, uBase, sError ) || !ShortCheck<CHECKED> ( uBase && uBase<=INT64_MAX, sError ) )
@@ -108,7 +108,7 @@ bool ShortHitRefs ( Bytes_t tData, unsigned uCount, uint64_t * pRefs, std::strin
 		pRefs[i] = uBase+uDelta;
 	}
 
-	return ShortCheck<CHECKED> ( !tData.m_iSize, sError );
+	return ShortCheck<CHECKED> ( tData.IsEmpty(), sError );
 }
 
 }

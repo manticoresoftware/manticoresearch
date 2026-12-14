@@ -130,11 +130,26 @@ mode byte; it does not require the TF column:
 | 0: external | Existing BASE_DELTA section (short lists: base plus varint offsets) |
 | 1: inline | One unsigned LEB128 packed hit per posting, without terminators |
 | 2: mixed | `ceil(count/8)` bitmap bytes, uint16 inline-section byte length, inline varints, external-reference section |
+| 3: direct | Extra positions followed by one first-position byte per posting |
+
+Direct mode requires a shared field, at least one multi-hit posting and no
+external lists left in the leaf. The last `count` bytes hold the first positions
+in posting order. Each uses bits 5..0 for position
+(1..63). Bits 7..6 contain 0 or 1 for a single hit without or with the field-end
+flag, 2 for a pair, or 3 for a triple. Extra positions precede this array in posting order. Each uses
+`(position << 1) | field_end` (position 1..127). Only the final hit may end
+the field. The reader can recover the list without reading TF or seeking in
+`.spp`. A copied hit reference retains the first packed hit in bits 31..0
+and up to two following bytes in bits 47..32, second position first.
+
+The writer discards the leaf's provisional `.spp` bytes only after every
+posting qualifies. Otherwise it uses the usual choice among modes 0..2.
+Dictionary singletons keep their existing representation.
 
 Bitmap bit `i%8` in byte `i/8` selects an inline hit for posting `i`. Unused
 high bits are zero. Both compact arrays follow posting order; mixed mode must
 contain both kinds. The number of external values comes from the bitmap.
-Multi-field leaves store the original packed hit. A single-field leaf omits
+For modes 1 and 2, multi-field leaves store the original packed hit. A single-field leaf omits
 the shared field ID and stores
 `(position << 1) | field_end` as unsigned LEB128. Positions 1..63 then fit in
 one byte even on the final token of any field. Each posting encodes its own

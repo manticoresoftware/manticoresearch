@@ -183,20 +183,20 @@ DWORD BlockPostingWindow_T<MAPPED>::BitmapWord ( unsigned uBit ) const
 {
 	const auto & tData = m_tBlock.m_tPayload;
 	unsigned iByte = uBit/8;
-	const uint8_t * p = tData.m_pData+iByte;
+	const uint8_t * p = tData.Begin()+iByte;
 	unsigned uShift = uBit%8;
-	if ( tData.m_iSize-iByte>=4 )
+	if ( tData.GetLengthBytes()-iByte>=4 )
 	{
 		DWORD uWord = DWORD(p[0]) | (DWORD(p[1])<<8) | (DWORD(p[2])<<16) | (DWORD(p[3])<<24);
 		uWord >>= uShift;
-		if ( uShift && tData.m_iSize-iByte>4 )
+		if ( uShift && tData.GetLengthBytes()-iByte>4 )
 			uWord |= DWORD(p[4])<<(32-uShift);
 
 		return uWord;
 	}
 
 	DWORD uWord = 0;
-	for ( unsigned i=0; i<tData.m_iSize-iByte; ++i )
+	for ( unsigned i=0; i<tData.GetLengthBytes()-iByte; ++i )
 		uWord |= DWORD(p[i])<<(8*i);
 
 	return uWord>>uShift;

@@ -85,7 +85,7 @@ static void Bench ( const std::string & sName, const std::vector<Values_t> & dBl
 		const auto & d = dBlocks[i];
 		Check ( bRows ? EncodeRows ( tStream, d.data(), d.size(), dEncoded[i], sError, Rows_e::AUTO, eBackend ) :
 			EncodeIntegers ( tStream, d.data(), d.size(), dEncoded[i], sError, eBackend ), sError );
-		Bytes_t tInput { dEncoded[i].data(), dEncoded[i].size() };
+		const auto tInput = Bytes(dEncoded[i]);
 		Check ( bRows ? DecodeRows ( tStream, tInput, dDecoded, MAX_VALUES, sError, eBackend ) :
 			DecodeIntegers ( tStream, tInput, dDecoded, MAX_VALUES, sError, eBackend ), sError );
 		Check ( std::equal ( d.begin(), d.end(), dDecoded ), "round-trip mismatch" );
@@ -112,7 +112,7 @@ static void Bench ( const std::string & sName, const std::vector<Values_t> & dBl
 		for ( size_t r=0; r<iRepeats; ++r )
 			for ( const auto & d : dEncoded )
 			{
-				Bytes_t tInput { d.data(), d.size() };
+				const auto tInput = Bytes(d);
 				Check ( bRows ? DecodeRows ( tStream, tInput, dDecoded, MAX_VALUES, sError, eBackend ) :
 					DecodeIntegers ( tStream, tInput, dDecoded, MAX_VALUES, sError, eBackend ), sError );
 				g_uChecksum += dDecoded[0];

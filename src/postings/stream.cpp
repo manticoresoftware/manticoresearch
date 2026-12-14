@@ -45,9 +45,6 @@ void Append ( std::vector<uint8_t> & d, uint64_t u, unsigned n )
 }
 
 
-Bytes_t Bytes ( const std::vector<uint8_t> & d ) { return { d.data(), d.size() }; }
-
-
 bool Error ( std::string & sError, const char * sMessage )
 {
 	sError = sMessage;
@@ -124,16 +121,15 @@ bool AddFrame ( StreamDesc_t tStream, const uint32_t * pValues, size_t iCount, s
 }
 
 
-bool Frame ( StreamDesc_t tStream, Bytes_t & tData, uint32_t * pValues, size_t iCount, std::string & sError )
+bool Frame ( StreamDesc_t tStream, VecTraits_T<const BYTE> & tData, uint32_t * pValues, size_t iCount, std::string & sError )
 {
-	assert ( tData.m_iSize>=4 );
-	size_t iSize = size_t(Get(tData.m_pData,4));
-	assert ( iSize<=tData.m_iSize-4 );
-	Bytes_t tFrame { tData.m_pData+4, iSize };
-	assert ( tFrame.m_iSize>=INTEGER_HEADER_SIZE && Get(tFrame.m_pData+2,2)==iCount );
+	assert ( tData.GetLengthBytes()>=4 );
+	size_t iSize = size_t(Get(tData.Begin(),4));
+	assert ( iSize<=tData.GetLengthBytes()-4 );
+	const auto tFrame = tData.Slice ( 4, iSize );
+	assert ( tFrame.GetLengthBytes()>=INTEGER_HEADER_SIZE && Get(tFrame.Begin()+2,2)==iCount );
 	DecodeIntegersInto ( tStream, tFrame, pValues, iCount, sError );
-	tData.m_pData += 4+iSize;
-	tData.m_iSize -= 4+iSize;
+	tData = tData.Slice(4+iSize);
 	return true;
 }
 
@@ -272,6 +268,63 @@ bool Writer_c::EncodeHitRefs ( std::vector<uint8_t> & dOutput, std::string & sEr
 	return true;
 }
 
+
+// Encode all hits of a single-field leaf in .spd at one byte per hit if every posting fits.
+bool Writer_c::TryDirectHits ( std::vector<uint8_t> & dOutput ) const
+{
+	// Build the first-position array without changing either output until the whole leaf qualifies.
+	uint64_t uStart = 0;
+	uint8_t dFirst[MAX_VALUES];
+	for ( size_t i=0; i<m_iCount; ++i )
+	{
+		const auto & t = m_dPostings[i];
+		// Single hits are tagged in the reference. For longer lists the indexer also saved the first hits.
+		const uint32_t uHit = t.m_uTF==1 ? uint32_t(t.m_uHitRef) : t.m_dHits[0];
+		const uint32_t uPos = uHit & 0x7fffff;
+		if ( !uPos || uPos>63 )
+			return false;
+
+		if ( t.m_uTF==1 )
+		{
+			if ( !(t.m_uHitRef & INLINE_HIT) )
+				return false;
+
+			// Bits 7..6 are 00 for a single hit or 01 if it ends the field.
+			dFirst[i] = uint8_t(uPos | ((uHit>>17)&64));
+			continue;
+		}
+
+		// Positions are sorted, so checking the last one covers all seven-bit extra positions.
+		if ( t.m_uTF>MAX_DIRECT_HITS || (t.m_dHits[t.m_uTF-1] & 0x7fffff)>127 )
+			return false;
+
+		// The first hit cannot end the field when more hits follow. Use 10 or 11 for the hit count.
+		dFirst[i] = uint8_t((t.m_uTF<<6) | uPos);
+		if ( !uStart )
+			uStart = t.m_uHitRef;
+	}
+
+	// Leave single-hit-only leaves on the ALL_INLINE path for direct access by posting ordinal.
+	if ( !uStart )
+		return false;
+
+	// Write extra hits first so ReadDirectHits can read two bytes even at the end of the extras.
+	dOutput.push_back ( uint8_t(HitRefMode_e::DIRECT) );
+	for ( size_t i=0; i<m_iCount; ++i )
+	{
+		const auto & t = m_dPostings[i];
+		for ( uint32_t j=1; j<t.m_uTF; ++j )
+			dOutput.push_back ( uint8_t(PackSingleFieldHit(t.m_dHits[j])) );
+	}
+
+	dOutput.insert ( dOutput.end(), dFirst, dFirst+m_iCount );
+
+	// Discard this leaf's .spp lists starting at the first multi-hit posting.
+	m_pHits->Rewind(uStart);
+	return true;
+}
+
+
 // Compare actual reference bytes plus omitted hitlist bytes before choosing a leaf mode.
 bool Writer_c::PrepareHitRefs ( bool bShort, uint32_t uSingleField, std::vector<uint8_t> & dOutput, std::string & sError )
 {
@@ -289,6 +342,9 @@ bool Writer_c::PrepareHitRefs ( bool bShort, uint32_t uSingleField, std::vector<
 
 		return EncodeExternalRefs ( dRefs.data(), uint32_t(m_iCount), true, dOutput, sError );
 	}
+
+	if ( uSingleField<MAX_FIELDS && m_pHits && TryDirectHits(dOutput) )
+		return true;
 
 	std::array<uint64_t,MAX_VALUES> dExternal, dAll;
 	std::array<uint8_t,MAX_VALUES/8> dBitmap {};
@@ -772,7 +828,7 @@ bool Reader_c::Next ( uint32_t uMinRow, std::string & sError )
 }
 
 
-bool Reader_c::ReadColumn ( Column_e eColumn, Bytes_t & tData, std::vector<uint8_t> & dBuffer, std::string & sError )
+bool Reader_c::ReadColumn ( Column_e eColumn, VecTraits_T<const BYTE> & tData, std::vector<uint8_t> & dBuffer, std::string & sError )
 {
 	assert ( !(m_bError || m_bEOF || !m_bHaveLeaf) );
 
@@ -781,7 +837,7 @@ bool Reader_c::ReadColumn ( Column_e eColumn, Bytes_t & tData, std::vector<uint8
 	for ( size_t i=0; i<iColumn; ++i )
 		uOffset += m_tLeaf.m_dSizes[i];
 
-	size_t iSize = m_tLeaf.m_dSizes[iColumn];
+	const uint32_t iSize = m_tLeaf.m_dSizes[iColumn];
 	assert ( uOffset<=m_tInput.GetSize() && iSize<=m_tInput.GetSize()-uOffset );
 
 	if ( const uint8_t * pMap = m_tInput.GetMappedData() )
@@ -810,14 +866,14 @@ bool Reader_c::ReadRowBlock ( RowBlock_t & tBlock, std::string & sError )
 		return true;
 	}
 
-	if ( !m_tRowData.m_pData && !ReadColumn ( Column_e::ROWS, m_tRowData, m_dRowBuffer, sError ) )
+	if ( m_tRowData.IsEmpty() && !ReadColumn ( Column_e::ROWS, m_tRowData, m_dRowBuffer, sError ) )
 		return false;
 
-	const uint8_t * p = m_tRowData.m_pData;
-	assert ( m_tRowData.m_iSize>=ROW_HEADER_SIZE );
+	const uint8_t * p = m_tRowData.Begin();
+	assert ( m_tRowData.GetLengthBytes()>=ROW_HEADER_SIZE );
 	assert ( Get(p+6,2)==m_tLeaf.m_uCount && Get(p+8,4)==m_tLeaf.m_uFirst && Get(p+12,4)==m_tLeaf.m_uLast );
-	tBlock = { Rows_e(p[5]), m_tLeaf.m_uCount, m_tLeaf.m_uFirst, m_tLeaf.m_uLast, { p+ROW_HEADER_SIZE, size_t(Get(p+16,4)) } };
-	assert ( tBlock.m_tPayload.m_iSize==m_tRowData.m_iSize-ROW_HEADER_SIZE );
+	tBlock = { Rows_e(p[5]), m_tLeaf.m_uCount, m_tLeaf.m_uFirst, m_tLeaf.m_uLast, m_tRowData.Slice(ROW_HEADER_SIZE) };
+	assert ( tBlock.m_tPayload.GetLengthBytes()==Get(p+16,4) );
 	return true;
 }
 
@@ -843,7 +899,7 @@ bool Reader_c::ReadLowFields ( uint32_t * pFields, std::string & sError )
 		return true;
 	}
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::FIELDS, tData, m_dReadBuffer, sError ) )
 		return false;
 
@@ -859,7 +915,7 @@ bool Reader_c::ReadRows ( std::string & sError )
 
 	if ( m_tLeaf.m_bShort )
 	{
-		Bytes_t tData;
+		VecTraits_T<const BYTE> tData;
 		if ( !ReadColumn ( Column_e::ROWS, tData, m_dReadBuffer, sError ) || !ShortRows<false> ( tData, m_tLeaf.m_uCount, m_dRows.data(), sError ) )
 			return Fail ( sError, "invalid short posting rows" );
 
@@ -899,11 +955,11 @@ bool Reader_c::ReadFields ( std::string & sError )
 		return true;
 	}
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::FIELDS, tData, m_dReadBuffer, sError ) )
 		return false;
 
-	Bytes_t t = tData;
+	VecTraits_T<const BYTE> t = tData;
 	std::fill_n ( m_dFields.begin(), m_tLeaf.m_uCount, std::array<uint32_t,FIELD_WORDS>{} );
 
 	alignas(16) std::array<uint32_t,MAX_VALUES> dValues;
@@ -928,7 +984,7 @@ bool Reader_c::ReadFields ( std::string & sError )
 
 	assert ( CheckFields(sError) );
 
-	assert ( !(t.m_iSize) );
+	assert ( t.IsEmpty() );
 
 	m_dLoaded[1] = true;
 	++m_dDecodeCounts[1];
@@ -949,21 +1005,21 @@ bool Reader_c::ReadTF ( std::string & sError )
 		return true;
 	}
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::TF, tData, m_dReadBuffer, sError ) )
 		return false;
 
-	Bytes_t t = tData;
+	VecTraits_T<const BYTE> t = tData;
 	if ( m_tLeaf.m_bShort )
 	{
 		if ( !ShortIntegers<false> ( t, m_tLeaf.m_uCount, m_dTF.data(), sError ) )
 			return Fail ( sError, "invalid short posting frequencies" );
 
-		t.m_iSize = 0;
+		t = {};
 	} else if ( !Frame ( m_tDesc.m_tTF, t, m_dTF.data(), m_tLeaf.m_uCount, sError ) )
 		return Fail ( sError, "invalid posting TF column" );
 
-	assert ( !t.m_iSize );
+	assert ( t.IsEmpty() );
 
 	assert ( CheckTF(sError) );
 
@@ -978,7 +1034,7 @@ bool Reader_c::ReadHitRefs ( std::string & sError )
 	if ( m_dLoaded[3] )
 		return !m_bError;
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::HITREFS, tData, m_dReadBuffer, sError ) )
 		return false;
 
@@ -1003,18 +1059,17 @@ bool Reader_c::ReadHitRefs ( std::string & sError )
 		return true;
 	}
 
-	Bytes_t t = tData;
+	VecTraits_T<const BYTE> t = tData;
 	StreamDesc_t tStream = m_tDesc.m_tHitRefs;
 	uint64_t uBase = 0;
 	unsigned uParts = 2;
 	if ( m_tDesc.m_bPositions && tStream.m_eCodec==Codec_e::BASE_DELTA )
 	{
-		assert ( t.m_iSize>=9 && t.m_pData[8]<=1 );
-		uBase = Get ( t.m_pData, 8 );
-		uParts = 1+t.m_pData[8];
+		assert ( t.GetLengthBytes()>=9 && t[8]<=1 );
+		uBase = Get ( t.Begin(), 8 );
+		uParts = 1+t[8];
 		assert ( uBase && uBase<=INT64_MAX );
-		t.m_pData += 9;
-		t.m_iSize -= 9;
+		t = t.Slice(9);
 		tStream = {Codec_e::PFOR};
 	}
 
@@ -1036,7 +1091,7 @@ bool Reader_c::ReadHitRefs ( std::string & sError )
 			m_dHitRefs[i] += uBase;
 		}
 
-	assert ( !(t.m_iSize) );
+	assert ( t.IsEmpty() );
 
 	assert ( CheckHitRefs(sError) );
 
@@ -1057,19 +1112,23 @@ bool Reader_c::ReadHitRefView ( HitRefView_c & tView, std::string & sError )
 		return true;
 	}
 
-	Bytes_t tData;
+	VecTraits_T<const BYTE> tData;
 	if ( !ReadColumn ( Column_e::HITREFS, tData, tView.GetReadBuffer(), sError ) )
 		return false;
 
-	auto eMode = HitRefMode_e(*tData.m_pData++);
-	--tData.m_iSize;
+	auto eMode = HitRefMode_e(tData[0]);
+	tData = tData.Slice(1);
 
 	const uint32_t uField = m_tLeaf.m_uSingleField;
 	uint32_t uCount = m_tLeaf.m_uCount;
-	if ( eMode==HitRefMode_e::ALL_INLINE )
+	if ( eMode==HitRefMode_e::DIRECT )
 	{
-		if ( tData.m_iSize==uCount )
-			tView.UseInlineBytes ( tData.m_pData, uField );
+		if ( !ReadDirectHits<false> ( tData, uCount, uField, tView.PrepareDecodedRefs(), sError ) )
+			return false;
+	} else if ( eMode==HitRefMode_e::ALL_INLINE )
+	{
+		if ( tData.GetLengthBytes()==uCount )
+			tView.UseInlineBytes ( tData.Begin(), uField );
 		else if ( !MergeInlineHitRefs<false> ( tData, eMode, nullptr, uCount, nullptr, tView.PrepareDecodedRefs(), sError, uField ) )
 			return false;
 	} else
@@ -1080,7 +1139,7 @@ bool Reader_c::ReadHitRefView ( HitRefView_c & tView, std::string & sError )
 		{
 			const uint8_t * pBitmap = nullptr;
 			uint32_t uInline = 0;
-			Bytes_t tHits;
+			VecTraits_T<const BYTE> tHits;
 			if ( !ReadMixedHitRefsHeader<false> ( tData, uCount, pBitmap, uInline, tHits, sError ) )
 				return false;
 
@@ -1088,10 +1147,10 @@ bool Reader_c::ReadHitRefView ( HitRefView_c & tView, std::string & sError )
 			pRefs = tView.PrepareMixedRefs ( pBitmap, uCount, uNumExternal );
 
 			uint64_t * pInline = pRefs+uNumExternal;
-			if ( tHits.m_iSize==uInline )
+			if ( tHits.GetLengthBytes()==uInline )
 			{
 				for ( uint32_t i=0; i<uInline; ++i )
-					pInline[i] = INLINE_HIT | UnpackInlineHit ( tHits.m_pData[i], uField );
+					pInline[i] = INLINE_HIT | UnpackInlineHit ( tHits[i], uField );
 			} else if ( !MergeInlineHitRefs<false> ( tHits, HitRefMode_e::ALL_INLINE, nullptr, uInline, nullptr, pInline, sError, uField ) )
 				return false;
 		} else

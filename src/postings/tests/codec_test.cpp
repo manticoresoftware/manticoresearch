@@ -24,8 +24,6 @@ static constexpr StreamDesc_t tStream { Codec_e::PFOR };
 static size_t g_iChecks = 0;
 static uint64_t g_uBytesHash = 14695981039346656037ull;
 #define CHECK(x) do { ++g_iChecks; if (!(x)) { std::cerr << __LINE__ << ": " << #x << "\n"; std::exit(1); } } while (false)
-static Bytes_t View ( const std::vector<uint8_t> & d ) { return { d.data(), d.size() }; }
-
 static void RoundTrip ( const std::vector<uint32_t> & dValues, Codec_e eCodec )
 {
 	const StreamDesc_t tStream { eCodec };
@@ -37,7 +35,7 @@ static void RoundTrip ( const std::vector<uint32_t> & dValues, Codec_e eCodec )
 	for ( uint8_t uByte : dScalar )
 		g_uBytesHash = (g_uBytesHash ^ uByte)*1099511628211ull;
 	IntegerDesc_t tDesc;
-	CHECK ( InspectIntegers ( tStream, View(dAuto), tDesc, sError ) );
+	CHECK ( InspectIntegers ( tStream, Bytes(dAuto), tDesc, sError ) );
 	CHECK ( tDesc.m_uCount==dValues.size() );
 	for ( auto eBackend : { Backend_e::SCALAR, Backend_e::AUTO } )
 		for ( auto fnDecode : { DecodeIntegers, DecodeIntegersInto } )
@@ -45,7 +43,7 @@ static void RoundTrip ( const std::vector<uint32_t> & dValues, Codec_e eCodec )
 			{
 				alignas(16) std::array<uint32_t,MAX_VALUES+8> dDecoded;
 				dDecoded.fill(0xdeadbeef);
-				CHECK ( fnDecode ( tStream, View(dAuto), dDecoded.data()+uOffset, dValues.size(), sError, eBackend ) );
+				CHECK ( fnDecode ( tStream, Bytes(dAuto), dDecoded.data()+uOffset, dValues.size(), sError, eBackend ) );
 				CHECK ( std::equal ( dValues.begin(), dValues.end(), dDecoded.begin()+uOffset ) );
 				CHECK ( dDecoded[uOffset-1]==0xdeadbeef && dDecoded[dValues.size()+uOffset]==0xdeadbeef );
 			}
@@ -58,7 +56,7 @@ static void RoundTrip ( const std::vector<uint32_t> & dValues, Codec_e eCodec )
 		alignas(16) uint32_t dDecoded[MAX_VALUES];
 		for ( auto fnDecode : { DecodeIntegers, DecodeIntegersInto } )
 		{
-			CHECK ( fnDecode ( tStream, { dUnaligned.data()+uOffset, dAuto.size() }, dDecoded, MAX_VALUES, sError, Backend_e::AUTO ) );
+			CHECK ( fnDecode ( tStream, Bytes(dUnaligned).Slice ( uOffset, dAuto.size() ), dDecoded, MAX_VALUES, sError, Backend_e::AUTO ) );
 			CHECK ( std::equal ( dValues.begin(), dValues.end(), dDecoded ) );
 		}
 	}
@@ -77,6 +75,14 @@ static void Golden()
 	CHECK ( EncodeIntegers ( { Codec_e::FOR }, dValues.data(), dValues.size(), dEncoded, sError ) );
 	const std::vector<uint8_t> dGolden { 1,0,128,0,16,0, 255,255,255,255, 85,85,85,85, 0,0,0,128, 0,0,0,0 };
 	CHECK ( dEncoded==dGolden );
+
+	// A zero-width block with no exceptions or tail has an empty payload.
+	const std::vector<uint8_t> dZeros { 0,0,128,0,0,0 };
+	IntegerDesc_t tDesc;
+	CHECK ( InspectIntegers ( { Codec_e::FOR }, Bytes(dZeros), tDesc, sError ) );
+	CHECK ( tDesc.m_tPayload.IsEmpty() );
+	CHECK ( DecodeIntegersInto ( { Codec_e::FOR }, Bytes(dZeros), dValues.data(), dValues.size(), sError ) );
+	CHECK ( dValues==std::vector<uint32_t>(128) );
 
 	dValues.assign ( 256, 0 );
 	dValues[0] = 1;
@@ -101,7 +107,7 @@ static void Streams()
 		CHECK ( WriteStreamDescriptor ( { eCodec }, dHeader, sError ) );
 		CHECK ( dHeader==std::vector<uint8_t> ( { uint8_t(eCodec),0 } ) );
 		StreamDesc_t tRead;
-		CHECK ( ReadStreamDescriptor ( View(dHeader), tRead, sError ) );
+		CHECK ( ReadStreamDescriptor ( Bytes(dHeader), tRead, sError ) );
 		CHECK ( tRead.m_eCodec==eCodec );
 
 		// One descriptor governs multiple frames, including the short final block.
@@ -111,7 +117,7 @@ static void Streams()
 			std::vector<uint8_t> dBlock;
 			CHECK ( EncodeIntegers ( tRead, dValues.data(), n, dBlock, sError ) );
 			uint32_t dOutput[MAX_VALUES];
-			CHECK ( DecodeIntegers ( tRead, View(dBlock), dOutput, MAX_VALUES, sError ) );
+			CHECK ( DecodeIntegers ( tRead, Bytes(dBlock), dOutput, MAX_VALUES, sError ) );
 			CHECK ( std::equal ( dValues.begin(), dValues.end(), dOutput ) );
 		}
 	}
@@ -119,7 +125,7 @@ static void Streams()
 	for ( auto dBad : { std::vector<uint8_t>{0,0}, {255,255}, {1,1}, {5,0} } )
 	{
 		StreamDesc_t tUnchanged { Codec_e::PFOR };
-		CHECK ( !ReadStreamDescriptor ( View(dBad), tUnchanged, sError ) );
+		CHECK ( !ReadStreamDescriptor ( Bytes(dBad), tUnchanged, sError ) );
 		CHECK ( tUnchanged.m_eCodec==Codec_e::PFOR );
 	}
 
@@ -128,7 +134,7 @@ static void Streams()
 	CHECK ( !EncodeIntegers ( { Codec_e::CONSTANT }, dMixed, 2, dHeader, sError ) );
 	CHECK ( EncodeIntegers ( tStream, dMixed, 2, dHeader, sError ) );
 	IntegerDesc_t tDesc;
-	CHECK ( !InspectIntegers ( {}, View(dHeader), tDesc, sError ) );
+	CHECK ( !InspectIntegers ( {}, Bytes(dHeader), tDesc, sError ) );
 }
 
 
@@ -179,17 +185,17 @@ static void Corruption()
 	CHECK ( EncodeIntegers ( { Codec_e::PFOR }, dValues.data(), dValues.size(), dGood, sError ) );
 	CHECK ( dGood[1]==1 );
 	for ( size_t i=0; i<dGood.size(); ++i )
-		CHECK ( !InspectIntegers ( tStream, { dGood.data(), i }, tDesc, sError ) );
+		CHECK ( !InspectIntegers ( tStream, Bytes(dGood).Slice ( 0, i ), tDesc, sError ) );
 
 	for ( auto tEdit : { std::pair<size_t,uint8_t>(0,33), {1,8}, {2,1}, {3,2}, {4,0}, {dGood.size()-1,0} } )
 	{
 		auto dBad = dGood;
 		dBad[tEdit.first] = tEdit.second;
-		CHECK ( !InspectIntegers ( tStream, View(dBad), tDesc, sError ) );
+		CHECK ( !InspectIntegers ( tStream, Bytes(dBad), tDesc, sError ) );
 	}
 
 	for ( auto dBad : { std::vector<uint8_t>{0,0,1,0,2,0,128,0}, {0,0,1,0,5,0,255,255,255,255,31} } )
-		CHECK ( !InspectIntegers ( { Codec_e::VARINT }, View(dBad), tDesc, sError ) );
+		CHECK ( !InspectIntegers ( { Codec_e::VARINT }, Bytes(dBad), tDesc, sError ) );
 
 	std::vector<uint8_t> dPadded ( INTEGER_HEADER_SIZE+16, 0 );
 	dPadded[0] = 1;
@@ -197,10 +203,10 @@ static void Corruption()
 	dPadded[4] = 16;
 	dPadded[6] = 1;
 	for ( auto eCodec : { Codec_e::FOR, Codec_e::PFOR } )
-		CHECK ( !InspectIntegers ( {eCodec}, View(dPadded), tDesc, sError ) );
+		CHECK ( !InspectIntegers ( {eCodec}, Bytes(dPadded), tDesc, sError ) );
 
 	const std::vector<uint8_t> dBadWidth {32,1,1,0,0,0};
-	CHECK ( !InspectIntegers ( tStream, View(dBadWidth), tDesc, sError ) );
+	CHECK ( !InspectIntegers ( tStream, Bytes(dBadWidth), tDesc, sError ) );
 
 	// Fuzz descriptor and payload parsing. Valid mutations must be backend-equivalent.
 	std::mt19937 tRandom(7731);
@@ -209,10 +215,10 @@ static void Corruption()
 		auto dBad = dGood;
 		dBad[tRandom()%dBad.size()] ^= uint8_t(1u<<(tRandom()%8));
 		uint32_t dScalar[MAX_VALUES], dAuto[MAX_VALUES];
-		if ( InspectIntegers ( tStream, View(dBad), tDesc, sError ) )
+		if ( InspectIntegers ( tStream, Bytes(dBad), tDesc, sError ) )
 		{
-			CHECK ( DecodeIntegers ( tStream, View(dBad), dScalar, MAX_VALUES, sError, Backend_e::SCALAR ) );
-			CHECK ( DecodeIntegers ( tStream, View(dBad), dAuto, MAX_VALUES, sError ) );
+			CHECK ( DecodeIntegers ( tStream, Bytes(dBad), dScalar, MAX_VALUES, sError, Backend_e::SCALAR ) );
+			CHECK ( DecodeIntegers ( tStream, Bytes(dBad), dAuto, MAX_VALUES, sError ) );
 			CHECK ( std::equal ( dScalar, dScalar+tDesc.m_uCount, dAuto ) );
 		}
 	}
@@ -241,7 +247,7 @@ static void Rows()
 
 					CHECK ( EncodeRows ( tStream, dRows.data(), dRows.size(), dEncoded, sError, eKind ) );
 					RowBlock_t tBlock;
-					CHECK ( InspectRows ( tStream, View(dEncoded), tBlock, sError ) );
+					CHECK ( InspectRows ( tStream, Bytes(dEncoded), tBlock, sError ) );
 					CHECK ( tBlock.m_uCount==uCount && tBlock.m_uFirst==dRows.front() && tBlock.m_uLast==dRows.back() );
 					for ( auto eBackend : { Backend_e::SCALAR, Backend_e::AUTO } )
 						for ( auto fnDecode : { DecodeRows, DecodeRowsInto } )
@@ -249,22 +255,22 @@ static void Rows()
 							{
 								alignas(16) std::array<uint32_t,MAX_VALUES+8> dDecoded;
 								dDecoded.fill(0xdeadbeef);
-								CHECK ( fnDecode ( tStream, View(dEncoded), dDecoded.data()+uOffset, uCount, sError, eBackend ) );
+								CHECK ( fnDecode ( tStream, Bytes(dEncoded), dDecoded.data()+uOffset, uCount, sError, eBackend ) );
 								CHECK ( std::equal ( dRows.begin(), dRows.end(), dDecoded.begin()+uOffset ) );
 								CHECK ( dDecoded[uOffset-1]==0xdeadbeef && dDecoded[uCount+uOffset]==0xdeadbeef );
 							}
 
 					for ( size_t i=0; i<dEncoded.size(); ++i )
-						CHECK ( !InspectRows ( tStream, { dEncoded.data(), i }, tBlock, sError ) );
+						CHECK ( !InspectRows ( tStream, Bytes(dEncoded).Slice ( 0, i ), tBlock, sError ) );
 
 					for ( unsigned i=0; i<100; ++i )
 					{
 						auto dBad = dEncoded;
 						dBad[tRandom()%dBad.size()] ^= uint8_t(1u<<(tRandom()%8));
 						std::array<uint32_t,MAX_VALUES> dDecoded;
-						if ( InspectRows ( tStream, View(dBad), tBlock, sError ) )
+						if ( InspectRows ( tStream, Bytes(dBad), tBlock, sError ) )
 						{
-							CHECK ( DecodeRows ( tStream, View(dBad), dDecoded.data(), MAX_VALUES, sError ) );
+							CHECK ( DecodeRows ( tStream, Bytes(dBad), dDecoded.data(), MAX_VALUES, sError ) );
 							CHECK ( std::adjacent_find ( dDecoded.begin(), dDecoded.begin()+tBlock.m_uCount, std::greater_equal<uint32_t>() )==dDecoded.begin()+tBlock.m_uCount );
 						}
 					}
@@ -296,14 +302,14 @@ static void GuardPages ( StreamDesc_t tStream )
 			auto * pInput = pMap+iPage-dEncoded.size();
 			std::copy ( dEncoded.begin(), dEncoded.end(), pInput );
 			uint32_t dDecoded[MAX_VALUES];
-			CHECK ( DecodeIntegers ( tStream, { pInput, dEncoded.size() }, dDecoded, MAX_VALUES, sError ) );
+			CHECK ( DecodeIntegers ( tStream, { pInput, int64_t(dEncoded.size()) }, dDecoded, MAX_VALUES, sError ) );
 			CHECK ( std::equal ( dValues.begin(), dValues.end(), dDecoded ) );
 			auto * pDirect = reinterpret_cast<uint32_t *>(pOutMap+iPage-n*sizeof(uint32_t));
-			CHECK ( DecodeIntegersInto ( tStream, { pInput, dEncoded.size() }, pDirect, n, sError ) );
+			CHECK ( DecodeIntegersInto ( tStream, { pInput, int64_t(dEncoded.size()) }, pDirect, n, sError ) );
 			CHECK ( std::equal ( dValues.begin(), dValues.end(), pDirect ) );
 			// Output ends exactly at the guard page and can overlap the encoded input.
 			auto * pOutput = reinterpret_cast<uint32_t *>(pMap+iPage-n*sizeof(uint32_t));
-			CHECK ( DecodeIntegers ( tStream, { pInput, dEncoded.size() }, pOutput, n, sError ) );
+			CHECK ( DecodeIntegers ( tStream, { pInput, int64_t(dEncoded.size()) }, pOutput, n, sError ) );
 			CHECK ( std::equal ( dValues.begin(), dValues.end(), pOutput ) );
 			std::vector<uint8_t> dCopy;
 			CHECK ( EncodeIntegers ( tStream, pOutput, n, dCopy, sError ) );
@@ -322,10 +328,10 @@ static void GuardPages ( StreamDesc_t tStream )
 			auto * pInput = pMap+iPage-dEncoded.size();
 			std::copy ( dEncoded.begin(), dEncoded.end(), pInput );
 			auto * pOutput = reinterpret_cast<uint32_t *>(pOutMap+iPage-n*sizeof(uint32_t));
-			CHECK ( DecodeRowsInto ( tStream, { pInput, dEncoded.size() }, pOutput, n, sError ) );
+			CHECK ( DecodeRowsInto ( tStream, { pInput, int64_t(dEncoded.size()) }, pOutput, n, sError ) );
 			CHECK ( std::equal ( dRows.begin(), dRows.end(), pOutput ) );
 			pOutput = reinterpret_cast<uint32_t *>(pMap+iPage-n*sizeof(uint32_t));
-			CHECK ( DecodeRows ( tStream, { pInput, dEncoded.size() }, pOutput, n, sError ) );
+			CHECK ( DecodeRows ( tStream, { pInput, int64_t(dEncoded.size()) }, pOutput, n, sError ) );
 			CHECK ( std::equal ( dRows.begin(), dRows.end(), pOutput ) );
 		}
 
@@ -361,23 +367,23 @@ static void ShortArraysAndTails ( Codec_e eCodec )
 	CHECK ( dEncoded==std::vector<uint8_t> ( {34,0,3,0,8,0,1,128,1,255,255,255,255,15} ) );
 	IntegerDesc_t tDesc;
 	for ( unsigned i=0; i<dEncoded.size(); ++i )
-		CHECK ( !InspectIntegers ( {eCodec}, {dEncoded.data(),i}, tDesc, sError ) );
+		CHECK ( !InspectIntegers ( {eCodec}, Bytes(dEncoded).Slice ( 0, i ), tDesc, sError ) );
 
 	std::vector<uint32_t> dValues ( 129, 0 );
 	dValues[127] = 255;
 	dValues[128] = UINT32_MAX;
 	CHECK ( EncodeIntegers ( {Codec_e::PFOR}, dValues.data(), dValues.size(), dEncoded, sError ) );
 	CHECK ( dEncoded==std::vector<uint8_t> ( {0,1,129,0,7,0,127,255,255,255,255,255,15} ) );
-	CHECK ( InspectIntegers ( {Codec_e::PFOR}, View(dEncoded), tDesc, sError ) );
+	CHECK ( InspectIntegers ( {Codec_e::PFOR}, Bytes(dEncoded), tDesc, sError ) );
 	dEncoded[6] = 128;
-	CHECK ( !InspectIntegers ( {Codec_e::PFOR}, View(dEncoded), tDesc, sError ) );
+	CHECK ( !InspectIntegers ( {Codec_e::PFOR}, Bytes(dEncoded), tDesc, sError ) );
 	dEncoded[6] = 127;
 	dEncoded.back() = 128;
-	CHECK ( !InspectIntegers ( {Codec_e::PFOR}, View(dEncoded), tDesc, sError ) );
+	CHECK ( !InspectIntegers ( {Codec_e::PFOR}, Bytes(dEncoded), tDesc, sError ) );
 
 	CHECK ( WriteStreamDescriptor ( {Codec_e::BASE_DELTA}, dEncoded, sError ) );
 	StreamDesc_t tRead;
-	CHECK ( ReadStreamDescriptor ( View(dEncoded), tRead, sError ) && tRead.m_eCodec==Codec_e::BASE_DELTA );
+	CHECK ( ReadStreamDescriptor ( Bytes(dEncoded), tRead, sError ) && tRead.m_eCodec==Codec_e::BASE_DELTA );
 	CHECK ( !EncodeIntegers ( tRead, dShort, 3, dEncoded, sError ) );
 }
 

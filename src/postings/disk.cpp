@@ -37,10 +37,10 @@ bool CheckFileHeader ( const CSphString & sFile, const char * sMagic, CSphString
 }
 
 
-bool DiskOutput_c::Write ( Bytes_t tData, std::string & sError )
+bool DiskOutput_c::Write ( VecTraits_T<const BYTE> tData, std::string & sError )
 {
-	if ( tData.m_iSize )
-		m_tWriter.PutBytes ( tData.m_pData, tData.m_iSize );
+	if ( !tData.IsEmpty() )
+		m_tWriter.PutBytes ( tData.Begin(), tData.GetLengthBytes() );
 
 	if ( !m_tWriter.IsError() )
 		return true;
@@ -50,7 +50,7 @@ bool DiskOutput_c::Write ( Bytes_t tData, std::string & sError )
 }
 
 
-bool DiskOutput_c::Patch ( uint64_t uOffset, Bytes_t tData, std::string & sError )
+bool DiskOutput_c::Patch ( uint64_t uOffset, VecTraits_T<const BYTE> tData, std::string & sError )
 {
 	SphOffset_t iEnd = m_tWriter.GetPos();
 	// SeekTo inside the live write buffer discards its tail. Flush before patching.

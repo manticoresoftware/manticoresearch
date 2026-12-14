@@ -47,3 +47,42 @@ mysql -h0 -P9306 -e "SHOW TABLE rebuild_si_meta INDEXES;"
 | tag  | uint32 | 0       | 100     |
 | id   | int64  | 1       | 100     |
 +------+--------+---------+---------+
+––– comment –––
+Issue #5199: REBUILD SECONDARY during a merge of the same disk chunk wrote to the temp files of the merge and saved a broken .spidx.
+The merge is slowed down so that it is still running when ALTER starts; ALTER must stop it.
+––– input –––
+stdbuf -oL searchd --stopwait > /dev/null; sed -E 's/^searchd *\{/&\n    rt_merge_iops = 1\n    rt_merge_maxiosize = 64K/' /etc/manticoresearch/manticore.conf > /tmp/slow-merge.conf; grep -c rt_merge /tmp/slow-merge.conf; export SEARCHD_ARGS="--config /tmp/slow-merge.conf"
+––– output –––
+2
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "SET GLOBAL auto_optimize=0; DROP TABLE IF EXISTS rebuild_si_merge; CREATE TABLE rebuild_si_merge(s string, a bigint)"; for c in 0 1; do (echo -n "INSERT INTO rebuild_si_merge(id,s,a) VALUES "; seq $((c*20000+1)) $((c*20000+20000)) | sed "s/.*/(&,'u&',&)/" | paste -sd,) | mysql -h0 -P9306; mysql -h0 -P9306 -e "FLUSH RAMCHUNK rebuild_si_merge"; done; mysql -h0 -P9306 -e "SELECT COUNT(*) FROM rebuild_si_merge"
+––– output –––
++----------+
+| count(*) |
++----------+
+|    40000 |
++----------+
+––– input –––
+mysql -h0 -P9306 -e "DEBUG MERGE rebuild_si_merge CHUNK 0 INTO CHUNK 1" > /dev/null; timeout 10 bash -c 'until ls /var/lib/manticore/rebuild_si_merge/rebuild_si_merge.1.tmp.spidx.*.tmp > /dev/null 2>&1; do sleep 0.1; done' && echo "merge is running"; mysql -h0 -P9306 -e "ALTER TABLE rebuild_si_merge REBUILD SECONDARY" && echo OK
+––– output –––
+merge is running
+OK
+––– input –––
+timeout 60 bash -c 'until grep -q "rebuild_si_merge: failed to merge" /var/log/manticore/searchd.log; do sleep 0.5; done'; grep "rebuild_si_merge: failed to merge" /var/log/manticore/searchd.log | grep -oE "\(.*\)"
+––– output –––
+(interrupted because of shutdown)
+––– input –––
+mysql -h0 -P9306 -e "SELECT * FROM rebuild_si_merge WHERE a IN (7,30000) ORDER BY id ASC; SELECT * FROM rebuild_si_merge WHERE s='u40000'"
+––– output –––
++-------+--------+-------+
+| id    | s      | a     |
++-------+--------+-------+
+|     7 | u7     |     7 |
+| 30000 | u30000 | 30000 |
++-------+--------+-------+
++-------+--------+-------+
+| id    | s      | a     |
++-------+--------+-------+
+| 40000 | u40000 | 40000 |
++-------+--------+-------+

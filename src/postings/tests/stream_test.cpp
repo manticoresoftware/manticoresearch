@@ -539,11 +539,12 @@ static void TestDirectHits ( uint32_t uCount, uint32_t uField, bool bMapped, boo
 			{
 				postings::HitRef_c tRef(uRef);
 				Check ( tRef.IsInline() && tRef.IsSingle()==(t.m_uTF==1) );
-				if ( tRef.IsSingle() )
-					Check ( tRef.GetSingleHit()==uint32_t(t.m_uHitRef) );
-
 				for ( uint32_t j=0; j<t.m_uTF; ++j )
-					Check ( tRef.PopHit()==(t.m_uTF==1 ? uint32_t(t.m_uHitRef) : t.m_dHits[j]) );
+				{
+					const uint32_t uHit = t.m_uTF==1 ? uint32_t(t.m_uHitRef) : t.m_dHits[j];
+					Check ( tRef.GetFirstHit()==uHit );
+					Check ( tRef.PopHit()==uHit );
+				}
 
 				Check ( !tRef.IsInline() );
 			}

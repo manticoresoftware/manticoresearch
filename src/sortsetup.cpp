@@ -14,6 +14,7 @@
 
 #include "sphinxjson.h"
 #include "sphinxsort.h"
+#include "indexsettings.h"
 
 
 CSphMatchComparatorState::CSphMatchComparatorState()
@@ -211,7 +212,9 @@ bool SortStateSetup_c::SetupSortByRelevance()
 
 void SortStateSetup_c::UnifyInternalAttrNames()
 {
-	if ( !strcasecmp ( m_szTok, "@group" ) )
+	if ( ( !strcmp ( m_szTok, sphGetDocidName() ) || !strcmp ( m_szTok, "@id" ) ) && m_tSchema.GetAttrIndex ( sphGetUuidDocidName() )>=0 )
+		m_szTok = sphGetUuidDocidName();
+	else if ( !strcasecmp ( m_szTok, "@group" ) )
 		m_szTok = "@groupby";
 	else if ( !strcasecmp ( m_szTok, "count(*)" ) )
 		m_szTok = "@count";

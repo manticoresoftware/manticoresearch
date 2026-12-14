@@ -36,7 +36,13 @@ resolve_grafana_image_tag() {
 start_grafana_container() {
     local image_tag="$1"
     # The database is disposable; avoid slow nested-overlay fsyncs during migrations.
-    docker run -d --name "$GRAFANA_CONTAINER"         --network "$NETWORK_NAME"         --tmpfs /var/lib/grafana:rw,size=256m,uid=472,gid=0,mode=0755         -e GF_SECURITY_ADMIN_PASSWORD="$GRAFANA_PASSWORD"         "grafana/grafana:${image_tag}" > /tmp/grafana-docker-run.log 2>&1
+    # A background plugin update can unload the bundled MySQL data source during a query.
+    docker run -d --name "$GRAFANA_CONTAINER" \
+        --network "$NETWORK_NAME" \
+        --tmpfs /var/lib/grafana:rw,size=256m,uid=472,gid=0,mode=0755 \
+        -e GF_SECURITY_ADMIN_PASSWORD="$GRAFANA_PASSWORD" \
+        -e GF_PLUGINS_PREINSTALL_DISABLED=true \
+        "grafana/grafana:${image_tag}" > /tmp/grafana-docker-run.log 2>&1
 }
 
 # Cleanup function (only removes Grafana container, keeps Manticore and network for reuse)
@@ -185,6 +191,7 @@ if echo "$GROUP_BY_RESPONSE" | grep -q '"status"' && echo "$GROUP_BY_RESPONSE" |
     echo "✓ GROUP BY query works"
 else
     echo "✗ Error: GROUP BY query failed" >&2
+    echo "$GROUP_BY_RESPONSE" >&2
     cleanup
     exit 1
 fi

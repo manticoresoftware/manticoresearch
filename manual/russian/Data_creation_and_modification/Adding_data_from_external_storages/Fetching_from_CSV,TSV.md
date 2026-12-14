@@ -29,6 +29,7 @@ TSV/CSV — это самый простой способ передачи да�
 * `tsvpipe_attr_multi_64` — объявляет многозначный атрибут с 64-битными целыми числами.
 * `tsvpipe_attr_string` — объявляет строковый атрибут.
 * `tsvpipe_attr_json` — объявляет JSON атрибут.
+* `tsvpipe_attr_float_vector` — объявляет атрибут [вектора чисел с плавающей точкой](../../Creating_a_table/Data_types.md#Float-vector). Значение представляет собой список чисел с плавающей точкой, разделённых запятыми или пробелами. Чтобы выполнять по нему KNN-поиск, добавьте его KNN-индекс с помощью настройки таблицы `knn` (см. пример с CSV ниже).
 
 
 Пример источника, использующего TSV файл:
@@ -67,6 +68,7 @@ source tsv_test
 * `csvpipe_attr_multi_64` — объявляет многозначный атрибут с 64-битными целыми числами.
 * `csvpipe_attr_string` — объявляет строковый атрибут.
 * `csvpipe_attr_json` — объявляет JSON атрибут.
+* `csvpipe_attr_float_vector` — объявляет атрибут [вектора чисел с плавающей точкой](../../Creating_a_table/Data_types.md#Float-vector). Значение представляет собой список чисел с плавающей точкой, разделённых запятыми или пробелами. Чтобы выполнять по нему KNN-поиск, добавьте его KNN-индекс с помощью настройки таблицы `knn`, как показано в примере ниже.
 
 Пример источника, использующего CSV файл:
 
@@ -84,6 +86,31 @@ source csv_test
 1,"Led Zeppelin","35,23,16"
 2,"Deep Purple","35,92"
 3,"Frank Zappa","35,23,16,92,33,24"
+```
+
+Пример обычной таблицы с индексом [KNN](../../Searching/KNN.md) для вектора чисел с плавающей точкой из CSV-файла. `indexer` создаёт KNN-индекс одновременно с таблицей:
+
+```ini
+source csv_vectors
+{
+    type = csvpipe
+    csvpipe_command = cat /tmp/images.csv
+    csvpipe_field = title
+    csvpipe_attr_float_vector = image_vector
+}
+
+table images
+{
+    type = plain
+    source = csv_vectors
+    path = /var/lib/manticore/images
+    knn = {"attrs":[{"name":"image_vector","type":"hnsw","dims":4,"hnsw_similarity":"L2"}]}
+}
+```
+
+```ini
+1,"yellow bag","0.653448,0.192478,0.017971,0.339821"
+2,"white bag","-0.148894,0.748278,0.091892,-0.095406"
 ```
 <!-- proofread -->
 

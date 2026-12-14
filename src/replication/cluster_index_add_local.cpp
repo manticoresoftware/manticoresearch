@@ -135,6 +135,38 @@ static bool LoadIndex ( const CSphString & sIndexPath, IndexType_e eIndexType, c
 }
 
 
+// rename to .old the files of the served table the donor did not send (e.g. its .ram),
+// as the received table would load them just because they exist
+static bool RotateLocalOnlyFiles ( const MergeState_t & tMerge, const CSphString & sIndex, FilesTrait_t & tFilesGuard, CSphString & sError )
+{
+	cServedIndexRefPtr_c pServed = GetServed ( sIndex );
+	if ( !ServedDesc_t::IsMutable ( pServed ) )
+		return true;
+
+	StrVec_t dLocalFiles;
+	RIdx_T<RtIndex_i*> ( pServed )->GetIndexFiles ( dLocalFiles, dLocalFiles );
+
+	sph::StringSet hDonorFiles ( tMerge.m_dFilesRef );
+
+	StrVec_t dFiles;
+	StrVec_t dFilesOld;
+	for ( const auto & sFile : dLocalFiles )
+	{
+		if ( hDonorFiles[sFile] || !sphFileExists ( sFile.cstr(), nullptr ) )
+			continue;
+
+		dFiles.Add ( sFile );
+		dFilesOld.Add().SetSprintf ( "%s.old", sFile.cstr() );
+	}
+
+	if ( !RenameWithRollback ( dFiles, dFilesOld, sError ) )
+		return false;
+
+	tFilesGuard.m_dRef.Append ( dFiles );
+	tFilesGuard.m_dOld.Append ( dFilesOld );
+	return true;
+}
+
 // command at remote node for CLUSTER_INDEX_ADD_LOCAL to check sha1 of index file matched and load index into daemon
 static bool AddReceivedIndex ( const ClusterIndexAddLocalRequest_t& tAddCmd )
 {
@@ -180,6 +212,9 @@ static bool AddReceivedIndex ( const ClusterIndexAddLocalRequest_t& tAddCmd )
 	// rollback to old index files via RollbackFilesGuard_t
 	if ( !tAddCmd.m_bSendFilesSuccess )
 		return true;
+
+	if ( !RotateLocalOnlyFiles ( *pMerge, tAddCmd.m_sIndex, tFilesGuard.m_tFiles, sError ) )
+		return false;
 
 	FilesTrait_t tIndexFiles;
 

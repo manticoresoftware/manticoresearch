@@ -27,6 +27,8 @@ jobs:
 
   clt_test_mysqldump_mariadb_versions:
     name: Testing supported MariaDB mysqldump versions
+    # Pull requests run the same matrix on their own build in test.yml.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:

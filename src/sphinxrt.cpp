@@ -1697,6 +1697,7 @@ public:
 	int					Kill ( DocID_t tDocID ) final;
 	int					KillMulti ( const VecTraits_T<DocID_t> & dKlist ) final;
 	bool				IsAlive ( DocID_t tDocID ) const final;
+	DocID_t				FindAliveUuidDocid ( const UuidDocidKey_t & tKey ) const final { return LookupCommittedUuidDocid ( tKey ); }
 
 	bool				Prealloc ( bool bStripPath, FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings ) final;
 	void				Preread () final;
@@ -1948,6 +1949,7 @@ private:
 	// Manage alter state
 	void						RaiseAlterGeneration();
 	int							GetAlterGeneration() const override;
+	bool						CheckAccGeneration ( const RtAccum_t * pAcc, CSphString * pError ) const;
 	bool						AlterSI ( CSphString & sError ) override;
 	bool						AlterKNN ( CSphString & sError ) override;
 	bool						AlterApiKey ( const CSphString & sAttr, const CSphString & sKey, CSphString & sError ) override;
@@ -2080,6 +2082,17 @@ void RtIndex_c::RaiseAlterGeneration()
 int RtIndex_c::GetAlterGeneration() const
 {
 	return m_iAlterGeneration;
+}
+
+// the txn bound to this table before ALTER, ATTACH or TRUNCATE WITH RECONFIGURE changed it
+bool RtIndex_c::CheckAccGeneration ( const RtAccum_t * pAcc, CSphString * pError ) const
+{
+	if ( pAcc->GetIndex()!=this || pAcc->GetIndexGeneration()==m_iAlterGeneration )
+		return true;
+
+	if ( pError )
+		pError->SetSprintf ( "Can't commit to table '%s', table was altered during txn!", GetName() );
+	return false;
 }
 
 void RtIndex_c::UpdateUnlockedCount()
@@ -3806,9 +3819,6 @@ bool RtIndex_c::Commit ( int * pDeleted, RtAccum_t * pAcc, CSphString * pError )
 	assert ( RTChangesAllowed () );
 	MEMORY ( MEM_INDEX_RT );
 
-	if ( !BindAccum ( pAcc ) )
-		return true;
-
 	// empty txn, just ignore
 	if ( !pAcc->m_uAccumDocs && pAcc->m_dAccumKlist.IsEmpty() )
 	{
@@ -3816,12 +3826,8 @@ bool RtIndex_c::Commit ( int * pDeleted, RtAccum_t * pAcc, CSphString * pError )
 		return true;
 	}
 
-	if ( pAcc->GetIndexGeneration()!=m_iAlterGeneration )
-	{
-		if ( pError )
-			pError->SetSprintf( "Can't commit to table '%s', table was altered during txn!", GetName() );
+	if ( !CheckAccGeneration ( pAcc, pError ) || !BindAccum ( pAcc, pError ) )
 		return false;
-	}
 
 
 	// phase 0, build a new segment
@@ -3877,6 +3883,13 @@ bool RtIndex_c::PreCommit ( RtAccum_t * pAccExt, CSphString & sError )
 {
 	if ( !pAccExt || ( !pAccExt->m_uAccumDocs && pAccExt->m_dAccumKlist.IsEmpty() ) )
 		return true;
+
+	// a refused commit drops the txn, as Commit does; the accum must not be read with the new definition
+	if ( !CheckAccGeneration ( pAccExt, &sError ) )
+	{
+		pAccExt->Cleanup();
+		return false;
+	}
 
 	PreCommitAcc ( *pAccExt, m_tSchema.GetRowSize() );
 
@@ -4332,7 +4345,8 @@ void RtIndex_c::RollBack ( RtAccum_t * pAcc )
 {
 	assert ( RTChangesAllowed () );
 
-	if ( BindAccum ( pAcc ) )
+	// the txn of this table is dropped also after its schema changed
+	if ( !pAcc->GetIndex() || pAcc->GetIndex()==this )
 		pAcc->Cleanup ();
 }
 
@@ -9464,12 +9478,8 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	// bind weights
 	tCtx.BindWeights ( tQueryToRun, m_tSchema, tMeta.m_sWarning );
 
-	CSphVector<BYTE> dFiltered;
-	const BYTE * sModifiedQuery = (const BYTE *)tQueryToRun.m_sQuery.cstr();
 	FieldFilterOptions_t tFFOptions { tQueryToRun.m_eJiebaMode };
-
-	if ( m_pFieldFilter && sModifiedQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
-		sModifiedQuery = dFiltered.Begin();
+	std::unique_ptr<ISphFieldFilter> pFieldFilter = m_pFieldFilter ? m_pFieldFilter->Clone ( &tFFOptions ) : nullptr;
 
 	// parse query
 	SwitchProfile ( pProfiler, SPH_QSTATE_PARSE );
@@ -9492,7 +9502,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	if ( !bFullscan )
 	{
 		assert ( m_pQueryTokenizer.Ptr() && m_pQueryTokenizerJson.Ptr() );
-		if ( !pQueryParser->ParseQuery ( tParsed, (const char *)sModifiedQuery, &tQueryToRun, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields ) )
+		if ( !pQueryParser->ParseQuery ( tParsed, tQueryToRun.m_sQuery.cstr(), &tQueryToRun, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields, pFieldFilter.get() ) )
 		{
 			tMeta.m_sError = tParsed.m_sParseError;
 			iStackNeed = 0;
@@ -9715,7 +9725,7 @@ bool RtIndex_c::DoGetKeywords ( CSphVector<CSphKeywordInfo> & dKeywords, const c
 	const BYTE * sModifiedQuery = (const BYTE *)sQuery;
 	FieldFilterOptions_t tFFOptions { tSettings.m_eJiebaMode };
 
-	if ( m_pFieldFilter && sQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
+	if ( m_pFieldFilter && sQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, FieldFilterMode_e::KEYWORDS ) )
 		sModifiedQuery = dFiltered.Begin();
 
 	// FIXME!!! missing bigram
@@ -10531,6 +10541,9 @@ bool RtIndex_c::AttachDiskChunkMove ( CSphIndex * pIndex, bool & bFatal, CSphStr
 
 void RtIndex_c::AttachSetSettings ( CSphIndex * pIndex )
 {
+	// the definition is replaced: open txns and loads of the old one must not commit
+	RaiseAlterGeneration();
+
 	// copy schema from new index
 	SetSchema ( pIndex->GetMatchSchema() );
 

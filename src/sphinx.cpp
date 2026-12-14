@@ -328,7 +328,7 @@ bool CSphTokenizerIndex::GetKeywords ( CSphVector <CSphKeywordInfo> & dKeywords,
 	const BYTE * sModifiedQuery = (const BYTE *)szQuery;
 	FieldFilterOptions_t tFFOptions { tSettings.m_eJiebaMode };
 
-	if ( m_pFieldFilter && szQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
+	if ( m_pFieldFilter && szQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, FieldFilterMode_e::KEYWORDS ) )
 		sModifiedQuery = dFiltered.Begin();
 
 	pTokenizer->SetBuffer ( sModifiedQuery, (int) strlen ( (const char*)sModifiedQuery) );
@@ -9670,6 +9670,9 @@ bool DiskIndexQwordSetup_c::SetupWithWrd ( const DiskIndexQwordTraits_c& tWord, 
 			return false;
 	}
 
+	if ( !iWordLen )
+		return false;
+
 	const CSphWordlistCheckpoint * pCheckpoint = pIndex->m_tWordlist.FindCheckpointWrd ( sWord, iWordLen, false );
 	if ( !pCheckpoint )
 		return false;
@@ -9757,7 +9760,7 @@ bool DiskIndexQwordSetup_c::Setup ( ISphQword * pWord ) const
 		if ( !tRes.m_pSingletonPayload )
 			PrefetchDoclist ( tRes.m_iDoclistOffset, tRes.m_iDoclistHint );
 
-		tWord.SetDocReader ( m_pDoclist );
+		tWord.SetDocReader ( m_pDoclist, m_pProfile );
 
 		// read in skiplist
 		// OPTIMIZE? maybe add an option to decompress on preload instead?
@@ -9779,7 +9782,7 @@ bool DiskIndexQwordSetup_c::Setup ( ISphQword * pWord ) const
 		}
 
 		tWord.SeekDocReader ( tRes.m_iDoclistOffset, tRes.m_iDoclistHint, tRes.m_pSingletonPayload );
-		tWord.SetHitReader ( m_pHitlist );
+		tWord.SetHitReader ( m_pHitlist, m_pProfile );
 	}
 
 	return true;
@@ -11011,7 +11014,7 @@ bool CSphIndex_VLN::DoGetKeywords ( CSphVector <CSphKeywordInfo> & dKeywords, co
 
 	CSphVector<BYTE> dFiltered;
 	const BYTE * sModifiedQuery = (const BYTE *)szQuery;
-	if ( m_pFieldFilter && szQuery && m_pFieldFilter->Clone()->Apply ( sModifiedQuery, dFiltered, true ) )
+	if ( m_pFieldFilter && szQuery && m_pFieldFilter->Clone()->Apply ( sModifiedQuery, dFiltered, FieldFilterMode_e::KEYWORDS ) )
 		sModifiedQuery = dFiltered.Begin();
 
 	// FIXME!!! missed bigram, add flags to fold blended parts, show expanded terms
@@ -11978,7 +11981,7 @@ bool sphTransformExtendedQuery ( XQNode_t ** ppNode, const CSphIndexSettings & t
 	( *ppNode )->Check ( true );
 	TransformNear ( ppNode );
 	( *ppNode )->Check ( true );
-	if ( tSettings.m_eBigramIndex!=SPH_BIGRAM_NONE && tSettings.m_eBigramDelimiter!=BigramDelimiter_e::BOTH )
+	if ( tArgs.m_bTransformBigrams && tSettings.m_eBigramIndex!=SPH_BIGRAM_NONE && tSettings.m_eBigramDelimiter!=BigramDelimiter_e::BOTH )
 		TransformBigrams ( *ppNode, tSettings );
 	TagExcluded ( *ppNode, false );
 	( *ppNode )->Check ( true );
@@ -12301,19 +12304,15 @@ bool CSphIndex_VLN::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQ
 	SetupStarDict ( pDict );
 	SetupExactDict ( pDict );
 
-	CSphVector<BYTE> dFiltered;
-	const BYTE * sModifiedQuery = (const BYTE *)tQuery.m_sQuery.cstr();
 	FieldFilterOptions_t tFFOptions { tQuery.m_eJiebaMode };
-
-	if ( m_pFieldFilter && sModifiedQuery && m_pFieldFilter->Clone ( &tFFOptions )->Apply ( sModifiedQuery, dFiltered, true ) )
-		sModifiedQuery = dFiltered.Begin();
+	std::unique_ptr<ISphFieldFilter> pFieldFilter = m_pFieldFilter ? m_pFieldFilter->Clone ( &tFFOptions ) : nullptr;
 
 	// parse query
 	SwitchProfile ( pProfile, SPH_QSTATE_PARSE );
 
 	assert ( m_pQueryTokenizer.Ptr() && m_pQueryTokenizerJson.Ptr() );
 	XQQuery_t tParsed;
-	if ( !pQueryParser->ParseQuery ( tParsed, (const char*)sModifiedQuery, &tQuery, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields ) )
+	if ( !pQueryParser->ParseQuery ( tParsed, tQuery.m_sQuery.cstr(), &tQuery, tQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields, pFieldFilter.get() ) )
 	{
 		// FIXME? might wanna reset profile to unknown state
 		tMeta.m_sError = tParsed.m_sParseError;
@@ -12449,7 +12448,10 @@ bool CSphIndex_VLN::MultiQueryEx ( int iQueries, const CSphQuery * pQueries, CSp
 		const QueryParser_i * pQueryParser = tCurQuery.m_pQueryParser;
 		assert ( pQueryParser );
 
-		if ( pQueryParser->ParseQuery ( dXQ[i], tCurQuery.m_sQuery.cstr(), &tCurQuery, tCurQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields ) )
+		FieldFilterOptions_t tFFOptions { tCurQuery.m_eJiebaMode };
+		std::unique_ptr<ISphFieldFilter> pFieldFilter = m_pFieldFilter ? m_pFieldFilter->Clone ( &tFFOptions ) : nullptr;
+
+		if ( pQueryParser->ParseQuery ( dXQ[i], tCurQuery.m_sQuery.cstr(), &tCurQuery, tCurQuerySettings, m_pQueryTokenizer, m_pQueryTokenizerJson, &m_tSchema, pDict, m_tSettings, &m_tMorphFields, pFieldFilter.get() ) )
 		{
 			// transform query if needed (quorum transform, keyword expansion, etc.)
 			TransformExtendedQueryArgs_t tTranformArgs { GetBooleanSimplify ( tCurQuery ), dXQ[i].m_bNeedPhraseTransform, this };
@@ -12742,13 +12744,10 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 			return false;
 	}
 
-	pDoclist->SetProfile ( pProfile );
-	pHitlist->SetProfile ( pProfile );
-
 	SwitchProfile ( pProfile, SPH_QSTATE_INIT );
 
 	// setup search terms
-	DiskIndexQwordSetup_c tTermSetup ( pDoclist, pHitlist, m_tSkiplists.GetReadPtr(), m_tSettings.m_iSkiplistBlockSize, true, RowID_t(m_iDocinfo) );
+	DiskIndexQwordSetup_c tTermSetup ( pDoclist, pHitlist, m_tSkiplists.GetReadPtr(), m_tSettings.m_iSkiplistBlockSize, true, RowID_t(m_iDocinfo), pProfile );
 
 	tTermSetup.SetDict ( std::move ( pDict ) );
 	tTermSetup.m_pIndex = this;
@@ -13176,7 +13175,7 @@ Bson_t Explain ( ExplainQueryArgs_t & tArgs )
 	CSphVector<BYTE> dFiltered;
 	const BYTE * sModifiedQuery = (const BYTE *)tArgs.m_szQuery;
 
-	if ( tArgs.m_pFieldFilter && sModifiedQuery && tArgs.m_pFieldFilter->Apply ( sModifiedQuery, dFiltered, true ) )
+	if ( tArgs.m_pFieldFilter && sModifiedQuery && tArgs.m_pFieldFilter->Apply ( sModifiedQuery, dFiltered, FieldFilterMode_e::QUERY ) )
 		sModifiedQuery = dFiltered.Begin();
 
 	CSphSchema tSchema;
@@ -13625,7 +13624,7 @@ public:
 						CSphFieldRegExps ( const StrVec_t& m_dRegexps, CSphString &	sError );
 						~CSphFieldRegExps() override;
 
-	int					Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, bool ) final;
+	int					Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, FieldFilterMode_e ) final;
 	void				GetSettings ( CSphFieldFilterSettings & tSettings ) const final;
 	std::unique_ptr<ISphFieldFilter> Clone ( const FieldFilterOptions_t * pOptions ) const final;
 
@@ -13642,6 +13641,8 @@ private:
 
 	CSphVector<RegExp_t>	m_dRegexps;
 	bool					m_bCloned = true;
+
+	bool				AddFiltered ( const BYTE * pText, const BYTE * pEnd, std::string & sText, CSphVector<BYTE> & dStorage ) const;
 };
 
 CSphFieldRegExps::CSphFieldRegExps ( const StrVec_t &dRegexps, CSphString &sError )
@@ -13664,26 +13665,70 @@ CSphFieldRegExps::~CSphFieldRegExps ()
 }
 
 
-int CSphFieldRegExps::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, bool )
+// '@' after this byte is text (inside a word, e.g. an e-mail, or escaped), not a field selector
+static bool IsAtText ( BYTE cPrev )
+{
+	return sphIsAlphaOnly ( cPrev ) || cPrev=='_' || cPrev>=0x80 || cPrev=='\\';
+}
+
+
+// append the text filtered by all rules to dStorage; true if any rule matched (a match may keep the length)
+// sText is a reusable buffer: RE2 rewrites std::string only
+bool CSphFieldRegExps::AddFiltered ( const BYTE * pText, const BYTE * pEnd, std::string & sText, CSphVector<BYTE> & dStorage ) const
+{
+	sText.assign ( (const char *) pText, pEnd-pText );
+	bool bReplaced = false;
+	for ( const auto & tRegExp : m_dRegexps )
+	{
+		assert ( tRegExp.m_pRE2 );
+		bReplaced |= ( RE2::GlobalReplace ( &sText, *tRegExp.m_pRE2, tRegExp.m_sTo.cstr() )>0 );
+	}
+	dStorage.Append ( sText.data(), (int) sText.length() );
+	return bReplaced;
+}
+
+
+int CSphFieldRegExps::Apply ( const BYTE * sField, int iLength, CSphVector<BYTE> & dStorage, FieldFilterMode_e eMode )
 {
 	dStorage.Resize ( 0 );
 	if ( !sField || !*sField )
 		return 0;
 
+	if ( !iLength )
+		iLength = (int) strlen ( (const char *) sField );
+
 	bool bReplaced = false;
-	std::string sRe2 = ( iLength ? std::string ( (const char *) sField, iLength ) : (const char *) sField );
-	ARRAY_FOREACH ( i, m_dRegexps )
+	std::string sText;
+	const BYTE * pEnd = sField+iLength;
+	const BYTE * pText = sField;
+	// field selectors name the schema, not text: keep them as written and filter only the text between them
+	if ( eMode==FieldFilterMode_e::QUERY )
 	{
-		assert ( m_dRegexps[i].m_pRE2 );
-		bReplaced |= ( RE2::GlobalReplace ( &sRe2, *m_dRegexps[i].m_pRE2, m_dRegexps[i].m_sTo.cstr() )>0 );
+		for ( const BYTE * p = sField; p<pEnd; )
+		{
+			bool bSelector = *p=='@' && ( p==sField || !IsAtText ( p[-1] ) );
+			const BYTE * pSpecEnd = bSelector ? GetFieldSpecEnd ( p, pEnd ) : p;
+			if ( pSpecEnd==p )
+			{
+				++p;
+				continue;
+			}
+
+			bReplaced |= AddFiltered ( pText, p, sText, dStorage );
+			dStorage.Append ( p, int ( pSpecEnd-p ) );
+			p = pText = pSpecEnd;
+		}
 	}
+	bReplaced |= AddFiltered ( pText, pEnd, sText, dStorage );
 
 	if ( !bReplaced )
+	{
+		dStorage.Resize ( 0 );
 		return 0;
+	}
 
-	auto iDstLen = (int) sRe2.length();
-	dStorage.Resize ( iDstLen+4 ); // string SAFETY_GAP
-	strncpy ( (char *)dStorage.Begin(), sRe2.c_str(), dStorage.GetLength() );
+	int iDstLen = dStorage.GetLength();
+	memset ( dStorage.AddN ( 4 ), 0, 4 ); // string SAFETY_GAP
 	return iDstLen;
 }
 
@@ -14509,6 +14554,9 @@ void IteratorStats_t::Merge ( const IteratorStats_t & tSrc )
 
 void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 {
+	if ( sWord.IsEmpty() )
+		return;
+
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{
 		*const_cast<char *>( sWord.cstr() ) = '*';
@@ -14527,6 +14575,12 @@ void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 
 const CSphString & RemoveDictSpecials ( const CSphString & sWord, CSphString & sFixed, bool bBigram )
 {
+	if ( !sWord.cstr() )
+	{
+		sFixed = "";
+		return sFixed;
+	}
+
 	const CSphString * pFixed = &sWord;
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{

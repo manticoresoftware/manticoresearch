@@ -1,55 +1,47 @@
 –––– comment –––
-Test verifies the actual issue 3247 reproducer: joining a cluster while heavy RT writes are in flight must succeed, create the table on the joiner, and keep replication usable.
-
+Regression for #3247: JOIN CLUSTER must succeed while an automatic RT disk chunk save is in progress, transfer existing data and leave replication usable.
+The donor's RT-save diagnostics synchronize JOIN with a real disk write. Allow extra connection time under load; do not retry JOIN or ignore SST errors.
 ––– input –––
 export INSTANCE=1
 ––– output –––
-––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}
+––– output –––
+––– input –––
+sh test/clt-tests/base/searchd-with-flexible-ports.conf | sed '/server_id = /a\    replication_connect_timeout = 10s\n    diskchunk_flush_write_timeout = -1' > /tmp/3247-donor.conf
+––– output –––
+––– input –––
+MANTICORE_LOG_RTSAVEDIAG=1 stdbuf -oL searchd -c /tmp/3247-donor.conf > /dev/null
+––– output –––
 ––– input –––
 export INSTANCE=2
 ––– output –––
-––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}
+––– output –––
+––– input –––
+sh test/clt-tests/base/searchd-with-flexible-ports.conf | sed '/server_id = /a\    replication_connect_timeout = 10s\n    diskchunk_flush_write_timeout = -1' > /tmp/3247-joiner.conf
+––– output –––
+––– input –––
+stdbuf -oL searchd -c /tmp/3247-joiner.conf > /dev/null
+––– output –––
+––– input –––
+timeout 30 bash -c 'until mysql -h0 -P1306 -e "SELECT 1" >/dev/null 2>&1 && mysql -h0 -P2306 -e "SELECT 1" >/dev/null 2>&1; do sleep 0.1; done' && echo ready
+––– output –––
+ready
 ––– input –––
 mysql -h0 -P1306 -e "CREATE TABLE t2 ( id bigint, f1 text, f2 text, idd bigint, tag bigint ) optimize_cutoff='4' rt_mem_limit='64M';"
 ––– output –––
 ––– input –––
-mysql -h0 -P1306 -e "create cluster test;"
+mysql -h0 -P1306 -e "CREATE CLUSTER test;"
 ––– output –––
 ––– input –––
-mysql -h0 -P1306 -e "alter cluster test add t2;"
+mysql -h0 -P1306 -e "ALTER CLUSTER test ADD t2;"
 ––– output –––
 ––– input –––
-manticore-load --quiet --port=1306 --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" --together --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" --together --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" --together --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" > /dev/null 2>&1
+bash test/clt-tests/bugs/3247-rt-save-disk-chunk-race.sh
 ––– output –––
-––– input –––
-manticore-load --quiet --port=1306 --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" --together --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" --together --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" --together --batch-size=1000 --threads=2 --total=500000 --load="replace INTO test:t2(idd,tag,f1) VALUES(<increment>,<int/1/100>,'<text/10/100>')" > /dev/null 2>&1 &
-––– output –––
-––– input –––
-timeout 10 bash -c 'while ! pgrep -f "manticore-load.*1306" > /dev/null; do sleep 0.1; done'
-––– output –––
-––– input –––
-mysql -h0 -P2306 -e "join cluster test at '127.0.0.1:1312';"
-––– output –––
-––– input –––
-timeout 30 bash -c 'while ! mysql -h0 -P2306 -e "SHOW TABLES;" 2>/dev/null | grep -q "t2"; do sleep 1; done'
-––– output –––
-––– input –––
-mysql -h0 -P2306 -e "SHOW TABLES\G"
-––– output –––
-*************************** 1. row ***************************
-Table: t2
- Type: rt
-––– input –––
-mysql -h0 -P1306 -e "insert into test:t2(id,idd,tag,f1) values(900000001,900000001,777,'join-cluster-sst-ok')"
-––– output –––
-––– input –––
-timeout 30 bash -c "while ! mysql -N -h0 -P2306 -e \"select count(*) from t2 where idd=900000001\" 2>/dev/null | grep -qx 1; do sleep 1; done"
-––– output –––
-––– input –––
-mysql -sN -h0 -P2306 -e "select count(*) from t2 where idd=900000001\G"
-––– output –––
-*************************** 1. row ***************************
-1
-––– input –––
-pkill -f manticore-load
-––– output –––
+RT disk save started during load
+Cluster joined
+SST transferred the existing document
+Replication works after SST

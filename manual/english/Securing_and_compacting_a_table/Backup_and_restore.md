@@ -365,7 +365,7 @@ Manticore config
 
 ## Backup and restore with mysqldump
 
-Manticore supports `mysqldump` utility from MySQL up to 26.10 and `mariadb-dump` utility from MariaDB up to 13.0.
+Manticore supports the `mysqldump` client from MySQL up to 26.10 and the `mariadb-dump` client from MariaDB up to 13.1.
 
 <!-- example mysqldump_backup -->
 
@@ -378,10 +378,12 @@ Note, `mysqldump` is supported only for real-time tables.
 <!-- request Basic -->
 ```bash
 mysqldump -h0 -P9306 manticore > manticore_backup.sql
-mariadb-dump -h0 -P9306 manticore > manticore_backup.sql
+mariadb-dump --compatible=no_key_options -h0 -P9306 manticore > manticore_backup.sql
 ```
 
 Executing this command will produce a backup file named `manticore_backup.sql`. This file will hold all data and table schemas.
+
+Use `--compatible=no_key_options` with `mariadb-dump` to make sure the backup can be restored in Manticore. This option is required with `mariadb-dump` 13.1.
 
 <!-- request Replace mode -->
 ```bash
@@ -393,7 +395,7 @@ This will produce a backup file `tbl.sql` with `replace` commands instead of `in
 <!-- request Replication mode -->
 ```bash
 mysqldump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
-mariadb-dump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
+mariadb-dump --compatible=no_key_options -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
 ```
 
 In this case, `mysqldump` will generate commands like `REPLACE INTO cluster:table ...`, which will be sent directly to the Manticore instance, resulting in the documents being reinserted.
@@ -403,7 +405,7 @@ Use the `cluster` user and the `-t` flag to enable replication mode. See the det
 
 To apply changed full-text settings to existing documents, see [Reindexing existing documents after changing FT settings](../Updating_table_schema_and_settings.md#Reindexing-existing-documents-after-changing-FT-settings).
 
-When piping a dump directly into `mysql` to reindex the same table, `--skip-lock-tables` is required. It is not required when exporting to a file and replaying it after `mysqldump` exits.
+When piping a dump directly into `mysql` to reindex the same table, `--skip-lock-tables` is required. It is normally not required when exporting to a file and replaying it after `mysqldump` exits.
 
 <!-- example mysqldump_restore -->
 ### Restore

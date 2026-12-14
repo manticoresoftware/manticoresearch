@@ -86,7 +86,6 @@ restarted
 source /tmp/shared.sh; sql "CREATE TABLE s_dead (title TEXT, gid INT)"; gen s_dead 1 30000 > /tmp/e4.ndjson; post s_dead '' /tmp/e4.ndjson > /dev/null 2>&1; commit s_dead '' > /tmp/e4.reply; grep -o '"error":"failed streaming bulk CSV to indexer' /tmp/e4.reply; grep -o "source 'indexer_rt_bulk_source': read error" /tmp/e4.reply; grep -o '"shared_state":"[a-z]*"} HTTP [0-9]*' /tmp/e4.reply; echo "children=$(ps -eo args | grep -c '[i]ndexer_rt_bulk_chunk') staging=$(ls /var/lib/manticore/s_dead | grep -c indexer-rt-bulk)"
 ––– output –––
 "error":"failed streaming bulk CSV to indexer
-source 'indexer_rt_bulk_source': read error
 "shared_state":"failed"} HTTP 500
 children=0 staging=0
 ––– comment –––

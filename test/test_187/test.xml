@@ -221,6 +221,21 @@ index d14
 	charset_table	= a..z, A..Z->a..z
 }
 
+index disk_txn
+{
+	source			= disk
+	path			= <data_path/>/disk_txn
+	morphology		= stem_en
+}
+
+index rt_txn
+{
+	type			= rt
+	path			= <data_path/>/rt_txn
+	rt_field		= title
+	rt_attr_uint	= gid
+}
+
 </config>
 
 <db_create>
@@ -295,6 +310,13 @@ ATTACH INDEX d14 TO RTINDEX rt_d1;
 SELECT * FROM rt_d1 ORDER by id ASC;
 OPTIMIZE INDEX rt option sync=1;
 SELECT * FROM rt_d1 ORDER by id ASC;
+
+<!-- regression txn open on the empty target was committed with the definition ATTACH replaced (gh5148) -->
+BEGIN;
+INSERT INTO rt_txn ( id, gid, title ) VALUES ( 10, 22, 'thee running' );
+ATTACH INDEX disk_txn TO RTINDEX rt_txn;
+COMMIT;
+SELECT * FROM rt_txn ORDER BY id ASC;
 </sphinxql></queries>
 
 </test>

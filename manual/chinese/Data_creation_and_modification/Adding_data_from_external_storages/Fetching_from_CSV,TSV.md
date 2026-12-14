@@ -29,6 +29,7 @@ tspipe和csvpipe之间的区别在于分隔符和引用规则。tspipe使用制�
 * `tsvpipe_attr_multi_64` - 声明一个带有64位整数值的多值属性。
 * `tsvpipe_attr_string` - 声明一个字符串属性。
 * `tsvpipe_attr_json` - 声明一个JSON属性。
+* `tsvpipe_attr_float_vector` - 声明一个[浮点向量](../../Creating_a_table/Data_types.md#Float-vector)属性。其值是一个由逗号或空格分隔的浮点数列表。要使用 KNN 搜索该属性，请通过 `knn` 表设置添加其 KNN 索引（参见下面的 CSV 示例）。
 
 
 使用TSV文件的示例源代码：
@@ -67,6 +68,7 @@ source tsv_test
 * `csvpipe_attr_multi_64` - 声明一个带有64位整数值的多值属性。
 * `csvpipe_attr_string` - 声明一个字符串属性。
 * `csvpipe_attr_json` - 声明一个JSON属性。
+* `csvpipe_attr_float_vector` - 声明一个[浮点向量](../../Creating_a_table/Data_types.md#Float-vector)属性。其值是一个由逗号或空格分隔的浮点数列表。要使用 KNN 搜索该属性，请像下面的示例一样，通过 `knn` 表设置添加其 KNN 索引。
 
 使用CSV文件的示例源代码：
 
@@ -84,6 +86,31 @@ source csv_test
 1,"Led Zeppelin","35,23,16"
 2,"Deep Purple","35,92"
 3,"Frank Zappa","35,23,16,92,33,24"
+```
+
+下面是一个来自 CSV 文件、在浮点向量上创建了 [KNN](../../Searching/KNN.md) 索引的普通表示例。`indexer` 会同时为该表构建 KNN 索引：
+
+```ini
+source csv_vectors
+{
+    type = csvpipe
+    csvpipe_command = cat /tmp/images.csv
+    csvpipe_field = title
+    csvpipe_attr_float_vector = image_vector
+}
+
+table images
+{
+    type = plain
+    source = csv_vectors
+    path = /var/lib/manticore/images
+    knn = {"attrs":[{"name":"image_vector","type":"hnsw","dims":4,"hnsw_similarity":"L2"}]}
+}
+```
+
+```ini
+1,"yellow bag","0.653448,0.192478,0.017971,0.339821"
+2,"white bag","-0.148894,0.748278,0.091892,-0.095406"
 ```
 <!-- proofread -->
 

@@ -1,0 +1,9 @@
+––– comment –––
+Helpers for a second SQL session kept open across statements: s1_open <port> starts it, s1 "<statements>" runs them there and waits until they are done, s1_close ends the session and prints its output
+––– input –––
+cat > /tmp/s1.sh <<'EOF'
+s1_open() { rm -f /tmp/s1.in /tmp/s1.out; mkfifo /tmp/s1.in; mysql --unbuffered --skip-table --batch --raw --skip-column-names --force -h0 -P$1 < /tmp/s1.in > /tmp/s1.out 2>&1 & exec 3> /tmp/s1.in; }
+s1() { local n=$(grep -c '^5148005148$' /tmp/s1.out); echo "$1; SELECT 5148005148;" >&3; for i in $(seq 1 100); do [ "$(grep -c '^5148005148$' /tmp/s1.out)" -gt "$n" ] && break; sleep 0.1; done; }
+s1_close() { exec 3>&-; wait; grep -v '^5148005148$' /tmp/s1.out; }
+EOF
+––– output –––

@@ -47,6 +47,24 @@ index test3_nostored
   stored_fields =
 }
 
+source names
+{
+  type      = tsvpipe
+  tsvpipe_command = cat <this_test/>/names.tsv
+  tsvpipe_field = title
+  tsvpipe_field = café
+  tsvpipe_field = 中文列
+}
+
+index names
+{
+  source      = names
+  path      = <data_path/>/names
+  dict      = crc
+  min_infix_len = 2
+  infix_fields = café
+}
+
 </config>
 
 <db_drop>drop table if exists test_table</db_drop>
@@ -122,6 +140,12 @@ insert into test_table values
 
 <!-- crash at daemon with fullscan query with highlight -->
 <query endpoint="json/search">{"table":"test1","query":{"bool":{"must":[{"equals":{"gid":1}}]}},"highlight":{"fields":["title"]},"_source":["content"]}</query>
+
+<!-- regression: non-ASCII field names in highlight field lists and in infix_fields -->
+<query endpoint="sql?mode=raw" method="post">SELECT id, HIGHLIGHT({}, 'title,中文列') AS h FROM names WHERE MATCH('apple') ORDER BY id ASC</query>
+<query endpoint="sql?mode=raw" method="post">SELECT id, HIGHLIGHT({}, 'café') AS h FROM names WHERE MATCH('@café apple')</query>
+<query endpoint="json/search">{ "table": "names", "query": { "match": { "中文列": "apple" } }, "highlight": { "fields": [ "中文列" ] } }</query>
+<query endpoint="sql?mode=raw" method="post">SELECT id FROM names WHERE MATCH('*ppl*') ORDER BY id ASC</query>
 
 </httpqueries>
 

@@ -31,6 +31,7 @@
 %token	TOK_FROM
 %token	TOK_GLOBAL
 %token	TOK_LIKE
+%token	TOK_LOCAL
 %token	TOK_LOCK
 %token	TOK_READ
 %token	TOK_RELOAD
@@ -77,7 +78,7 @@ statement:
 
 // generic ident - like name of the variable, column, etc. but NOT name of the table.
 ident:
-	TOK_FIELDS | TOK_FLUSH | TOK_FROM | TOK_LOCK | TOK_READ | TOK_RELOAD | TOK_SAVEPOINT
+	TOK_FIELDS | TOK_FLUSH | TOK_FROM | TOK_LOCAL | TOK_LOCK | TOK_READ | TOK_RELOAD | TOK_SAVEPOINT
 	| TOK_SET | TOK_SHOW | TOK_TABLE | TOK_TABLES | TOK_UNLOCK | TOK_USE | TOK_WITH | TOK_IDENT
 	| TOK_TRIGGERS | TOK_LIKE | TOK_CREATE | TOK_DATABASE | TOK_COLUMNS
 	; // no TOK_SESSION, no TOK_GLOBAL
@@ -204,7 +205,7 @@ lock_table:
 	;
 
 read_or_write:
-	TOK_READ
+	TOK_READ opt_local
 		{
 			pParser->LockType(false);
 		}
@@ -212,6 +213,11 @@ read_or_write:
 		{
 			pParser->LockType(true);
 		}
+	;
+
+opt_local:
+	// empty
+	| TOK_LOCAL
 	;
 
 opt_comment:

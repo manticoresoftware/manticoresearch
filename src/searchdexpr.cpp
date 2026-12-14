@@ -708,7 +708,7 @@ void Expr_Highlight_c::ParseFields ( ISphExpr * pExpr )
 	sFields.Trim();
 
 	StrVec_t dRequestedFieldNames;
-	sphSplit ( dRequestedFieldNames, sFields.cstr() );
+	sphSplitNames ( dRequestedFieldNames, sFields.cstr() );
 
 	if ( !dRequestedFieldNames.GetLength() && sFields.IsEmpty() )
 		MarkAllFields();

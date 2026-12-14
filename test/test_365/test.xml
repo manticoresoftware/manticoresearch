@@ -305,6 +305,11 @@ SELECT * FROM rt_bi3_digit WHERE MATCH ('xtv2') ORDER BY id ASC;
 SELECT * FROM idx_bi3_digit WHERE MATCH ('xtabc') ORDER BY id ASC;
 SELECT * FROM rt_bi3_digit WHERE MATCH ('xtabc') ORDER BY id ASC;
 
+<!-- regression #5185: snippets of bigram phrases -->
+CALL SNIPPETS ( 'manticore search is the best', 'idx_bi', '"manticore search is"' );
+CALL SNIPPETS ( 'manticore search is the best', 'idx_bi', '"manticore search" best' );
+CALL SNIPPETS ( 'xt rt9600 and more', 'idx_bi3_none', '"xt rt9600"' );
+
 </sphinxql></queries>
 
 </test>

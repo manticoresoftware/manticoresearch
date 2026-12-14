@@ -30,6 +30,7 @@
 #include "sphinxquery/xqparser.h"
 #include "aggrexpr.h"
 #include "auth/auth_proto_http.h"
+#include "auth/auth_proto_mysql.h"
 #include "netfetch.h"
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
@@ -724,13 +725,19 @@ inline int HttpRequestParser_c::ParserUrl ( Str_t sData )
 inline void HttpRequestParser_c::FinishParserUrl ()
 {
 	if ( m_sUrl.IsEmpty() )
+	{
+		m_szError = "invalid HTTP request target";
 		return;
+	}
 
 	auto _ = AtScopeExit ( [this] { m_sUrl.Clear(); } );
 	auto sData = (Str_t) m_sUrl;
 	http_parser_url tUri;
 	if ( http_parser_parse_url ( sData.first, sData.second, 0, &tUri ) )
+	{
+		m_szError = "invalid HTTP request target";
 		return;
+	}
 
 	DWORD uPath = ( 1UL<<UF_PATH );
 	DWORD uQuery = ( 1UL<<UF_QUERY );
@@ -747,9 +754,13 @@ inline void HttpRequestParser_c::FinishParserUrl ()
 
 		// URL should be split fully to point to proper endpoint 
 		m_sEndpoint.SetBinary ( sPath, iPathLen );
-		// transfer endpoint for further parse
-		m_hOptions.Add ( m_sEndpoint, "endpoint" );
+	} else
+	{
+		// An absolute URI may omit the path; treat it as the root path.
+		m_sEndpoint = "";
 	}
+	// Transfer endpoint for further parse, including the root endpoint.
+	m_hOptions.Add ( m_sEndpoint, "endpoint" );
 
 	if ( ( tUri.field_set & uQuery )!=0 )
 	{
@@ -773,6 +784,17 @@ inline void HttpRequestParser_c::FinishParserUrl ()
 
 		// URL should be split fully to point to proper endpoint 
 		sFullURL.SetBinary ( sPath, iPathLen );
+		m_hOptions.Add ( sFullURL, "full_url" );
+	} else
+	{
+		if ( ( tUri.field_set & uQuery )!=0 )
+		{
+			StringBuilder_c sFoo;
+			sFoo << "/?" << Str_t {sData.first + tUri.field_data[UF_QUERY].off,tUri.field_data[UF_QUERY].len};
+			sFoo.MoveTo(sFullURL);
+		}
+		else
+			sFullURL = "/";
 		m_hOptions.Add ( sFullURL, "full_url" );
 	}
 }
@@ -1236,7 +1258,7 @@ public:
 		}
 		SetStmt ( tHandler );
 
-		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
+		if ( !CheckReadPerms() )
 			return false;
 
 		QueryProfile_c tProfile;
@@ -1292,6 +1314,10 @@ protected:
 		return sphEncodeResultJson ( dRes, m_tParsed.m_tQuery, pProfile, ResultSetFormat_e::MntSearch );
 	}
 	virtual void			SetStmt ( SearchHandler_c & tHandler ) {};
+	virtual bool CheckReadPerms()
+	{
+		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData );
+	}
 };
 
 static void AddAggs ( const VecTraits_T<SqlStmt_t> & dStmt, JsonQuery_c & tQuery )
@@ -1362,6 +1388,16 @@ protected:
 		m_eQueryType = QUERY_SQL;
 
 		return sphCreatePlainQueryParser();
+	}
+
+	// same statement rules as over MySQL, e.g. server-wide diagnostics need more than READ on @@system
+	bool CheckReadPerms() final
+	{
+		if ( SqlCheckPerms ( session::GetUser(), m_dStmt, m_sError ) )
+			return true;
+
+		ReportError ( EHTTP_STATUS::_403 );
+		return false;
 	}
 
 	void SetStmt ( SearchHandler_c & tHandler )
@@ -2931,7 +2967,16 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 
 	HttpProcessResult_t tRes;
 
-	const CSphString & sEndpoint = hOptions["endpoint"];
+	const CSphString * pEndpoint = hOptions ( "endpoint" );
+	if ( !pEndpoint )
+	{
+		tRes.m_eReplyHttpCode = EHTTP_STATUS::_400;
+		tRes.m_sError = "missing HTTP endpoint";
+		tRes.m_bSkipBuddy = true;
+		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
+		return tRes;
+	}
+	const CSphString & sEndpoint = *pEndpoint;
 	tRes.m_eEndpoint = StrToHttpEndpoint ( sEndpoint );
 	CSphString sUser;
 	if ( !bSkipAuth && !CheckAuth ( hOptions, tRes, dResult, sUser ) )

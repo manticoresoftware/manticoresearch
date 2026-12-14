@@ -30,7 +30,7 @@ docker_pull_with_retries() {
 # Check for new major.minor versions
 echo "🔍 Checking for new MariaDB major.minor versions..."
 
-LATEST_MARIADB="13.0"
+LATEST_MARIADB="13.1"
 
 if command -v curl >/dev/null 2>&1; then
     found_new=false
@@ -69,7 +69,40 @@ fi
 echo ""
 
 # MariaDB versions
-versions=("mariadb:10.5" "mariadb:10.6" "mariadb:10.7" "mariadb:10.8" "mariadb:10.9" "mariadb:10.10" "mariadb:10.11" "mariadb:11.0" "mariadb:11.1" "mariadb:11.2" "mariadb:11.3-rc" "mariadb:11.4" "mariadb:11.5" "mariadb:11.6" "mariadb:11.7" "mariadb:11.8" "mariadb:12.0" "mariadb:12.1" "mariadb:12.2" "mariadb:12.3" "mariadb:13.0" "mariadb:latest")
+versions=("mariadb:10.5" "mariadb:10.6" "mariadb:10.7" "mariadb:10.8" "mariadb:10.9" "mariadb:10.10" "mariadb:10.11" "mariadb:11.0" "mariadb:11.1" "mariadb:11.2" "mariadb:11.3-rc" "mariadb:11.4" "mariadb:11.5" "mariadb:11.6" "mariadb:11.7" "mariadb:11.8" "mariadb:12.0" "mariadb:12.1" "mariadb:12.2" "mariadb:12.3" "mariadb:13.0" "mariadb:13.1" "mariadb:latest")
+
+# Compare the full restored contents, not only the first 20 rows printed in the CLT.
+expected_data=$(docker exec manticore mysql --no-defaults -h0 -P9306 --batch --skip-table --skip-column-names -e "SELECT * FROM t ORDER BY id ASC LIMIT 100;")
+original_count=$(printf '%s\n' "$expected_data" | wc -l)
+if [[ "$original_count" -ne 27 ]]; then
+    echo "Error: expected 27 original records, got $original_count" >&2
+    printf '%s\n' "$expected_data" >&2
+    exit 1
+fi
+
+# Each mode must complete a full dump/restore and preserve all original records.
+dump_and_restore() {
+    local version="$1"
+    shift
+    local restored_data
+
+    # Keep read locks enabled for ordinary tables.
+    docker exec db-test mariadb-dump --skip-ssl-verify-server-cert --skip-no-autocommit -hmanticore -P9306 "$@" manticore t > dump.sql 2> >(grep -E -v "Warning: column statistics|Warning: version string returned by server is incorrect." >&2)
+    if [[ ! -s dump.sql ]]; then
+        echo "Error: dump.sql is empty for $version" >&2
+        exit 1
+    fi
+
+    docker exec manticore mysql -h0 -P9306 -e "DROP TABLE t;"
+    docker exec -i db-test mariadb --skip-ssl-verify-server-cert -hmanticore -P9306 manticore < dump.sql
+
+    restored_data=$(docker exec manticore mysql --no-defaults -h0 -P9306 --batch --skip-table --skip-column-names -e "SELECT * FROM t ORDER BY id ASC LIMIT 100;")
+    if [[ "$restored_data" != "$expected_data" ]]; then
+        echo "Error: restored records differ from original data for $version" >&2
+        diff -u <(printf '%s\n' "$expected_data") <(printf '%s\n' "$restored_data") || true
+        exit 1
+    fi
+}
 
 # Going through all the versions
 for version in "${versions[@]}"; do
@@ -83,36 +116,33 @@ for version in "${versions[@]}"; do
     docker run --rm -d --network=test_network --platform linux/amd64 --name db-test -e MYSQL_ROOT_PASSWORD=my-secret-pw $version bash -c "tail -f /dev/null" > /dev/null
     sleep 5
 
-    # Executing dump
-    docker exec db-test $dump_command --skip-ssl-verify-server-cert --skip-no-autocommit -hmanticore -P9306 manticore t > dump.sql 2> >(grep -E -v "Warning: column statistics|Warning: version string returned by server is incorrect." >&2)
-    docker exec manticore mysql -h0 -P9306 -e "DROP TABLE t;"
+    # Check the client version, including the floating latest tag.
+    client_version=$(docker exec db-test "$dump_command" --version)
+    if [[ ! "$client_version" =~ (from|Distrib)[[:space:]]+([0-9]+)\.([0-9]+)\. ]]; then
+        echo "Error: cannot determine mariadb-dump version: $client_version" >&2
+        exit 1
+    fi
+    major=${BASH_REMATCH[2]}
+    minor=${BASH_REMATCH[3]}
 
-    # Restore dump
-    docker exec -i db-test $db_type --skip-ssl-verify-server-cert -hmanticore -P9306 manticore < dump.sql
-    restore_status=$?
-    
-    # Clear query log before test query
+    # Keep testing the original command on clients older than 13.1.
+    if (( major < 13 || (major == 13 && minor < 1) )); then
+        dump_and_restore "$version"
+        echo "  Default dump/restore passed"
+    else
+        echo "  Default dump/restore not required for mariadb-dump 13.1 or later"
+    fi
+
+    # Test the documented compatibility option on every supported version.
+    dump_and_restore "$version" --compatible=no_key_options
+    echo "  Dump/restore with --compatible=no_key_options passed"
+
+    # Preserve the existing CLT data and query log checks after the final restore.
     docker exec manticore bash -c "> /var/log/manticore/query.log" 2>/dev/null || true
-    
-    # Execute test query (only if restore succeeded)
-    if [ $restore_status -eq 0 ]; then
-        docker exec db-test $db_type --skip-ssl-verify-server-cert -hmanticore -t -P9306 -e "select * from t order by id asc limit 20;" manticore
-    else
-        echo "⚠️ Warning: Restore failed for $version, skipping query log check"
-    fi
-    
-    # Output query log content (only if restore succeeded) - CLT will validate against expected output
-    if [ $restore_status -eq 0 ]; then
-        echo "   Query log content:"
-        docker exec manticore cat /var/log/manticore/query.log 2>/dev/null || echo "   (empty)"
-    fi
-
-    # Checking for errors
-    if [ -s dump.sql ]; then
-        echo "Dump $version completed successfully"
-    else
-        echo "Error: dump.sql is empty for $version"
-    fi
+    docker exec db-test $db_type --skip-ssl-verify-server-cert -hmanticore -t -P9306 -e "select * from t order by id asc limit 20;" manticore
+    echo "   Query log content:"
+    docker exec manticore cat /var/log/manticore/query.log 2>/dev/null || echo "   (empty)"
+    echo "Dump $version completed successfully"
 
     # Test replicated table (cluster:table syntax) - Issue #3047
     echo "Testing cluster:table with $version..."

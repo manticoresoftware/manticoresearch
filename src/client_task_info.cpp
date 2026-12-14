@@ -48,6 +48,31 @@ ClientTaskInfo_t * HazardGetClient ()
 	return (ClientTaskInfo_t *) myinfo::GetHazardTypedNode ( ClientTaskInfo_t::Task() );
 }
 
+bool ClientTaskInfo_t::HasReadLock ( const Threads::Coro::RWLock_c* pLock ) const
+{
+	sph::Spinlock_lock tGuard { m_tReadLocksMutex };
+	const int* pCount = m_hReadLocks ( pLock );
+	return pCount && *pCount > 0;
+}
+
+void ClientTaskInfo_t::AddReadLock ( const Threads::Coro::RWLock_c* pLock )
+{
+	sph::Spinlock_lock tGuard { m_tReadLocksMutex };
+	++m_hReadLocks.AddUnique ( pLock );
+}
+
+void ClientTaskInfo_t::ReleaseReadLock ( const Threads::Coro::RWLock_c* pLock )
+{
+	int iCount = 0;
+	{
+		sph::Spinlock_lock tGuard { m_tReadLocksMutex };
+		if ( auto* pCount = m_hReadLocks ( pLock ) )
+			iCount = --*pCount;
+	}
+	if ( iCount < 0 )
+		sphWarning ( "negative client read-lock count %d for %p", iCount, pLock );
+}
+
 ClientTaskInfo_t & ClientTaskInfo_t::Info ( bool bStrict ) noexcept
 {
 	auto * pInfo = HazardGetClient();

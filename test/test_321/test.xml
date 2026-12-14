@@ -110,6 +110,13 @@ index pq_small
 	rt_field = title
 	charset_table = a
 }
+
+index pq_tags
+{
+	type = percolate
+	path = <data_path/>/pq_tags
+	rt_field = title
+}
 </config>
 
 
@@ -323,6 +330,15 @@ call pq('pq_small', 'def', 0 as docs_json, 1 as query);
 INSERT INTO pq_stem (query) VALUES ( '=проверка' );
 CALL PQ ('pq_stem', 'проверки', 1 as docs, 0 as docs_json );
 CALL PQ ('pq_stem', 'проверка', 1 as docs, 0 as docs_json );
+</sphinxql>
+
+<sphinxql>
+<!-- regression: non-ASCII tags must stay whole -->
+INSERT INTO pq_tags (id, query, tags) VALUES (1, 'test 1', 'тег1,другой'), (2, 'test 2', 'тег2'), (3, 'test 3', 'иной1');
+SELECT id, tags FROM pq_tags WHERE tags any ('тег1') ORDER BY id ASC;
+SELECT id, tags FROM pq_tags WHERE tags any ('другой') ORDER BY id ASC;
+DELETE FROM pq_tags WHERE tags any ('иной1');
+SELECT id, tags FROM pq_tags ORDER BY id ASC;
 </sphinxql>
 
 </queries>

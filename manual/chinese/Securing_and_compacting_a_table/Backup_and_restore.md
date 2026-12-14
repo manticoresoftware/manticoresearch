@@ -365,7 +365,7 @@ Manticore config
 
 ## 使用 mysqldump 备份和恢复
 
-Manticore 支持 MySQL 26.10 及更早版本的 `mysqldump` 工具，以及 MariaDB 13.0 及更早版本的 `mariadb-dump` 工具。
+Manticore 支持 MySQL 的 `mysqldump` 客户端，最高支持 26.10；同时支持 MariaDB 的 `mariadb-dump` 客户端，最高支持 13.1。
 
 <!-- example mysqldump_backup -->
 
@@ -378,10 +378,12 @@ Manticore 支持 MySQL 26.10 及更早版本的 `mysqldump` 工具，以及 Mari
 <!-- request Basic -->
 ```bash
 mysqldump -h0 -P9306 manticore > manticore_backup.sql
-mariadb-dump -h0 -P9306 manticore > manticore_backup.sql
+mariadb-dump --compatible=no_key_options -h0 -P9306 manticore > manticore_backup.sql
 ```
 
 执行此命令将生成名为 `manticore_backup.sql` 的备份文件。该文件包含所有数据和表结构。
+
+将 `--compatible=no_key_options` 与 `mariadb-dump` 一起使用，以确保备份可以在 Manticore 中恢复。使用 `mariadb-dump` 13.1 时必须指定此选项。
 
 <!-- request Replace mode -->
 ```bash
@@ -393,7 +395,7 @@ mysqldump -h0 -P9306 --replace --net-buffer-length=16m -etc manticore tbl > tbl.
 <!-- request Replication mode -->
 ```bash
 mysqldump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
-mariadb-dump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
+mariadb-dump --compatible=no_key_options -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cluster:tbl | mysql -P9306 -h0
 ```
 
 在这种情况下，`mysqldump` 会生成诸如 `REPLACE INTO cluster:table ...` 的命令，这些命令会直接发送到 Manticore 实例，从而重新插入文档。
@@ -403,7 +405,7 @@ mariadb-dump -etc --replace -h0 -P9306 -ucluster manticore --skip-lock-tables cl
 
 要将已更改的全文设置应用到现有文档，请参见[在更改 FT 设置后重新索引现有文档](../Updating_table_schema_and_settings.md#Reindexing-existing-documents-after-changing-FT-settings)。
 
-当将转储直接通过管道输入 `mysql` 以重新索引同一张表时，必须使用 `--skip-lock-tables`。如果是导出到文件并在 `mysqldump` 退出后再回放，则不需要。
+将转储直接通过管道传递给 `mysql` 以重新索引同一个表时，必须指定 `--skip-lock-tables`。通常，将数据导出到文件并在 `mysqldump` 退出后重新执行时，无需指定此选项。
 
 <!-- example mysqldump_restore -->
 ### 恢复

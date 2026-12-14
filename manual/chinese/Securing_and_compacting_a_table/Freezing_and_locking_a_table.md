@@ -124,13 +124,13 @@ SHOW TABLE `foo` STATUS LIKE 'locked';
 <!-- example lock -->
 
 ```sql
-lock tables tbl1 read[, tbl2 read, ...]
+lock tables tbl1 read [local][, tbl2 read [local], ...]
 ```
 
 你可以在 SQL 客户端会话中显式锁定表，以便与其他会话协调访问，或者在你需要独占访问时阻止其他会话修改数据。一个会话只能为自己锁定或解锁表，不能代替其他会话进行锁定或解锁。锁只能在通过 MySQL 协议连接的 SQL 会话中使用。表被锁定时，任何协议都不能修改其数据（SQL / HTTP / binary）。锁也不适用于属于复制集群的表。
 
 
-Manticore 只支持 **读（共享）** 锁，不支持 **写（独占）** 锁。
+Manticore 仅支持 **读取（共享）** 锁。为兼容 MySQL/MariaDB 客户端，`READ LOCAL` 按 `READ` 处理：锁持有期间不允许并发写入。不支持 **写入（排他）** 锁。
 
 当会话请求读锁时，Manticore 会：
 1. 检查连接是否使用 MySQL 协议。

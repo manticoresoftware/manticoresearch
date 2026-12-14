@@ -4,7 +4,7 @@
 
 [Filebeat](https://www.elastic.co/beats/filebeat) is a lightweight shipper for forwarding and centralizing log data. Once installed as an agent, it monitors the log files or locations you specify, collects log events, and forwards them for indexing, usually to Elasticsearch or Logstash.
 
-Now, Manticore also supports the use of Filebeat as processing pipelines. This allows the collected and transformed data to be sent to Manticore just like to Elasticsearch. Currently, versions 7.17-9.5 are supported.
+Now, Manticore also supports the use of Filebeat as processing pipelines. This allows the collected and transformed data to be sent to Manticore just like to Elasticsearch. Currently, versions 7.17-9.6 are supported.
 
 ## Filebeat configuration
 
@@ -98,9 +98,7 @@ setup.template.pattern: "dpkg_log"
 
 ### Configuration for Filebeat 9.0+
 
-Filebeat 9.0 introduces a major architecture change, replacing the `log` input type with `filestream`. Starting from version 9.0, the default file identification method also changed to fingerprint, which requires files to be at least 1024 bytes ([see issue #44780](https://github.com/elastic/beats/issues/44780)). For Manticore compatibility with files of any size, you must disable fingerprinting.
-
-Here's the required configuration for Filebeat 9.0 and all later versions:
+Filebeat 9.0 introduces a major architecture change, replacing the `log` input type with `filestream`. By default, Filebeat 9.0–9.4 waits until a file reaches [1024 bytes](https://github.com/elastic/beats/issues/44780) before fingerprinting it. Disable scanner fingerprinting in those versions to ingest smaller files immediately. Filebeat 9.5 and later can fingerprint small files as they grow.
 
 ```
 filebeat.inputs:
@@ -110,6 +108,7 @@ filebeat.inputs:
   paths:
     - /var/log/dpkg.log
   prospector.scanner.check_interval: 1s
+  # Filebeat 9.0–9.4 only. Omit this setting in 9.5 and later.
   prospector.scanner.fingerprint.enabled: false
 
 output.elasticsearch:
@@ -126,7 +125,6 @@ setup.template.pattern: "dpkg_log"
 
 **Important notes for Filebeat 9.0+:**
 - The `type: filestream` input replaces the older `type: log`
-- The `prospector.scanner.fingerprint.enabled: false` setting is **required** to disable fingerprint-based file identification, ensuring reliable processing of files smaller than 1024 bytes
 - The `id` field is required for filestream inputs and must be unique
 
 ## Filebeat results

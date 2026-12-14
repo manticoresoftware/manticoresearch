@@ -45,6 +45,7 @@ private:
 	DocstoreSession_c::InfoRowID_t	m_tSessionRowID;
 	DocstoreSession_c::InfoDocID_t	m_tSessionDocID;
 
+	DocID_t					GetDocID ( const CSphMatch & tMatch ) const;
 	VecTraits_T<const BYTE>	GetBlob ( DocstoreDoc_t & tDoc, const CSphMatch & tMatch ) const;
 	const BYTE *			GetBlobPacked ( const CSphMatch & tMatch ) const;
 	template <typename T> T	ConvertBlobType ( const VecTraits_T<const BYTE> & dBlob ) const;
@@ -142,12 +143,21 @@ uint64_t Expr_GetStored_T<POSTLIMIT>::GetHash ( const ISphSchema & tSorterSchema
 }
 
 template <bool POSTLIMIT>
+DocID_t Expr_GetStored_T<POSTLIMIT>::GetDocID ( const CSphMatch & tMatch ) const
+{
+	if ( m_tSessionDocID.m_tDocidLocator )
+		return (DocID_t)tMatch.GetAttr ( *m_tSessionDocID.m_tDocidLocator );
+
+	return sphGetDocID ( tMatch.m_pDynamic ? tMatch.m_pDynamic : tMatch.m_pStatic );
+}
+
+template <bool POSTLIMIT>
 VecTraits_T<const BYTE>	Expr_GetStored_T<POSTLIMIT>::GetBlob ( DocstoreDoc_t & tDoc, const CSphMatch & tMatch ) const
 {
 	if ( !m_tSessionDocID.m_pDocstore || !m_dFieldIds.GetLength() )
 		return { nullptr, 0 };
 
-	DocID_t tDocID = sphGetDocID ( tMatch.m_pDynamic ? tMatch.m_pDynamic : tMatch.m_pStatic );
+	DocID_t tDocID = GetDocID(tMatch);
 	if ( !m_tSessionDocID.m_pDocstore->GetDoc ( tDoc, tDocID, &m_dFieldIds, m_tSessionDocID.m_iSessionId, false ) )
 		return { nullptr, 0 };
 
@@ -163,7 +173,7 @@ const BYTE * Expr_GetStored_T<POSTLIMIT>::GetBlobPacked ( const CSphMatch & tMat
 	if ( !m_tSessionDocID.m_pDocstore || !m_dFieldIds.GetLength() )
 		return nullptr;
 
-	DocID_t tDocID = sphGetDocID ( tMatch.m_pDynamic ? tMatch.m_pDynamic : tMatch.m_pStatic );
+	DocID_t tDocID = GetDocID(tMatch);
 	DocstoreDoc_t tDoc;
 	if ( !m_tSessionDocID.m_pDocstore->GetDoc ( tDoc, tDocID, &m_dFieldIds, m_tSessionDocID.m_iSessionId, true ) )
 		return nullptr;

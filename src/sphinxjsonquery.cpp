@@ -48,9 +48,10 @@ struct ErrorPathGuard_t
 class QueryTreeBuilder_c : public XQParseHelper_c
 {
 public:
-					QueryTreeBuilder_c ( const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizerQL, const CSphIndexSettings & tSettings );
+					QueryTreeBuilder_c ( const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizerQL, const CSphIndexSettings & tSettings, ISphFieldFilter * pFieldFilter );
 
 	void			CollectKeywords ( const char * szStr, XQNode_t * pNode, const XQLimitSpec_t & tLimitSpec, float fBoost );
+	const char *	FilterText ( const char * szText, FieldFilterMode_e eMode );
 
 	bool			HandleFieldBlockStart ( const char * & /*pPtr*/ ) override { return true; }
 	bool			HandleSpecialFields ( const char * & pPtr, FieldMask_t & dFields ) override;
@@ -76,6 +77,8 @@ private:
 	const QueryExecutionSettings_t & m_tExecutionSettings;
 	const TokenizerRefPtr_c		m_pQueryTokenizerQL;
 	const CSphIndexSettings &	m_tSettings;
+	ISphFieldFilter *			m_pFieldFilter;
+	CSphVector<BYTE>			m_dFiltered;	// one buffer per query; each text value is consumed before the next one is filtered
 
 	XQNode_t *		AddChildKeyword ( XQNode_t * pParent, const char * szKeyword, int iSkippedPosBeforeToken, const XQLimitSpec_t & tLimitSpec, float fBoost );
 
@@ -85,18 +88,53 @@ private:
 };
 
 
-QueryTreeBuilder_c::QueryTreeBuilder_c ( const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizerQL, const CSphIndexSettings & tSettings )
+QueryTreeBuilder_c::QueryTreeBuilder_c ( const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizerQL, const CSphIndexSettings & tSettings, ISphFieldFilter * pFieldFilter )
 	: m_pQuery ( pQuery )
 	, m_tExecutionSettings ( tExecutionSettings )
 	, m_pQueryTokenizerQL ( std::move (pQueryTokenizerQL) )
 	, m_tSettings ( tSettings )
+	, m_pFieldFilter ( pFieldFilter )
 {}
+
+
+// the field filter (CJK segmentation, regexp_filter) sees only text values, never JSON keys with field names
+const char * QueryTreeBuilder_c::FilterText ( const char * szText, FieldFilterMode_e eMode )
+{
+	if ( m_pFieldFilter && m_pFieldFilter->Apply ( szText, m_dFiltered, eMode ) )
+		return (const char *)m_dFiltered.Begin();
+
+	return szText;
+}
+
+
+// standalone stars [ * ] between two phrase words; each one stands for any one word, as in the SQL phrase
+static int CountPhraseStars ( const char * pStart, const char * pEnd )
+{
+	int iStars = 0;
+	int iSpace = 0;
+	int iStar = 0;
+	for ( const char * sCur = pStart; sCur<pEnd; sCur++ )
+	{
+		int iCur = int ( sCur - pStart );
+		if ( *sCur=='*' )
+			iStar = iCur;
+		else if ( *sCur==' ' )
+		{
+			if ( iSpace+2==iCur && iStar+1==iCur )
+				iStars++;
+			iSpace = iCur;
+		}
+	}
+	return iStars;
+}
 
 
 void QueryTreeBuilder_c::CollectKeywords ( const char * szStr, XQNode_t * pNode, const XQLimitSpec_t & tLimitSpec, float fBoost )
 {
+	szStr = FilterText ( szStr, FieldFilterMode_e::KEYWORDS ); // match values have no query syntax, '@' is not a field selector here
 	m_pTokenizer->SetBuffer ( (const BYTE*)szStr, (int) strlen ( szStr ) );
 
+	const char * pLastTokenEnd = nullptr;
 	while (true)
 	{
 		int iSkippedPosBeforeToken = 0;
@@ -123,13 +161,17 @@ void QueryTreeBuilder_c::CollectKeywords ( const char * szStr, XQNode_t * pNode,
 		if ( m_pPlugin && m_pPlugin->m_fnPushToken )
 			sToken = m_pPlugin->m_fnPushToken ( m_pPluginData, const_cast<char*>(sToken), &iPrevDeltaPos, m_pTokenizer->GetTokenStart(), int ( m_pTokenizer->GetTokenEnd() - m_pTokenizer->GetTokenStart() ) );
 
-		m_iAtomPos += 1 + iPrevDeltaPos;
+		// overshort words before the token keep their positions, as in SQL
+		m_iAtomPos += 1 + iPrevDeltaPos + m_pTokenizer->GetOvershortCount() * m_tSettings.m_iOvershortStep;
+		if ( pNode->GetOp()==SPH_QUERY_PHRASE && pLastTokenEnd )
+			m_iAtomPos += CountPhraseStars ( pLastTokenEnd, m_pTokenizer->GetTokenStart() );
+		pLastTokenEnd = m_pTokenizer->GetTokenEnd();
 
 		bool bMultiDestHead = false;
 		bool bMultiDest = false;
 		int iDestCount = 0;
 		// do nothing inside phrase
-		if ( !m_pTokenizer->IsPhraseMode() )
+		if ( pNode->GetOp()!=SPH_QUERY_PHRASE )
 			bMultiDest = m_pTokenizer->WasTokenMultiformDestination ( bMultiDestHead, iDestCount );
 
 		// check for stopword, and create that node
@@ -246,7 +288,7 @@ void QueryTreeBuilder_c::ErrorPrintPath ( QueryTreeBuilder_c & tOrig )
 
 QueryTreeBuilder_c QueryTreeBuilder_c::CreateCollectPath ( const CSphSchema * pSchema )
 {
-	QueryTreeBuilder_c tOther ( m_pQuery, m_tExecutionSettings, std::move ( m_pQueryTokenizerQL ), m_tSettings );
+	QueryTreeBuilder_c tOther ( m_pQuery, m_tExecutionSettings, std::move ( m_pQueryTokenizerQL ), m_tSettings, m_pFieldFilter );
 	tOther.Setup ( pSchema, m_pTokenizer->Clone ( SPH_CLONE ), std::move ( m_pDict ), m_pParsed, m_tSettings );
 
 	tOther.m_bErrorCollectPath = true;
@@ -278,7 +320,7 @@ class QueryParserJson_c : public QueryParser_i
 {
 public:
 	bool	IsFullscan ( const CSphQuery & tQuery ) const final;
-	bool	ParseQuery ( XQQuery_t & tParsed, const char * sQuery, const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizer, TokenizerRefPtr_c pQueryTokenizerJson, const CSphSchema * pSchema, const DictRefPtr_c& pDict, const CSphIndexSettings & tSettings, const CSphBitvec * pMorphFields ) const final;
+	bool	ParseQuery ( XQQuery_t & tParsed, const char * sQuery, const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizer, TokenizerRefPtr_c pQueryTokenizerJson, const CSphSchema * pSchema, const DictRefPtr_c& pDict, const CSphIndexSettings & tSettings, const CSphBitvec * pMorphFields, ISphFieldFilter * pFieldFilter ) const final;
 	QueryParser_i * Clone() const final { return new QueryParserJson_c; }
 
 private:
@@ -384,7 +426,7 @@ static bool HasFulltext ( const XQNode_t * pRoot )
 	return false;
 }
 
-bool QueryParserJson_c::ParseQuery ( XQQuery_t & tParsed, const char * szQuery, const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizerQL, TokenizerRefPtr_c pQueryTokenizerJson, const CSphSchema * pSchema, const DictRefPtr_c & pDict, const CSphIndexSettings & tSettings, const CSphBitvec * pMorphFields ) const
+bool QueryParserJson_c::ParseQuery ( XQQuery_t & tParsed, const char * szQuery, const CSphQuery * pQuery, const QueryExecutionSettings_t & tExecutionSettings, TokenizerRefPtr_c pQueryTokenizerQL, TokenizerRefPtr_c pQueryTokenizerJson, const CSphSchema * pSchema, const DictRefPtr_c & pDict, const CSphIndexSettings & tSettings, const CSphBitvec * pMorphFields, ISphFieldFilter * pFieldFilter ) const
 {
 	JsonObj_c tRoot ( szQuery );
 
@@ -401,7 +443,7 @@ bool QueryParserJson_c::ParseQuery ( XQQuery_t & tParsed, const char * szQuery, 
 	assert ( pQueryTokenizerJson->IsQueryTok() );
 	DictRefPtr_c pMyDict = GetStatelessDict ( pDict );
 
-	QueryTreeBuilder_c tBuilder ( pQuery, tExecutionSettings, std::move ( pQueryTokenizerQL ), tSettings );
+	QueryTreeBuilder_c tBuilder ( pQuery, tExecutionSettings, std::move ( pQueryTokenizerQL ), tSettings, pFieldFilter );
 	tBuilder.Setup ( pSchema, pQueryTokenizerJson->Clone ( SPH_CLONE ), pMyDict, &tParsed, tSettings );
 
 	const JsonObj_c tFtNode = FindFullTextQueryNode ( tRoot );
@@ -836,7 +878,7 @@ XQNode_t * QueryParserJson_c::ConstructQLNode ( const JsonObj_c & tJson, QueryTr
 	XQQuery_t tParsed;
 	tParsed.m_dZones = tBuilder.GetZone(); // should keep the same zone list for whole tree
 	// no need to pass morph fields here as upper level does fixup
-	if ( !sphParseExtendedQuery ( tParsed, sQueryString.cstr(), tBuilder.GetQuery(), tBuilder.GetExecutionSettings(), tBuilder.GetQLTokenizer(), tBuilder.GetSchema(), tBuilder.GetDict(), tBuilder.GetIndexSettings(), nullptr ) )
+	if ( !sphParseExtendedQuery ( tParsed, tBuilder.FilterText ( sQueryString.cstr(), FieldFilterMode_e::QUERY ), tBuilder.GetQuery(), tBuilder.GetExecutionSettings(), tBuilder.GetQLTokenizer(), tBuilder.GetSchema(), tBuilder.GetDict(), tBuilder.GetIndexSettings(), nullptr ) )
 	{
 		tBuilder.Error ( "%s", tParsed.m_sParseError.cstr() );
 		return nullptr;

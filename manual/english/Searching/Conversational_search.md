@@ -1,6 +1,6 @@
 # Conversational search
 
-Conversational search lets Manticore Buddy answer questions over an existing vectorized table. Buddy retrieves the most relevant rows with KNN search, turns those rows into context, and sends the context plus the conversation history to an LLM.
+Conversational search lets Manticore Buddy answer questions over an existing vectorized table. Buddy retrieves relevant rows and sends them to an LLM along with the conversation history. We recommend hybrid retrieval for conversational search because it combines keyword matching with vector similarity. Buddy uses `knn` when you omit `search_strategy`.
 
 It is managed from SQL with:
 
@@ -22,12 +22,11 @@ When `CALL CHAT` runs, Buddy builds a retrieval-augmented answer in this order:
 
 1. Buddy loads the chat model.
 2. Buddy loads the conversation history for the supplied conversation UUID. If no UUID is supplied, it creates one.
-3. Buddy inspects the target table and chooses a `FLOAT_VECTOR` field.
-4. The LLM decides how to handle the message: search again, answer from the previous search context, or answer without retrieval.
-5. Buddy runs KNN search with the selected vector field when retrieval is needed.
-6. Buddy builds the LLM context from the vector field's `from='...'` source fields.
-7. The configured LLM generates the answer from the retrieved context and any `custom_prompt` instructions.
-8. Buddy saves the user message and the assistant reply in the conversation history.
+3. The LLM uses the message and conversation history to decide whether to search. For a search request, it rewrites the message into a standalone question.
+4. When retrieval is needed, Buddy selects a `FLOAT_VECTOR` field and runs the requested search strategy.
+5. Buddy builds the LLM context from the retrieved rows using the vector field’s `from='...'` source fields.
+6. The configured LLM generates the answer using the conversation history, any retrieved context, and any `custom_prompt` instructions.
+7. Buddy saves the user message and the assistant reply in the conversation history.
 
 The fifth argument of `CALL CHAT` is called `fields` internally, but for conversational search it means the vector field used by `knn(...)`. It is not a list of fields to return. Buddy selects rows with `SELECT *`, then removes vector columns from the `sources` payload so the response does not include large embedding values.
 
@@ -140,7 +139,7 @@ Common options:
 | `api_key` | No | Provider API key passed to the `llm` extension. |
 | `base_url` | No | Provider or proxy base URL. |
 | `timeout` | No | LLM request timeout, `1..65536`. |
-| `retrieval_limit` | No | Number of documents requested from KNN, `1..50`; default is `5`. |
+| `retrieval_limit` | No | Maximum number of retrieved documents, `1..50` (default `5`). |
 | `max_document_length` | No | Per-document context limit. `0` disables truncation; `100..65536` truncates; default is `2000`. |
 
 Chat model names may contain only letters, numbers, and underscores.
@@ -194,7 +193,8 @@ CALL CHAT(
     'table',
     'model_name',
     'conversation_uuid',
-    'vector_field'
+    'vector_field',
+    'search_strategy'
 );
 ```
 
@@ -207,6 +207,7 @@ Arguments are positional only:
 | 3 | `model_name` | Yes | Chat model name. |
 | 4 | `conversation_uuid` | No | Existing conversation id, or an empty string. |
 | 5 | `fields` / vector field | No | `FLOAT_VECTOR` field used in `knn(...)`. |
+| 6 | `search_strategy` | No | `knn` (default) or `hybrid`. |
 
 The table argument must be a plain table identifier, optionally qualified as `database.table`. The vector field argument must be a plain field identifier.
 
@@ -388,17 +389,54 @@ curl -s -X POST http://localhost:9308/search \
 
 <!-- end -->
 
-Required fields in the `chat` object are `query`, `table`, and `model_name`. Optional fields are `conversation_uuid` and `vector_field`. `vector_field` is the HTTP JSON name for the fifth SQL `CALL CHAT` argument. The legacy JSON field name `fields` is accepted as an alias, but a request must not include both `vector_field` and `fields`.
+Required fields in the `chat` object are `query`, `table`, and `model_name`. Optional fields are `conversation_uuid`, `vector_field`, and `search_strategy`. The strategy accepts `knn` (default) or `hybrid`. `vector_field` is the HTTP JSON name for the fifth SQL `CALL CHAT` argument. The legacy JSON field name `fields` is accepted as an alias, but a request must not include both `vector_field` and `fields`.
 
 
 HTTP JSON conversation responses contain the same logical columns as `CALL CHAT`: `conversation_uuid`, `user_query`, `search_query`, `response`, and `sources`. `sources` is returned as a JSON string containing retrieved source rows.
 
 
+## Hybrid retrieval
+
+Pass `hybrid` as the sixth SQL argument or set `"search_strategy": "hybrid"` inside the HTTP `chat` object. In SQL, pass empty strings for the fourth and fifth arguments to start a new conversation and let Buddy select the vector field.
+
+<!-- example conversational_search_hybrid -->
+
+<!-- intro -->
+##### SQL:
+
+<!-- request SQL -->
+
+```sql
+CALL CHAT('How does full-text search match phrases?', 'docs', 'assistant', '', '', 'hybrid');
+```
+
+<!-- intro -->
+##### HTTP:
+
+<!-- request HTTP -->
+
+```bash
+curl -s -X POST http://localhost:9308/search \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "chat": {
+      "query": "How does full-text search match phrases?",
+      "table": "docs",
+      "model_name": "assistant",
+      "search_strategy": "hybrid"
+    }
+  }'
+```
+
+<!-- end -->
+
+In hybrid mode, the LLM generates a standalone question for KNN and up to four terms or phrases for full-text matching. The first term is required for a full-text match. Additional terms can improve the full-text rank. Buddy searches the table’s indexed text fields and combines the full-text and KNN candidates using [Reciprocal Rank Fusion (RRF)](../Searching/Hybrid_search.md). Hybrid retrieval skips the KNN distance threshold, so documents found through full-text matching alone can contribute to the answer.
+
 ## Search and context details
 
-When Buddy needs retrieval, it runs KNN search on the selected vector field and returns up to `retrieval_limit` rows. The default distance threshold is `0.8`.
+Both strategies return up to `retrieval_limit` rows. KNN applies a distance threshold of `0.8` to the main search and includes `knn_dist` in each source row. Hybrid search includes `hybrid_score`.
 
-Buddy uses the retrieved rows as LLM context. The same rows are returned in `sources`, with `knn_dist` included and `FLOAT_VECTOR` columns removed.
+Buddy uses the retrieved rows as LLM context and returns them in `sources` with `FLOAT_VECTOR` columns removed. For messages that require no retrieval, such as greetings, `search_query` is empty and `sources` contains the JSON string `[]`.
 
 `max_document_length` limits how much text from each source row can be sent to the LLM. Use `0` to disable truncation; otherwise use a value from `100` to `65536`.
 

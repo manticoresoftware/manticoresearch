@@ -34,7 +34,7 @@ static int GetUuidIdIndex ( const ISphSchema & tSchema, const CSphString & sAttr
 	if ( !bProjectUuidId )
 		return -1;
 
-	if ( sAttr.IsEmpty() || strcmp ( sAttr.cstr(), sphGetDocidName() )!=0 )
+	if ( sAttr!=sphGetDocidName() && sAttr!="@id" )
 		return -1;
 
 	int iUuid = tSchema.GetAttrIndex ( sphGetUuidDocidName() );
@@ -146,13 +146,17 @@ void FrontendSchemaBuilder_c::CollectKnownItems()
 		const CSphQueryItem & tItem = m_dItems[i];
 
 		int iCol = -1;
-		if ( !m_bQueryFromAPI && tItem.m_sAlias.IsEmpty() )
+		// A materialized physical DocID can itself be an expression named id.
+		// Resolve a plain SQL UUID projection before matching expression aliases.
+		if ( m_tQuery.m_eQueryType==QUERY_SQL && tItem.m_eAggrFunc==SPH_AGGR_NONE )
+			iCol = GetUuidIdIndex ( m_tRes.m_tSchema, tItem.m_sExpr, bProjectUuidId );
+		if ( iCol<0 && !m_bQueryFromAPI && tItem.m_sAlias.IsEmpty() )
 			iCol = GetFrontendAttrIndex ( m_tRes.m_tSchema, tItem.m_sExpr, bProjectUuidId );
 
 		if ( iCol>=0 )
 		{
 			m_dKnownAttrs.Add(i);
-			m_dFrontend[i].m_sName = tItem.m_sExpr;
+			m_dFrontend[i].m_sName = tItem.m_sAlias.IsEmpty() ? tItem.m_sExpr : tItem.m_sAlias;
 			m_dFrontend[i].m_iIndex = iCol;
 		}
 		else
@@ -251,7 +255,7 @@ void FrontendSchemaBuilder_c::AddAttrs()
 			// when you perform 'select a from index order by b', the 'b' is not displayed, but need for sorting,
 			// so extra-schema in the case will contain 'b').
 			// bMagic condition added for @groupbystr in the agent mode
-			if ( !bAdded && m_bAgent && ( m_hExtraColumns[tCol.m_sName] || !m_bHaveLocals || bMagic ) )
+			if ( !bAdded && m_bAgent && ( m_hExtraColumns[tCol.m_sName] || !m_bHaveLocals || bMagic || tCol.m_sName==sphGetUuidDocidName() ) )
 			{
 				CSphColumnInfo & t = m_dFrontend.Add();
 				t.m_iIndex = iCol;

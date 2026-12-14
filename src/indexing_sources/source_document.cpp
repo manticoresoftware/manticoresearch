@@ -257,7 +257,7 @@ bool CSphSource::IterateDocument ( bool & bEOF, CSphString & sError )
 				}
 
 				CSphVector<BYTE> dFiltered;
-				int iFilteredLen = m_pFieldFilter->Apply ( m_tState.m_dFields[iField], m_tState.m_dFieldLengths[iField], dFiltered, false );
+				int iFilteredLen = m_pFieldFilter->Apply ( m_tState.m_dFields[iField], m_tState.m_dFieldLengths[iField], dFiltered, FieldFilterMode_e::DOCUMENT );
 				if ( iFilteredLen )
 				{
 					m_tState.m_dTmpFieldStorage[iField] = dFiltered.LeakData();
@@ -871,7 +871,7 @@ void CSphSource::BuildHits ( CSphString & sError )
 				if ( m_pFieldFilter && iFieldBytes )
 				{
 					m_tState.m_dFiltered.Resize ( 0 );
-					int iFiltered = m_pFieldFilter->Apply ( sTextToIndex, iFieldBytes, m_tState.m_dFiltered, false );
+					int iFiltered = m_pFieldFilter->Apply ( sTextToIndex, iFieldBytes, m_tState.m_dFiltered, FieldFilterMode_e::DOCUMENT );
 					if ( iFiltered )
 					{
 						sTextToIndex = m_tState.m_dFiltered.Begin();

@@ -4391,6 +4391,7 @@ ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ExtMultiAnd_T ( const VecTraits_T<MultiAndT
 		tNode.m_pQword = dTerms[i].m_pQword;
 		assert ( tNode.m_pQword );
 		tNode.m_iAtomPos = tNode.m_pQword->m_iAtomPos;
+		m_iAtomPos = i ? Min ( m_iAtomPos, tNode.m_iAtomPos ) : tNode.m_iAtomPos; // the node starts at its first word, as other nodes do
 		tNode.m_uNodepos = WORD(i+(bPositional?1:0));
 		tNode.m_bNotWeighted = tXQNode.m_bNotWeighted;
 		tNode.m_dQueriedFields = tXQNode.m_dSpec.m_dFieldMask;

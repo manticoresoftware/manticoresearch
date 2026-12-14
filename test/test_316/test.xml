@@ -25,7 +25,7 @@ searchd
 	select * from a order by id asc;
 	select * from b order by id asc;
 </sphinxql>
-<sphinxql conn="1">lock tables a read</sphinxql>
+<sphinxql conn="1">lock tables a read local</sphinxql>
 <sphinxql>
 	insert into a values (2, 1);
 	insert into b values (2, 2);
@@ -78,7 +78,7 @@ searchd
 	lock tables a read, b write;
 	show warnings;
 	show locks;
-	lock tables a read, b read;
+	lock tables a read, b read local;
 	show warnings;
 	show locks;
 	insert into a values (6, 1);

@@ -12,13 +12,14 @@
 
 #include "diskqword.h"
 
-DiskIndexQwordSetup_c::DiskIndexQwordSetup_c ( DataReaderFactoryPtr_c pDoclist, DataReaderFactoryPtr_c pHitlist, const BYTE * pSkips, int iSkiplistBlockSize, bool bSetupReaders, RowID_t iRowsCount )
+DiskIndexQwordSetup_c::DiskIndexQwordSetup_c ( DataReaderFactoryPtr_c pDoclist, DataReaderFactoryPtr_c pHitlist, const BYTE * pSkips, int iSkiplistBlockSize, bool bSetupReaders, RowID_t iRowsCount, QueryProfile_c * pProfile )
 	: m_pDoclist ( std::move ( pDoclist ) )
 	, m_pHitlist ( std::move ( pHitlist ) )
 	, m_pSkips ( pSkips )
 	, m_iSkiplistBlockSize ( iSkiplistBlockSize )
 	, m_bSetupReaders ( bSetupReaders )
 	, m_iRowsCount ( iRowsCount )
+	, m_pProfile ( pProfile )
 {}
 
 
@@ -98,13 +99,13 @@ DiskIndexQwordTraits_c * sphCreateDiskIndexQword ( bool bInlineHits, bool bBlock
 
 
 template<bool MAPPED>
-static DiskIndexQwordTraits_c * SpawnBlockQword ( const XQKeyword_t & tWord, DataReaderFactory_c * pDocs, DataReaderFactory_c * pHits, int64_t iIndexId )
+static DiskIndexQwordTraits_c * SpawnBlockQword ( const XQKeyword_t & tWord, DataReaderFactory_c * pDocs, DataReaderFactory_c * pHits, int64_t iIndexId, QueryProfile_c * pProfile )
 {
 	using Qword_t = BlockIndexQword_T<MAPPED>;
 	if ( !tWord.m_pPayload )
 		return new Qword_t ( tWord.m_bExpanded, tWord.m_bExcluded, iIndexId );
 
-	return new DiskPayloadQword_c<false,BlockReader_t,Qword_t> ( (const DiskSubstringPayload_t *)tWord.m_pPayload, tWord.m_bExcluded, pDocs, pHits, iIndexId );
+	return new DiskPayloadQword_c<false,BlockReader_t,Qword_t> ( (const DiskSubstringPayload_t *)tWord.m_pPayload, tWord.m_bExcluded, pDocs, pHits, iIndexId, pProfile );
 }
 
 
@@ -116,8 +117,8 @@ ISphQword * DiskIndexQwordSetup_c::QwordSpawn ( const XQKeyword_t & tWord ) cons
 	if ( m_pIndex->GetSettings().m_uPostingsFormat )
 	{
 		DiskIndexQwordTraits_c * pWord = m_pHitlist && m_pHitlist->IsMapped()
-			? SpawnBlockQword<true> ( tWord, m_pDoclist, m_pHitlist, m_pIndex->GetIndexId() )
-			: SpawnBlockQword<false> ( tWord, m_pDoclist, m_pHitlist, m_pIndex->GetIndexId() );
+			? SpawnBlockQword<true> ( tWord, m_pDoclist, m_pHitlist, m_pIndex->GetIndexId(), m_pProfile )
+			: SpawnBlockQword<false> ( tWord, m_pDoclist, m_pHitlist, m_pIndex->GetIndexId(), m_pProfile );
 		pWord->SetReadErrorTarget(m_pError);
 		return pWord;
 	}
@@ -143,10 +144,10 @@ ISphQword * DiskIndexQwordSetup_c::QwordSpawn ( const XQKeyword_t & tWord ) cons
 
 	if ( bInline )
 		return bRaw
-			? (ISphQword *) new DiskPayloadQword_c<true,RawReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId )
-			: (ISphQword *) new DiskPayloadQword_c<true,BlockReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId );
+			? (ISphQword *) new DiskPayloadQword_c<true,RawReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId, m_pProfile )
+			: (ISphQword *) new DiskPayloadQword_c<true,BlockReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId, m_pProfile );
 
 	return bRaw
-		? (ISphQword *) new DiskPayloadQword_c<false,RawReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId )
-		: (ISphQword *) new DiskPayloadQword_c<false,BlockReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId );
+		? (ISphQword *) new DiskPayloadQword_c<false,RawReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId, m_pProfile )
+		: (ISphQword *) new DiskPayloadQword_c<false,BlockReader_t> ( pPayload, tWord.m_bExcluded, m_pDoclist, m_pHitlist, iIndexId, m_pProfile );
 }

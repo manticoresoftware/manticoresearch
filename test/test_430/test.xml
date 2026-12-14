@@ -64,6 +64,21 @@ index test_dist
 	local = test_col2
 }
 
+index rt_col_names
+{
+	type			= rt
+	path			= <data_path/>/rt_col_names
+	rt_field		= title
+	rt_attr_uint	= цена
+	rt_attr_uint	= price
+	rt_attr_string	= имя
+	rt_attr_json	= данные
+	columnar_attrs	= цена, price, имя
+	columnar_no_fast_fetch = имя
+	columnar_strings_no_hash = имя
+	json_secondary_indexes = данные
+}
+
 
 index pq1
 {
@@ -187,6 +202,10 @@ select groupby(), count(*) from META:all group by price,brand_id;
 select groupby(), count(*) from META:all group by coeff;
 
 select brand_id as b, count(*) FROM META:all GROUP BY b;
+
+<!-- regression: non-ASCII attribute names in columnar_attrs and other column lists -->
+desc rt_col_names;
+show create table rt_col_names;
 </sphinxql></queries>
 
 </test>

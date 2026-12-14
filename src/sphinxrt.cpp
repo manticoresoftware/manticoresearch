@@ -12872,6 +12872,9 @@ void RtIndex_c::RecalculateRateLimit ( int64_t iSaved, int64_t iInserted, bool b
 
 bool RtIndex_c::AlterRebuild ( AlterOp_fn && fnOp, CSphString & sError, const char * sTrace )
 {
+	// a merge writes its result to the same temp files of the destination chunk
+	OptimizeGuard_c tStopOptimize ( *this );
+
 	// strength single-fiber access (don't rely upon to upstream w-lock)
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", perfetto::StaticString{sTrace} );

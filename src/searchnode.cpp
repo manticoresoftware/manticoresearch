@@ -509,8 +509,6 @@ public:
 	bool				SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override;
 
 	PositionalMatcher_fn	GetPositionalMatcher ( bool bProximity ) override;
-	template<bool PROXIMITY>
-	int				MatchDocs ( const ExtDoc_t * pDocs, ExtDoc_t * pMatches, int iMaxGap );
 
 private:
 	static constexpr int MAX_LAZY_PHRASE_TERMS = 8;
@@ -540,13 +538,28 @@ private:
 		StoredMultiHit_t () : m_dHitlistOffsets ( 0 ) {}
 	};
 
+	// Fetch candidates until a batch yields a match or the producer is exhausted.
+	template<bool PROXIMITY>
+	int					NextPositionalMatches ( ExtDoc_t * pMatches, int iMaxGap );
+
+	// Verify two-term candidates directly from the producer's hit references.
+	template<bool PROXIMITY>
+	int					MatchPairs ( ExtDoc_t * pMatches, int iMaxGap );
+
+	template<bool PROXIMITY>
+	int					MatchDocs ( const ExtDoc_t * pDocs, ExtDoc_t * pMatches, int iMaxGap );
+
+	// Check a two-term phrase or proximity constraint against a pair of tagged hit references.
+	template<bool PROXIMITY>
+	DWORD				MatchPairPositions ( SphOffset_t iLeft, SphOffset_t iRight, int iMaxGap, DWORD & uReads, int64_t & iHits );
+
 	// Verify a phrase or proximity match in one document. Return the first matching field's bit, or zero on a miss.
 	template<bool PROXIMITY>
-	DWORD				MatchDocPositions ( const StoredMultiHit_t & tStored, bool bCheckInlineHits, int iMaxGap, DWORD & uReads, int64_t & iHits );
+	DWORD				MatchDocPositions ( const SphOffset_t * pRefs, bool bCheckInlineHits, int iMaxGap, DWORD & uReads, int64_t & iHits );
 
 	// Walk the terms' hitlists to find the first set of positions satisfying the phrase or proximity constraint in one field.
 	template<bool PROXIMITY>
-	DWORD				MatchHitlistPositions ( const StoredMultiHit_t & tStored, int iMaxGap, DWORD & uReads, int64_t & iHits );
+	DWORD				MatchHitlistPositions ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits );
 
 	// Match two sorted inline hitlists in a common field, advancing only the earlier position.
 	template<bool PROXIMITY>
@@ -556,7 +569,7 @@ private:
 	DWORD				MatchAnchoredProximity ( int iAnchor, Hitpos_t uAnchor, postings::HitRef_c tOtherRef, int iMaxGap, DWORD & uReads, int64_t & iHits );
 
 	// Check a longer exact phrase when each term has a single inline position.
-	std::optional<DWORD>	MatchInlinePhrase ( const StoredMultiHit_t & tStored, int64_t & iFetchedHits ) const;
+	std::optional<DWORD>	MatchInlinePhrase ( const SphOffset_t * pRefs, int64_t & iFetchedHits ) const;
 
 	struct HitInfo_t
 	{
@@ -5840,14 +5853,7 @@ const ExtDoc_t * ExtNWay_T<FSM>::GetDocsChunk()
 template < class FSM >
 const ExtDoc_t * ExtNWay_T<FSM>::GetPositionalDocs ( PositionalMatcher_fn fnMatcher, int iMaxGap )
 {
-	while ( const ExtDoc_t * pDocs = m_pNode->GetDocsChunk() )
-	{
-		int iDocs = fnMatcher ( m_pNode, pDocs, m_dDocs, iMaxGap );
-		if ( iDocs )
-			return ReturnDocsChunk ( iDocs, FSM::GetName() );
-	}
-
-	return nullptr;
+	return ReturnDocsChunk ( fnMatcher ( m_pNode, m_dDocs, iMaxGap ), FSM::GetName() );
 }
 
 
@@ -6030,15 +6036,15 @@ PositionalMatcher_fn ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetPositionalMatcher (
 		if ( m_dNodes.GetLength()!=2 )
 			return nullptr;
 
-		return [] ( ExtNode_i * pNode, const ExtDoc_t * pDocs, ExtDoc_t * pMatches, int iMaxGap )
+		return [] ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap )
 		{
-			return static_cast<ExtMultiAnd_T *>(pNode)->template MatchDocs<true> ( pDocs, pMatches, iMaxGap );
+			return static_cast<ExtMultiAnd_T *>(pNode)->template NextPositionalMatches<true> ( pMatches, iMaxGap );
 		};
 	}
 
-	return [] ( ExtNode_i * pNode, const ExtDoc_t * pDocs, ExtDoc_t * pMatches, int )
+	return [] ( ExtNode_i * pNode, ExtDoc_t * pMatches, int )
 	{
-		return static_cast<ExtMultiAnd_T *>(pNode)->template MatchDocs<false> ( pDocs, pMatches, 0 );
+		return static_cast<ExtMultiAnd_T *>(pNode)->template NextPositionalMatches<false> ( pMatches, 0 );
 	};
 }
 
@@ -6122,14 +6128,14 @@ DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchAnchoredProximity ( int iAnchor,
 
 
 template <bool USE_BM25,bool TEST_FIELDS>
-std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchInlinePhrase ( const StoredMultiHit_t & tStored, int64_t & iFetchedHits ) const
+std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchInlinePhrase ( const SphOffset_t * pRefs, int64_t & iFetchedHits ) const
 {
 	int iAnchorField = 0;
 	int64_t iAnchor = 0;
 	int iHits = 0;
 	ARRAY_FOREACH ( i, m_dNodes )
 	{
-		const postings::HitRef_c tRef ( tStored.m_dHitlistOffsets[i] );
+		const postings::HitRef_c tRef ( pRefs[i] );
 		if ( !tRef.IsSingle() )
 			return {}; // Multiple positions need a cursor even when stored inline.
 
@@ -6163,11 +6169,11 @@ std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchInlinePhrase ( co
 
 template <bool USE_BM25,bool TEST_FIELDS>
 template<bool PROXIMITY>
-DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchHitlistPositions ( const StoredMultiHit_t & tStored, int iMaxGap, DWORD & uReads, int64_t & iHits )
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchHitlistPositions ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits )
 {
 	const int iTerms = m_dNodes.GetLength();
 	for ( int i=0; i<iTerms; ++i )
-		m_dNodes[i].m_pQword->SeekHitlist ( tStored.m_dHitlistOffsets[i] );
+		m_dNodes[i].m_pQword->SeekHitlist ( pRefs[i] );
 
 	// Exact phrases align positions after subtracting query offsets. Two-term
 	// proximity accepts either order within iMaxGap positions of the anchor.
@@ -6209,30 +6215,128 @@ DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchHitlistPositions ( const StoredM
 
 template <bool USE_BM25,bool TEST_FIELDS>
 template<bool PROXIMITY>
-DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocPositions ( const StoredMultiHit_t & tStored, bool bCheckInlineHits, int iMaxGap, DWORD & uReads, int64_t & iHits )
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchPairPositions ( SphOffset_t iLeft, SphOffset_t iRight, int iMaxGap, DWORD & uReads, int64_t & iHits )
+{
+	const postings::HitRef_c tLeft ( iLeft );
+	const postings::HitRef_c tRight ( iRight );
+	if ( tLeft.IsInline() && tRight.IsInline() )
+		return MatchInlinePair<PROXIMITY> ( tLeft, tRight, iMaxGap, iHits );
+
+	if constexpr ( PROXIMITY )
+	{
+		if ( tLeft.IsSingle() )
+			return MatchAnchoredProximity ( 0, tLeft.GetFirstHit(), tRight, iMaxGap, uReads, iHits );
+
+		if ( tRight.IsSingle() )
+			return MatchAnchoredProximity ( 1, tRight.GetFirstHit(), tLeft, iMaxGap, uReads, iHits );
+	}
+
+	const SphOffset_t dPair[] = { iLeft, iRight };
+	return MatchHitlistPositions<PROXIMITY> ( dPair, iMaxGap, uReads, iHits );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocPositions ( const SphOffset_t * pRefs, bool bCheckInlineHits, int iMaxGap, DWORD & uReads, int64_t & iHits )
 {
 	if ( !bCheckInlineHits )
-		return MatchHitlistPositions<PROXIMITY> ( tStored, iMaxGap, uReads, iHits );
+		return MatchHitlistPositions<PROXIMITY> ( pRefs, iMaxGap, uReads, iHits );
 
 	if ( PROXIMITY || m_dNodes.GetLength()==2 )
-	{
-		const postings::HitRef_c tLeft ( tStored.m_dHitlistOffsets[0] );
-		const postings::HitRef_c tRight ( tStored.m_dHitlistOffsets[1] );
-		if ( tLeft.IsInline() && tRight.IsInline() )
-			return MatchInlinePair<PROXIMITY> ( tLeft, tRight, iMaxGap, iHits );
+		return MatchPairPositions<PROXIMITY> ( pRefs[0], pRefs[1], iMaxGap, uReads, iHits );
 
-		if constexpr ( PROXIMITY )
-		{
-			if ( tLeft.IsSingle() )
-				return MatchAnchoredProximity ( 0, tLeft.GetFirstHit(), tRight, iMaxGap, uReads, iHits );
-
-			if ( tRight.IsSingle() )
-				return MatchAnchoredProximity ( 1, tRight.GetFirstHit(), tLeft, iMaxGap, uReads, iHits );
-		}
-	} else if ( auto uFields = MatchInlinePhrase ( tStored, iHits ) )
+	if ( auto uFields = MatchInlinePhrase ( pRefs, iHits ) )
 		return *uFields;
 
-	return MatchHitlistPositions<PROXIMITY> ( tStored, iMaxGap, uReads, iHits );
+	return MatchHitlistPositions<PROXIMITY> ( pRefs, iMaxGap, uReads, iHits );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::NextPositionalMatches ( ExtDoc_t * pMatches, int iMaxGap )
+{
+	if constexpr ( !USE_BM25 )
+		if ( m_dNodes.GetLength()==2 )
+		{
+			if ( !m_pProducer )
+				m_pProducer = CreateProducer(nullptr);
+
+			if ( m_pProducer && m_pProducer->HasTaggedHitRefs() )
+				return MatchPairs<PROXIMITY> ( pMatches, iMaxGap );
+		}
+
+	while ( const ExtDoc_t * pDocs = GetDocsChunk() )
+	{
+		int iDocs = MatchDocs<PROXIMITY> ( pDocs, pMatches, iMaxGap );
+		if ( iDocs )
+			return iDocs;
+	}
+
+	return 0;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchPairs ( ExtDoc_t * pMatches, int iMaxGap )
+{
+	DWORD uReads = 0;
+	int64_t iHits = 0;
+	int iDocs = 0;
+	while ( !iDocs && CheckContinue() )
+	{
+		auto tRows = m_pProducer->NextCandidates(MAX_BLOCK_DOCS-1);
+		if ( !tRows.m_iCount )
+			break;
+
+		// ReadPayloads reuses the same buffer for both terms. Save the left references
+		// and verify each pair against the right term's payloads.
+		const QwordDoc_t * pLeft = m_pProducer->ReadPayloads(0);
+		if ( !pLeft )
+		{
+			m_bStopped = true;
+			break;
+		}
+
+		SphOffset_t dLeftRefs[MAX_BLOCK_DOCS-1];
+		for ( int i=0; i<tRows.m_iCount; ++i )
+			dLeftRefs[i] = pLeft[i].m_iHitlistPos;
+
+		auto * pLeftWord = m_dNodes[0].m_pQword;
+		if ( pLeftWord->WantHitPrefetch() )
+			pLeftWord->PrefetchHits ( dLeftRefs, nullptr, tRows.m_iCount );
+
+		const QwordDoc_t * pRight = m_pProducer->ReadPayloads(1);
+		if ( !pRight )
+		{
+			m_bStopped = true;
+			break;
+		}
+
+		auto * pRightWord = m_dNodes[1].m_pQword;
+		if ( pRightWord->WantHitPrefetch() )
+		{
+			SphOffset_t dRightRefs[MAX_BLOCK_DOCS-1];
+			for ( int i=0; i<tRows.m_iCount; ++i )
+				dRightRefs[i] = pRight[i].m_iHitlistPos;
+
+			pRightWord->PrefetchHits ( dRightRefs, nullptr, tRows.m_iCount );
+		}
+
+		for ( int i=0; i<tRows.m_iCount && !m_bStopped; ++i )
+		{
+			const DWORD uFields = MatchPairPositions<PROXIMITY> ( dLeftRefs[i], pRight[i].m_iHitlistPos, iMaxGap, uReads, iHits );
+			if ( uFields )
+				pMatches[iDocs++] = { tRows.GetRowID(i), uFields, 0.0f };
+		}
+	}
+
+	if ( m_pStats )
+		m_pStats->m_iFetchedHits += iHits;
+
+	return iDocs;
 }
 
 
@@ -6252,7 +6356,7 @@ int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocs ( const ExtDoc_t * pDocs, Ext
 	{
 		assert ( pStored!=m_dStoredHits.End() && pStored->m_tRowID==pDocs->m_tRowID );
 
-		const DWORD uFields = MatchDocPositions<PROXIMITY> ( *pStored, bCheckInlineHits, iMaxGap, uReads, iHits );
+		const DWORD uFields = MatchDocPositions<PROXIMITY> ( pStored->m_dHitlistOffsets.Begin(), bCheckInlineHits, iMaxGap, uReads, iHits );
 		if ( uFields )
 		{
 			pMatches[iDocs] = *pDocs;

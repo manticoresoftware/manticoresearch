@@ -90,8 +90,8 @@ public:
 
 class ExtNode_i;
 
-// Verify positional matches in a candidate document batch using its saved hit references.
-using PositionalMatcher_fn = int (*) ( ExtNode_i * pNode, const ExtDoc_t * pDocs, ExtDoc_t * pMatches, int iMaxGap );
+// Return the next batch of documents satisfying the phrase or proximity constraint.
+using PositionalMatcher_fn = int (*) ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
 
 // Lifecycle and metadata shared by document and window producers.
 class QueryNode_i

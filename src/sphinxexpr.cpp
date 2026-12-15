@@ -6811,6 +6811,16 @@ public:
 		return new Expr_Levenshtein_c ( *this );
 	}
 
+	uint64_t GetHash ( const ISphSchema & tSorterSchema, uint64_t uPrevHash, bool & bDisable ) final
+	{
+		EXPR_CLASS_NAME("Expr_Levenshtein_c");
+		CALC_POD_HASH(m_tOpts.m_bNormalize);
+		CALC_POD_HASH(m_tOpts.m_iLengthDelta);
+		CALC_CHILD_HASH(m_pFirst);
+		CALC_CHILD_HASH(m_pSecond);
+		return CALC_DEP_HASHES();
+	}
+
 private:
 	LevenshteinOptions_t	m_tOpts;
 	CSphString				m_sPattern;

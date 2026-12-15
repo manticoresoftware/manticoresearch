@@ -374,6 +374,7 @@ public:
 	{
 		EXPR_CLASS_NAME("ExprDateFormat_c");
 		CALC_CHILD_HASH(m_pArg);
+		CALC_STR_HASH(m_sFmt, m_sFmt.Length());
 		return CALC_DEP_HASHES();
 	}
 
@@ -565,6 +566,16 @@ public:
 	float		Eval ( const CSphMatch & tMatch ) const final		{ return (float)IntEval ( tMatch ); }
 	int64_t		Int64Eval ( const CSphMatch & tMatch ) const final	{ return (int64_t)IntEval ( tMatch ); }
 	ISphExpr *	Clone() const final									{ return new Expr_DateAdd_c ( *this );	}
+
+	uint64_t GetHash ( const ISphSchema & tSorterSchema, uint64_t uPrevHash, bool & bDisable ) final
+	{
+		EXPR_CLASS_NAME("Expr_DateAdd_c");
+		CALC_POD_HASH(m_eUnit);
+		CALC_POD_HASH(m_bAdd);
+		CALC_CHILD_HASH(m_pFirst);
+		CALC_CHILD_HASH(m_pSecond);
+		return CALC_DEP_HASHES();
+	}
 
 private:
 	TimeUnit_e	m_eUnit = TimeUnit_e::SECOND;

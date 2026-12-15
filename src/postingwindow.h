@@ -115,6 +115,24 @@ struct DecodedPostingRows_t
 	int					m_iEnd = 0;
 
 	bool PassesFieldCheck ( int i ) const { return !m_pFields || (m_pFields[i] & m_uMask); }
+
+	// Find the first ordinal at or after i whose row ID reaches the target.
+	// The caller restricts targets to the range covered by this leaf.
+	int AdvanceTo ( int i, RowID_t tTarget ) const
+	{
+		assert ( i<m_iEnd && tTarget<=m_pRows[m_iEnd-1] );
+		if ( m_pRows[i]>=tTarget )
+			return i;
+
+		constexpr int STEP = 8;
+		while ( i+STEP<=m_iEnd && m_pRows[i+STEP-1]<tTarget )
+			i += STEP;
+
+		while ( m_pRows[i]<tTarget )
+			++i;
+
+		return i;
+	}
 };
 
 // Exclusive posting view for candidate intersection followed by lazy payload

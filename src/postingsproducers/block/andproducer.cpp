@@ -145,11 +145,16 @@ bool BlockAndProducer_c::IntersectManyTerms ( const PostingWindow_t & tWindow )
 
 	m_iCount = 0;
 	const auto & tLead = dTerms[0];
-	for ( int i=tLead.m_iBegin; i<tLead.m_iEnd; ++i )
+	int iNext = tLead.m_iBegin;
+	while ( iNext<tLead.m_iEnd )
 	{
+		const int i = iNext++;
 		const RowID_t tRow = tLead.m_pRows[i];
 		if ( tRow>=tWindow.m_uEnd )
+		{
+			m_tNext = tRow;
 			break;
+		}
 
 		if ( tRow<tWindow.m_tMin || !tLead.PassesFieldCheck(i) )
 			continue;
@@ -159,21 +164,22 @@ bool BlockAndProducer_c::IntersectManyTerms ( const PostingWindow_t & tWindow )
 		{
 			auto & tTerm = dTerms[iTerm];
 			int & j = tTerm.m_iBegin;
-			assert ( j<tTerm.m_iEnd );
-
-			// Every leaf covers tRow, so the scan must find a row >= tRow.
-			// Skip groups of rows in denser lists before checking individual rows.
-			constexpr int STEP = 8;
-			if ( tTerm.m_pRows[j]<tRow )
+			j = tTerm.AdvanceTo ( j, tRow );
+			const RowID_t tOther = tTerm.m_pRows[j];
+			if ( tOther>tRow )
 			{
-				while ( j+STEP<=tTerm.m_iEnd && tTerm.m_pRows[j+STEP-1]<tRow )
-					j += STEP;
+				// This term has no rows in [tRow,tOther). Skip that gap in the lead.
+				if ( tOther>=tWindow.m_uEnd )
+				{
+					m_tNext = tOther;
+					return true;
+				}
 
-				while ( tTerm.m_pRows[j]<tRow )
-					++j;
+				iNext = tLead.AdvanceTo ( iNext, tOther );
+				break;
 			}
 
-			if ( tTerm.m_pRows[j]!=tRow || !tTerm.PassesFieldCheck(j) )
+			if ( !tTerm.PassesFieldCheck(j) )
 				break;
 
 			m_pOrdinals[iTerm][m_iCount] = uint16_t(j++);
@@ -347,11 +353,12 @@ bool BlockAndProducer_c::FillCandidates ( uint64_t uEnd )
 		uLimit = std::min ( uLimit, uint64_t(tFirst)+PostingWindow_t::ROWS );
 
 		PostingWindow_t tWindow { tFirst, tFirst, uLimit };
+		// A decoded term can move the next window past a gap in its postings.
+		m_tNext = RowID_t(uLimit);
 		m_bHaveOrdinals = bDecoded && IntersectRowsWithOrdinals(tWindow);
 		if ( !m_bHaveOrdinals && !IntersectCandidates ( tWindow, bDecoded ) )
 			return false;
 
-		m_tNext = RowID_t(uLimit);
 		m_iRead = 0;
 		if ( m_iCount )
 			return true;

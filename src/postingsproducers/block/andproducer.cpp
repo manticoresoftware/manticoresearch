@@ -38,10 +38,12 @@ private:
 
 	int							MergeBalancedRows ( const DecodedPostingRows_t & tLeft, const DecodedPostingRows_t & tRight, uint64_t uEnd );
 	bool						IntersectRowsWithOrdinals ( const PostingWindow_t & tWindow );
+	bool						IntersectTwoTerms ( const PostingWindow_t & tWindow );
+	bool						IntersectManyTerms ( const PostingWindow_t & tWindow );
 
-	using RowOrdinals_t = std::array<std::array<uint16_t,postings::MAX_VALUES>,2>;
+	using RowOrdinals_t = std::array<uint16_t,postings::MAX_VALUES>;
 
-	std::unique_ptr<RowOrdinals_t>	m_pOrdinals;
+	std::unique_ptr<RowOrdinals_t[]>	m_pOrdinals;
 	bool							m_bHaveOrdinals = false;
 	std::vector<std::unique_ptr<PostingBlock_i>>	m_dCursors;
 	std::vector<std::unique_ptr<PostingWindow_i>>	m_dExcluded;
@@ -95,7 +97,7 @@ static bool CanUseBranchlessMerge ( const DecodedPostingRows_t & tLeft, const De
 
 int BlockAndProducer_c::MergeBalancedRows ( const DecodedPostingRows_t & tLeft, const DecodedPostingRows_t & tRight, uint64_t uEnd )
 {
-	auto & dOrdinals = *m_pOrdinals;
+	auto & dOrdinals = m_pOrdinals;
 	int iCount = 0;
 	int i = tLeft.m_iBegin;
 	int j = tRight.m_iBegin;
@@ -121,19 +123,92 @@ int BlockAndProducer_c::MergeBalancedRows ( const DecodedPostingRows_t & tLeft, 
 }
 
 
+// Save each term's posting index in the same output slot. A rejected candidate
+// leaves the slot available for the next row from the leading list.
+bool BlockAndProducer_c::IntersectManyTerms ( const PostingWindow_t & tWindow )
+{
+	constexpr int MAX_TERMS = 8;
+	const int iTerms = int(m_dCursors.size());
+	if ( iTerms<3 || iTerms>MAX_TERMS )
+		return false;
+
+	DecodedPostingRows_t dTerms[MAX_TERMS];
+	for ( int i=0; i<iTerms; ++i )
+	{
+		dTerms[i] = m_dCursors[i]->GetDecodedRows();
+		if ( !dTerms[i].m_pRows )
+			return false;
+	}
+
+	if ( !m_pOrdinals )
+		m_pOrdinals = std::make_unique<RowOrdinals_t[]>(iTerms);
+
+	m_iCount = 0;
+	const auto & tLead = dTerms[0];
+	for ( int i=tLead.m_iBegin; i<tLead.m_iEnd; ++i )
+	{
+		const RowID_t tRow = tLead.m_pRows[i];
+		if ( tRow>=tWindow.m_uEnd )
+			break;
+
+		if ( tRow<tWindow.m_tMin || !tLead.PassesFieldCheck(i) )
+			continue;
+
+		int iTerm = 1;
+		for ( ; iTerm<iTerms; ++iTerm )
+		{
+			auto & tTerm = dTerms[iTerm];
+			int & j = tTerm.m_iBegin;
+			assert ( j<tTerm.m_iEnd );
+
+			// Every leaf covers tRow, so the scan must find a row >= tRow.
+			// Skip groups of rows in denser lists before checking individual rows.
+			constexpr int STEP = 8;
+			if ( tTerm.m_pRows[j]<tRow )
+			{
+				while ( j+STEP<=tTerm.m_iEnd && tTerm.m_pRows[j+STEP-1]<tRow )
+					j += STEP;
+
+				while ( tTerm.m_pRows[j]<tRow )
+					++j;
+			}
+
+			if ( tTerm.m_pRows[j]!=tRow || !tTerm.PassesFieldCheck(j) )
+				break;
+
+			m_pOrdinals[iTerm][m_iCount] = uint16_t(j++);
+		}
+
+		if ( iTerm==iTerms )
+		{
+			m_pOrdinals[0][m_iCount] = uint16_t(i);
+			m_dRows[m_iCount++] = tRow;
+		}
+	}
+
+	return true;
+}
+
+
 bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const PostingWindow_t & tWindow )
 {
 	const auto & tPayloads = m_tSetup.m_tPayloads;
-	if ( !tPayloads.m_bHits || tPayloads.m_bTF || m_dCursors.size()!=2 || m_tSetup.m_pFilter || !m_dExcluded.empty() )
+	if ( !tPayloads.m_bHits || tPayloads.m_bTF || m_tSetup.m_pFilter || !m_dExcluded.empty() )
 		return false;
 
+	return m_dCursors.size()==2 ? IntersectTwoTerms(tWindow) : IntersectManyTerms(tWindow);
+}
+
+
+bool BlockAndProducer_c::IntersectTwoTerms ( const PostingWindow_t & tWindow )
+{
 	const auto tLeft = m_dCursors[0]->GetDecodedRows();
 	const auto tRight = m_dCursors[1]->GetDecodedRows();
 	if ( !tLeft.m_pRows || !tRight.m_pRows )
 		return false;
 
 	if ( !m_pOrdinals )
-		m_pOrdinals = std::make_unique<RowOrdinals_t>();
+		m_pOrdinals = std::make_unique<RowOrdinals_t[]>(2);
 
 	if ( CanUseBranchlessMerge ( tLeft, tRight ) )
 	{
@@ -166,8 +241,8 @@ bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const PostingWindow_t & tWi
 		if ( tLeft.PassesFieldCheck(i) && tRight.PassesFieldCheck(j) )
 		{
 			assert ( tA>=tWindow.m_tMin );
-			(*m_pOrdinals)[0][m_iCount] = uint16_t(i);
-			(*m_pOrdinals)[1][m_iCount] = uint16_t(j);
+			m_pOrdinals[0][m_iCount] = uint16_t(i);
+			m_pOrdinals[1][m_iCount] = uint16_t(j);
 			m_dRows[m_iCount++] = tA;
 		}
 
@@ -189,7 +264,7 @@ const QwordDoc_t * BlockAndProducer_c::ReadPayloads ( int iTerm, const RowID_t *
 		iCount = m_tRows.m_iCount;
 		// ReadRows can return just a slice of the intersection stored in m_dRows.
 		if ( m_bHaveOrdinals && iCount )
-			pOrdinals = (*m_pOrdinals)[iTerm].data() + (pRows-m_dRows.data());
+			pOrdinals = m_pOrdinals[iTerm].data() + (pRows-m_dRows.data());
 	}
 
 	assert ( iCount>=0 && iCount<=m_tRows.m_iCount );

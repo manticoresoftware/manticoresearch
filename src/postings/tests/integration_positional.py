@@ -62,6 +62,9 @@ def main():
                for match in matches for ranker in rankers]
     queries += [
         "SELECT count(*) FROM {} WHERE MATCH('\"alpha beta\"') OPTION threads=1",
+        "SELECT count(*) FROM {} WHERE MATCH('@body \"common alpha beta gamma\"') OPTION threads=1",
+        "SELECT count(*) FROM {} WHERE MATCH('\"alpha beta alpha beta alpha beta\"') OPTION threads=1",
+        "SELECT count(*) FROM {} WHERE MATCH('\"common alpha * gamma\"') OPTION threads=1",
         "SELECT id,weight() FROM {} WHERE MATCH('\"alpha beta\"') AND id BETWEEN 120 AND 390 ORDER BY id ASC LIMIT 2000 OPTION max_matches=2000,threads=1",
         "SELECT id,weight() FROM {} WHERE MATCH('alpha NEAR/3 beta') AND grp=3 ORDER BY id ASC LIMIT 2000 OPTION max_matches=2000",
         "SELECT id,weight() FROM {} WHERE MATCH('\"alpha beta\" | \"alpha beta\"') ORDER BY id ASC LIMIT 2000 OPTION max_matches=2000,threads=1",

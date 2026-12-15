@@ -512,7 +512,6 @@ public:
 
 private:
 	static constexpr int MAX_LAZY_PHRASE_TERMS = 8;
-	static constexpr int MAX_INLINE_PHRASE_TERMS = 4;
 
 	struct NodeInfo_t
 	{
@@ -568,8 +567,8 @@ private:
 	// Search an external hitlist within iMaxGap of a single inline position.
 	DWORD				MatchAnchoredProximity ( int iAnchor, Hitpos_t uAnchor, postings::HitRef_c tOtherRef, int iMaxGap, DWORD & uReads, int64_t & iHits );
 
-	// Check a longer exact phrase when each term has a single inline position.
-	std::optional<DWORD>	MatchInlinePhrase ( const SphOffset_t * pRefs, int64_t & iFetchedHits ) const;
+	// Use a single inline hit to determine the required position of every other term in an exact phrase.
+	std::optional<DWORD>	MatchAnchoredPhrase ( const SphOffset_t * pRefs, DWORD & uReads, int64_t & iHits );
 
 	struct HitInfo_t
 	{
@@ -611,6 +610,7 @@ private:
 	CSphVector<NodeInfo_t>			m_dExcluded;
 	CSphVector<StoredMultiHit_t>	m_dStoredHits;
 	int								m_iNodesSet {0};
+	DWORD							m_uPhraseFields = UINT32_MAX;	// Fields accepted by every term in the phrase.
 	RowIdBoundaries_t				m_tBoundaries;
 
 	CSphString *					m_pWarning {nullptr};
@@ -4412,6 +4412,8 @@ ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ExtMultiAnd_T ( const VecTraits_T<MultiAndT
 		tNode.m_bNotWeighted = tXQNode.m_bNotWeighted;
 		tNode.m_dQueriedFields = tXQNode.m_dSpec.m_dFieldMask;
 		tNode.UpdateWideFieldFlag(tSetup);
+		if constexpr ( TEST_FIELDS )
+			m_uPhraseFields &= tNode.m_dQueriedFields.GetMask32();
 	}
 
 	m_dExcluded.Resize(dExcluded.GetLength());
@@ -6128,42 +6130,52 @@ DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchAnchoredProximity ( int iAnchor,
 
 
 template <bool USE_BM25,bool TEST_FIELDS>
-std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchInlinePhrase ( const SphOffset_t * pRefs, int64_t & iFetchedHits ) const
+std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchAnchoredPhrase ( const SphOffset_t * pRefs, DWORD & uReads, int64_t & iHits )
 {
-	int iAnchorField = 0;
-	int64_t iAnchor = 0;
-	int iHits = 0;
+	int iAnchor = 0;
+	while ( iAnchor<m_dNodes.GetLength() && !postings::HitRef_c(pRefs[iAnchor]).IsSingle() )
+		++iAnchor;
+
+	if ( iAnchor==m_dNodes.GetLength() )
+		return {};
+
+	const Hitpos_t uAnchor = postings::HitRef_c(pRefs[iAnchor]).GetFirstHit();
+	const int iField = HITMAN::GetField(uAnchor);
+	if constexpr ( TEST_FIELDS )
+		if ( iField>=32 || !(m_uPhraseFields & (1U<<iField)) )
+			return 0;
+
+	++iHits;
+
+	// Terms are ordered by document frequency. Their original query positions
+	// determine the only possible alignment relative to the single hit.
+	const int64_t iStart = int64_t(HITMAN::GetPos(uAnchor))-m_dNodes[iAnchor].m_iAtomPos;
 	ARRAY_FOREACH ( i, m_dNodes )
 	{
-		const postings::HitRef_c tRef ( pRefs[i] );
-		if ( !tRef.IsSingle() )
-			return {}; // Multiple positions need a cursor even when stored inline.
+		if ( i==iAnchor )
+			continue;
 
 		const auto & tNode = m_dNodes[i];
-		Hitpos_t uHit = tRef.GetFirstHit();
-		int iField = HITMAN::GetField(uHit);
-		if constexpr ( TEST_FIELDS )
-			if ( !tNode.m_dQueriedFields.Test(iField) )
-			{
-				iFetchedHits += iHits;
-				return 0;
-			}
-
-		++iHits;
-		int64_t iPos = int64_t(HITMAN::GetPos(uHit)) - tNode.m_iAtomPos;
-		if ( !i )
-		{
-			iAnchorField = iField;
-			iAnchor = iPos;
-		} else if ( iField!=iAnchorField || iPos!=iAnchor )
-		{
-			iFetchedHits += iHits;
+		const int64_t iPos = iStart+tNode.m_iAtomPos;
+		if ( iPos<=0 || iPos>HITMAN::GetPos(UINT32_MAX) )
 			return 0;
+
+		const Hitpos_t uTarget = HITMAN::Create ( iField, int(iPos) );
+		const postings::HitRef_c tRef ( pRefs[i] );
+		if ( tRef.IsSingle() )
+		{
+			++iHits;
+			if ( HITMAN::GetPosWithField(tRef.GetFirstHit())!=uTarget )
+				return 0;
+		} else
+		{
+			postings::HitCursor_c tCursor ( *tNode.m_pQword, tRef );
+			if ( tCursor.AdvanceTo ( uTarget, uReads, iHits, [this]() { return CheckContinue(); } )!=uTarget )
+				return 0;
 		}
 	}
 
-	iFetchedHits += iHits;
-	return 1U<<iAnchorField;
+	return 1U<<iField;
 }
 
 
@@ -6246,7 +6258,7 @@ DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocPositions ( const SphOffset_t
 	if ( PROXIMITY || m_dNodes.GetLength()==2 )
 		return MatchPairPositions<PROXIMITY> ( pRefs[0], pRefs[1], iMaxGap, uReads, iHits );
 
-	if ( auto uFields = MatchInlinePhrase ( pRefs, iHits ) )
+	if ( auto uFields = MatchAnchoredPhrase ( pRefs, uReads, iHits ) )
 		return *uFields;
 
 	return MatchHitlistPositions<PROXIMITY> ( pRefs, iMaxGap, uReads, iHits );
@@ -6347,7 +6359,7 @@ int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocs ( const ExtDoc_t * pDocs, Ext
 	assert ( m_bCollectHits && m_bQPosReverse );
 	PrefetchMatchedHits ( pDocs, m_dStoredHits.Begin() );
 
-	const bool bCheckInlineHits = m_dNodes.GetLength()<=MAX_INLINE_PHRASE_TERMS && m_pProducer->HasTaggedHitRefs();
+	const bool bCheckInlineHits = m_pProducer->HasTaggedHitRefs();
 	int iDocs = 0;
 	DWORD uReads = 0;
 	int64_t iHits = 0;

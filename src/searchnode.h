@@ -68,7 +68,7 @@ struct RowIdBoundaries_t;
 // Reset; hints, bounds changes and CheckContinue must preserve returned storage.
 struct CountWindow_t
 {
-	static constexpr int ROWS = PostingWindow_t::ROWS;
+	static constexpr int ROWS = MatchWindow_t::ROWS;
 	static constexpr int WORDS = ROWS/32;
 
 	RowID_t			m_tBase = 0;

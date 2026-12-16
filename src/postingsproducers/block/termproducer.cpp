@@ -31,7 +31,7 @@ private:
 	PostingCandidateBatch_t	ReadRows ( RowID_t tMin, uint64_t uEnd, int iCapacity );
 
 	std::unique_ptr<PostingBlock_i> m_pCursor;
-	std::array<RowID_t,PostingWindow_t::ROWS> m_dRows;
+	std::array<RowID_t,MatchWindow_t::ROWS> m_dRows;
 	PostingCandidateBatch_t m_tRows;
 
 	RowID_t				m_tNext = 0;
@@ -96,12 +96,12 @@ bool BlockTermProducer_c::FillRows ( RowID_t tMin, uint64_t uEnd )
 		return false;
 
 	RowID_t tFirst = std::max ( tMin, tLeaf.m_tFirst );
-	uint64_t uWindowEnd = (uint64_t(tFirst)/PostingWindow_t::ROWS+1)*PostingWindow_t::ROWS;
+	uint64_t uWindowEnd = (uint64_t(tFirst)/MatchWindow_t::ROWS+1)*MatchWindow_t::ROWS;
 	uint64_t uLimit = std::min ( { uEnd, tLeaf.m_uEnd, uWindowEnd } );
 	if ( tFirst>=uLimit )
 		return false;
 
-	PostingWindow_t tWindow { tFirst, tFirst, uLimit };
+	MatchWindow_t tWindow { tFirst, tFirst, uLimit };
 	m_iRead = 0;
 	m_iCount = m_pCursor->ReadRows ( tWindow, m_dRows.data() );
 

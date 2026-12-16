@@ -1252,7 +1252,7 @@ class ExtWindowBool_T final : public WindowNode_i
 	struct Term_t
 	{
 		std::unique_ptr<ISphQword>			m_pWord;
-		std::unique_ptr<PostingWindow_i>	m_pCursor;
+		std::unique_ptr<QwordWindow_i>		m_pCursor;
 		std::unique_ptr<XQKeyword_t>		m_pPackedWord;
 		RowID_t								m_tNext = INVALID_ROWID;
 		DWORD								m_uFields = 0;
@@ -1591,7 +1591,7 @@ private:
 		return { this, [] ( void * pContext ) { return static_cast<ExtWindowBool_T *>(pContext)->CheckInterrupted(); }, m_pStats };
 	}
 
-	PostingWindow_t WindowRange() const
+	MatchWindow_t WindowRange() const
 	{
 		return { m_tWindow.m_tBase, Max ( m_tWindow.m_tBase, m_tBounds.m_tMinRowID ),
 			Min ( uint64_t(m_tWindow.m_tBase)+CountWindow_t::ROWS, uint64_t(m_tBounds.m_tMaxRowID)+1 ) };
@@ -1667,7 +1667,7 @@ private:
 		return true;
 	}
 
-	bool FillAndBitmap ( const PostingWindow_t & tRange )
+	bool FillAndBitmap ( const MatchWindow_t & tRange )
 	{
 		m_tWindow.m_pRows = nullptr;
 		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
@@ -1769,7 +1769,7 @@ private:
 		return false;
 	}
 
-	bool FillOrBitmap ( const PostingWindow_t & tRange )
+	bool FillOrBitmap ( const MatchWindow_t & tRange )
 	{
 		m_tWindow.m_pRows = nullptr;
 		m_tWindow.m_iRows = 0;

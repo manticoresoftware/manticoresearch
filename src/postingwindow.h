@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "sphinxdefs.h"
+#include "matchwindow.h"
 #include <memory>
 #include <array>
 #include <vector>
@@ -20,28 +20,6 @@ class ISphQword;
 struct CSphQueryStats;
 struct QwordDoc_t;
 
-struct PostingWindow_t
-{
-	static constexpr int ROWS = 4096;
-	static constexpr int WORDS = ROWS/32;
-	RowID_t		m_tBase;	// bit zero in the destination
-	RowID_t		m_tMin;		// inclusive lower bound, at or above base
-	uint64_t	m_uEnd;		// exclusive; widened for arithmetic near INVALID_ROWID
-};
-
-struct PostingWindowResult_t
-{
-	RowID_t m_tNext = INVALID_ROWID;	// first unread candidate; INVALID means EOF only when !m_bStopped
-	int		m_iRows = 0;				// FillAnd/FillAndNot: surviving bits; FillOr/ReadRows: matching unique rows consumed
-	bool	m_bStopped = false;			// interrupted; output may be incomplete
-};
-
-struct PostingProbeResult_t
-{
-	PostingWindowResult_t	m_tState;
-	bool					m_bMatch = false;
-};
-
 struct PostingWindowContext_t
 {
 	void * m_pContext = nullptr;
@@ -49,53 +27,25 @@ struct PostingWindowContext_t
 	CSphQueryStats * m_pStats = nullptr;
 };
 
-// Exclusive, count/membership-only view of an already set-up qword. The qword
-// must outlive the cursor and must not be read separately while it is in use.
-// All methods share retained lookahead and move forwards. AdvanceTo/Probe retain
-// their candidate; FillOr/FillAnd/FillAndNot/ReadRows consume rows. Methods may be mixed, but cannot
-// revisit consumed rows. Candidates may fail the bound low-32-bit field mask.
-class PostingWindow_i
+// A membership cursor over a single qword. The owner keeps the qword alive
+// and gives the cursor exclusive access to its postings during traversal.
+class QwordWindow_i : public MatchWindow_i
 {
 public:
-	virtual ~PostingWindow_i() = default;
-	virtual PostingWindowResult_t AdvanceTo ( RowID_t tMin ) = 0;
-
-	// OR into caller-owned storage without clearing it. On completion, next>=end
-	// or EOF. The span end-base is at most ROWS; no padding is required.
-	virtual PostingWindowResult_t FillOr ( const PostingWindow_t & tWindow, DWORD * pBits ) = 0;
-
-	// Intersect with matching postings in [min,end), returning the surviving bit count.
-	// Accesses ceil((end-base)/32) words; bits outside [min,end) in those words are cleared.
-	// On completion, next>=end or EOF. Interrupted output/count cover only consumed postings.
-	virtual PostingWindowResult_t FillAnd ( const PostingWindow_t & tWindow, DWORD * pBits ) = 0;
-
-	// Remove exact matches in [min,end), clearing bits outside that interval.
-	// EOF leaves remaining candidates intact; interruption clears the output.
-	// Returns the surviving bit count.
-	virtual PostingWindowResult_t FillAndNot ( const PostingWindow_t & tWindow, DWORD * pBits ) = 0;
-
-	// Output is sorted and unique. May stop at capacity before reaching end;
-	// next identifies where to resume. Capacity must be positive.
-	virtual PostingWindowResult_t ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows, int iCapacity ) = 0;
-
-	// Exact field-aware membership, unlike the conservative AdvanceTo candidate.
-	// A successful probe does not consume the matching posting.
-	virtual PostingProbeResult_t Probe ( RowID_t tRow ) = 0;
-
-	// Caller resets/re-runs QwordSetup first; then discard this cursor's state.
+	// Discard lookahead and restore cursor state after the owner has run QwordSetup.
 	virtual void Reset ( bool bHasDocs, const PostingWindowContext_t & tContext ) = 0;
 };
 
 // Implements intersection and exclusion using a scratch bitmap populated by FillOr.
-class PostingWindowBase_c : public PostingWindow_i
+class PostingWindowBase_c : public QwordWindow_i
 {
 public:
-	PostingWindowResult_t FillAnd ( const PostingWindow_t & tWindow, DWORD * pBits ) override;
-	PostingWindowResult_t FillAndNot ( const PostingWindow_t & tWindow, DWORD * pBits ) override;
+	MatchWindowResult_t FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
+	MatchWindowResult_t FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
 };
 
-std::unique_ptr<PostingWindow_i> CreateBufferedPostingWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
-std::unique_ptr<PostingWindow_i> CreatePackedExpansionWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
+std::unique_ptr<QwordWindow_i> CreateBufferedPostingWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
+std::unique_ptr<QwordWindow_i> CreatePackedExpansionWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
 
 // The current leaf remains available until Prepare advances into another leaf.
 struct PostingLeaf_t
@@ -149,11 +99,11 @@ public:
 	// Intersect within the prepared leaf without advancing to another leaf.
 	// Its payloads remain available to ReadPayloads(). The window is at most
 	// ROWS long; clear padding through the last accessed word.
-	virtual int		Intersect ( const PostingWindow_t & tWindow, DWORD * pBits ) = 0;
+	virtual int		Intersect ( const MatchWindow_t & tWindow, DWORD * pBits ) = 0;
 
 	// Enumerate matching rows within the prepared leaf, retaining it for payload reads.
 	// Handles decoded rows, bitmaps and ranges; output capacity must be at least ROWS.
-	virtual int		ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows ) = 0;
+	virtual int		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows ) = 0;
 
 	// Compact sorted candidates to exact field-aware matches in the prepared leaf.
 	virtual int		FilterRows ( RowID_t * pRows, int iCount ) = 0;
@@ -197,7 +147,7 @@ public:
 	bool	Finish ( DWORD * pBits ) const;
 
 private:
-	DWORD	m_dCounts[6][PostingWindow_t::WORDS];
+	DWORD	m_dCounts[6][MatchWindow_t::WORDS];
 	int		m_iThreshold;
 	int		m_iTerms = 0;
 };

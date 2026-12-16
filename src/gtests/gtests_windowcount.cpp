@@ -52,7 +52,7 @@ public:
 	}
 
 
-	int ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows ) final
+	int ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows ) final
 	{
 		int iCount = 0;
 		for ( size_t i=m_iBegin; i<m_iEnd; ++i )
@@ -66,7 +66,7 @@ public:
 	}
 
 
-	int Intersect ( const PostingWindow_t &, DWORD * ) final { ADD_FAILURE() << "expected term enumeration"; return 0; }
+	int Intersect ( const MatchWindow_t &, DWORD * ) final { ADD_FAILURE() << "expected term enumeration"; return 0; }
 
 
 	int FilterRows ( RowID_t *, int ) final { ADD_FAILURE() << "expected term enumeration"; return 0; }
@@ -596,13 +596,13 @@ TEST ( PostingWindow, SharedCursorProbeRowsAndBitmap )
 	EXPECT_EQ ( dRows[0], 127u );
 	EXPECT_EQ ( tRows.m_tNext, 128u ); // duplicate straddles the refill boundary
 
-	DWORD dBits[PostingWindow_t::WORDS] = {};
+	DWORD dBits[MatchWindow_t::WORDS] = {};
 	dBits[0] = 1; // FillOr preserves existing bits
 	auto tFill = p->FillOr ( { 0, 128, 4096 }, dBits );
 	EXPECT_FALSE ( tFill.m_bStopped );
 	EXPECT_EQ ( tFill.m_tNext, 4096u );
 	int iExpected = 0;
-	for ( int i=0; i<PostingWindow_t::ROWS; ++i )
+	for ( int i=0; i<MatchWindow_t::ROWS; ++i )
 	{
 		const bool bExpected = i==0 || (i>=128 && i<300 && i%5!=0);
 		EXPECT_EQ ( (dBits[i>>5] & (DWORD(1)<<(i&31)))!=0, bExpected ) << i;
@@ -670,7 +670,7 @@ TEST ( PostingWindow, BoundsEmptyAndInterruption )
 	int iChecks = 0;
 	PostingWindowContext_t tContext { &iChecks, [] ( void * p ) { return ++*static_cast<int *>(p)<3; }, nullptr };
 	auto p = CreateBufferedPostingWindow ( tWord, 1, tContext );
-	DWORD dBits[PostingWindow_t::WORDS] = {};
+	DWORD dBits[MatchWindow_t::WORDS] = {};
 	auto tFill = p->FillOr ( { 0, 0, 4096 }, dBits );
 	EXPECT_TRUE ( tFill.m_bStopped ); // stop before the second decode batch
 	EXPECT_EQ ( tFill.m_iRows, 128 );
@@ -709,7 +709,7 @@ TEST ( PostingWindow, BoundsEmptyAndInterruption )
 
 TEST ( PostingWindow, FillAndMatchesMembership )
 {
-	const PostingWindow_t dWindows[] = {
+	const MatchWindow_t dWindows[] = {
 		{ 0, 0, 4096 }, { 4096, 4101, 8190 }, { 17, 48, 1049 },
 		{ INVALID_ROWID-4095, INVALID_ROWID-2049, uint64_t(INVALID_ROWID)+1 }, { 100, 100, 100 }
 	};
@@ -720,7 +720,7 @@ TEST ( PostingWindow, FillAndMatchesMembership )
 			Docs_t dDocs;
 			std::set<RowID_t> dMatching;
 			DWORD uRandom = 17+iCase;
-			for ( int i=0; i<PostingWindow_t::ROWS; ++i )
+			for ( int i=0; i<MatchWindow_t::ROWS; ++i )
 			{
 				const uint64_t uRow = uint64_t(tWindow.m_tBase)+i;
 				if ( uRow>=INVALID_ROWID )
@@ -788,7 +788,7 @@ TEST ( PostingWindow, FillAndRetainsSharedCursorState )
 	RowID_t tRow;
 	EXPECT_EQ ( p->ReadRows ( { 0, 0, 4096 }, &tRow, 1 ).m_iRows, 1 );
 	EXPECT_EQ ( tRow, 5u );
-	DWORD dBits[PostingWindow_t::WORDS];
+	DWORD dBits[MatchWindow_t::WORDS];
 	std::fill ( std::begin(dBits), std::end(dBits), ~DWORD(0) );
 	auto tFill = p->FillAnd ( { 0, 0, 4096 }, dBits );
 	EXPECT_EQ ( tFill.m_iRows, 3 );
@@ -828,13 +828,13 @@ TEST ( PostingWindow, FillAndInterruption )
 			auto & t = *static_cast<Context_t *>(pContext);
 			return ++t.m_iChecks<t.m_iStop;
 		}, nullptr } );
-		DWORD dBits[PostingWindow_t::WORDS];
+		DWORD dBits[MatchWindow_t::WORDS];
 		std::fill ( std::begin(dBits), std::end(dBits), 0x55555555u );
 		const auto tFill = p->FillAnd ( { 0, 0, 4096 }, dBits );
 		const int iConsumed = iStop==1 ? 0 : (iStop-2)*128;
 		EXPECT_TRUE ( tFill.m_bStopped );
 		EXPECT_EQ ( tFill.m_iRows, iConsumed/2 );
-		for ( int i=0; i<PostingWindow_t::ROWS; ++i )
+		for ( int i=0; i<MatchWindow_t::ROWS; ++i )
 			EXPECT_EQ ( (dBits[i>>5] & (DWORD(1)<<(i&31)))!=0, i<iConsumed && i%2==0 );
 
 		EXPECT_EQ ( tWord.m_iBatchCalls, iConsumed/128 );

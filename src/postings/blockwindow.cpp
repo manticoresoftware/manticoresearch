@@ -14,22 +14,22 @@
 #include <numeric>
 
 template<bool MAPPED>
-class BlockPostingWindow_T final : public PostingWindow_i, public PostingBlock_i
+class BlockPostingWindow_T final : public QwordWindow_i, public PostingBlock_i
 {
 public:
 	BlockPostingWindow_T ( BlockIndexQword_T<MAPPED> & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
 
-	PostingWindowResult_t	AdvanceTo ( RowID_t tMin ) final;
-	PostingWindowResult_t	FillOr ( const PostingWindow_t & tWindow, DWORD * pBits ) final;
-	PostingWindowResult_t	FillAnd ( const PostingWindow_t & tWindow, DWORD * pBits ) final;
-	PostingWindowResult_t	FillAndNot ( const PostingWindow_t & tWindow, DWORD * pBits ) final;
-	PostingWindowResult_t	ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows, int iCapacity ) final;
-	PostingProbeResult_t		Probe ( RowID_t tRow ) final;
+	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) final;
+	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) final;
+	MatchWindowResult_t		FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits ) final;
+	MatchWindowResult_t		FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits ) final;
+	MatchWindowResult_t		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) final;
+	MatchProbeResult_t		Probe ( RowID_t tRow ) final;
 	void					Reset ( bool bHasDocs, const PostingWindowContext_t & tContext ) final;
 
 	bool					Prepare ( RowID_t tMin, PostingLeaf_t & tLeaf ) final;
-	int						Intersect ( const PostingWindow_t & tWindow, DWORD * pBits ) final;
-	int						ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows ) final;
+	int						Intersect ( const MatchWindow_t & tWindow, DWORD * pBits ) final;
+	int						ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows ) final;
 	int						FilterRows ( RowID_t * pRows, int iCount ) final;
 	DecodedPostingRows_t	GetDecodedRows() const final;
 	bool					ReadPayloads ( const RowID_t * pRows, int iCount, QwordDoc_t * pDocs, bool bTF, bool bHits, const uint16_t * pOrdinals ) final;
@@ -45,10 +45,10 @@ private:
 	bool					EnsureCandidate ( RowID_t tMin );
 	bool					PassesFieldCheck() const;
 	DWORD					BitmapWord ( unsigned uBit ) const;
-	int					FillDense ( const PostingWindow_t & tWindow, DWORD * pBits, uint64_t uEnd );
+	int					FillDense ( const MatchWindow_t & tWindow, DWORD * pBits, uint64_t uEnd );
 	template<bool SUBTRACT>
-	void					ApplyLeaf ( const PostingWindow_t & tWindow, DWORD * pBits, uint64_t uEnd );
-	PostingWindowResult_t	Result ( int iRows=0 ) const;
+	void					ApplyLeaf ( const MatchWindow_t & tWindow, DWORD * pBits, uint64_t uEnd );
+	MatchWindowResult_t		Result ( int iRows=0 ) const;
 
 	BlockIndexQword_T<MAPPED> &		m_tWord;
 	postings::Reader_c &		m_tReader;
@@ -108,7 +108,7 @@ bool BlockPostingWindow_T<MAPPED>::CheckContinue()
 
 
 template<bool MAPPED>
-PostingWindowResult_t BlockPostingWindow_T<MAPPED>::Result ( int iRows ) const
+MatchWindowResult_t BlockPostingWindow_T<MAPPED>::Result ( int iRows ) const
 {
 	return { m_tNext, iRows, m_bStopped };
 }
@@ -275,7 +275,7 @@ bool BlockPostingWindow_T<MAPPED>::PassesFieldCheck() const
 
 
 template<bool MAPPED>
-PostingWindowResult_t BlockPostingWindow_T<MAPPED>::AdvanceTo ( RowID_t tMin )
+MatchWindowResult_t BlockPostingWindow_T<MAPPED>::AdvanceTo ( RowID_t tMin )
 {
 	if ( CheckContinue() )
 		EnsureCandidate(tMin);
@@ -285,7 +285,7 @@ PostingWindowResult_t BlockPostingWindow_T<MAPPED>::AdvanceTo ( RowID_t tMin )
 
 
 template<bool MAPPED>
-PostingProbeResult_t BlockPostingWindow_T<MAPPED>::Probe ( RowID_t tRow )
+MatchProbeResult_t BlockPostingWindow_T<MAPPED>::Probe ( RowID_t tRow )
 {
 	if ( CheckContinue() && EnsureCandidate(tRow) && m_tNext==tRow )
 	{
@@ -301,7 +301,7 @@ PostingProbeResult_t BlockPostingWindow_T<MAPPED>::Probe ( RowID_t tRow )
 
 
 template<bool MAPPED>
-int BlockPostingWindow_T<MAPPED>::FillDense ( const PostingWindow_t & tWindow, DWORD * pBits, uint64_t uEnd )
+int BlockPostingWindow_T<MAPPED>::FillDense ( const MatchWindow_t & tWindow, DWORD * pBits, uint64_t uEnd )
 {
 	unsigned uBegin = m_tNext-tWindow.m_tBase;
 	unsigned uLimit = unsigned(uEnd-tWindow.m_tBase);
@@ -345,9 +345,9 @@ int BlockPostingWindow_T<MAPPED>::FillDense ( const PostingWindow_t & tWindow, D
 
 
 template<bool MAPPED>
-PostingWindowResult_t BlockPostingWindow_T<MAPPED>::FillOr ( const PostingWindow_t & tWindow, DWORD * pBits )
+MatchWindowResult_t BlockPostingWindow_T<MAPPED>::FillOr ( const MatchWindow_t & tWindow, DWORD * pBits )
 {
-	assert ( tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+PostingWindow_t::ROWS );
+	assert ( tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+MatchWindow_t::ROWS );
 	if ( !CheckContinue() )
 		return Result();
 
@@ -403,7 +403,7 @@ static void ClearWindowBits ( DWORD * pBits, unsigned uBegin, unsigned uEnd )
 // Modify only this leaf's covered interval; adjacent leaves can share a word.
 template<bool MAPPED>
 template<bool SUBTRACT>
-void BlockPostingWindow_T<MAPPED>::ApplyLeaf ( const PostingWindow_t & tWindow, DWORD * pBits, uint64_t uEnd )
+void BlockPostingWindow_T<MAPPED>::ApplyLeaf ( const MatchWindow_t & tWindow, DWORD * pBits, uint64_t uEnd )
 {
 	m_uMin = uEnd;
 	if ( !m_bRowsDecoded && m_tBlock.m_eKind==postings::Rows_e::RANGE )
@@ -447,9 +447,9 @@ void BlockPostingWindow_T<MAPPED>::ApplyLeaf ( const PostingWindow_t & tWindow, 
 
 
 template<bool MAPPED>
-PostingWindowResult_t BlockPostingWindow_T<MAPPED>::FillAnd ( const PostingWindow_t & tWindow, DWORD * pBits )
+MatchWindowResult_t BlockPostingWindow_T<MAPPED>::FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits )
 {
-	assert ( tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+PostingWindow_t::ROWS );
+	assert ( tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+MatchWindow_t::ROWS );
 	unsigned uProcessed = 0;
 	unsigned iWords = unsigned((tWindow.m_uEnd-tWindow.m_tBase+31)/32);
 	uint64_t uEnd = std::min ( tWindow.m_uEnd, uint64_t(INVALID_ROWID) );
@@ -469,9 +469,9 @@ PostingWindowResult_t BlockPostingWindow_T<MAPPED>::FillAnd ( const PostingWindo
 
 
 template<bool MAPPED>
-PostingWindowResult_t BlockPostingWindow_T<MAPPED>::FillAndNot ( const PostingWindow_t & tWindow, DWORD * pBits )
+MatchWindowResult_t BlockPostingWindow_T<MAPPED>::FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits )
 {
-	assert ( tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+PostingWindow_t::ROWS );
+	assert ( tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+MatchWindow_t::ROWS );
 	unsigned iWords = unsigned((tWindow.m_uEnd-tWindow.m_tBase+31)/32);
 	uint64_t uEnd = std::min ( tWindow.m_uEnd, uint64_t(INVALID_ROWID) );
 	if ( CheckContinue() )
@@ -514,7 +514,7 @@ int BlockPostingWindow_T<MAPPED>::DrainDecodedRows ( uint64_t uEnd, RowID_t * pR
 
 
 template<bool MAPPED>
-PostingWindowResult_t BlockPostingWindow_T<MAPPED>::ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows, int iCapacity )
+MatchWindowResult_t BlockPostingWindow_T<MAPPED>::ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity )
 {
 	assert ( iCapacity>0 );
 	if ( !CheckContinue() )
@@ -551,7 +551,7 @@ PostingWindowResult_t BlockPostingWindow_T<MAPPED>::ReadRows ( const PostingWind
 
 
 template<bool MAPPED>
-std::unique_ptr<PostingWindow_i> BlockIndexQword_T<MAPPED>::CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext )
+std::unique_ptr<QwordWindow_i> BlockIndexQword_T<MAPPED>::CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext )
 {
 	SetPayloadRequirements ( false, false );
 	return std::make_unique<BlockPostingWindow_T<MAPPED>> ( *this, uFields, tContext );
@@ -570,10 +570,10 @@ bool BlockPostingWindow_T<MAPPED>::Prepare ( RowID_t tMin, PostingLeaf_t & tLeaf
 
 
 template<bool MAPPED>
-int BlockPostingWindow_T<MAPPED>::Intersect ( const PostingWindow_t & tWindow, DWORD * pBits )
+int BlockPostingWindow_T<MAPPED>::Intersect ( const MatchWindow_t & tWindow, DWORD * pBits )
 {
 	assert ( m_bLeaf && tWindow.m_tBase==tWindow.m_tMin && tWindow.m_tMin>=m_tNext && tWindow.m_tMin<tWindow.m_uEnd );
-	assert ( tWindow.m_uEnd<=uint64_t(m_tBlock.m_uLast)+1 && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+PostingWindow_t::ROWS );
+	assert ( tWindow.m_uEnd<=uint64_t(m_tBlock.m_uLast)+1 && tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+MatchWindow_t::ROWS );
 	// The caller aligned all leaves before choosing the common interval. Seeking
 	// inside this leaf cannot invalidate any payload retained for the interval.
 	if ( !EnsureCandidate(tWindow.m_tMin) || m_tNext>=tWindow.m_uEnd )
@@ -592,17 +592,17 @@ int BlockPostingWindow_T<MAPPED>::Intersect ( const PostingWindow_t & tWindow, D
 
 
 template<bool MAPPED>
-int BlockPostingWindow_T<MAPPED>::ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows )
+int BlockPostingWindow_T<MAPPED>::ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows )
 {
 	assert ( m_bLeaf && tWindow.m_tMin>=m_tNext && tWindow.m_tMin<tWindow.m_uEnd );
-	assert ( tWindow.m_uEnd<=uint64_t(m_tBlock.m_uLast)+1 && tWindow.m_uEnd-tWindow.m_tMin<=PostingWindow_t::ROWS );
+	assert ( tWindow.m_uEnd<=uint64_t(m_tBlock.m_uLast)+1 && tWindow.m_uEnd-tWindow.m_tMin<=MatchWindow_t::ROWS );
 	if ( !EnsureCandidate(tWindow.m_tMin) || m_tNext>=tWindow.m_uEnd )
 		return 0;
 
 	if ( m_bRowsDecoded )
 	{
 		m_iPayloadPos = m_iPos;
-		return DrainDecodedRows ( tWindow.m_uEnd, pRows, PostingWindow_t::ROWS );
+		return DrainDecodedRows ( tWindow.m_uEnd, pRows, MatchWindow_t::ROWS );
 	}
 
 	int iRows = 0;
@@ -811,13 +811,13 @@ std::unique_ptr<PostingBlock_i> BlockIndexQword_T<MAPPED>::CreatePostingBlock ( 
 }
 
 
-template std::unique_ptr<PostingWindow_i> BlockIndexQword_T<true>::CreatePostingWindow ( DWORD, const PostingWindowContext_t & );
+template std::unique_ptr<QwordWindow_i> BlockIndexQword_T<true>::CreatePostingWindow ( DWORD, const PostingWindowContext_t & );
 
 
 template std::unique_ptr<PostingBlock_i> BlockIndexQword_T<true>::CreatePostingBlock ( DWORD, const PostingWindowContext_t & );
 
 
-template std::unique_ptr<PostingWindow_i> BlockIndexQword_T<false>::CreatePostingWindow ( DWORD, const PostingWindowContext_t & );
+template std::unique_ptr<QwordWindow_i> BlockIndexQword_T<false>::CreatePostingWindow ( DWORD, const PostingWindowContext_t & );
 
 
 template std::unique_ptr<PostingBlock_i> BlockIndexQword_T<false>::CreatePostingBlock ( DWORD, const PostingWindowContext_t & );

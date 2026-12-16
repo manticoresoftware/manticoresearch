@@ -361,11 +361,12 @@ borrowed bitmap/integer payload. The view has the lifetime of its source buffer.
 It does not allocate a row-ID array for bitmap/range input; delta validation
 does decode deltas. `DecodeRows` materializes rows for document consumers.
 `Reader_c::ReadRowBlock` exposes trusted persisted containers to the native
-`BlockPostingWindow_c`; structural checks remain assertions/checker work.
+`BlockPostingWindow_T`; structural checks remain assertions/checker work.
 
-The native cursor implements the same forward-only `PostingWindow_i` contract as
-the legacy buffered cursor. OR/adaptive AND and their document adapter select it
-through the qword factory. `AdvanceTo`, `Probe`, `FillOr`, `FillAnd` and bounded
+The native and buffered cursors share the forward-only `MatchWindow_i` membership
+interface. The qword factory returns a `QwordWindow_i`, which also lets the owner
+reset the cursor after qword setup. OR and adaptive AND use this factory.
+`AdvanceTo`, `Probe`, `FillOr`, `FillAnd`, `FillAndNot` and bounded
 `ReadRows` share retained lookahead. Intersections update only each leaf's covered
 interval, clearing gaps and the unmatched suffix. Ranges preserve candidates
 inside their span; bitmaps and decoded rows intersect one destination word at a

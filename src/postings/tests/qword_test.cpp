@@ -66,7 +66,7 @@ public:
 	unsigned	m_uCalls = 0;
 	const PostingWindowContext_t * m_pWindowContext = nullptr;
 
-	std::unique_ptr<PostingWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext ) final
+	std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext ) final
 	{
 		return BlockIndexQword_c::CreatePostingWindow ( uFields, m_pWindowContext ? *m_pWindowContext : tContext );
 	}
@@ -192,6 +192,34 @@ static void Test ( const char * sFile, unsigned uCount, int iPayload, FileAccess
 }
 
 
+// The range fixture contains consecutive rows starting three rows before the window boundary.
+static void TestMatchWindow ( MatchWindow_i & tCursor )
+{
+	Check ( tCursor.AdvanceTo(4093).m_tNext==4093 );
+	Check ( tCursor.Probe(4094).m_bMatch );
+	Check ( tCursor.Probe(4094).m_bMatch );
+
+	// One of the two matches is already set. Preserve the unrelated bit below the range.
+	DWORD uBits = 0x40000001;
+	auto tResult = tCursor.FillOr ( { 4064, 4094, 4096 }, &uBits );
+	Check ( !tResult.m_bStopped && tResult.m_iRows==2 && tResult.m_tNext==4096 );
+	Check ( uBits==0xc0000001 );
+
+	RowID_t tRow;
+	tResult = tCursor.ReadRows ( { 4096, 4096, 4129 }, &tRow, 1 );
+	Check ( !tResult.m_bStopped && tResult.m_iRows==1 && tRow==4096 && tResult.m_tNext==4097 );
+
+	DWORD dBits[] = { UINT32_MAX, UINT32_MAX };
+	tResult = tCursor.FillAnd ( { 4096, 4097, 4129 }, dBits );
+	Check ( !tResult.m_bStopped && tResult.m_iRows==32 && tResult.m_tNext==4129 );
+	Check ( dBits[0]==0xfffffffe && dBits[1]==1 );
+
+	uBits = UINT32_MAX;
+	tResult = tCursor.FillAndNot ( { 4128, 4129, 4132 }, &uBits );
+	Check ( !tResult.m_bStopped && !tResult.m_iRows && tResult.m_tNext==4132 && !uBits );
+}
+
+
 static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCount, DWORD uMask, RowID_t tBase, FileAccess_e eAccess, bool bUniform=false )
 {
 	MemoryOutput_c tOutput;
@@ -230,6 +258,19 @@ static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCo
 	a.m_iDocs = b.m_iDocs = COUNT;
 	auto pNative = a.CreatePostingWindow ( uMask, {} );
 	auto pBuffered = CreateBufferedPostingWindow ( b, uMask, {} );
+
+	if ( uShape==0 && uFieldCount==1 && uMask==UINT32_MAX && tBase==4093 )
+		for ( int i=0; i<2; ++i )
+		{
+			a.SeekDocReader ( postings::FILE_HEADER_SIZE, 0 );
+			b.SeekDocReader ( postings::FILE_HEADER_SIZE, 0 );
+			pNative->Reset ( true, {} );
+			pBuffered->Reset ( true, {} );
+
+			TestMatchWindow ( *pNative );
+			TestMatchWindow ( *pBuffered );
+		}
+
 	for ( unsigned mode=0; mode<4; ++mode )
 	{
 		a.SeekDocReader ( postings::FILE_HEADER_SIZE, 0 );
@@ -252,10 +293,10 @@ static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCo
 				Check ( pa.m_bMatch==pb.m_bMatch && pa.m_tState.m_tNext==pb.m_tState.m_tNext );
 			}
 
-			PostingWindow_t tWindow { tMin>17 ? tMin-17 : 0, tMin, std::min ( uint64_t(INVALID_ROWID)+1, uint64_t(tMin)+1+turn%4*997 ) };
-			DWORD dA[PostingWindow_t::WORDS], dB[PostingWindow_t::WORDS];
-			std::fill_n ( dA, PostingWindow_t::WORDS, mode==1 ? 0x55555555 : 0x80000001 );
-			std::copy_n ( dA, PostingWindow_t::WORDS, dB );
+			MatchWindow_t tWindow { tMin>17 ? tMin-17 : 0, tMin, std::min ( uint64_t(INVALID_ROWID)+1, uint64_t(tMin)+1+turn%4*997 ) };
+			DWORD dA[MatchWindow_t::WORDS], dB[MatchWindow_t::WORDS];
+			std::fill_n ( dA, MatchWindow_t::WORDS, mode==1 ? 0x55555555 : 0x80000001 );
+			std::copy_n ( dA, MatchWindow_t::WORDS, dB );
 			if ( mode==0 )
 			{
 				na = pNative->FillOr ( tWindow, dA );
@@ -278,7 +319,7 @@ static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCo
 			}
 
 			Check ( na.m_tNext==nb.m_tNext && na.m_iRows==nb.m_iRows && !na.m_bStopped );
-			Check ( std::equal ( dA, dA+PostingWindow_t::WORDS, dB ) );
+			Check ( std::equal ( dA, dA+MatchWindow_t::WORDS, dB ) );
 			if ( na.m_tNext==INVALID_ROWID )
 				break;
 
@@ -311,9 +352,9 @@ static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCo
 		pNative->Reset ( true, { &tA, fnContinue, nullptr } );
 		pReference->Reset ( true, { &tB, fnContinue, nullptr } );
 		RowID_t tMin = tBase+(iTry%32/8)*17;
-		PostingWindow_t tRange { tBase-7, tMin, std::min ( uint64_t(INVALID_ROWID)+1, uint64_t(tBase)+4077 ) };
-		DWORD dA[PostingWindow_t::WORDS], dB[PostingWindow_t::WORDS], dScratch[PostingWindow_t::WORDS] = {};
-		for ( unsigned i=0; i<PostingWindow_t::WORDS; ++i )
+		MatchWindow_t tRange { tBase-7, tMin, std::min ( uint64_t(INVALID_ROWID)+1, uint64_t(tBase)+4077 ) };
+		DWORD dA[MatchWindow_t::WORDS], dB[MatchWindow_t::WORDS], dScratch[MatchWindow_t::WORDS] = {};
+		for ( unsigned i=0; i<MatchWindow_t::WORDS; ++i )
 			dA[i] = dB[i] = iTry/8==0 ? 0 : iTry/8==1 ? UINT32_MAX : (i*1664525U+1013904223U) ^ (iTry*2654435761U);
 
 		auto na = iTry<32 ? pNative->FillAnd ( tRange, dA ) : pNative->FillAndNot ( tRange, dA );
@@ -333,7 +374,7 @@ static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCo
 		}
 		Check ( na.m_iRows==int(bitmap::Count ( dB, iWords )) );
 		Check ( na.m_bStopped==nb.m_bStopped && na.m_tNext==nb.m_tNext );
-		Check ( std::equal ( dA, dA+PostingWindow_t::WORDS, dB ) );
+		Check ( std::equal ( dA, dA+MatchWindow_t::WORDS, dB ) );
 		Check ( tA.m_iCalls==tB.m_iCalls );
 		if ( !na.m_bStopped )
 		{
@@ -349,11 +390,11 @@ static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCo
 	int iChecks = 0;
 	PostingWindowContext_t tContext { &iChecks, [] ( void * p ) { return ++*static_cast<int *>(p)<=2; }, nullptr };
 	pNative->Reset ( true, tContext );
-	DWORD dBits[PostingWindow_t::WORDS] = {};
-	PostingWindow_t tWindow { tBase, tBase, std::min ( uint64_t(INVALID_ROWID)+1, uint64_t(tBase)+4096 ) };
+	DWORD dBits[MatchWindow_t::WORDS] = {};
+	MatchWindow_t tWindow { tBase, tBase, std::min ( uint64_t(INVALID_ROWID)+1, uint64_t(tBase)+4096 ) };
 	auto tResult = pNative->FillOr ( tWindow, dBits );
 	Check ( tResult.m_bStopped || uShape==2 );
-	Check ( tResult.m_iRows==int(bitmap::Count ( dBits, PostingWindow_t::WORDS )) );
+	Check ( tResult.m_iRows==int(bitmap::Count ( dBits, MatchWindow_t::WORDS )) );
 	Check ( !tResult.m_bStopped || pNative->AdvanceTo(tBase).m_bStopped );
 	a.SeekDocReader ( postings::FILE_HEADER_SIZE, 0 );
 	iChecks = 0;
@@ -400,7 +441,7 @@ static void TestBlockRows ( const DataReaderFactoryPtr_c & pFactory, uint64_t uS
 			tSetup.m_pFilter = &tFilter;
 			tSetup.m_tMin = tMin;
 			tSetup.m_uEnd = RowID_t(uEnd);
-			tSetup.m_iCapacity = PostingWindow_t::ROWS;
+			tSetup.m_iCapacity = MatchWindow_t::ROWS;
 			pProducer = CreateTermProducer ( tWord, tSetup );
 			Check ( bool(pProducer) );
 		} else
@@ -409,7 +450,7 @@ static void TestBlockRows ( const DataReaderFactoryPtr_c & pFactory, uint64_t uS
 			tSetup.m_dTerms = { { &tWord, tFields } };
 			tSetup.m_tMin = tMin;
 			tSetup.m_uEnd = RowID_t(uEnd);
-			tSetup.m_iCapacity = PostingWindow_t::ROWS;
+			tSetup.m_iCapacity = MatchWindow_t::ROWS;
 			pProducer = CreateAndProducer(tSetup);
 			Check ( bool(pProducer) );
 		}
@@ -422,9 +463,9 @@ static void TestBlockRows ( const DataReaderFactoryPtr_c & pFactory, uint64_t uS
 		{
 			Check ( iTurn<10000 );
 
-			const int dSizes[] = { 1, 31, 32, 33, 127, PostingWindow_t::ROWS };
+			const int dSizes[] = { 1, 31, 32, 33, 127, MatchWindow_t::ROWS };
 			int iSize = dSizes[iTurn%6];
-			std::array<RowID_t,PostingWindow_t::ROWS+1> dRows;
+			std::array<RowID_t,MatchWindow_t::ROWS+1> dRows;
 			dRows.back() = INVALID_ROWID;
 
 			PostingCandidateBatch_t tRows;
@@ -452,7 +493,7 @@ static void TestBlockRows ( const DataReaderFactoryPtr_c & pFactory, uint64_t uS
 			Check ( tRows.m_iCount<=iSize );
 			Check ( !tWord.GetDecodeCounts()[2] && !tWord.GetDecodeCounts()[3] );
 
-			std::array<QwordDoc_t,PostingWindow_t::ROWS> dDocs;
+			std::array<QwordDoc_t,MatchWindow_t::ROWS> dDocs;
 			const QwordDoc_t * pDocs = dDocs.data();
 			if ( iMode==0 )
 				Check ( pCursor->ReadPayloads ( tRows.m_pRows, tRows.m_iCount, dDocs.data(), false, false ) );
@@ -800,13 +841,13 @@ static void TestBlockPayloads ( const char * sFile, unsigned uShape, FileAccess_
 		Check ( pCursor->Prepare ( tBase+3, tLeaf ) );
 
 		RowID_t tLast = RowID_t(tLeaf.m_uEnd-1);
-		DWORD dBits[PostingWindow_t::WORDS];
-		std::fill_n ( dBits, PostingWindow_t::WORDS, UINT32_MAX );
+		DWORD dBits[MatchWindow_t::WORDS];
+		std::fill_n ( dBits, MatchWindow_t::WORDS, UINT32_MAX );
 
-		PostingWindow_t tWindow { tLast, tLast, tLeaf.m_uEnd };
+		MatchWindow_t tWindow { tLast, tLast, tLeaf.m_uEnd };
 		if ( iTry==1 )
 		{
-			RowID_t dRows[PostingWindow_t::ROWS];
+			RowID_t dRows[MatchWindow_t::ROWS];
 			Check ( pCursor->ReadRows ( tWindow, dRows )==1 && dRows[0]==tLast );
 		} else
 			Check ( pCursor->Intersect ( tWindow, dBits )==1 );
@@ -865,12 +906,12 @@ static void TestQuorum()
 		{
 			tQuorum.Reset();
 
-			unsigned char dCounts[PostingWindow_t::ROWS] {};
-			DWORD dInput[PostingWindow_t::WORDS], dOutput[PostingWindow_t::WORDS];
+			unsigned char dCounts[MatchWindow_t::ROWS] {};
+			DWORD dInput[MatchWindow_t::WORDS], dOutput[MatchWindow_t::WORDS];
 			Check ( !tQuorum.Finish(dOutput) );
 			for ( int iTerm=0; iTerm<32; ++iTerm )
 			{
-				for ( int i=0; i<PostingWindow_t::WORDS; ++i )
+				for ( int i=0; i<MatchWindow_t::WORDS; ++i )
 				{
 					uSeed = uSeed*1664525u+1013904223u;
 					dInput[i] = i%3==0 ? UINT32_MAX : i%3==1 ? 0 : uSeed;
@@ -882,7 +923,7 @@ static void TestQuorum()
 
 				bool bAny = tQuorum.Finish(dOutput);
 				bool bExpected = false;
-				for ( int i=0; i<PostingWindow_t::ROWS; ++i )
+				for ( int i=0; i<MatchWindow_t::ROWS; ++i )
 				{
 					bool bMatch = dCounts[i]>=iThreshold;
 					Check ( bool((dOutput[i/32]>>(i%32))&1)==bMatch );

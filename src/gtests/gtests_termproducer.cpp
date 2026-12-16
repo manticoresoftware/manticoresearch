@@ -31,7 +31,7 @@ public:
 	}
 
 
-	int ReadRows ( const PostingWindow_t & tWindow, RowID_t * pRows ) final
+	int ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows ) final
 	{
 		int iCount = 0;
 		for ( const auto & tDoc : m_dDocs )
@@ -59,7 +59,7 @@ public:
 	}
 
 
-	int Intersect ( const PostingWindow_t &, DWORD * ) final { ADD_FAILURE() << "decoded source"; return 0; }
+	int Intersect ( const MatchWindow_t &, DWORD * ) final { ADD_FAILURE() << "decoded source"; return 0; }
 
 
 	int FilterRows ( RowID_t * pRows, int iCount ) final

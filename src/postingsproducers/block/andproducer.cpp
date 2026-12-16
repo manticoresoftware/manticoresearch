@@ -22,7 +22,7 @@ namespace
 class BlockAndProducer_c final : public AndProducerBase_c
 {
 public:
-	BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<PostingWindow_i>> dExcluded );
+	BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<MatchWindow_i>> dExcluded );
 
 	bool						HasTaggedHitRefs() const final { return true; }
 	PostingCandidateBatch_t		NextCandidates ( int iCapacity ) final;
@@ -31,25 +31,25 @@ public:
 private:
 	PostingCandidateBatch_t		ReadRows ( RowID_t tMin, uint64_t uEnd, int iCapacity );
 	bool						FillCandidates ( uint64_t uEnd );
-	bool						IntersectCandidates ( const PostingWindow_t & tWindow, bool bDecoded );
-	bool						IntersectBitmap ( const PostingWindow_t & tWindow );
+	bool						IntersectCandidates ( const MatchWindow_t & tWindow, bool bDecoded );
+	bool						IntersectBitmap ( const MatchWindow_t & tWindow );
 	void						ExtractRows ( RowID_t tBase, const DWORD * pBits, int iWords );
 	bool						SubtractRows();
 
 	int							MergeBalancedRows ( const DecodedPostingRows_t & tLeft, const DecodedPostingRows_t & tRight, uint64_t uEnd );
-	bool						IntersectRowsWithOrdinals ( const PostingWindow_t & tWindow );
-	bool						IntersectTwoTerms ( const PostingWindow_t & tWindow );
-	bool						IntersectManyTerms ( const PostingWindow_t & tWindow );
+	bool						IntersectRowsWithOrdinals ( const MatchWindow_t & tWindow );
+	bool						IntersectTwoTerms ( const MatchWindow_t & tWindow );
+	bool						IntersectManyTerms ( const MatchWindow_t & tWindow );
 
 	using RowOrdinals_t = std::array<uint16_t,postings::MAX_VALUES>;
 
 	std::unique_ptr<RowOrdinals_t[]>	m_pOrdinals;
 	bool							m_bHaveOrdinals = false;
 	std::vector<std::unique_ptr<PostingBlock_i>>	m_dCursors;
-	std::vector<std::unique_ptr<PostingWindow_i>>	m_dExcluded;
-	std::array<RowID_t,PostingWindow_t::ROWS>		m_dRows;
-	std::vector<QwordDoc_t>						m_dPayloads;
-	PostingCandidateBatch_t						m_tRows;
+	std::vector<std::unique_ptr<MatchWindow_i>>		m_dExcluded;
+	std::array<RowID_t,MatchWindow_t::ROWS>			m_dRows;
+	std::vector<QwordDoc_t>							m_dPayloads;
+	PostingCandidateBatch_t							m_tRows;
 
 	RowID_t					m_tNext = 0;
 	int						m_iCount = 0;
@@ -59,7 +59,7 @@ private:
 };
 
 
-BlockAndProducer_c::BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<PostingWindow_i>> dExcluded )
+BlockAndProducer_c::BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<MatchWindow_i>> dExcluded )
 	: AndProducerBase_c(tSetup)
 	, m_dCursors(std::move(dCursors))
 	, m_dExcluded(std::move(dExcluded))
@@ -125,7 +125,7 @@ int BlockAndProducer_c::MergeBalancedRows ( const DecodedPostingRows_t & tLeft, 
 
 // Save each term's posting index in the same output slot. A rejected candidate
 // leaves the slot available for the next row from the leading list.
-bool BlockAndProducer_c::IntersectManyTerms ( const PostingWindow_t & tWindow )
+bool BlockAndProducer_c::IntersectManyTerms ( const MatchWindow_t & tWindow )
 {
 	constexpr int MAX_TERMS = 8;
 	const int iTerms = int(m_dCursors.size());
@@ -196,7 +196,7 @@ bool BlockAndProducer_c::IntersectManyTerms ( const PostingWindow_t & tWindow )
 }
 
 
-bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const PostingWindow_t & tWindow )
+bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const MatchWindow_t & tWindow )
 {
 	const auto & tPayloads = m_tSetup.m_tPayloads;
 	if ( !tPayloads.m_bHits || tPayloads.m_bTF || m_tSetup.m_pFilter || !m_dExcluded.empty() )
@@ -206,7 +206,7 @@ bool BlockAndProducer_c::IntersectRowsWithOrdinals ( const PostingWindow_t & tWi
 }
 
 
-bool BlockAndProducer_c::IntersectTwoTerms ( const PostingWindow_t & tWindow )
+bool BlockAndProducer_c::IntersectTwoTerms ( const MatchWindow_t & tWindow )
 {
 	const auto tLeft = m_dCursors[0]->GetDecodedRows();
 	const auto tRight = m_dCursors[1]->GetDecodedRows();
@@ -350,9 +350,9 @@ bool BlockAndProducer_c::FillCandidates ( uint64_t uEnd )
 		if ( tFirst>=uLimit )
 			continue;
 
-		uLimit = std::min ( uLimit, uint64_t(tFirst)+PostingWindow_t::ROWS );
+		uLimit = std::min ( uLimit, uint64_t(tFirst)+MatchWindow_t::ROWS );
 
-		PostingWindow_t tWindow { tFirst, tFirst, uLimit };
+		MatchWindow_t tWindow { tFirst, tFirst, uLimit };
 		// A decoded term can move the next window past a gap in its postings.
 		m_tNext = RowID_t(uLimit);
 		m_bHaveOrdinals = bDecoded && IntersectRowsWithOrdinals(tWindow);
@@ -368,7 +368,7 @@ bool BlockAndProducer_c::FillCandidates ( uint64_t uEnd )
 }
 
 
-bool BlockAndProducer_c::IntersectCandidates ( const PostingWindow_t & tWindow, bool bDecoded )
+bool BlockAndProducer_c::IntersectCandidates ( const MatchWindow_t & tWindow, bool bDecoded )
 {
 	if ( (!bDecoded && m_dCursors.size()>1) || !m_dExcluded.empty() )
 		return IntersectBitmap(tWindow);
@@ -393,10 +393,10 @@ bool BlockAndProducer_c::IntersectCandidates ( const PostingWindow_t & tWindow, 
 }
 
 
-bool BlockAndProducer_c::IntersectBitmap ( const PostingWindow_t & tWindow )
+bool BlockAndProducer_c::IntersectBitmap ( const MatchWindow_t & tWindow )
 {
 	int iWords = int((tWindow.m_uEnd-tWindow.m_tBase+31)/32);
-	DWORD dBits[PostingWindow_t::WORDS];
+	DWORD dBits[MatchWindow_t::WORDS];
 	std::fill_n ( dBits, iWords, UINT32_MAX );
 
 	int iCount = int(tWindow.m_uEnd-tWindow.m_tBase);
@@ -471,7 +471,7 @@ PostingCandidateBatch_t BlockAndProducer_c::ReadRows ( RowID_t tMin, uint64_t uE
 std::unique_ptr<PostingProducer_i> CreateBlockAndProducer ( const AndProducerSetup_t & tSetup )
 {
 	std::vector<std::unique_ptr<PostingBlock_i>> dCursors;
-	std::vector<std::unique_ptr<PostingWindow_i>> dExcluded;
+	std::vector<std::unique_ptr<MatchWindow_i>> dExcluded;
 	for ( const auto & tTerm : tSetup.m_dTerms )
 	{
 		auto pCursor = tTerm.m_pQword->CreatePostingBlock ( tTerm.m_tFields.GetMask32(), tSetup.m_tContext );

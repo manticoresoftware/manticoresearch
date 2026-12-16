@@ -11130,6 +11130,7 @@ static void BuildExpandedTree ( const XQKeyword_t & tRootWord, const ISphWordlis
 			dWords.Add ( tRootWord );
 			dWords.Last().m_sWord = dWordSrc.GetWordExpanded ( iMid );
 			dWords.Last().m_bExpanded = true;
+			dWords.Last().m_sQwordKey.SetSprintf ( "%s\x01%s", dWords.Last().m_sWord.cstr(), tRootWord.m_sWord.cstr() );
 		} );
 		pChild->m_bNotWeighted = pRoot->m_bNotWeighted;
 

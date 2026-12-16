@@ -76,6 +76,8 @@ public:
 	float			m_fBoost = 1.0f;///< IDF keyword boost (multiplier)
 	bool			m_bExpanded = false;	///< added by prefix expansion
 	bool			m_bExcluded = false;	///< excluded by the query (rval to operator NOT)
+	CSphString		m_sQwordKey;			///< ranker identity key; empty means m_sWord
+	const CSphString & QwordKey() const { return m_sQwordKey.IsEmpty() ? m_sWord : m_sQwordKey; }
 
 	// setup by QwordSetup()
 	int				m_iDocs = 0;	///< document count, from wordlist

@@ -2439,6 +2439,7 @@ public:
 	CSphFixedVector<WORD>		m_dTermDupes { 0 };
 	CSphFixedVector<Hitpos_t>	m_dTermsHit { 0 };
 	CSphBitvec			m_tHasMultiQpos;
+	CSphBitvec			m_tExpandedQpos;	///< qpos with a wildcard keyword (payload or expanded form)
 	int					m_uLastSpanStart = 0;
 
 	FactorPool_c 		m_tFactorPool;
@@ -2581,6 +2582,11 @@ public:
 		m_tHasMultiQpos.Init ( iMaxQpos+1 );
 		m_dTermDupes.Reset ( iMaxQpos+1 );
 		m_dTermDupes.Fill ( (WORD)-1 );
+
+		m_tExpandedQpos.Init ( iMaxQpos+1 );
+		for ( const auto & tQword : hQwords )
+			if ( tQword.second.m_bExpanded && !tQword.second.m_bExcluded && tQword.second.m_iQueryPos<=iMaxQpos )
+				m_tExpandedQpos.BitSet ( tQword.second.m_iQueryPos );
 
 		CSphVector<TermPos_t> dTerms;
 		dTerms.Reserve ( iMaxQpos );
@@ -4010,9 +4016,13 @@ void RankerState_Expr_fn<NEED_PACKEDFACTORS, HANDLE_DUPES>::Update ( const ExtHi
 	if_const ( HANDLE_DUPES && bUniq )
 	{
 		uQpos = m_dTermDupes [ uQpos ];
-		bUniq = ( m_dTermsHit[uQpos]!=pHlist->m_uHitpos && m_dTermsHit[0]!=pHlist->m_uHitpos );
+		// a hit at the same position is dropped across keywords only among literal keywords (AOT lemma groups);
+		// a wildcard keyword is deduplicated against itself only
+		const bool bCross = !m_tExpandedQpos.BitGet ( uQpos );
+		bUniq = ( m_dTermsHit[uQpos]!=pHlist->m_uHitpos && !( bCross && m_dTermsHit[0]==pHlist->m_uHitpos ) );
 		m_dTermsHit[uQpos] = pHlist->m_uHitpos;
-		m_dTermsHit[0] = pHlist->m_uHitpos;
+		if ( bCross )
+			m_dTermsHit[0] = pHlist->m_uHitpos;
 	}
 	if ( bUniq )
 	{
@@ -4764,13 +4774,19 @@ struct ExtQwordOrderbyQueryPos_t
 };
 
 
+static const CSphString & XQwordKey ( const XQKeyword_t & tWord )
+{
+	return tWord.m_sQwordKey.IsEmpty() ? tWord.m_sWord : tWord.m_sQwordKey;
+}
+
+
 static bool HasQwordDupes ( XQNode_t * pNode, SmallStringHash_T<int> & hQwords )
 {
 	ARRAY_FOREACH ( i, pNode->dChildren() )
 		if ( HasQwordDupes ( pNode->dChildren()[i], hQwords ) )
 			return true;
 	for ( const auto& dWord : pNode->dWords() )
-		if ( !hQwords.Add ( 1, dWord.m_sWord ) )
+		if ( !hQwords.Add ( 1, XQwordKey ( dWord ) ) )
 			return true;
 	return false;
 }

@@ -1,0 +1,48 @@
+––– comment –––
+Issue #5210: word_count of overlapping wildcards must not depend on the disk chunk layout or on
+expansion_merge_threshold_docs/hits. Per chunk a wildcard form becomes part of a merged payload (rare form) or its
+own keyword node (frequent form). Keyword nodes were identified by the form string, so `bar` from *bar* merged with
+the literal `bar` and switched the ranker to the duplicates mode, where a token matched by two keywords counted for
+one of them only. Doc 1 `foo-bar-baz` is one token hit by *bar* and *foo\-bar*; 40 docs make `bar` frequent.
+Each line has the word_count of queries A-I for doc 1; it must be the same in every chunk layout and threshold mode.
+D and E repeat a keyword that doc 1 lacks, which alone selects the duplicates mode: wildcard keywords keep their
+hits there too. F is a phrase-style query; its `"bar" | "foo bar"` is folded to `bar`, so it repeats no keyword.
+––– input –––
+cat > /tmp/q.sql <<'EOF'
+SELECT id, WEIGHT() FROM t WHERE MATCH('*bar* | *foo\\-bar* | bar') AND id=1 OPTION ranker=expr('sum(word_count)');
+SELECT id, WEIGHT() FROM t WHERE MATCH('*bar* | *foo\\-bar*') AND id=1 OPTION ranker=expr('sum(word_count)');
+SELECT id, WEIGHT() FROM t WHERE MATCH('*bar* | *foo\\-bar* | bar*') AND id=1 OPTION ranker=expr('sum(word_count)');
+SELECT id, WEIGHT() FROM t WHERE MATCH('*bar* | *foo\\-bar* | "zzz yyy" | "zzz xxx"') AND id=1 OPTION ranker=expr('sum(word_count)');
+SELECT id, WEIGHT() FROM t WHERE MATCH('*bar* | *foo\\-bar* | zzz | (zzz xxx)') AND id=1 OPTION ranker=expr('sum(word_count)');
+SELECT id, WEIGHT() FROM t WHERE MATCH('"bar" | "*bar*" | "foo\\-bar" | "*foo\\-bar*" | "foo bar" | "*foo bar*"') AND id=1 OPTION ranker=expr('sum(word_count)');
+SELECT id, WEIGHT() FROM t WHERE MATCH('bar | foo\\-bar') AND id=1 OPTION ranker=expr('sum(word_count)'), expand_keywords=1;
+SELECT id, WEIGHT() FROM t WHERE MATCH('*bar* | *bar*') AND id=1 OPTION ranker=expr('sum(word_count)');
+SELECT id, WEIGHT() FROM t WHERE MATCH('*bar* | *foo\\-bar* | bar') AND id=1 OPTION ranker=expr('sum(word_count)'), debug_no_payload=1;
+EOF
+sql() { mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "$1"; }
+wc_line() { for m in "32 256" "1000000 1000000" "1 1"; do set -- $m; sql "SET GLOBAL expansion_merge_threshold_docs=$1; SET GLOBAL expansion_merge_threshold_hits=$2;"; echo "$1/$2: $(mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names < /tmp/q.sql | cut -f2 | paste -sd' ' -)"; done; }
+fill() { sql "INSERT INTO t (id, title) VALUES $(for i in $(seq 2 41); do printf "(%d,'bar bar bar bar bar bar bar bar')," $i; done | sed 's/,$//')"; }
+create() { sql "DROP TABLE IF EXISTS t; CREATE TABLE t (title text) charset_table='0..9, A..Z->a..z, a..z, U+2D' min_infix_len='2'"; }
+––– output –––
+––– block: ../base/start-searchd –––
+––– comment –––
+Layout 1: all docs in one disk chunk.
+––– input –––
+create; sql "INSERT INTO t (id, title) VALUES (1, 'foo-bar-baz')"; fill; sql "FLUSH RAMCHUNK t"; sql "SHOW TABLE t STATUS LIKE 'disk_chunks'" | tr '\t' ' '; wc_line
+––– output –––
+disk_chunks 1
+32/256: 2 2 2 2 2 2 2 1 2
+1000000/1000000: 2 2 2 2 2 2 2 1 2
+1/1: 2 2 2 2 2 2 2 1 2
+––– comment –––
+Layout 2: doc 1 alone in its own disk chunk.
+––– input –––
+create; sql "INSERT INTO t (id, title) VALUES (1, 'foo-bar-baz'); FLUSH RAMCHUNK t"; fill; sql "FLUSH RAMCHUNK t"; sql "SHOW TABLE t STATUS LIKE 'disk_chunks'" | tr '\t' ' '; wc_line
+––– output –––
+disk_chunks 2
+32/256: 2 2 2 2 2 2 2 1 2
+1000000/1000000: 2 2 2 2 2 2 2 1 2
+1/1: 2 2 2 2 2 2 2 1 2
+––– input –––
+sql "SET GLOBAL expansion_merge_threshold_docs=32; SET GLOBAL expansion_merge_threshold_hits=256; DROP TABLE t"; rm -f /tmp/q.sql
+––– output –––

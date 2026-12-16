@@ -24,6 +24,7 @@
 #include "std/env.h"
 #include <algorithm>
 #include <set>
+#include <utility>
 #include <vector>
 
 namespace
@@ -260,6 +261,157 @@ private:
 	RowID_t m_dRows[256];
 };
 
+// Reuse a single short batch so that an extra hint or refill invalidates the old rows.
+class DocsTestNode_c : public ExtNode_i
+{
+public:
+	explicit DocsTestNode_c ( const Docs_t & dDocs, int iBatch=MAX_BLOCK_DOCS-1 )
+		: m_dDocs(dDocs), m_iBatch(iBatch) {}
+
+	const ExtDoc_t * GetDocsChunk() override
+	{
+		++m_iReads;
+		if ( m_iReads==m_iStopAt )
+		{
+			m_bStopped = true;
+			return nullptr;
+		}
+
+		int i = 0;
+		while ( i<m_iBatch && m_iPos<m_dDocs.size() && m_dDocs[m_iPos].m_tRowID<=m_tBounds.m_tMaxRowID )
+		{
+			RowID_t tRow = m_dDocs[m_iPos++].m_tRowID;
+			if ( tRow>=m_tBounds.m_tMinRowID )
+				m_dBatch[i++].m_tRowID = tRow;
+		}
+
+		m_dBatch[i].m_tRowID = INVALID_ROWID;
+		return i ? m_dBatch : nullptr;
+	}
+
+	void HintRowID ( RowID_t tRow ) override
+	{
+		++m_iHints;
+		m_dBatch[0].m_tRowID = INVALID_ROWID;
+		if ( !m_bIgnoreHints )
+			while ( m_iPos<m_dDocs.size() && m_dDocs[m_iPos].m_tRowID<tRow )
+				++m_iPos;
+	}
+
+	void Reset ( const ISphQwordSetup & ) override
+	{
+		++m_iResets;
+		m_iPos = m_iReads = m_iHints = 0;
+		m_bStopped = false;
+	}
+
+	bool WasStopped() const override { return m_bStopped; }
+	const ExtHit_t * GetHits ( const ExtDoc_t * ) override { ADD_FAILURE(); return nullptr; }
+	void SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override { m_tBounds = tBounds; }
+	int GetQwords ( ExtQwordsHash_t & ) override { return 0; }
+	void SetQwordsIDF ( const ExtQwordsHash_t & ) override {}
+	void GetTerms ( const ExtQwordsHash_t &, CSphVector<TermPos_t> & ) const override {}
+	bool GotHitless() override { return false; }
+	uint64_t GetWordID() const override { return 0; }
+	void SetAtomPos ( int ) override {}
+	int GetAtomPos() const override { return 0; }
+	NodeEstimate_t Estimate ( int64_t ) const override { return { 1.0f, int(m_dDocs.size()), 1 }; }
+	void DebugDump ( int ) override {}
+	bool TimeExceeded() const override { return false; }
+	int64_t GetMaxTimeout() const override { return 0; }
+
+	int m_iReads = 0;
+	int m_iHints = 0;
+	int m_iResets = 0;
+	int m_iStopAt = 0;
+	bool m_bIgnoreHints = false;
+
+private:
+	const Docs_t & m_dDocs;
+	int m_iBatch;
+	size_t m_iPos = 0;
+	ExtDoc_t m_dBatch[MAX_BLOCK_DOCS];
+	RowIdBoundaries_t m_tBounds;
+	bool m_bStopped = false;
+};
+
+
+class NativeTestNode_c final : public DocsTestNode_c
+{
+public:
+	explicit NativeTestNode_c ( const Docs_t & dDocs )
+		: DocsTestNode_c(dDocs), m_tWord(dDocs)
+	{
+		m_tWord.m_iDocs = int(dDocs.size());
+	}
+
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & tContext ) override
+	{
+		return CreateBufferedPostingWindow ( m_tWord, 1, tContext );
+	}
+
+	WindowTestQword_c m_tWord;
+};
+
+
+// Every term occurs once per row. Alternate exact, reversed, distant and other-field hits.
+class PositionTestQword_c final : public ISphQword
+{
+public:
+	static constexpr int ROWS = 192;
+
+	const CSphMatch & GetNextDoc() override
+	{
+		if ( m_tNext==ROWS )
+		{
+			m_tMatch.m_tRowID = INVALID_ROWID;
+			return m_tMatch;
+		}
+
+		int iField = m_tNext%4==3 ? 1 : 0;
+		int iPos = m_iAtomPos;
+		if ( m_tNext%4==1 )
+			iPos = 5-iPos;
+		else if ( m_tNext%4==2 )
+			iPos *= 10;
+
+		m_dQwordFields.Assign32 ( 1U<<iField );
+		m_uMatchHits = 1;
+		m_iHitlistPos = HITMAN::Create ( iField, iPos );
+		m_tMatch.m_tRowID = m_tNext++;
+		return m_tMatch;
+	}
+
+	void Reset() override
+	{
+		ISphQword::Reset();
+		m_tNext = 0;
+		m_uHit = EMPTY_HIT;
+	}
+
+	void SeekHitlist ( SphOffset_t iOffset ) override { m_uHit = Hitpos_t(iOffset); }
+	Hitpos_t GetNextHit() override { return std::exchange ( m_uHit, EMPTY_HIT ); }
+
+private:
+	CSphMatch m_tMatch;
+	RowID_t m_tNext = 0;
+	Hitpos_t m_uHit = EMPTY_HIT;
+};
+
+
+class PositionTestSetup_c final : public ISphQwordSetup
+{
+public:
+	ISphQword * QwordSpawn ( const XQKeyword_t & ) const override { return new PositionTestQword_c; }
+	bool QwordSetup ( ISphQword * pWord ) const override
+	{
+		pWord->m_iHits = pWord->m_iDocs = PositionTestQword_c::ROWS;
+		return true;
+	}
+	ISphQword * ScanSpawn ( int ) const override { return nullptr; }
+};
+
+
 std::vector<RowID_t> ReadWindows ( QueryNode_i & tNode )
 {
 	std::vector<RowID_t> dResult;
@@ -284,6 +436,320 @@ std::vector<RowID_t> ReadChunks ( ExtNode_i & tNode )
 	return dResult;
 }
 }
+
+
+TEST ( DocsWindow, RetainedBatchHintsAndReset )
+{
+	Docs_t dDocs;
+	for ( RowID_t tRow : { 4094, 4095, 4096, 4100, 4101, 4200, 4300, 4400, 4600, 4800 } )
+		dDocs.push_back ( { tRow, 1, 1, 0 } );
+
+	WindowTestSetup_c tSetup;
+	DocsTestNode_c tNode ( dDocs, 4 );
+	auto p = tNode.CreateWindowCursor({});
+	ASSERT_TRUE(p);
+	EXPECT_EQ ( tNode.m_iReads, 0 );
+
+	DWORD dBits[MatchWindow_t::WORDS] = {};
+	auto tFill = p->FillOr ( { 0, 0, 4096 }, dBits );
+	EXPECT_EQ ( tFill.m_iRows, 2 );
+	EXPECT_EQ ( tFill.m_tNext, 4096u );
+	EXPECT_EQ ( dBits[MatchWindow_t::WORDS-1], 0xc0000000u );
+	EXPECT_TRUE ( p->Probe(4096).m_bMatch );
+	EXPECT_TRUE ( p->Probe(4096).m_bMatch );
+	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 4096u );
+
+	RowID_t dRows[MAX_BLOCK_DOCS];
+	EXPECT_EQ ( p->ReadRows ( { 4096, 4096, 8192 }, dRows, 1 ).m_tNext, 4100u );
+	EXPECT_EQ ( dRows[0], 4096u );
+	EXPECT_EQ ( p->FillOr ( { 4096, 4097, 4100 }, dBits ).m_iRows, 0 );
+	EXPECT_EQ ( p->AdvanceTo(4100).m_tNext, 4100u );
+	EXPECT_EQ ( tNode.m_iReads, 1 );
+	EXPECT_EQ ( tNode.m_iHints, 0 );
+
+	tNode.m_bIgnoreHints = true;
+	auto tMiss = p->Probe(4500);
+	EXPECT_FALSE ( tMiss.m_bMatch );
+	EXPECT_EQ ( tMiss.m_tState.m_tNext, 4600u );
+	EXPECT_TRUE ( p->Probe(4600).m_bMatch );
+	EXPECT_EQ ( tNode.m_iHints, 1 );
+	EXPECT_EQ ( tNode.m_iReads, 3 );
+
+	p.reset();
+	tNode.Reset(tSetup);
+	tNode.SetRowidBoundaries ( { 4095, 4300 } );
+	tNode.m_bIgnoreHints = false;
+	p = tNode.CreateWindowCursor({});
+	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 4095u );
+	EXPECT_EQ ( p->AdvanceTo(4200).m_tNext, 4200u );
+	EXPECT_EQ ( tNode.m_iHints, 1 );
+	auto tRows = p->ReadRows ( { 4096, 4200, 8192 }, dRows, MAX_BLOCK_DOCS-1 );
+	ASSERT_EQ ( tRows.m_iRows, 2 );
+	EXPECT_EQ ( dRows[1], 4300u );
+	EXPECT_EQ ( tRows.m_tNext, INVALID_ROWID );
+
+	int iReads = tNode.m_iReads;
+	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, INVALID_ROWID );
+	EXPECT_FALSE ( p->Probe(INVALID_ROWID).m_bMatch );
+	EXPECT_EQ ( tNode.m_iReads, iReads );
+	p.reset();
+	tNode.Reset(tSetup);
+	p = tNode.CreateWindowCursor({});
+	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 4095u );
+	EXPECT_EQ ( tNode.m_iResets, 2 );
+}
+
+
+TEST ( DocsWindow, BitmapAndRowOracle )
+{
+	Docs_t dDocs;
+	std::set<RowID_t> dExpected;
+	for ( RowID_t i=0; i<9000; ++i )
+		if ( i%3 || i%7==0 )
+			dExpected.insert(i);
+
+	dExpected.insert ( { 31, 32, 4095, 4096, INVALID_ROWID-32, INVALID_ROWID-1 } );
+	for ( auto tRow : dExpected )
+		dDocs.push_back ( { tRow, 1, 1, 0 } );
+
+	DocsTestNode_c tDocs(dDocs);
+	NativeTestNode_c tNative(dDocs);
+	QueryNode_i * dNodes[] = { &tDocs, &tNative };
+	for ( auto * pNode : dNodes )
+	{
+		auto p = pNode->CreateWindowCursor({});
+		ASSERT_TRUE(p);
+		EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 0u );
+
+		RowID_t dRows[MAX_BLOCK_DOCS];
+		auto tRows = p->ReadRows ( { 0, 0, 4096 }, dRows, MAX_BLOCK_DOCS-1 );
+		ASSERT_EQ ( tRows.m_iRows, MAX_BLOCK_DOCS-1 );
+		auto it = dExpected.begin();
+		for ( int i=0; i<tRows.m_iRows; ++i )
+			EXPECT_EQ ( dRows[i], *it++ );
+		EXPECT_EQ ( tRows.m_tNext, *it );
+		EXPECT_TRUE ( p->Probe(*it).m_bMatch );
+
+		auto Check = [&] ( MatchWindow_t tWindow, auto fnFill ) {
+			DWORD dBits[MatchWindow_t::WORDS+1];
+			std::fill_n ( dBits, MatchWindow_t::WORDS+1, 0x55555555u );
+
+			auto tResult = ((*p).*fnFill) ( tWindow, dBits );
+			EXPECT_FALSE ( tResult.m_bStopped );
+
+			int iWords = int((tWindow.m_uEnd-tWindow.m_tBase+31)/32);
+			int iCount = 0;
+			for ( int i=0; i<32*iWords; ++i )
+			{
+				uint64_t uRow = uint64_t(tWindow.m_tBase)+i;
+				bool bInRange = uRow>=tWindow.m_tMin && uRow<tWindow.m_uEnd && uRow<INVALID_ROWID;
+				bool bMatch = bInRange && dExpected.count(RowID_t(uRow));
+				bool bSet = !(i&1);
+				if ( fnFill==&MatchWindow_c::FillOr )
+				{
+					bSet |= bMatch;
+					iCount += bMatch;
+				}
+				else
+				{
+					bSet &= bInRange && (fnFill==&MatchWindow_c::FillAnd ? bMatch : !bMatch);
+					iCount += bSet;
+				}
+
+				EXPECT_EQ ( bool(dBits[i>>5] & (DWORD(1)<<(i&31))), bSet ) << uRow;
+			}
+
+			EXPECT_EQ ( dBits[iWords], 0x55555555u );
+			EXPECT_EQ ( tResult.m_iRows, iCount );
+			auto tNext = tWindow.m_uEnd>=INVALID_ROWID ? dExpected.end() : dExpected.lower_bound(RowID_t(tWindow.m_uEnd));
+			EXPECT_EQ ( tResult.m_tNext, tNext==dExpected.end() ? INVALID_ROWID : *tNext );
+		};
+		Check ( { 31, *it, 4095 }, &MatchWindow_c::FillOr );
+		Check ( { 4095, 4095, 4095 }, &MatchWindow_c::FillAnd );
+		Check ( { 4095, 4095, 4096 }, &MatchWindow_c::FillAnd );
+		Check ( { 4096, 4096, 8192 }, &MatchWindow_c::FillAndNot );
+		Check ( { 8192, 8225, 9001 }, &MatchWindow_c::FillAnd );
+		Check ( { INVALID_ROWID-63, INVALID_ROWID-32, uint64_t(INVALID_ROWID)+1 }, &MatchWindow_c::FillAndNot );
+		Check ( { INVALID_ROWID-1, INVALID_ROWID, uint64_t(INVALID_ROWID)+1 }, &MatchWindow_c::FillAndNot );
+	}
+	EXPECT_EQ ( tNative.m_iReads, 0 );
+	EXPECT_GT ( tNative.m_tWord.m_iBatchCalls, 0 );
+}
+
+
+TEST ( DocsWindow, DeclinedBindingAndReplacement )
+{
+	Docs_t dDocs { { 1, 1, 1, 0 }, { 2, 1, 1, 0 } };
+	NativeTestNode_c tFirst(dDocs);
+	bool bContinue = true;
+	int iDestroyed = 0;
+	AdapterTestWindow_c tUnsupported ( bContinue, iDestroyed );
+	{
+		auto pFirst = tFirst.CreateWindowCursor({});
+		ASSERT_TRUE(pFirst);
+		EXPECT_FALSE ( tUnsupported.CreateWindowCursor({}) );
+	}
+
+	// Declining the second child leaves the first available for a different plan.
+	EXPECT_EQ ( tFirst.m_tWord.m_iBatchCalls, 0 );
+	EXPECT_EQ ( tFirst.m_iReads, 0 );
+	auto p = tFirst.CreateWindowCursor({});
+	EXPECT_TRUE ( p->Probe(1).m_bMatch );
+	p.reset();
+
+	Docs_t dOther { { 42, 1, 1, 0 } };
+	DocsTestNode_c tReplacement(dOther);
+	auto pOther = tReplacement.CreateWindowCursor({});
+	EXPECT_EQ ( pOther->AdvanceTo(0).m_tNext, 42u );
+}
+
+
+TEST ( DocsWindow, Interruption )
+{
+	Docs_t dDocs;
+	for ( RowID_t i=0; i<10; ++i )
+		dDocs.push_back ( { i, 1, 1, 0 } );
+
+	WindowTestSetup_c tSetup;
+	DocsTestNode_c tNode ( dDocs, 3 );
+	CSphQueryStats tStats;
+	auto fnContinue = [] ( void * p ) { return static_cast<DocsTestNode_c*>(p)->m_iReads<2; };
+	PostingWindowContext_t tContext { &tNode, fnContinue, &tStats };
+	MatchWindow_t tWindow { 0, 0, 32 };
+	for ( auto fnFill : { &MatchWindow_c::FillOr, &MatchWindow_c::FillAnd, &MatchWindow_c::FillAndNot } )
+	{
+		tNode.Reset(tSetup);
+		auto p = tNode.CreateWindowCursor(tContext);
+		DWORD dBits[] = { fnFill==&MatchWindow_c::FillOr ? 0u : UINT32_MAX, 42 };
+		auto tResult = ((*p).*fnFill) ( tWindow, dBits );
+		EXPECT_TRUE ( tResult.m_bStopped );
+		EXPECT_EQ ( tResult.m_iRows, fnFill==&MatchWindow_c::FillAndNot ? 0 : 6 );
+		EXPECT_EQ ( dBits[0], fnFill==&MatchWindow_c::FillAndNot ? 0u : 63u );
+		EXPECT_EQ ( dBits[1], 42u );
+		EXPECT_TRUE ( p->AdvanceTo(0).m_bStopped );
+		EXPECT_EQ ( tNode.m_iReads, 2 );
+	}
+
+	// Cancel on entry with unread rows. Resuming the callback cannot restart the cursor.
+	tNode.Reset(tSetup);
+	bool bContinue = true;
+	auto p = tNode.CreateWindowCursor ( { &bContinue, [] ( void * p ) { return *static_cast<bool*>(p); } } );
+	EXPECT_TRUE ( p->Probe(0).m_bMatch );
+	bContinue = false;
+	EXPECT_TRUE ( p->Probe(0).m_tState.m_bStopped );
+	bContinue = true;
+	EXPECT_FALSE ( p->Probe(0).m_bMatch );
+	EXPECT_EQ ( tNode.m_iReads, 1 );
+	p.reset();
+
+	// The second fetch reaches EOF just as the caller cancels.
+	tNode.Reset(tSetup);
+	tNode.SetRowidBoundaries ( { 0, 2 } );
+	p = tNode.CreateWindowCursor(tContext);
+	RowID_t dRows[MAX_BLOCK_DOCS];
+	auto tRows = p->ReadRows ( tWindow, dRows, MAX_BLOCK_DOCS-1 );
+	EXPECT_TRUE ( tRows.m_bStopped );
+	EXPECT_EQ ( tRows.m_iRows, 3 );
+	EXPECT_EQ ( tStats.m_iFetchedDocs, 0 );
+	EXPECT_EQ ( tStats.m_iSkips, 0 );
+	p.reset();
+
+	// A child-local failure must propagate even with no parent callback.
+	tNode.Reset(tSetup);
+	tNode.m_iStopAt = 2;
+	p = tNode.CreateWindowCursor({});
+	tRows = p->ReadRows ( tWindow, dRows, MAX_BLOCK_DOCS-1 );
+	EXPECT_TRUE ( tRows.m_bStopped );
+	EXPECT_EQ ( tRows.m_iRows, 3 );
+	EXPECT_TRUE ( p->AdvanceTo(0).m_bStopped );
+	EXPECT_EQ ( tNode.m_iReads, 2 );
+}
+
+
+TEST ( DocsWindow, VerifiedDocumentNodes )
+{
+	Threads::CallCoroutine ( [] {
+		PositionTestSetup_c tSetup;
+		CSphString sError;
+		CSphDictSettings tSettings;
+		tSettings.SetDictFormat ( DictFormat_e::CRC );
+
+		auto pTok = Tokenizer::Detail::CreateUTF8Tokenizer();
+		auto pDict = sphCreateDictionaryCRC ( tSettings, nullptr, pTok, "docs-window", false, 32, nullptr, sError );
+		ASSERT_TRUE(pDict) << sError.cstr();
+		tSetup.SetDict(pDict);
+
+		auto pIndex = sphCreateIndexPhrase ( "docs-window", "unused" );
+		tSetup.m_pIndex = pIndex.get();
+		tSetup.m_pWarning = &sError;
+
+		auto Check = [&] ( XQOperator_e eOp, DWORD uFields, int iTerms, int iExpected ) {
+			XQLimitSpec_t tSpec;
+			tSpec.m_bFieldSpec = true;
+			tSpec.m_dFieldMask.Assign32(uFields);
+
+			XQNode_t tRoot(tSpec);
+			tRoot.SetOp(eOp);
+			tRoot.m_iOpArg = 3;
+			const char * dWords[] = { "alpha", "beta", "gamma", "delta" };
+			for ( int i=0; i<iTerms; ++i )
+				tRoot.AddDirtyWord ( { dWords[i], i+1 } );
+
+			std::unique_ptr<ExtNode_i> pReference ( ExtNode_i::Create ( &tRoot, tSetup, false, nullptr ) );
+			ASSERT_TRUE(pReference);
+
+			auto dExpected = ReadChunks(*pReference);
+			ASSERT_EQ ( int(dExpected.size()), iExpected );
+
+			// Start with an expired child deadline, then rebind to the same node without a timeout.
+			tSetup.m_iMaxTimer = sph::MicroTimer()-10000;
+			std::unique_ptr<ExtNode_i> pChild ( ExtNode_i::Create ( &tRoot, tSetup, false, nullptr ) );
+			ASSERT_TRUE(pChild);
+
+			auto p = pChild->CreateWindowCursor({});
+			ASSERT_TRUE(p);
+			EXPECT_TRUE ( p->AdvanceTo(0).m_bStopped );
+			EXPECT_TRUE ( pChild->WasStopped() );
+			EXPECT_STREQ ( sError.cstr(), "query time exceeded max_query_time" );
+			p.reset();
+
+			tSetup.m_iMaxTimer = 0;
+			sError = "";
+			pChild->Reset(tSetup);
+			EXPECT_FALSE ( pChild->WasStopped() );
+			p = pChild->CreateWindowCursor({});
+			EXPECT_EQ ( p->AdvanceTo(0).m_tNext, dExpected.empty() ? INVALID_ROWID : dExpected.front() );
+
+			std::vector<RowID_t> dActual;
+			for ( RowID_t i=0; i<PositionTestQword_c::ROWS; i+=32 )
+			{
+				EXPECT_EQ ( p->Probe(i).m_bMatch, std::binary_search ( dExpected.begin(), dExpected.end(), i ) );
+
+				MatchWindow_t tWindow { i, i, i+32 };
+				RowID_t tRow;
+				auto tRows = p->ReadRows ( tWindow, &tRow, 1 );
+				ASSERT_FALSE ( tRows.m_bStopped );
+				if ( tRows.m_iRows )
+					dActual.push_back(tRow);
+
+				DWORD uBits = 0;
+				ASSERT_FALSE ( p->FillOr ( tWindow, &uBits ).m_bStopped );
+				for ( int j=0; j<32; ++j )
+					if ( uBits & (1U<<j) )
+						dActual.push_back(i+j);
+			}
+
+			EXPECT_EQ ( dActual, dExpected );
+		};
+
+		Check ( SPH_QUERY_AND, 1, 1, 144 );
+		Check ( SPH_QUERY_PHRASE, 1, 4, 48 );
+		Check ( SPH_QUERY_PROXIMITY, 1, 2, 96 );
+		Check ( SPH_QUERY_PHRASE, 2, 4, 48 );
+		Check ( SPH_QUERY_PHRASE, 4, 4, 0 );
+	} );
+}
+
 
 TEST ( WindowCount, BufferedUnionHintsResetAndBounds )
 {
@@ -1085,8 +1551,10 @@ TEST ( WindowCount, GenericAdapterRetainedRowsAndOwnership )
 	auto pSource = std::make_unique<AdapterTestWindow_c> ( bContinue, iDestroyed );
 	auto * pIdentity = pSource.get();
 	EXPECT_EQ ( pSource->GetDocsNode(), nullptr );
+	EXPECT_FALSE ( pSource->CreateWindowCursor({}) );
 	auto pAdapter = CreateWindowDocsAdapter ( std::move(pSource) );
 	EXPECT_EQ ( pAdapter->GetDocsNode(), pAdapter.get() );
+	EXPECT_FALSE ( pAdapter->CreateWindowCursor({}) );
 	EXPECT_EQ ( pAdapter->GetCountWindows(), nullptr );
 	pAdapter->SetAtomPos(7);
 	EXPECT_EQ ( pIdentity->GetAtomPos(), 7 );

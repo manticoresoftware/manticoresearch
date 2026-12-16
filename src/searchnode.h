@@ -104,6 +104,10 @@ public:
 	virtual bool				SetCandidateFilter ( PostingCandidateFilter_c * ) { return false; }
 	virtual ExtNode_i *			GetDocsNode() { return nullptr; }
 	virtual CountWindowIterator_i * GetCountWindows() { return nullptr; }
+
+	// Create an exclusive membership cursor for caller-selected ranges. Null declines traversal.
+	virtual std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & tContext ) = 0;
+
 	virtual void				Reset ( const ISphQwordSetup & tSetup ) = 0;
 	virtual void				HintRowID ( RowID_t tRowID ) = 0;
 
@@ -135,7 +139,11 @@ public:
 
 	ExtNode_i *					GetDocsNode() final { return this; }
 
+	// Adapt verified, sorted, unique document batches. The cursor must be destroyed before Reset.
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & tContext ) override;
+
 	virtual const ExtDoc_t *	GetDocsChunk() = 0;
+	virtual bool				WasStopped() const { return false; }	// child-local interruption during document production
 	virtual const ExtHit_t *	GetHits ( const ExtDoc_t * pDocs ) = 0;
 	virtual void				SetCollectHits() {}
 	virtual PositionalMatcher_fn	GetPositionalMatcher ( bool bProximity ) { return nullptr; }
@@ -145,12 +153,14 @@ public:
 class WindowNode_i : public QueryNode_i, public CountWindowIterator_i
 {
 public:
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & ) final { return nullptr; }
 	CountWindowIterator_i *		GetCountWindows() final { return this; }
 };
 
 class WindowDocsAdapter_i : public ExtNode_i
 {
 public:
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & ) final { return nullptr; }
 	// Recover the source after Reset and detaching the adapter from its consumer.
 	// Does not rewind a partially consumed window; invalidates adapter buffers.
 	virtual std::unique_ptr<QueryNode_i> ReleaseSource() = 0;

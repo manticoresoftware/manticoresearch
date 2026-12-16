@@ -243,6 +243,7 @@ public:
 						ExtTerm_T ( ISphQword * pQword, const ISphQwordSetup & tSetup );
 						ExtTerm_T() { m_dQueriedFields.UnsetAll(); }
 
+	bool				WasStopped() const override { return m_bStopped; }
 	void				Init ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted );
 	void				Reset ( const ISphQwordSetup & tSetup ) override;
 	const ExtDoc_t *	GetDocsChunk() override;
@@ -287,6 +288,7 @@ protected:
 
 	std::unique_ptr<PostingProducer_i> m_pProducer;
 	RowID_t				m_tProducerHint = 0;
+	bool				m_bStopped = false;
 
 	CSphVector<StoredHit_t> m_dStoredHits;
 };
@@ -492,6 +494,7 @@ public:
 						~ExtMultiAnd_T() override;
 
 	const ExtDoc_t *	GetDocsChunk() override;
+	bool				WasStopped() const override { return m_bStopped; }
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
 	void				Reset ( const ISphQwordSetup & tSetup ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
@@ -737,6 +740,7 @@ public:
 						ExtNWay_c ( int iAtomPos, const ISphQwordSetup & tSetup );
 						~ExtNWay_c() override;
 
+	bool				WasStopped() const override { return m_pNode && m_pNode->WasStopped(); }
 	void				Reset ( const ISphQwordSetup & tSetup ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hQwords ) override;
@@ -1088,6 +1092,168 @@ static ISphQword * CreateQueryWord ( const XQKeyword_t & tWord, const ISphQwordS
 	pWord->m_iAtomPos = tWord.m_iAtomPos;
 	return pWord;
 }
+
+
+namespace
+{
+
+// Expose the verified matches of a document node as a forward-only membership cursor.
+class DocsWindow_c final : public MatchWindow_c
+{
+public:
+	DocsWindow_c ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )
+		: m_tNode(tNode), m_tContext(tContext) {}
+
+	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) override;
+	MatchProbeResult_t		Probe ( RowID_t tRow ) override;
+	MatchWindowResult_t		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) override;
+	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
+
+private:
+	ExtNode_i &				m_tNode;
+	PostingWindowContext_t	m_tContext;
+	const ExtDoc_t *		m_pDoc = nullptr;	// first unread document in the child's current batch
+	bool					m_bEOF = false;
+	bool					m_bStopped = false;
+
+	bool					CheckContinue();
+	bool					Refill ( RowID_t tHint );
+	bool					PositionAt ( RowID_t tMin );
+	MatchWindowResult_t		Result ( int iRows=0 ) const;
+
+	template<typename WRITE>
+	MatchWindowResult_t		Consume ( const MatchWindow_t & tWindow, int iCapacity, WRITE fnWrite );
+};
+
+
+bool DocsWindow_c::CheckContinue()
+{
+	if ( !m_bStopped && m_tContext.m_fnContinue && !m_tContext.m_fnContinue(m_tContext.m_pContext) )
+		m_bStopped = true;
+
+	return !m_bStopped;
+}
+
+
+bool DocsWindow_c::Refill ( RowID_t tHint )
+{
+	assert ( !HasDocs(m_pDoc) );
+	m_pDoc = nullptr;
+	if ( m_bEOF || !CheckContinue() )
+		return false;
+
+	// Both calls can invalidate the previous batch. Only hint after draining it.
+	if ( tHint )
+		m_tNode.HintRowID(tHint);
+
+	m_pDoc = m_tNode.GetDocsChunk();
+	m_bStopped = m_tNode.WasStopped();
+	if ( !HasDocs(m_pDoc) )
+	{
+		// A failed fetch can also mean cancellation during the child's work.
+		m_bStopped |= m_tNode.TimeExceeded();
+		CheckContinue();
+		m_bEOF = !m_bStopped;
+		return false;
+	}
+
+	return !m_bStopped;
+}
+
+
+bool DocsWindow_c::PositionAt ( RowID_t tMin )
+{
+	if ( !CheckContinue() )
+		return false;
+
+	// A hint is advisory. Even after seeking, skip any rows below the target.
+	RowID_t tHint = tMin;
+	while ( true )
+	{
+		while ( HasDocs(m_pDoc) && m_pDoc->m_tRowID<tMin )
+			++m_pDoc;
+
+		if ( HasDocs(m_pDoc) )
+			return true;
+
+		if ( !Refill(tHint) )
+			return false;
+
+		tHint = 0;
+	}
+}
+
+
+MatchWindowResult_t DocsWindow_c::Result ( int iRows ) const
+{
+	return { HasDocs(m_pDoc) ? m_pDoc->m_tRowID : INVALID_ROWID, iRows, m_bStopped };
+}
+
+
+MatchWindowResult_t DocsWindow_c::AdvanceTo ( RowID_t tMin )
+{
+	PositionAt(tMin);
+	return Result();
+}
+
+
+MatchProbeResult_t DocsWindow_c::Probe ( RowID_t tRow )
+{
+	bool bMatch = PositionAt(tRow) && m_pDoc->m_tRowID==tRow;
+	return { Result(), bMatch };
+}
+
+
+template<typename WRITE>
+MatchWindowResult_t DocsWindow_c::Consume ( const MatchWindow_t & tWindow, int iCapacity, WRITE fnWrite )
+{
+	assert ( iCapacity>0 && tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd );
+	assert ( tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+MatchWindow_t::ROWS );
+	if ( !PositionAt(tWindow.m_tMin) )
+		return Result();
+
+	// Refill even when the last output row hit capacity at the end of a batch.
+	// The next unread row provides lookahead for the caller.
+	int iRows = 0;
+	do
+	{
+		while ( HasDocs(m_pDoc) )
+		{
+			RowID_t tRow = m_pDoc->m_tRowID;
+			if ( tRow>=tWindow.m_uEnd || iRows==iCapacity )
+				return Result(iRows);
+
+			fnWrite ( tRow, iRows++ );
+			++m_pDoc;
+		}
+	} while ( Refill(0) );
+
+	return Result(iRows);
+}
+
+
+MatchWindowResult_t DocsWindow_c::ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity )
+{
+	return Consume ( tWindow, iCapacity, [pRows] ( RowID_t tRow, int i ) { pRows[i] = tRow; } );
+}
+
+
+MatchWindowResult_t DocsWindow_c::FillOr ( const MatchWindow_t & tWindow, DWORD * pBits )
+{
+	return Consume ( tWindow, MatchWindow_t::ROWS, [=] ( RowID_t tRow, int ) {
+		DWORD uOffset = tRow-tWindow.m_tBase;
+		pBits[uOffset>>5] |= DWORD(1)<<(uOffset&31);
+	} );
+}
+
+} // namespace
+
+
+std::unique_ptr<MatchWindow_c> ExtNode_i::CreateWindowCursor ( const PostingWindowContext_t & tContext )
+{
+	return std::make_unique<DocsWindow_c> ( *this, tContext );
+}
+
 
 // Adapts any membership-window producer to sorted, unranked document chunks.
 // The source is exclusively owned and its window capability is not forwarded.
@@ -3347,6 +3513,7 @@ inline void ExtTerm_T<USE_BM25,STATS>::Init ( ISphQword * pQword, const FieldMas
 {
 	m_pProducer.reset();
 	m_pQword.reset(pQword);
+	m_bStopped = false;
 	m_pQword->SetPayloadRequirements ( USE_BM25, m_bCollectHits );
 	m_pWarning = tSetup.m_pWarning;
 	m_bNotWeighted = bNotWeighted;
@@ -3400,6 +3567,7 @@ template<bool USE_BM25, bool STATS>
 void ExtTerm_T<USE_BM25,STATS>::Reset ( const ISphQwordSetup & tSetup )
 {
 	m_pProducer.reset();
+	m_bStopped = false;
 	m_tProducerHint = 0;
 	SetMaxTimeout ( tSetup.m_iMaxTimer );
 	m_pQword->Reset ();
@@ -3416,6 +3584,8 @@ bool ExtTerm_T<USE_BM25,STATS>::CheckContinue()
 	{
 		if ( m_pWarning )
 			*m_pWarning = "query time exceeded max_query_time";
+
+		m_bStopped = true;
 		return false;
 	}
 
@@ -3426,6 +3596,8 @@ bool ExtTerm_T<USE_BM25,STATS>::CheckContinue()
 		{
 			if ( m_pWarning )
 				*m_pWarning = "Server shutdown in progress";
+
+			m_bStopped = true;
 			return false;
 		}
 
@@ -3433,6 +3605,8 @@ bool ExtTerm_T<USE_BM25,STATS>::CheckContinue()
 		{
 			if ( m_pWarning )
 				*m_pWarning = "query was killed";
+
+			m_bStopped = true;
 			return false;
 		}
 		Threads::Coro::RescheduleAndKeepCrashQuery();
@@ -3495,7 +3669,10 @@ const ExtDoc_t * ExtTerm_T<USE_BM25,STATS>::GetDocsChunk()
 
 	const QwordDoc_t * pDocs = tBatch.m_pDocs ? tBatch.m_pDocs : m_pProducer->ReadPayloads();
 	if ( !pDocs )
+	{
+		m_bStopped = true;
 		return nullptr;
+	}
 
 	StoredHit_t * pStoredHit = nullptr;
 	StoredHit_t * pFirstHit = nullptr;
@@ -5715,6 +5892,7 @@ ExtNWay_c::~ExtNWay_c ()
 void ExtNWay_c::Reset ( const ISphQwordSetup & tSetup )
 {
 	BufferedNode_c::Reset();
+	SetMaxTimeout ( tSetup.m_iMaxTimer );
 
 	m_pNode->Reset ( tSetup );
 	m_pDocs = nullptr;

@@ -29,19 +29,11 @@ struct PostingWindowContext_t
 
 // A membership cursor over a single qword. The owner keeps the qword alive
 // and gives the cursor exclusive access to its postings during traversal.
-class QwordWindow_i : public MatchWindow_i
+class QwordWindow_i : public MatchWindow_c
 {
 public:
 	// Discard lookahead and restore cursor state after the owner has run QwordSetup.
 	virtual void Reset ( bool bHasDocs, const PostingWindowContext_t & tContext ) = 0;
-};
-
-// Implements intersection and exclusion using a scratch bitmap populated by FillOr.
-class PostingWindowBase_c : public QwordWindow_i
-{
-public:
-	MatchWindowResult_t FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
-	MatchWindowResult_t FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
 };
 
 std::unique_ptr<QwordWindow_i> CreateBufferedPostingWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );

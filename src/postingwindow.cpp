@@ -18,7 +18,7 @@ namespace
 constexpr int POSTING_BATCH_SIZE = 128;
 
 
-class BufferedPostingWindow_c final : public PostingWindowBase_c
+class BufferedPostingWindow_c final : public QwordWindow_i
 {
 public:
 	BufferedPostingWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext )
@@ -187,7 +187,7 @@ private:
 
 
 // Presents the matching rows from a packed expansion as one sorted posting stream.
-class PackedExpansionWindow_c final : public PostingWindowBase_c
+class PackedExpansionWindow_c final : public QwordWindow_i
 {
 public:
 							PackedExpansionWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
@@ -325,7 +325,7 @@ std::unique_ptr<QwordWindow_i> CreatePackedExpansionWindow ( ISphQword & tWord, 
 }
 
 
-MatchWindowResult_t PostingWindowBase_c::FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits )
+MatchWindowResult_t MatchWindow_c::FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits )
 {
 	// Keep per-word intersection work out of the scalar posting loop.
 	DWORD dScratch[MatchWindow_t::WORDS] = {};
@@ -337,7 +337,7 @@ MatchWindowResult_t PostingWindowBase_c::FillAnd ( const MatchWindow_t & tWindow
 }
 
 
-MatchWindowResult_t PostingWindowBase_c::FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits )
+MatchWindowResult_t MatchWindow_c::FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits )
 {
 	DWORD dExcluded[MatchWindow_t::WORDS] {};
 	auto tResult = FillOr ( tWindow, dExcluded );
@@ -358,6 +358,7 @@ MatchWindowResult_t PostingWindowBase_c::FillAndNot ( const MatchWindow_t & tWin
 	tResult.m_iRows = int(bitmap::Count ( pBits, iWords ));
 	return tResult;
 }
+
 
 PostingQuorum_c::PostingQuorum_c ( int iThreshold ) : m_iThreshold(iThreshold)
 {

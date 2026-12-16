@@ -193,7 +193,7 @@ static void Test ( const char * sFile, unsigned uCount, int iPayload, FileAccess
 
 
 // The range fixture contains consecutive rows starting three rows before the window boundary.
-static void TestMatchWindow ( MatchWindow_i & tCursor )
+static void TestMatchWindow ( MatchWindow_c & tCursor )
 {
 	Check ( tCursor.AdvanceTo(4093).m_tNext==4093 );
 	Check ( tCursor.Probe(4094).m_bMatch );

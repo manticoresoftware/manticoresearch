@@ -363,11 +363,15 @@ does decode deltas. `DecodeRows` materializes rows for document consumers.
 `Reader_c::ReadRowBlock` exposes trusted persisted containers to the native
 `BlockPostingWindow_T`; structural checks remain assertions/checker work.
 
-The native and buffered cursors share the forward-only `MatchWindow_i` membership
-interface. The qword factory returns a `QwordWindow_i`, which also lets the owner
-reset the cursor after qword setup. OR and adaptive AND use this factory.
+The forward-only `MatchWindow_c` base class implements `FillAnd` and `FillAndNot`
+by collecting matches into a scratch bitmap with `FillOr`. Buffered postings,
+packed expansions and document batches use these defaults. Native block
+cursors override both operations to work directly on the destination bitmap.
+
+OR and adaptive AND use the qword factory, which returns a `QwordWindow_i`
+and lets the owner reset the cursor after qword setup.
 `AdvanceTo`, `Probe`, `FillOr`, `FillAnd`, `FillAndNot` and bounded
-`ReadRows` share retained lookahead. Intersections update only each leaf's covered
+`ReadRows` share retained lookahead. Native intersections update only each leaf's covered
 interval, clearing gaps and the unmatched suffix. Ranges preserve candidates
 inside their span; bitmaps and decoded rows intersect one destination word at a
 time, without a window-sized scratch bitmap. A final shared bitmap count returns

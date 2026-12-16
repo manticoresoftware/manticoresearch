@@ -22,7 +22,7 @@ namespace
 class BlockAndProducer_c final : public AndProducerBase_c
 {
 public:
-	BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<MatchWindow_i>> dExcluded );
+	BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<MatchWindow_c>> dExcluded );
 
 	bool						HasTaggedHitRefs() const final { return true; }
 	PostingCandidateBatch_t		NextCandidates ( int iCapacity ) final;
@@ -46,7 +46,7 @@ private:
 	std::unique_ptr<RowOrdinals_t[]>	m_pOrdinals;
 	bool							m_bHaveOrdinals = false;
 	std::vector<std::unique_ptr<PostingBlock_i>>	m_dCursors;
-	std::vector<std::unique_ptr<MatchWindow_i>>		m_dExcluded;
+	std::vector<std::unique_ptr<MatchWindow_c>>		m_dExcluded;
 	std::array<RowID_t,MatchWindow_t::ROWS>			m_dRows;
 	std::vector<QwordDoc_t>							m_dPayloads;
 	PostingCandidateBatch_t							m_tRows;
@@ -59,7 +59,7 @@ private:
 };
 
 
-BlockAndProducer_c::BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<MatchWindow_i>> dExcluded )
+BlockAndProducer_c::BlockAndProducer_c ( const AndProducerSetup_t & tSetup, std::vector<std::unique_ptr<PostingBlock_i>> dCursors, std::vector<std::unique_ptr<MatchWindow_c>> dExcluded )
 	: AndProducerBase_c(tSetup)
 	, m_dCursors(std::move(dCursors))
 	, m_dExcluded(std::move(dExcluded))
@@ -471,7 +471,7 @@ PostingCandidateBatch_t BlockAndProducer_c::ReadRows ( RowID_t tMin, uint64_t uE
 std::unique_ptr<PostingProducer_i> CreateBlockAndProducer ( const AndProducerSetup_t & tSetup )
 {
 	std::vector<std::unique_ptr<PostingBlock_i>> dCursors;
-	std::vector<std::unique_ptr<MatchWindow_i>> dExcluded;
+	std::vector<std::unique_ptr<MatchWindow_c>> dExcluded;
 	for ( const auto & tTerm : tSetup.m_dTerms )
 	{
 		auto pCursor = tTerm.m_pQword->CreatePostingBlock ( tTerm.m_tFields.GetMask32(), tSetup.m_tContext );

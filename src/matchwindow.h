@@ -39,10 +39,10 @@ struct MatchProbeResult_t
 // Forward-only membership cursor. All operations share lookahead and may be
 // interleaved. Completed fills consume the range and leave the cursor at or
 // beyond end or at EOF. They access only ceil((end-base)/32) destination words.
-class MatchWindow_i
+class MatchWindow_c
 {
 public:
-	virtual ~MatchWindow_i() = default;
+	virtual ~MatchWindow_c() = default;
 
 	// Retain the first candidate at or above tMin. It may still fail an exact check.
 	virtual MatchWindowResult_t	AdvanceTo ( RowID_t tMin ) = 0;
@@ -51,10 +51,10 @@ public:
 	virtual MatchWindowResult_t	FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) = 0;
 
 	// Keep matching bits in [min,end), clearing padding and any unprocessed suffix on interruption.
-	virtual MatchWindowResult_t	FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits ) = 0;
+	virtual MatchWindowResult_t	FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits );
 
 	// Remove matches and clear padding. EOF preserves the remaining candidates, interruption clears the output.
-	virtual MatchWindowResult_t	FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits ) = 0;
+	virtual MatchWindowResult_t	FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits );
 
 	// Consume up to iCapacity sorted, unique matching rows. Capacity must be positive.
 	virtual MatchWindowResult_t	ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) = 0;

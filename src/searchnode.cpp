@@ -985,6 +985,7 @@ static ISphQword * CreateQueryWord ( const XQKeyword_t & tWord, const ISphQwordS
 	pWord->m_sDictWord.SetBinary ( (const char*)pWordBuf, (int)strlen ( (const char*)pWordBuf ) );
 
 	pWord->m_bExpanded = tWord.m_bExpanded;
+	pWord->m_sQwordKey = tWord.m_sQwordKey;
 	tSetup.QwordSetup ( pWord );
 
 	if ( tWord.m_bFieldStart && tWord.m_bFieldEnd )	pWord->m_iTermPos = TERM_POS_FIELD_STARTEND;
@@ -3061,7 +3062,7 @@ int ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetQwords ( ExtQwordsHash_t & hQword
 {
 	m_fIDF = 0.0f;
 
-	ExtQword_t * pQword = hQwords ( m_pQword->m_sWord );
+	ExtQword_t * pQword = hQwords ( m_pQword->QwordKey() );
 	if ( !m_bNotWeighted && pQword && !pQword->m_bExcluded )
 		pQword->m_iQueryPos = Min ( pQword->m_iQueryPos, m_pQword->m_iAtomPos );
 
@@ -3079,7 +3080,7 @@ int ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetQwords ( ExtQwordsHash_t & hQword
 	tInfo.m_fBoost = m_pQword->m_fBoost;
 	tInfo.m_bExpanded = m_pQword->m_bExpanded;
 	tInfo.m_bExcluded = m_pQword->m_bExcluded;
-	hQwords.Add ( tInfo, m_pQword->m_sWord );
+	hQwords.Add ( tInfo, m_pQword->QwordKey() );
 	return m_pQword->m_bExcluded ? -1 : m_pQword->m_iAtomPos;
 }
 
@@ -3088,8 +3089,8 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::SetQwordsIDF ( const ExtQwordsHash_
 {
 	if ( m_fIDF<0.0f )
 	{
-		assert ( hQwords ( m_pQword->m_sWord ) );
-		m_fIDF = hQwords ( m_pQword->m_sWord )->m_fIDF;
+		assert ( hQwords ( m_pQword->QwordKey() ) );
+		m_fIDF = hQwords ( m_pQword->QwordKey() )->m_fIDF;
 	}
 }
 
@@ -3099,7 +3100,7 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetTerms ( const ExtQwordsHash_t & 
 	if ( m_bNotWeighted || m_pQword->m_bExcluded )
 		return;
 
-	ExtQword_t & tQword = hQwords[ m_pQword->m_sWord ];
+	ExtQword_t & tQword = hQwords[ m_pQword->QwordKey() ];
 
 	TermPos_t & tPos = dTermDupes.Add ();
 	tPos.m_uAtomPos = (WORD)m_pQword->m_iAtomPos;
@@ -4347,7 +4348,7 @@ int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetQword ( NodeInfo_t & tN
 {
 	tNode.m_fIDF = 0.0f;
 
-	ExtQword_t * pQword = hQwords ( tNode.m_pQword->m_sWord );
+	ExtQword_t * pQword = hQwords ( tNode.m_pQword->QwordKey() );
 	if ( !tNode.m_bNotWeighted && pQword && !pQword->m_bExcluded )
 		pQword->m_iQueryPos = Min ( pQword->m_iQueryPos, tNode.m_pQword->m_iAtomPos );
 
@@ -4365,7 +4366,7 @@ int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetQword ( NodeInfo_t & tN
 	tInfo.m_fBoost = tNode.m_pQword->m_fBoost;
 	tInfo.m_bExpanded = tNode.m_pQword->m_bExpanded;
 	tInfo.m_bExcluded = tNode.m_pQword->m_bExcluded;
-	hQwords.Add ( tInfo, tNode.m_pQword->m_sWord );
+	hQwords.Add ( tInfo, tNode.m_pQword->QwordKey() );
 	return tNode.m_pQword->m_bExcluded ? -1 : tNode.m_pQword->m_iAtomPos;
 }
 
@@ -4390,8 +4391,8 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::SetQwordsIDF ( const ExtQ
 	for ( auto & i : m_dNodes )
 		if ( i.m_fIDF<0.0f )
 		{
-			assert ( hQwords ( i.m_pQword->m_sWord ) );
-			i.m_fIDF = hQwords ( i.m_pQword->m_sWord )->m_fIDF;
+			assert ( hQwords ( i.m_pQword->QwordKey() ) );
+			i.m_fIDF = hQwords ( i.m_pQword->QwordKey() )->m_fIDF;
 		}
 }
 
@@ -4402,7 +4403,7 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetTerms ( const ExtQword
 	for ( const auto & i : m_dNodes )
 		if ( i.m_bNotWeighted || !i.m_pQword->m_bExcluded )
 		{
-			ExtQword_t & tQword = hQwords[i.m_pQword->m_sWord];
+			ExtQword_t & tQword = hQwords[i.m_pQword->QwordKey()];
 
 			TermPos_t & tPos = dTermDupes.Add();
 			tPos.m_uAtomPos = (WORD)i.m_pQword->m_iAtomPos;

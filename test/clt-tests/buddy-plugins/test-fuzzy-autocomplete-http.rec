@@ -55,30 +55,30 @@ BERNA KOHLER
 BERNA TRAHAN
 BERNA DONOHUE
 ––– input –––
-curl -sX POST http://localhost:9308/search -d '{"index":"name","query":{"bool":{"must":[{"match":{"*":"ANT"}}]}},"options":{"fuzzy":true}}' | jq -r '.hits.hits[]._source.username'
+curl -sX POST http://localhost:9308/search -d '{"index":"name","query":{"bool":{"must":[{"match":{"*":"ANT"}}]}},"sort":[{"id":"asc"}],"options":{"fuzzy":true}}' | jq -r '.hits.hits[] | "\(._id) \(._source.username)"'
 ––– output –––
-AN GANT
-KEENAN GANT
-FRANK GANT
-SANTOS GANT
-SANTOS GANT
-SHANE GANT
-TRISTAN GANT
-ANDREW GANT
-ANDREA SANTANA
-OTELIA GANT
-ORLANDO HANNA
-ANGEL LANE
-STANTON REAGAN
-ANTONIA CARMAN
-TRAN SHANE
-CHRISTIAN JORDAN
-DANNIE HAN
-NORMAN CHAN
-AMEE GANT
-JAN CHAN
+6 KESHIA RANDAZZO
+12 TRESA ESCALANTE
+20 BERNARDO DUGGAN
+31 DEMETRIA IBANEZ
+32 PAMELIA SANDLIN
+34 ANJANETTE MINTON
+40 ANTONIO RIOS
+62 ANDRES NATION
+64 MERI MEDRANO
+65 JANINA FLANIGAN
+72 TALISHA SWAN
+75 JANAY BONNER
+80 DEMETRIA STANFIELD
+81 RALEIGH SANDBERG
+82 KRISTIAN MEYER
+83 JANN HEATH
+87 RANDEE QUINTERO
+99 DEAN GUO
+103 DEAN DEAL
+110 CONSTANCE REES
 ––– input –––
-curl -sX POST http://localhost:9308/search -d '{"index":"name","query":{"bool":{"must":[{"match":{"*":"tony"}}]}},"options":{"fuzzy":true}}' | jq -M
+curl -sX POST http://localhost:9308/search -d '{"index":"name","query":{"bool":{"must":[{"match":{"*":"tony"}}]}},"sort":[{"id":"asc"}],"options":{"fuzzy":true}}' | jq -M
 ––– output –––
 {
   "took": %{NUMBER},
@@ -89,7 +89,7 @@ curl -sX POST http://localhost:9308/search -d '{"index":"name","query":{"bool":{
     "hits": [
       {
         "_id": 688,
-        "_score": 1528,
+        "_score": 1,
         "_source": {
           "username": "SHERIE STORY",
           "s": "a"
@@ -97,153 +97,153 @@ curl -sX POST http://localhost:9308/search -d '{"index":"name","query":{"bool":{
       },
       {
         "_id": 1627,
-        "_score": 1528,
+        "_score": 1,
         "_source": {
           "username": "RUPERT STORY",
           "s": "a"
         }
       },
       {
+        "_id": 2154,
+        "_score": 1,
+        "_source": {
+          "username": "TONY GREY",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 2259,
+        "_score": 1,
+        "_source": {
+          "username": "TONEY BENSON",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 4077,
+        "_score": 1,
+        "_source": {
+          "username": "TONEY LOUIS",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 5192,
+        "_score": 1,
+        "_source": {
+          "username": "BRENDAN TONEY",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 5687,
+        "_score": 1,
+        "_source": {
+          "username": "TONY EASTERLING",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 7311,
+        "_score": 1,
+        "_source": {
+          "username": "ANTONY STOVALL",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 8828,
+        "_score": 1,
+        "_source": {
+          "username": "TONYA CALLAHAN",
+          "s": "a"
+        }
+      },
+      {
         "_id": 9293,
-        "_score": 1528,
+        "_score": 1,
         "_source": {
           "username": "ZENA STORY",
           "s": "a"
         }
       },
       {
+        "_id": 9619,
+        "_score": 1,
+        "_source": {
+          "username": "TONY WHITTINGTON",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 9828,
+        "_score": 1,
+        "_source": {
+          "username": "TONEY SNEAD",
+          "s": "a"
+        }
+      },
+      {
         "_id": 10167,
-        "_score": 1528,
+        "_score": 1,
         "_source": {
           "username": "LANA STORY",
           "s": "a"
         }
       },
       {
+        "_id": 10341,
+        "_score": 1,
+        "_source": {
+          "username": "ANTONY KAYE",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 12573,
+        "_score": 1,
+        "_source": {
+          "username": "LATONYA CRABTREE",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 12586,
+        "_score": 1,
+        "_source": {
+          "username": "TONEY STROUD",
+          "s": "a"
+        }
+      },
+      {
+        "_id": 13391,
+        "_score": 1,
+        "_source": {
+          "username": "ANTONY CARRILLO",
+          "s": "a"
+        }
+      },
+      {
         "_id": 13672,
-        "_score": 1528,
+        "_score": 1,
         "_source": {
           "username": "LEZLIE STORY",
           "s": "a"
         }
       },
       {
-        "_id": 14690,
-        "_score": 1528,
+        "_id": 13713,
+        "_score": 1,
         "_source": {
-          "username": "ZACHERY STORY",
+          "username": "TONY DEBOER",
           "s": "a"
         }
       },
       {
-        "_id": 18896,
-        "_score": 1528,
+        "_id": 14341,
+        "_score": 1,
         "_source": {
-          "username": "HAN STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 21612,
-        "_score": 1528,
-        "_source": {
-          "username": "DORIAN STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 25257,
-        "_score": 1528,
-        "_source": {
-          "username": "DARLINE STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 32213,
-        "_score": 1528,
-        "_source": {
-          "username": "KAYLEE STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 32291,
-        "_score": 1528,
-        "_source": {
-          "username": "CLAUDINE STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 34844,
-        "_score": 1528,
-        "_source": {
-          "username": "KATHIE STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 35953,
-        "_score": 1528,
-        "_source": {
-          "username": "MIRTHA STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 49790,
-        "_score": 1528,
-        "_source": {
-          "username": "LITA STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 63161,
-        "_score": 1528,
-        "_source": {
-          "username": "LINA STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 64160,
-        "_score": 1528,
-        "_source": {
-          "username": "STEFANI STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 65409,
-        "_score": 1528,
-        "_source": {
-          "username": "CHERISH STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 68797,
-        "_score": 1528,
-        "_source": {
-          "username": "KELLEE STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 72998,
-        "_score": 1528,
-        "_source": {
-          "username": "ANTONIETTA STORY",
-          "s": "a"
-        }
-      },
-      {
-        "_id": 73109,
-        "_score": 1528,
-        "_source": {
-          "username": "VENICE STORY",
+          "username": "LATONYA ENRIGHT",
           "s": "a"
         }
       }

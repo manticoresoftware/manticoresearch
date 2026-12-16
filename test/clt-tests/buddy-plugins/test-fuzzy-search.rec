@@ -675,32 +675,32 @@ mysql -h0 -P9306 -e "SELECT * FROM name WHERE MATCH('SARA') ORDER BY id ASC, use
 | 6891 | SARAH SPAULDING     | a    |
 +------+---------------------+------+
 ––– input –––
-mysql -h0 -P9306 -e "SELECT username FROM name WHERE MATCH('SMITH') OPTION cutoff=0, ranker=expr('sum((4*lcs+2*(min_hit_pos=1)+exact_hit)*user_weight)*1000+bm25'), field_weights=(username=1), fuzzy=1;"
+mysql -h0 -P9306 -e "SELECT id, username FROM name WHERE MATCH('SMITH') ORDER BY id ASC OPTION cutoff=0, ranker=expr('sum((4*lcs+2*(min_hit_pos=1)+exact_hit)*user_weight)*1000+bm25'), field_weights=(username=1), fuzzy=1;"
 ––– output –––
-+------------------+
-| username         |
-+------------------+
-| KEITHA DABNEY    |
-| KEITHA FALLON    |
-| KEITHA DOMINGUEZ |
-| KEITHA MCCALL    |
-| KEITHA TRACY     |
-| KEITHA HEREDIA   |
-| KEITHA SHUMAKER  |
-| KEITHA FORRESTER |
-| KEITHA FENG      |
-| KEITHA SAMPLES   |
-| KEITHA MONROE    |
-| KEITHA WILHELM   |
-| KEITHA MCMAHON   |
-| KEITHA FREY      |
-| KEITHA LAVENDER  |
-| KEITHA JACOBY    |
-| KEITHA COLIN     |
-| KEITHA HWANG     |
-| KEITHA MERRITT   |
-| KEITHA LAMB      |
-+------------------+
++-------+-----------------+
+| id    | username        |
++-------+-----------------+
+|   847 | KEITH DYSON     |
+|  1366 | KEITHA DABNEY   |
+|  1623 | KEITH VALLE     |
+|  1826 | SYDNEY SMYTH    |
+|  1999 | KEITH HENNESSY  |
+|  2747 | ADELAIDA KEITH  |
+|  4513 | KEITH CUMMINS   |
+|  4546 | MINH WINSTON    |
+|  6516 | KEITH CLEMONS   |
+|  6681 | MINH KRAMER     |
+|  7244 | MINH JOHNSEN    |
+| 10558 | CHERILYN SMYTH  |
+| 11015 | KEITH KENYON    |
+| 11189 | KEITH ANDRADE   |
+| 11660 | MINH RHEA       |
+| 12752 | SATURNINA SMYTH |
+| 12912 | KEITH MARQUES   |
+| 13029 | LYNN SMYTH      |
+| 13135 | STEVEN SMYTH    |
+| 13219 | NICKI KEITH     |
++-------+-----------------+
 ––– input –––
 mysql -h0 -P9306 -e "SELECT username FROM name WHERE MATCH('SMITH') OPTION cutoff=0, field_weights=(username=1), fuzzy=1;"
 ––– output –––
@@ -729,32 +729,32 @@ mysql -h0 -P9306 -e "SELECT username FROM name WHERE MATCH('SMITH') OPTION cutof
 | APRYL SMYTH     |
 +-----------------+
 ––– input –––
-mysql -h0 -P9306 -e "SELECT username FROM name WHERE MATCH('SMITH') OPTION cutoff=0, ranker=expr('sum((4*lcs+2*(min_hit_pos=1)+exact_hit)*user_weight)*1000+bm25'), fuzzy=1;"
+mysql -h0 -P9306 -e "SELECT id, username FROM name WHERE MATCH('SMITH') ORDER BY id ASC OPTION cutoff=0, ranker=expr('sum((4*lcs+2*(min_hit_pos=1)+exact_hit)*user_weight)*1000+bm25'), fuzzy=1;"
 ––– output –––
-+------------------+
-| username         |
-+------------------+
-| KEITHA DABNEY    |
-| KEITHA FALLON    |
-| KEITHA DOMINGUEZ |
-| KEITHA MCCALL    |
-| KEITHA TRACY     |
-| KEITHA HEREDIA   |
-| KEITHA SHUMAKER  |
-| KEITHA FORRESTER |
-| KEITHA FENG      |
-| KEITHA SAMPLES   |
-| KEITHA MONROE    |
-| KEITHA WILHELM   |
-| KEITHA MCMAHON   |
-| KEITHA FREY      |
-| KEITHA LAVENDER  |
-| KEITHA JACOBY    |
-| KEITHA COLIN     |
-| KEITHA HWANG     |
-| KEITHA MERRITT   |
-| KEITHA LAMB      |
-+------------------+
++-------+-----------------+
+| id    | username        |
++-------+-----------------+
+|   847 | KEITH DYSON     |
+|  1366 | KEITHA DABNEY   |
+|  1623 | KEITH VALLE     |
+|  1826 | SYDNEY SMYTH    |
+|  1999 | KEITH HENNESSY  |
+|  2747 | ADELAIDA KEITH  |
+|  4513 | KEITH CUMMINS   |
+|  4546 | MINH WINSTON    |
+|  6516 | KEITH CLEMONS   |
+|  6681 | MINH KRAMER     |
+|  7244 | MINH JOHNSEN    |
+| 10558 | CHERILYN SMYTH  |
+| 11015 | KEITH KENYON    |
+| 11189 | KEITH ANDRADE   |
+| 11660 | MINH RHEA       |
+| 12752 | SATURNINA SMYTH |
+| 12912 | KEITH MARQUES   |
+| 13029 | LYNN SMYTH      |
+| 13135 | STEVEN SMYTH    |
+| 13219 | NICKI KEITH     |
++-------+-----------------+
 ––– input –––
 mysql -h0 -P9306 -e "SELECT username FROM name WHERE MATCH('SMITH') OPTION cutoff=0, fuzzy=1;"
 ––– output –––
@@ -1005,59 +1005,59 @@ mysql -h0 -P9306 -e "DROP TABLE IF EXISTS tbl1; CREATE TABLE tbl1 (title TEXT) m
 mysql -h0 -P9306 -e "SELECT * FROM \`tbl1\` WHERE MATCH('abc') OPTION fuzzy = 1;"
 ––– output –––
 ––– input –––
-mysql -h0 -P9306 -e "SELECT * FROM tbl1, name WHERE MATCH('abc') OPTION fuzzy = 1;"
+mysql -h0 -P9306 -e "SELECT * FROM tbl1, name WHERE MATCH('abc') ORDER BY id ASC OPTION fuzzy = 1;"
 ––– output –––
-+--------+----------------+------+
-| id     | username       | s    |
-+--------+----------------+------+
-| 388351 | ISABELLE ABDI  | a    |
-| 945186 | ISABELLA ABELL | a    |
-| 238434 | LISABETH GABEL | a    |
-| 700235 | LIZABETH ABEL  | a    |
-|   3623 | YON ABDI       | a    |
-|   5142 | QUINN ABDI     | a    |
-|   7346 | PHILLIS ABDI   | a    |
-|  16454 | LANA ABDI      | a    |
-|  17014 | CHIN ABDI      | a    |
-|  28127 | SELINA ABDI    | a    |
-|  33201 | BOBBY ABDI     | a    |
-|  42016 | MALIKA ABDI    | a    |
-|  42456 | JENNEFER ABDI  | a    |
-|  45057 | SHERRILL ABDI  | a    |
-|  45510 | VENNIE ABDI    | a    |
-|  45556 | GEORGINA ABDI  | a    |
-|  47516 | MYRTICE ABDI   | a    |
-|  48341 | JENINE ABDI    | a    |
-|  53316 | ANDERA ABDI    | a    |
-|  70195 | LUBA ABDI      | a    |
-+--------+----------------+------+
++------+--------------------+------+
+| id   | username           | s    |
++------+--------------------+------+
+|  261 | TABETHA HACKER     | a    |
+| 1655 | ABE JAMESON        | a    |
+| 1699 | LISABETH MICHEL    | a    |
+| 1839 | LISABETH ASHBY     | a    |
+| 1850 | TABETHA WAHL       | a    |
+| 1958 | ISABELLA GARRETT   | a    |
+| 1972 | CAROLINE RABER     | a    |
+| 2012 | LISABETH ALDRIDGE  | a    |
+| 2218 | MABELLE CLAPP      | a    |
+| 2403 | MABELLE STOLL      | a    |
+| 2876 | ELISABETH ALMARAZ  | a    |
+| 3282 | ABE PREWITT        | a    |
+| 3387 | ISABEL BELTRAN     | a    |
+| 3592 | ANNABELL AMARO     | a    |
+| 3623 | YON ABDI           | a    |
+| 3991 | ELISABETH SALCIDO  | a    |
+| 4021 | ELIZABETH DAMRON   | a    |
+| 4320 | NED ABELL          | a    |
+| 4323 | ILA ABELL          | a    |
+| 4453 | ISABELLA CALABRESE | a    |
++------+--------------------+------+
 ––– input –––
-mysql -h0 -P9306 -e "SELECT * FROM \`tbl1\`, \`name\` WHERE MATCH('abc') OPTION fuzzy = 1;"
+mysql -h0 -P9306 -e "SELECT * FROM \`tbl1\`, \`name\` WHERE MATCH('abc') ORDER BY id ASC OPTION fuzzy = 1;"
 ––– output –––
-+--------+----------------+------+
-| id     | username       | s    |
-+--------+----------------+------+
-| 388351 | ISABELLE ABDI  | a    |
-| 945186 | ISABELLA ABELL | a    |
-| 238434 | LISABETH GABEL | a    |
-| 700235 | LIZABETH ABEL  | a    |
-|   3623 | YON ABDI       | a    |
-|   5142 | QUINN ABDI     | a    |
-|   7346 | PHILLIS ABDI   | a    |
-|  16454 | LANA ABDI      | a    |
-|  17014 | CHIN ABDI      | a    |
-|  28127 | SELINA ABDI    | a    |
-|  33201 | BOBBY ABDI     | a    |
-|  42016 | MALIKA ABDI    | a    |
-|  42456 | JENNEFER ABDI  | a    |
-|  45057 | SHERRILL ABDI  | a    |
-|  45510 | VENNIE ABDI    | a    |
-|  45556 | GEORGINA ABDI  | a    |
-|  47516 | MYRTICE ABDI   | a    |
-|  48341 | JENINE ABDI    | a    |
-|  53316 | ANDERA ABDI    | a    |
-|  70195 | LUBA ABDI      | a    |
-+--------+----------------+------+
++------+--------------------+------+
+| id   | username           | s    |
++------+--------------------+------+
+|  261 | TABETHA HACKER     | a    |
+| 1655 | ABE JAMESON        | a    |
+| 1699 | LISABETH MICHEL    | a    |
+| 1839 | LISABETH ASHBY     | a    |
+| 1850 | TABETHA WAHL       | a    |
+| 1958 | ISABELLA GARRETT   | a    |
+| 1972 | CAROLINE RABER     | a    |
+| 2012 | LISABETH ALDRIDGE  | a    |
+| 2218 | MABELLE CLAPP      | a    |
+| 2403 | MABELLE STOLL      | a    |
+| 2876 | ELISABETH ALMARAZ  | a    |
+| 3282 | ABE PREWITT        | a    |
+| 3387 | ISABEL BELTRAN     | a    |
+| 3592 | ANNABELL AMARO     | a    |
+| 3623 | YON ABDI           | a    |
+| 3991 | ELISABETH SALCIDO  | a    |
+| 4021 | ELIZABETH DAMRON   | a    |
+| 4320 | NED ABELL          | a    |
+| 4323 | ILA ABELL          | a    |
+| 4453 | ISABELLA CALABRESE | a    |
++------+--------------------+------+
 ––– input –––
 mysql -h0 -P9306 -e "drop table if exists t; create table t(f text) min_infix_len='2'; insert into t values(1, 'something'), (2, 'some thing'); select * from t where match('somethin') option fuzzy=0;"
 ––– output –––

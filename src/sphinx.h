@@ -1310,6 +1310,8 @@ public:
 	virtual void	CreateReader ( int64_t iSessionId ) const {}
 	virtual bool	GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const = 0;
 	virtual int		GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const = 0;
+	// For an RT read snapshot only: the count used by fast-count sorters.
+	virtual int64_t GetSnapshotCount() const { return -1; }
 };
 
 bool IsMlock ( FileAccess_e eType );

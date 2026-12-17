@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent writers, deletes, readers and compaction of one RT table."""
 import concurrent.futures
+import json
 from importlib import import_module
 import threading
 
@@ -96,6 +97,61 @@ def run_case(multiple_writers):
             control.close()
 
 
+def run_facet_case():
+    """Fast COUNT(*) and its facet must use the same publication."""
+    table, size = "issue397_facet", 1024
+    control = connect()
+    stop = threading.Event()
+    ready = threading.Barrier(5, timeout=30)
+
+    def read():
+        conn = connect()
+        count, bad = 0, None
+        try:
+            ready.wait()
+            while not stop.is_set():
+                conn.request("POST", "/sql?mode=raw",
+                             body=f"SELECT COUNT(*) AS n FROM {table} FACET generation",
+                             headers={"Content-Type": "application/x-www-form-urlencoded"})
+                response = conn.getresponse()
+                data = json.loads(response.read())
+                assert response.status == 200 and isinstance(data, list) and len(data) == 2, data
+                assert all(not result.get("error") for result in data), data
+                head = int(data[0]["data"][0]["n"])
+                facet = sum(int(row["count(*)"]) for row in data[1]["data"])
+                if (head != facet or head not in (0, size)) and bad is None:
+                    bad = (head, facet)
+                count += 1
+            return count, bad
+        finally:
+            conn.close()
+
+    try:
+        sql(control, f"DROP TABLE IF EXISTS {table}")
+        sql(control, f"CREATE TABLE {table} (body text, generation integer)"
+                     " rt_mem_limit='128M' diskchunk_flush_write_timeout='-1'")
+        m.replace(control, table, size, 0)
+        sql(control, f"FLUSH RAMCHUNK {table}")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            readers = [pool.submit(read) for _ in range(4)]
+            try:
+                ready.wait()
+                for generation in range(1, 101):
+                    sql(control, f"DELETE FROM {table} WHERE id>0")
+                    m.replace(control, table, size, generation)
+            finally:
+                stop.set()
+            observations = [task.result() for task in readers]
+        assert all(count > 0 and mismatch is None for count, mismatch in observations), observations
+        print(f"{table}: OK", flush=True)
+    finally:
+        try:
+            sql(control, f"DROP TABLE IF EXISTS {table}")
+        finally:
+            control.close()
+
+
 if __name__ == "__main__":
     run_case(True)
     run_case(False)
+    run_facet_case()

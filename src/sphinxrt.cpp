@@ -1379,6 +1379,7 @@ public:
 	}
 
 	ConstRtData Data() const { return m_tGuard.m_tSegmentsAndChunks; }
+	int64_t GetSnapshotCount() const final { return m_tGuard.m_tSegmentsAndChunks.m_pVisibility->m_iTotalDocs; }
 
 	void CreateReader ( int64_t iSessionId ) const final
 	{
@@ -1422,14 +1423,14 @@ private:
 	std::vector<std::shared_ptr<const DocstoreReader_i>> m_dDisk;
 };
 
-static void SetRtResultDocstore ( CSphQueryResult & tResult, const RtGuard_t & tGuard, const std::shared_ptr<DocstoreFields_i> & pFields, const DocstoreReader_i * pIndex )
+static void SetRtResultDocstore ( CSphQueryResult & tResult, const RtGuard_t & tGuard, const std::shared_ptr<DocstoreFields_i> & pFields, const DocstoreReader_i * pIndex, const std::shared_ptr<const DocstoreReader_i> & pReadSnapshot )
 {
 	tResult.m_pDocstoreOwner.reset();
 	tResult.m_pDocstore = nullptr;
 	if ( !pFields )
 		return;
 	if ( tGuard.m_tSegmentsAndChunks.m_pVisibility )
-		tResult.m_pDocstoreOwner = std::make_shared<RtSnapshotDocstore_c> ( tGuard.m_tSegmentsAndChunks, pFields );
+		tResult.m_pDocstoreOwner = pReadSnapshot ? pReadSnapshot : std::make_shared<RtSnapshotDocstore_c> ( tGuard.m_tSegmentsAndChunks, pFields );
 	tResult.m_pDocstore = tResult.m_pDocstoreOwner ? tResult.m_pDocstoreOwner.get() : pIndex;
 }
 
@@ -9673,7 +9674,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 		for ( auto i : dSorters )
 			tSSTransform.Transform ( i, tGuard );
 
-		SetRtResultDocstore ( tResult, tGuard, m_pDocstoreFields, this );
+		SetRtResultDocstore ( tResult, tGuard, m_pDocstoreFields, this, tQuery.m_dIntSubkeys.IsEmpty() ? tArgs.m_pReadSnapshot : nullptr );
 		tMeta.SetQueryTimeUs ( 0 );
 		return true;
 	}
@@ -9721,7 +9722,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	for ( auto i : dSorters )
 		tSSTransform.Transform ( i, tGuard );
 
-	SetRtResultDocstore ( tResult, tGuard, m_pDocstoreFields, this );
+	SetRtResultDocstore ( tResult, tGuard, m_pDocstoreFields, this, tQuery.m_dIntSubkeys.IsEmpty() ? tArgs.m_pReadSnapshot : nullptr );
 	tMeta.SetQueryTimeUs ( sphMicroTimer() - tmQueryStart );
 	tMeta.m_iCpuTime += sphTaskCpuTimer ()-tmCpuQueryStart;
 	return true;

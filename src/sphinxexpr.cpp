@@ -2244,7 +2244,7 @@ public:
 	{
 		EXPR_CLASS_NAME("Expr_SubstringIndex_c");
 		CALC_CHILD_HASH(m_pArg);
-		CALC_POD_HASH(m_sDelim);
+		CALC_STR_HASH(m_sDelim, m_iLenDelim);
 		CALC_POD_HASH(m_iCount);
 		return CALC_DEP_HASHES();
 	}

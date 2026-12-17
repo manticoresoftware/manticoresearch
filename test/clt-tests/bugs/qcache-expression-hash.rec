@@ -1,6 +1,6 @@
 ––– comment –––
 The query cache must not reuse a cached result set for a filter on an expression that differs only in
-the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format, the LEVENSHTEIN options or POLY2D vs GEOPOLY2D.
+the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format, the LEVENSHTEIN options, POLY2D vs GEOPOLY2D or the SUBSTRING_INDEX delimiter.
 These expressions left that state out of their hash, so the second query of each pair below got the
 first query's (empty) result from the cache.
 ––– block: ../base/start-searchd –––
@@ -94,6 +94,33 @@ mysql -h0 -P9306 -e "SELECT id, CONTAINS(GEOPOLY2D(p), lat, lon) c FROM g WHERE 
 |    1 |    1 |
 |    2 |    1 |
 +------+------+
+––– comment –––
+SUBSTRING_INDEX delimiter: '.' matches nothing and is cached, ',' must still return id 2,
+and the ',' query run again is served from the cache (the delimiter was hashed by its address)
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE u (title text, s string); INSERT INTO u (id, title, s) VALUES (1,'hello','a.b,c'),(2,'hello','x,y.z'); FLUSH RAMCHUNK u"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, SUBSTRING_INDEX(s, '.', 1) x FROM u WHERE MATCH('hello') AND x='x' ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, SUBSTRING_INDEX(s, ',', 1) x FROM u WHERE MATCH('hello') AND x='x' ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 | x    |
++------+------+
+––– input –––
+a=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); mysql -h0 -P9306 -e "SELECT id, SUBSTRING_INDEX(s, ',', 1) x FROM u WHERE MATCH('hello') AND x='x' ORDER BY id ASC"; b=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); if [ "$b" -gt "$a" ]; then echo 'cache hit'; else echo 'no cache hit'; fi
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 | x    |
++------+------+
+cache hit
 ––– comment –––
 The same query run again is still served from the cache
 ––– input –––

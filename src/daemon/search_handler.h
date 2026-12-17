@@ -129,6 +129,8 @@ private:
 
 	SmallStringHash_T < int64_t >	m_hLocalDocs;
 	int64_t							m_iTotalDocs = 0;
+	SmallStringHash_T < int64_t >	m_hLocalFieldLens;	///< field length totals by field name over m_iTotalDocs documents
+	bool							m_bGotLocalFieldLens = false;
 	bool							m_bGotLocalDF = false;
 	bool							m_bMaster;
 	bool							m_bFederatedUser = false;

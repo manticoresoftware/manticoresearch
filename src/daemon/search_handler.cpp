@@ -1151,6 +1151,19 @@ void SearchHandler_c::RunLocalSearches()
 					tMultiArgs.m_iTotalDocs = m_iTotalDocs;
 				}
 
+				CSphFixedVector<int64_t> dFieldLens { 0 };
+				if ( m_bGotLocalDF && m_bGotLocalFieldLens )
+				{
+					const CSphSchema & tSchema = pIndex->GetMatchSchema();
+					dFieldLens.Reset ( tSchema.GetFieldsCount() );
+					for ( int iField = 0; iField<tSchema.GetFieldsCount(); ++iField )
+					{
+						const int64_t * pLen = m_hLocalFieldLens ( tSchema.GetField ( iField ).m_sName );
+						dFieldLens[iField] = pLen ? *pLen : 0;
+					}
+					tMultiArgs.m_pFieldLens = dFieldLens.Begin();
+				}
+
 				bool bCanBeCloned = dSorters.all_of ( []( auto * pSorter ){ return pSorter ? pSorter->CanBeCloned() : true; } );
 
 				// fixme: previous calculations are wrong; we are not splitting the query if we are using non-clonable sorters
@@ -1340,11 +1353,26 @@ void SearchHandler_c::SetupLocalDF ()
 
 	// gather per-term docs count
 	CSphVector < CSphKeywordInfo > dKeywords;
+	bool bAllFieldLens = true;
 	ARRAY_FOREACH ( i, dLocal )
 	{
 		int iLocalIndex = dLocal[i].m_iLocal;
 		RIdx_c pIndex ( m_dAcquired.Get ( m_dLocal[iLocalIndex].m_sName ) );
 		m_iTotalDocs += pIndex->GetStats().m_iTotalDocuments;
+
+		// avgdl needs field lengths over the same documents as m_iTotalDocs; fields are matched by name
+		const int64_t * pFieldLens = pIndex->GetFieldLens();
+		bAllFieldLens &= ( pFieldLens!=nullptr );
+		const CSphSchema & tSchema = pIndex->GetMatchSchema();
+		for ( int iField = 0; pFieldLens && iField<tSchema.GetFieldsCount(); ++iField )
+		{
+			const CSphString & sField = tSchema.GetField ( iField ).m_sName;
+			int64_t * pLen = m_hLocalFieldLens ( sField );
+			if ( pLen )
+				*pLen += pFieldLens[iField];
+			else
+				m_hLocalFieldLens.Add ( pFieldLens[iField], sField );
+		}
 
 		if ( i && dLocal[i].m_uHash==dLocal[i-1].m_uHash )
 		{
@@ -1371,6 +1399,7 @@ void SearchHandler_c::SetupLocalDF ()
 		}
 	}
 
+	m_bGotLocalFieldLens = bAllFieldLens;
 	m_bGotLocalDF = true;
 }
 

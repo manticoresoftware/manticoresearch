@@ -10980,7 +10980,7 @@ static XQNode_t * ExpandKeyword ( XQNode_t * pNode, const CSphIndexSettings & tS
 
 static bool SkipExpand ( const CSphString & sWord )
 {
-	return ( sWord.Begins("=") || sWord.Begins("*") || sWord.Ends("*") );
+	return ( sWord.Begins("=") || HasWildcards ( sWord.cstr() ) );
 }
 
 void sphQueryExpandKeywords ( XQNode_t ** ppNode, const CSphIndexSettings & tSettings, int iExpandKeywords, bool bWordDict )

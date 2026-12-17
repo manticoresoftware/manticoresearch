@@ -153,14 +153,21 @@ struct RankerSettings_t
 	bool	m_bRowidLimits = false;
 	bool	m_bSkipQCache = false;
 	bool	m_bCollectHits = true;
+	RowIdBoundaries_t m_tBoundaries;
 
 	bool	m_bOrWindows = false;
 	bool	m_bAndWindows = false;
 	bool	m_bQuorumWindows = false;
 	bool	m_bTermWindows = false;
 	bool	m_bMixedOrWindows = false;
+	bool	m_bMixedAndWindows = false;
 
-	RowIdBoundaries_t m_tBoundaries;
+	RankerSettings_t WithoutHits() const
+	{
+		auto tSettings = *this;
+		tSettings.m_bCollectHits = false;
+		return tSettings;
+	}
 };
 
 /// ranker interface
@@ -307,7 +314,7 @@ protected:
 
 public:
 	ExtRanker_WeightSum_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup, const RankerSettings_t & tSettings )
-		: ExtRanker_T<USE_BM25> ( tXQ, tSetup, { tSettings.m_bRowidLimits, tSettings.m_bSkipQCache, false, false, false, false, false, false, tSettings.m_tBoundaries } )
+		: ExtRanker_T<USE_BM25> ( tXQ, tSetup, { tSettings.m_bRowidLimits, tSettings.m_bSkipQCache, false, tSettings.m_tBoundaries } )
 	{}
 
 	int		GetMatches () override;
@@ -328,7 +335,7 @@ class ExtRanker_None_c : public ExtRanker_T<false>
 
 public:
 	ExtRanker_None_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup, const RankerSettings_t & tSettings )
-		: ExtRanker_T<false> ( tXQ, tSetup, { tSettings.m_bRowidLimits, tSettings.m_bSkipQCache, false, tSettings.m_bOrWindows, tSettings.m_bAndWindows, tSettings.m_bQuorumWindows, tSettings.m_bTermWindows, tSettings.m_bMixedOrWindows, tSettings.m_tBoundaries } )
+		: ExtRanker_T<false> ( tXQ, tSetup, tSettings.WithoutHits() )
 	{}
 
 	int		GetMatches () override;
@@ -721,6 +728,8 @@ ExtRanker_c::ExtRanker_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup,
 		m_pRoot.reset ( CreateWindowQuorumCountNode ( tXQ.m_pRoot, tSetup, pBounds ) );
 	if ( !m_pRoot && tSettings.m_bMixedOrWindows )
 		m_pRoot.reset ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+	if ( !m_pRoot && tSettings.m_bMixedAndWindows )
+		m_pRoot.reset ( CreateMixedAndNode ( tXQ.m_pRoot, tSetup, pBounds ) );
 	if ( !m_pRoot )
 		m_pRoot.reset ( ExtNode_i::Create ( tXQ.m_pRoot, tSetup, bUseBM25, pBounds ) );
 	m_pDocsRoot = m_pRoot ? m_pRoot->GetDocsNode() : nullptr;
@@ -4828,6 +4837,7 @@ std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQ
 	tRankerSettings.m_bOrWindows = bWindows && bWindowOr;
 	tRankerSettings.m_bMixedOrWindows = tRankerSettings.m_bOrWindows && tWindows.m_bMixedOr;
 	tRankerSettings.m_bAndWindows = bWindows;
+	tRankerSettings.m_bMixedAndWindows = bWindows && tWindows.m_bMixedAnd;
 	tRankerSettings.m_bQuorumWindows = bWindows;
 	tRankerSettings.m_bTermWindows = bWindows;
 

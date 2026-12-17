@@ -370,27 +370,32 @@ class PositionTestQword_c final : public ISphQword
 {
 public:
 	static constexpr int ROWS = 192;
+	const std::vector<RowID_t> * m_pPhraseRows = nullptr;
 	bool m_bCancel = false;
 
 	const CSphMatch & GetNextDoc() override
 	{
-		if ( m_tNext==ROWS )
+		const auto iRows = m_pPhraseRows ? m_pPhraseRows->size() : ROWS;
+		if ( m_tNext==iRows )
 		{
 			m_tMatch.m_tRowID = INVALID_ROWID;
 			return m_tMatch;
 		}
 
-		int iField = m_tNext%4==3 ? 1 : 0;
+		// Explicit rows are exact phrase matches. Otherwise vary field and positions.
+		const int iVariant = m_pPhraseRows ? 0 : m_tNext%4;
+		int iField = iVariant==3 ? 1 : 0;
 		int iPos = m_iAtomPos;
-		if ( m_tNext%4==1 )
+		if ( iVariant==1 )
 			iPos = 5-iPos;
-		else if ( m_tNext%4==2 )
+		else if ( iVariant==2 )
 			iPos *= 10;
 
 		m_dQwordFields.Assign32 ( 1U<<iField );
 		m_uMatchHits = 1;
 		m_iHitlistPos = HITMAN::Create ( iField, iPos );
-		m_tMatch.m_tRowID = m_tNext++;
+		m_tMatch.m_tRowID = m_pPhraseRows ? (*m_pPhraseRows)[m_tNext] : m_tNext;
+		++m_tNext;
 		return m_tMatch;
 	}
 
@@ -429,6 +434,7 @@ public:
 	bool m_bCancel = false;
 	bool m_bDecline = false;
 	Docs_t m_dCharge;
+	std::vector<RowID_t> m_dPhraseRows;
 	mutable WindowTestQword_c * m_pCharge = nullptr;
 
 	ISphQword * QwordSpawn ( const XQKeyword_t & tWord ) const override
@@ -437,6 +443,9 @@ public:
 		{
 			auto * pWord = new PositionTestQword_c;
 			pWord->m_bCancel = m_bCancel;
+			if ( !m_dPhraseRows.empty() )
+				pWord->m_pPhraseRows = &m_dPhraseRows;
+
 			return pWord;
 		}
 
@@ -447,7 +456,8 @@ public:
 
 	bool QwordSetup ( ISphQword * pWord ) const override
 	{
-		pWord->m_iHits = pWord->m_iDocs = pWord->m_sWord=="charge" ? int(m_dCharge.size()) : PositionTestQword_c::ROWS;
+		int iPhraseDocs = m_dPhraseRows.empty() ? PositionTestQword_c::ROWS : int(m_dPhraseRows.size());
+		pWord->m_iHits = pWord->m_iDocs = pWord->m_sWord=="charge" ? int(m_dCharge.size()) : iPhraseDocs;
 		return pWord->m_iDocs!=0;
 	}
 	ISphQword * ScanSpawn ( int ) const override { return nullptr; }
@@ -1637,6 +1647,166 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		pTerm->m_dSpec.m_iFieldMaxPos = 0;
 		pPhrase->SetOp(SPH_QUERY_PROXIMITY);
 		EXPECT_FALSE ( Create() );
+	} );
+}
+
+
+TEST ( WindowCount, MixedPhraseAndTerm )
+{
+	Threads::CallCoroutine ( [] {
+		PositionTestSetup_c tSetup;
+		CSphString sWarning;
+		CSphDictSettings tSettings;
+		tSettings.SetDictFormat(DictFormat_e::CRC);
+
+		auto pTok = Tokenizer::Detail::CreateUTF8Tokenizer();
+		auto pDict = sphCreateDictionaryCRC ( tSettings, nullptr, pTok, "mixed-and", false, 32, nullptr, sWarning );
+		ASSERT_TRUE(pDict) << sWarning.cstr();
+		tSetup.SetDict(pDict);
+
+		auto pIndex = sphCreateIndexPhrase ( "mixed-and", "unused" );
+		pIndex->SetDictionary(pDict);
+		tSetup.m_pIndex = pIndex.get();
+		tSetup.m_pWarning = &sWarning;
+
+		// Three full ranges straddle the bitmap threshold. The long gap and
+		// the last row exercise probe overshoots across window boundaries.
+		for ( RowID_t i=0; i<3; ++i )
+			for ( RowID_t j=0; j<127+i; ++j )
+			{
+				const RowID_t tRow = i*4096+j;
+				tSetup.m_dPhraseRows.push_back(tRow);
+				if ( j==0 || j%7==3 || j>=126 )
+					tSetup.m_dCharge.push_back ( { tRow, j==10 ? 1U : 2U, 1, 0 } );
+			}
+
+		for ( RowID_t tRow : { 12287u, 12288u, 12289u, 70000u, INVALID_ROWID-1 } )
+			tSetup.m_dPhraseRows.push_back(tRow);
+
+		for ( RowID_t tRow : { 12287u, 70000u, INVALID_ROWID-1 } )
+			tSetup.m_dCharge.push_back ( { tRow, 2, 1, 0 } );
+
+		XQLimitSpec_t tSpec;
+		tSpec.m_bFieldSpec = true;
+		tSpec.m_dFieldMask.Assign32(1);
+
+		XQQuery_t tXQ;
+		tXQ.m_pRoot = new XQNode_t(tSpec);
+		auto * pPhrase = new XQNode_t(tSpec);
+		pPhrase->SetOp(SPH_QUERY_PHRASE);
+		pPhrase->AddDirtyWord ( { "failed", 1 } );
+		pPhrase->AddDirtyWord ( { "to", 2 } );
+		pPhrase->AddDirtyWord ( { "place", 3 } );
+		pPhrase->AddDirtyWord ( { "order", 4 } );
+
+		tSpec.m_dFieldMask.Assign32(2);
+		auto * pTerm = new XQNode_t(tSpec);
+		pTerm->AddDirtyWord ( { "charge", 5 } );
+
+		tXQ.m_pRoot->SetOp ( SPH_QUERY_AND, pPhrase, pTerm );
+
+		auto Create = [&] ( const RowIdBoundaries_t * pBounds=nullptr ) {
+			return std::unique_ptr<WindowNode_i> ( CreateMixedAndNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+		};
+
+		std::unique_ptr<ExtNode_i> pReference ( ExtNode_i::Create ( tXQ.m_pRoot, tSetup, false, nullptr ) );
+		ASSERT_TRUE(pReference);
+
+		auto dExpected = ReadChunks(*pReference);
+		ASSERT_FALSE ( dExpected.empty() );
+		ASSERT_EQ ( dExpected.back(), INVALID_ROWID-1 );
+		EXPECT_FALSE ( std::binary_search ( dExpected.begin(), dExpected.end(), 10 ) );
+		EXPECT_TRUE ( std::binary_search ( dExpected.begin(), dExpected.end(), 70000 ) );
+
+		for ( int i=0; i<2; ++i )
+		{
+			auto pNode = Create();
+			ASSERT_TRUE(pNode);
+			EXPECT_STREQ ( pNode->GetName(), "WindowAndCount" );
+			EXPECT_EQ ( ReadWindows(*pNode), dExpected );
+			EXPECT_FALSE ( pNode->NextWindow() );
+
+			pNode->Reset(tSetup);
+			ASSERT_TRUE ( pNode->NextWindow() );
+			pNode->HintRowID(70000);
+			EXPECT_EQ ( ReadWindows(*pNode), ( std::vector<RowID_t> { 70000, INVALID_ROWID-1 } ) );
+
+			RowIdBoundaries_t tBounds { 4099, 8195 };
+			auto pBounded = Create(&tBounds);
+			ASSERT_TRUE(pBounded);
+
+			std::vector<RowID_t> dBounded ( std::lower_bound ( dExpected.begin(), dExpected.end(), 4099 ), std::upper_bound ( dExpected.begin(), dExpected.end(), 8195 ) );
+			EXPECT_EQ ( ReadWindows(*pBounded), dBounded );
+			pBounded->Reset(tSetup);
+			EXPECT_EQ ( ReadWindows(*pBounded), dBounded );
+
+			tXQ.m_pRoot->WithChildren ( [] ( CSphVector<XQNode_t *> & dNodes ) { std::swap ( dNodes[0], dNodes[1] ); } );
+		}
+
+		{
+			ScopedInfo_T<ClientTaskInfo_t> tSession ( new ClientTaskInfo_t );
+			tSetup.m_bCancel = true;
+			auto pInterrupted = Create();
+			ASSERT_TRUE(pInterrupted);
+			EXPECT_TRUE ( ReadWindows(*pInterrupted).empty() );
+			EXPECT_TRUE ( session::GetKilled() );
+			EXPECT_STREQ ( sWarning.cstr(), "query was killed" );
+			session::SetKilled(false);
+			tSetup.m_bCancel = false;
+			sWarning = "";
+		}
+
+		CSphQuery tQuery;
+		QueryExecutionSettings_t tExec;
+		tExec.m_eRanker = SPH_RANK_NONE;
+		CSphQueryContext tContext ( tQuery, tExec );
+		tContext.m_bSkipQCache = true;
+		tContext.m_iTotalDocs = tContext.m_iIndexTotalDocs = 100000;
+		tSetup.m_pCtx = &tContext;
+
+		CSphQueryResultMeta tMeta;
+		RankerWindowSettings_t tWindows;
+		tWindows.m_bWindows = true;
+		tWindows.m_bMixedOr = true;
+
+		auto CreateRanker = [&] {
+			return sphCreateRanker ( tXQ, tQuery, tExec, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), tWindows );
+		};
+
+		// Permission to return mixed OR documents must not also enable mixed AND.
+		{
+			auto pDocs = CreateRanker();
+			ASSERT_TRUE(pDocs);
+			EXPECT_FALSE ( pDocs->UsedCountWindows() );
+			EXPECT_EQ ( ReadRankerMatches(*pDocs), dExpected );
+		}
+
+		tWindows.m_bMixedAnd = true;
+		{
+			auto pRanker = CreateRanker();
+			ASSERT_TRUE(pRanker);
+			ASSERT_TRUE ( pRanker->UsedCountWindows() );
+			EXPECT_STREQ ( pRanker->GetCountWindowName(), "WindowAndCount" );
+
+			WindowTestIterator_c tIterator;
+			tIterator.m_dRows = { 0, 3, 10, 4096, 12288, 70000 };
+			RowidIterator_i * pIterator = &tIterator;
+			ASSERT_TRUE ( pRanker->ExtraData ( EXTRA_SET_ITERATOR, (void**)&pIterator ) );
+			EXPECT_FALSE ( pRanker->UsedCountWindows() );
+			EXPECT_EQ ( pRanker->CountDocs(nullptr), 4 );
+			pRanker->Reset(tSetup);
+			EXPECT_TRUE ( pRanker->UsedCountWindows() );
+			EXPECT_EQ ( pRanker->CountDocs(nullptr), int(dExpected.size()) );
+		}
+
+		tSetup.m_dCharge.resize(2);
+		auto pShort = Create();
+		ASSERT_TRUE(pShort);
+		EXPECT_EQ ( ReadWindows(*pShort), ( std::vector<RowID_t> { 0, 3 } ) );
+		tSetup.m_dCharge.clear();
+		auto pEmpty = Create();
+		ASSERT_TRUE(pEmpty);
+		EXPECT_TRUE ( ReadWindows(*pEmpty).empty() );
 	} );
 }
 

@@ -1628,6 +1628,12 @@ protected:
 };
 
 
+static bool IsSparseWindowTerm ( int64_t iDocs, const ISphQwordSetup & tSetup )
+{
+	return iDocs && iDocs*32<tSetup.m_pIndex->GetStats().m_iTotalDocuments;
+}
+
+
 // Membership-only boolean windows over disk qwords. Document consumers use WindowDocsAdapter_c.
 template<bool IS_AND, bool IS_QUORUM=false>
 class ExtWindowBool_T final : public ExtWindowRoot_c
@@ -1666,7 +1672,7 @@ public:
 
 			tTerm.m_pWord.reset ( CreateQueryWord ( *dLeaves[i].m_pWord, tSetup ) );
 			if ( IS_AND || dLeaves.GetLength()==1 )
-				if ( tTerm.m_pWord->m_iDocs && int64_t(tTerm.m_pWord->m_iDocs)*32<tSetup.m_pIndex->GetStats().m_iTotalDocuments )
+				if ( IsSparseWindowTerm ( tTerm.m_pWord->m_iDocs, tSetup ) )
 				{
 					// Reject at the first sparse clause, before allocating the other
 					// cursors/readers. The legacy factory will set up its own qwords.
@@ -2489,26 +2495,24 @@ static ExtNode_i * CreatePositionalMultiAnd ( const XQNode_t & tNode, const ISph
 
 
 // Combine verified phrase matches and native term postings in query order.
-class ExtMixedOr_c final : public ExtWindowRoot_c
+class ExtMixedBase_c : public ExtWindowRoot_c
 {
 public:
-	explicit ExtMixedOr_c ( const ISphQwordSetup & tSetup ) : ExtWindowRoot_c(tSetup) {}
+	explicit ExtMixedBase_c ( const ISphQwordSetup & tSetup ) : ExtWindowRoot_c(tSetup) {}
 
 	bool				Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, const RowIdBoundaries_t * pBounds );
 	void				Reset ( const ISphQwordSetup & tSetup ) override;
 	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override;
 	void				HintRowID ( RowID_t tRow ) override { m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow ); }
-	CountWindow_t *		NextWindow() override { return FillOrWindow(m_dChildren); }
 
 	int					GetQwords ( ExtQwordsHash_t & hWords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hWords ) override;
 	void				GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dDupes ) const override;
 	bool				GotHitless() override { return false; }
 	uint64_t			GetWordID() const override { return 0; }
-	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
 	void				DebugDump ( int iLevel ) override;
 
-private:
+protected:
 	struct Child_t
 	{
 		std::unique_ptr<ExtNode_i>		m_pNode;
@@ -2519,11 +2523,12 @@ private:
 	CSphFixedVector<Child_t>	m_dChildren { 2 };
 	int							m_iPhrase = 0;
 
+private:
 	bool				BindCursors();
 };
 
 
-bool ExtMixedOr_c::BindCursors()
+bool ExtMixedBase_c::BindCursors()
 {
 	for ( auto & tChild : m_dChildren )
 	{
@@ -2537,7 +2542,7 @@ bool ExtMixedOr_c::BindCursors()
 }
 
 
-bool ExtMixedOr_c::Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, const RowIdBoundaries_t * pBounds )
+bool ExtMixedBase_c::Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, const RowIdBoundaries_t * pBounds )
 {
 	m_iPhrase = iPhrase;
 	m_dChildren[iPhrase].m_pNode = std::move(pPhrase);
@@ -2554,7 +2559,7 @@ bool ExtMixedOr_c::Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<Ex
 }
 
 
-void ExtMixedOr_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBounds )
+void ExtMixedBase_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBounds )
 {
 	m_tInitialBounds = m_tBounds = tBounds;
 
@@ -2563,7 +2568,7 @@ void ExtMixedOr_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBounds )
 }
 
 
-void ExtMixedOr_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtMixedBase_c::Reset ( const ISphQwordSetup & tSetup )
 {
 	for ( auto & tChild : m_dChildren )
 		tChild.m_pCursor.reset();
@@ -2577,12 +2582,12 @@ void ExtMixedOr_c::Reset ( const ISphQwordSetup & tSetup )
 	{
 		m_bStopped = true;
 		if ( m_pWarning )
-			*m_pWarning = "failed to reset mixed OR window cursors";
+			*m_pWarning = "failed to reset mixed window cursors";
 	}
 }
 
 
-int ExtMixedOr_c::GetQwords ( ExtQwordsHash_t & hWords )
+int ExtMixedBase_c::GetQwords ( ExtQwordsHash_t & hWords )
 {
 	int iMax = -1;
 	for ( auto & tChild : m_dChildren )
@@ -2592,26 +2597,96 @@ int ExtMixedOr_c::GetQwords ( ExtQwordsHash_t & hWords )
 }
 
 
-void ExtMixedOr_c::SetQwordsIDF ( const ExtQwordsHash_t & hWords )
+void ExtMixedBase_c::SetQwordsIDF ( const ExtQwordsHash_t & hWords )
 {
 	for ( auto & tChild : m_dChildren )
 		tChild.m_pNode->SetQwordsIDF(hWords);
 }
 
 
-void ExtMixedOr_c::GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dDupes ) const
+void ExtMixedBase_c::GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dDupes ) const
 {
 	for ( const auto & tChild : m_dChildren )
 		tChild.m_pNode->GetTerms ( hWords, dDupes );
 }
 
 
-void ExtMixedOr_c::DebugDump ( int iLevel )
+void ExtMixedBase_c::DebugDump ( int iLevel )
 {
 	DebugIndent(iLevel);
-	printf ( "Mixed OR\n" );
+	printf ( "%s (mixed phrase/term)\n", GetName() );
 	for ( auto & tChild : m_dChildren )
 		tChild.m_pNode->DebugDump(iLevel+1);
+}
+
+
+class ExtMixedOr_c final : public ExtMixedBase_c
+{
+public:
+	using ExtMixedBase_c::ExtMixedBase_c;
+
+	CountWindow_t *		NextWindow() override { return FillOrWindow(m_dChildren); }
+	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
+};
+
+
+class ExtMixedAnd_c final : public ExtMixedBase_c
+{
+public:
+	using ExtMixedBase_c::ExtMixedBase_c;
+
+	const char *		GetName() const override { return "WindowAndCount"; }
+	CountWindow_t *		NextWindow() override;
+	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
+};
+
+
+CountWindow_t * ExtMixedAnd_c::NextWindow()
+{
+	auto & tPhrase = *m_dChildren[m_iPhrase].m_pCursor;
+	auto & tTerm = *m_dChildren[1-m_iPhrase].m_pCursor;
+
+	while ( m_tBounds.m_tMinRowID!=INVALID_ROWID && m_tBounds.m_tMinRowID<=m_tBounds.m_tMaxRowID && CheckInterrupted() )
+	{
+		// The phrase supplies verified rows. The term may skip ahead to a later window.
+		const auto tLead = tPhrase.AdvanceTo(m_tBounds.m_tMinRowID);
+		m_bStopped |= tLead.m_bStopped;
+		if ( m_bStopped || tLead.m_tNext==INVALID_ROWID || tLead.m_tNext>m_tBounds.m_tMaxRowID )
+			return nullptr;
+
+		const auto tFollower = tTerm.AdvanceTo(tLead.m_tNext);
+		m_bStopped |= tFollower.m_bStopped;
+		if ( m_bStopped || tFollower.m_tNext==INVALID_ROWID || tFollower.m_tNext>m_tBounds.m_tMaxRowID )
+			return nullptr;
+
+		m_tBounds.m_tMinRowID = tFollower.m_tNext;
+		m_tWindow.m_tBase = tFollower.m_tNext & ~(RowID_t(CountWindow_t::ROWS)-1);
+
+		const auto tRange = WindowRange();
+		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
+
+		const auto tBatch = tPhrase.FillOr ( tRange, m_tWindow.m_dBits );
+		m_bStopped |= tBatch.m_bStopped;
+		if ( m_bStopped )
+			return nullptr;
+
+		m_tBounds.m_tMinRowID = tBatch.m_tNext;
+		if ( !tBatch.m_iRows )
+			continue;
+
+		// Fill the dense term once into scratch space and intersect whole words.
+		// This avoids repeated seeks and per-leaf masking in the native AND path.
+		const auto tResult = tTerm.MatchWindow_c::FillAnd ( tRange, m_tWindow.m_dBits );
+		m_bStopped |= tResult.m_bStopped;
+		if ( m_bStopped )
+			return nullptr;
+
+		m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tResult.m_tNext );
+		if ( tResult.m_iRows )
+			return &m_tWindow;
+	}
+
+	return nullptr;
 }
 
 
@@ -2621,9 +2696,10 @@ static bool IsSimpleWindowOperand ( const XQNode_t & tNode )
 }
 
 
-WindowNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+template<typename ROOT>
+static WindowNode_i * CreateMixedNode ( const XQNode_t * pNode, XQOperator_e eOp, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
 {
-	if ( !pNode || pNode->GetOp()!=SPH_QUERY_OR || pNode->dChildren().GetLength()!=2 || !pNode->dWords().IsEmpty()
+	if ( !pNode || pNode->GetOp()!=eOp || pNode->dChildren().GetLength()!=2 || !pNode->dWords().IsEmpty()
 		|| pNode->m_bVirtuallyPlain || !IsSimpleWindowOperand(*pNode) || !tSetup.m_pIndex || tSetup.m_pIndex->GetMatchSchema().GetFieldsCount()>32
 		|| tSetup.m_pIndex->GetSettings().m_eHitless!=SPH_HITLESS_NONE )
 		return nullptr;
@@ -2650,11 +2726,27 @@ WindowNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup 
 	if ( !pTerm || pTerm->GotHitless() )
 		return nullptr;
 
-	auto pRoot = std::make_unique<ExtMixedOr_c>(tSetup);
+	// With a sparse follower, ordinary AND can skip phrase work between term matches.
+	if ( eOp==SPH_QUERY_AND && IsSparseWindowTerm ( pTerm->GetDocsCount(), tSetup ) )
+		return nullptr;
+
+	auto pRoot = std::make_unique<ROOT>(tSetup);
 	if ( !pRoot->Bind ( std::move(pPhrase), std::move(pTerm), iPhrase, pBounds ) )
 		return nullptr;
 
 	return pRoot.release();
+}
+
+
+WindowNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+{
+	return CreateMixedNode<ExtMixedOr_c> ( pNode, SPH_QUERY_OR, tSetup, pBounds );
+}
+
+
+WindowNode_i * CreateMixedAndNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+{
+	return CreateMixedNode<ExtMixedAnd_c> ( pNode, SPH_QUERY_AND, tSetup, pBounds );
 }
 
 
@@ -4733,12 +4825,10 @@ void ExtAnd_c::CollectHits ( const ExtDoc_t * pDocs )
 }
 
 
-NodeEstimate_t ExtAnd_c::Estimate ( int64_t iTotalDocs ) const
+static NodeEstimate_t EstimateAnd ( const ExtNode_i & tLeft, const ExtNode_i & tRight, int64_t iTotalDocs )
 {
-	assert ( m_pLeft && m_pRight );
-
-	auto tLeftEstimate = m_pLeft->Estimate(iTotalDocs);
-	auto tRightEstimate = m_pRight->Estimate(iTotalDocs);
+	auto tLeftEstimate = tLeft.Estimate(iTotalDocs);
+	auto tRightEstimate = tRight.Estimate(iTotalDocs);
 
 	if ( !tLeftEstimate.m_iDocs || !tRightEstimate.m_iDocs || iTotalDocs<=0 )
 		return { 0.0f, 0, tLeftEstimate.m_iTerms+tRightEstimate.m_iTerms };
@@ -4749,6 +4839,19 @@ NodeEstimate_t ExtAnd_c::Estimate ( int64_t iTotalDocs ) const
 
 	float fCost = CalcFTIntersectCost ( tLeftEstimate, tRightEstimate, iTotalDocs, MAX_BLOCK_DOCS, MAX_BLOCK_DOCS );
 	return { fCost, iDocs, tLeftEstimate.m_iTerms+tRightEstimate.m_iTerms };
+}
+
+
+NodeEstimate_t ExtAnd_c::Estimate ( int64_t iTotalDocs ) const
+{
+	assert ( m_pLeft && m_pRight );
+	return EstimateAnd ( *m_pLeft, *m_pRight, iTotalDocs );
+}
+
+
+NodeEstimate_t ExtMixedAnd_c::Estimate ( int64_t iTotalDocs ) const
+{
+	return EstimateAnd ( *m_dChildren[0].m_pNode, *m_dChildren[1].m_pNode, iTotalDocs );
 }
 
 

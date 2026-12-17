@@ -20,6 +20,7 @@ struct RankerWindowSettings_t
 {
 	bool	m_bWindows = false;
 	bool	m_bMixedOr = false;
+	bool	m_bMixedAnd = false;
 };
 
 /// Select the window strategies available to a disk query before constructing its ranker.

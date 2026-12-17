@@ -37,5 +37,6 @@ RankerWindowSettings_t PlanRankerWindows ( const CSphQuery & tQuery, const VecTr
 	RankerWindowSettings_t tWindows;
 	tWindows.m_bWindows = true;
 	tWindows.m_bMixedOr = bRanklessCount || ( uPostingsFormat && CanUseMixedOrDocs ( tQuery, dSorters, tArgs, iCutoff, bSortBound ) );
+	tWindows.m_bMixedAnd = bRanklessCount;
 	return tWindows;
 }

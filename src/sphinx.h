@@ -1450,6 +1450,7 @@ public:
 	virtual void				KillExistingDocids ( CSphIndex * pTarget ) const {}
 	virtual std::shared_ptr<const DeadRowMapVersion_c> SnapshotDeadRows ( const std::shared_ptr<DeadRowMemory_c> & ) const { return {}; }
 	virtual std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot() const { return {}; }
+	virtual std::shared_ptr<const DocstoreReader_i> CreateDiskDocstoreSnapshot ( std::shared_ptr<const DeadRowMapVersion_c> ) const { return {}; }
 	virtual bool GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * ) const { return GetDoc(tDoc,tDocID,pFieldIds,iSessionId,bPack); }
 	virtual bool				IsAlive ( DocID_t tDocID ) const { return false; }
 	virtual DocID_t			FindAliveUuidDocid ( const UuidDocidKey_t & ) const { assert ( 0 && "uuid lookup is not supported by this index" ); return 0; }

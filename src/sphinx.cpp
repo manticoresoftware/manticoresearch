@@ -1048,6 +1048,7 @@ public:
 	void				CreateReader ( int64_t iSessionId ) const final;
 	bool				GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final;
 	bool GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * pVersion ) const final;
+	std::shared_ptr<const DocstoreReader_i> CreateDiskDocstoreSnapshot ( std::shared_ptr<const DeadRowMapVersion_c> pVersion ) const final;
 	int					GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final;
 	Bson_t				ExplainQuery ( const CSphString & sQuery ) const final;
 
@@ -1086,11 +1087,11 @@ private:
 
 	DeadRowMap_Disk_c 			m_tDeadRowMap;
 
-	CSphMappedBuffer<BYTE>		m_tDocidLookup;		///< speeds up docid-rowid lookups + used for applying killlist on startup
+	std::shared_ptr<CSphMappedBuffer<BYTE>> m_pDocidLookup = std::make_shared<CSphMappedBuffer<BYTE>>();		///< speeds up docid-rowid lookups + used for applying killlist on startup
 	LookupReader_c				m_tLookupReader;	///< used by getrowidbydocid
 	UuidLookupReader_c			m_tUuidLookupReader;
 
-	std::unique_ptr<Docstore_i>	m_pDocstore;
+	std::shared_ptr<Docstore_i>	m_pDocstore;
 	std::unique_ptr<columnar::Columnar_i> m_pColumnar;
 	std::unique_ptr<knn::KNN_i>	m_pKNN;
 	SIContainer_c				m_tSI;
@@ -2236,7 +2237,7 @@ RowsToUpdateData_t CSphIndex_VLN::Update_CollectRowPtrs ( const UpdateContext_t 
 
 	dSorted.Sort ( Lesser ( [&dDocids] ( int a, int b ) { return dDocids[a]<dDocids[b]; } ) );
 	DocIdIndexReader_c tSortedReader ( dSorted, dDocids );
-	LookupReaderIterator_c tLookupReader ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+	LookupReaderIterator_c tLookupReader ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 	Intersect ( tLookupReader, tSortedReader, [&dRowsToUpdate, this] ( RowID_t tRowID, DocID_t, DocIdIndexReader_c& tSortedReader )
 	{
 		if ( m_tDeadRowMap.IsSet ( tRowID ) )
@@ -2256,7 +2257,7 @@ RowsToUpdate_t CSphIndex_VLN::Update_PrepareGatheredRowPtrs ( RowsToUpdate_t & d
 	RowsToUpdate_t & dRows = dWRows; // that is actually to indicate that we CHANGE contents inside dWRows, so it should be passed by non-const reference.
 
 	dRows.Sort ( Lesser ( [&dDocids] ( auto& a, auto& b ) { return dDocids[a.m_iIdx]<dDocids[b.m_iIdx]; } ) );
-	LookupReaderIterator_c tLookupReader ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+	LookupReaderIterator_c tLookupReader ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 
 	RowID_t tRowID = INVALID_ROWID;
 	DocID_t tDocID = 0;
@@ -3075,7 +3076,7 @@ bool CSphIndex_VLN::AlterKillListTarget ( KillListTargets_c & tTargets, CSphStri
 void CSphIndex_VLN::KillExistingDocids ( CSphIndex * pTarget ) const
 {
 	// FIXME! collecting all docids is a waste of memory
-	LookupReaderIterator_c tLookup ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+	LookupReaderIterator_c tLookup ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 	CSphFixedVector<DocID_t> dKillList ( m_iDocinfo );
 	for ( auto& dKill : dKillList )
 		tLookup.ReadDocID ( dKill );
@@ -3086,7 +3087,7 @@ void CSphIndex_VLN::KillExistingDocids ( CSphIndex * pTarget ) const
 
 int CSphIndex_VLN::KillMulti ( const VecTraits_T<DocID_t> & dKlist )
 {
-	LookupReaderIterator_c tTargetReader ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+	LookupReaderIterator_c tTargetReader ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 	DocidListReader_c tKillerReader ( dKlist );
 
 	int iTotalKilled;
@@ -3109,7 +3110,7 @@ int CSphIndex_VLN::KillMulti ( const VecTraits_T<DocID_t> & dKlist )
 
 int CSphIndex_VLN::KillDupes()
 {
-	LookupReaderIterator_c tLookup ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+	LookupReaderIterator_c tLookup ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 	int iTotalKilled = 0;
 
 	RowID_t tRowID = INVALID_ROWID;
@@ -3134,7 +3135,7 @@ int CSphIndex_VLN::KillDupes()
 
 int CSphIndex_VLN::CheckThenKillMulti ( const VecTraits_T<DocID_t>& dKlist, BlockerFn&& fnWatcher )
 {
-	LookupReaderIterator_c tTargetReader ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+	LookupReaderIterator_c tTargetReader ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 	DocidListReader_c tKillerReader ( dKlist );
 
 	int iTotalKilled = ProcessIntersected ( tTargetReader, tKillerReader, [this,fnWatcher=std::move(fnWatcher)] ( RowID_t tRow, DocID_t tDoc )
@@ -7149,8 +7150,8 @@ std::pair<DWORD,DWORD> CSphIndex_VLN::CreateRowMapsAndCountTotalDocs ( const CSp
 	{
 		tExtraDeadMap.Reset ( dDstRowMap.GetLength() );
 
-		LookupReaderIterator_c tDstLookupReader ( pDstIndex->m_tDocidLookup.GetReadPtr(), pDstIndex->m_uVersion );
-		LookupReaderIterator_c tSrcLookupReader ( pSrcIndex->m_tDocidLookup.GetReadPtr(), pSrcIndex->m_uVersion );
+		LookupReaderIterator_c tDstLookupReader ( pDstIndex->m_pDocidLookup->GetReadPtr(), pDstIndex->m_uVersion );
+		LookupReaderIterator_c tSrcLookupReader ( pSrcIndex->m_pDocidLookup->GetReadPtr(), pSrcIndex->m_uVersion );
 
 		KillByLookup ( tDstLookupReader, tSrcLookupReader, tExtraDeadMap );
 	}
@@ -8959,7 +8960,7 @@ std::pair<RowidIterator_i *, bool> CSphIndex_VLN::SpawnIterators ( const CSphQue
 	dSIIterators = m_tSI.CreateSecondaryIndexIterator ( dSIInfo, dFilters, tQuery.m_eCollation, tMaxSorterSchema, RowID_t(m_iDocinfo), iSICutoff, bUseSICache, tMeta.m_sWarning );
 
 	// lookup-by-id (.SPT) iterators
-	dLookupIterators = CreateLookupIterator ( dSIInfo, dFilters, m_tDocidLookup.GetReadPtr(), m_uVersion, RowID_t(m_iDocinfo) );
+	dLookupIterators = CreateLookupIterator ( dSIInfo, dFilters, m_pDocidLookup->GetReadPtr(), m_uVersion, RowID_t(m_iDocinfo) );
 
 	// try to spawn analyzers or prefilters from columnar storage
 	// if we already created an iterator at prev stage, we need to recreate filters here,
@@ -9573,7 +9574,10 @@ void CSphIndex_VLN::Dealloc ()
 	m_tSkiplists.Reset ();
 	m_tWordlist.Reset ();
 	m_tDeadRowMap.Dealloc();
-	m_tDocidLookup.Reset();
+	if ( m_pDocidLookup.use_count()==1 )
+		m_pDocidLookup->Reset();
+	else
+		m_pDocidLookup = std::make_shared<CSphMappedBuffer<BYTE>>();
 	m_pDocstore.reset();
 
 	m_iDocinfo = 0;
@@ -10212,13 +10216,13 @@ bool CSphIndex_VLN::PreallocDocidLookup()
 	if ( m_bIsEmpty || m_bDebugCheck )
 		return true;
 
-	if ( !m_tDocidLookup.Setup ( GetFilename ( SPH_EXT_SPT ), m_sLastError, false ) )
+	if ( !m_pDocidLookup->Setup ( GetFilename ( SPH_EXT_SPT ), m_sLastError, false ) )
 		return false;
 
 	// the lookup layout depends on the index format version (v.71 added a header field); a mismatch would
 	// yield garbage rowids and crash every docid lookup (UPDATE, DELETE, REPLACE kill-lists, id filters)
 	CSphString sFormatError;
-	if ( !CheckDocidLookupFormat ( m_tDocidLookup.GetReadPtr(), m_tDocidLookup.GetLengthBytes(), m_uVersion, sFormatError ) )
+	if ( !CheckDocidLookupFormat ( m_pDocidLookup->GetReadPtr(), m_pDocidLookup->GetLengthBytes(), m_uVersion, sFormatError ) )
 	{
 		// a header rewritten with a newer format version over an unconverted lookup (an ALTER by an affected
 		// daemon, manticoresearch#4852) - or plain damage. an inconsistent table is not repaired on the fly:
@@ -10227,11 +10231,11 @@ bool CSphIndex_VLN::PreallocDocidLookup()
 		return false;
 	}
 
-	auto [ tUuidEntriesOffset, nDocs ] = m_tLookupReader.SetData ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+	auto [ tUuidEntriesOffset, nDocs ] = m_tLookupReader.SetData ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 	const bool bUuidLinked = m_tSchema.GetAttr(0).IsUuidLinkedDocid();
 	assert ( !!tUuidEntriesOffset==bUuidLinked );
 	if ( bUuidLinked )
-		m_tUuidLookupReader.SetData ( m_tDocidLookup.GetReadPtr(), tUuidEntriesOffset, nDocs );
+		m_tUuidLookupReader.SetData ( m_pDocidLookup->GetReadPtr(), tUuidEntriesOffset, nDocs );
 
 	return true;
 }
@@ -10246,8 +10250,11 @@ bool CSphIndex_VLN::UpgradeDocidLookup ( CSphString & sError )
 		return true;
 
 	CSphString sFile = GetFilename ( SPH_EXT_SPT );
-	bool bMapped = !!m_tDocidLookup.GetReadPtr();
-	m_tDocidLookup.Reset();
+	bool bMapped = !!m_pDocidLookup->GetReadPtr();
+	if ( m_pDocidLookup.use_count()==1 )
+		m_pDocidLookup->Reset();
+	else
+		m_pDocidLookup = std::make_shared<CSphMappedBuffer<BYTE>>();
 
 	CSphString sUpgradeError;
 	if ( sphIsReadable ( sFile.cstr() ) && !UpgradeDocidLookupFile ( sFile, m_uVersion, sUpgradeError ) )
@@ -10256,18 +10263,18 @@ bool CSphIndex_VLN::UpgradeDocidLookup ( CSphString & sError )
 		if ( bMapped )
 		{
 			CSphString sRemapError;
-			if ( m_tDocidLookup.Setup ( sFile, sRemapError, false ) )
-				m_tLookupReader.SetData ( m_tDocidLookup.GetReadPtr(), m_uVersion );
+			if ( m_pDocidLookup->Setup ( sFile, sRemapError, false ) )
+				m_tLookupReader.SetData ( m_pDocidLookup->GetReadPtr(), m_uVersion );
 		}
 		return false;
 	}
 
 	if ( bMapped )
 	{
-		if ( !m_tDocidLookup.Setup ( sFile, sError, false ) )
+		if ( !m_pDocidLookup->Setup ( sFile, sError, false ) )
 			return false;
 
-		m_tLookupReader.SetData ( m_tDocidLookup.GetReadPtr(), DOCID_LOOKUP_UUID_VERSION );
+		m_tLookupReader.SetData ( m_pDocidLookup->GetReadPtr(), DOCID_LOOKUP_UUID_VERSION );
 	}
 
 	m_uVersion = FixedIndexFormatVersion ( m_uVersion );
@@ -10320,7 +10327,9 @@ bool CSphIndex_VLN::PreallocDocstore()
 	if ( !m_tSchema.HasStoredFields() && !m_tSchema.HasStoredAttrs() )
 		return true;
 
-	m_pDocstore = CreateDocstore ( m_iIndexId, GetFilename ( SPH_EXT_SPDS ), m_sLastError );
+	// A replaced docstore may still serve a pinned result. Give each one
+	// a distinct reader/block-cache identity, independent of the index ID.
+	m_pDocstore = CreateDocstore ( RtCowVisibilityEnabled() ? GetIndexUid() : m_iIndexId, GetFilename ( SPH_EXT_SPDS ), m_sLastError );
 
 	return !!m_pDocstore;
 }
@@ -10530,7 +10539,7 @@ void CSphIndex_VLN::Preread()
 	PrereadMapping ( GetName(), "dictionary", IsMlock ( m_tMutableSettings.m_tFileAccess.m_eDict ), IsOndisk ( m_tMutableSettings.m_tFileAccess.m_eDict ), m_tWordlist.m_tBuf );
 	if ( sphInterrupted() ) return;
 
-	PrereadMapping ( GetName(), "docid-lookup", IsMlock ( m_tMutableSettings.m_tFileAccess.m_eAttr ), false, m_tDocidLookup );
+	PrereadMapping ( GetName(), "docid-lookup", IsMlock ( m_tMutableSettings.m_tFileAccess.m_eAttr ), false, *m_pDocidLookup );
 	if ( sphInterrupted() ) return;
 
 	m_tDeadRowMap.Preread ( GetName(), "kill-list", IsMlock ( m_tMutableSettings.m_tFileAccess.m_eAttr ) );
@@ -12566,6 +12575,43 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	return true;
 }
 
+
+// A docstore result may outlive an ALTER that replaces the docstore file or
+// upgrades the docid lookup mapping. Own both objects, as well as the bitmap.
+class DiskDocstoreSnapshot_c final : public DocstoreReader_i
+{
+public:
+	DiskDocstoreSnapshot_c ( std::shared_ptr<const Docstore_i> pDocstore,
+		std::shared_ptr<const CSphMappedBuffer<BYTE>> pLookupMemory, LookupReader_c tLookup,
+		DeadRowVersionPtr_t pVersion )
+		: m_pDocstore(std::move(pDocstore)), m_pLookupMemory(std::move(pLookupMemory))
+		, m_tLookup(tLookup), m_pVersion(std::move(pVersion))
+	{}
+
+	void CreateReader ( int64_t iSessionId ) const final { m_pDocstore->CreateReader(iSessionId); }
+	int GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final { return m_pDocstore->GetFieldId(sName,eType); }
+	bool GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final
+	{
+		const RowID_t tRowID = m_tLookup.Find(tDocID);
+		if ( tRowID==INVALID_ROWID || m_pVersion->IsSet(tRowID) )
+			return false;
+		tDoc = m_pDocstore->GetDoc(tRowID,pFieldIds,iSessionId,bPack);
+		return true;
+	}
+
+private:
+	std::shared_ptr<const Docstore_i> m_pDocstore;
+	std::shared_ptr<const CSphMappedBuffer<BYTE>> m_pLookupMemory;
+	LookupReader_c m_tLookup;
+	DeadRowVersionPtr_t m_pVersion;
+};
+
+std::shared_ptr<const DocstoreReader_i> CSphIndex_VLN::CreateDiskDocstoreSnapshot ( DeadRowVersionPtr_t pVersion ) const
+{
+	if ( !m_pDocstore || !pVersion )
+		return {};
+	return std::make_shared<DiskDocstoreSnapshot_c> ( m_pDocstore, m_pDocidLookup, m_tLookupReader, std::move(pVersion) );
+}
 
 void CSphIndex_VLN::CreateReader ( int64_t iSessionId ) const
 {

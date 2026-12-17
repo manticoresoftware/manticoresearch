@@ -1356,19 +1356,58 @@ class RtSnapshotDocstore_c final : public DocstoreReader_i
 public:
 	RtSnapshotDocstore_c ( ConstRtData tData, std::shared_ptr<const DocstoreFields_i> pFields )
 		: m_tGuard ( std::move(tData) ), m_pFields ( std::move(pFields) )
-	{}
+	{
+		if ( !m_pFields )
+			return;
+		// ALTER replaces storage objects in place in current chunks. Keep the
+		// original docstores independently of the original chunk descriptors.
+		m_dRam.reserve(m_tGuard.m_dRamSegs.GetLength());
+		for ( const auto & pSeg : m_tGuard.m_dRamSegs )
+			m_dRam.push_back(pSeg->m_pDocstore);
+
+		const auto & pVisibility = m_tGuard.m_tSegmentsAndChunks.m_pVisibility;
+		assert(pVisibility);
+		m_dDisk.reserve(m_tGuard.m_dDiskChunks.GetLength());
+		for ( const auto & pChunk : m_tGuard.m_dDiskChunks )
+		{
+			auto i = pVisibility->m_dDisk.find(pChunk.Ptr());
+			assert(i!=pVisibility->m_dDisk.end());
+			if ( i!=pVisibility->m_dDisk.end() )
+				if ( auto pReader = pChunk->Cidx().CreateDiskDocstoreSnapshot(i->second) )
+					m_dDisk.push_back(std::move(pReader));
+		}
+	}
 
 	ConstRtData Data() const { return m_tGuard.m_tSegmentsAndChunks; }
 
 	void CreateReader ( int64_t iSessionId ) const final
 	{
-		for ( const auto & pChunk : m_tGuard.m_dDiskChunks )
-			pChunk->Cidx().CreateReader(iSessionId);
+		for ( const auto & pReader : m_dDisk )
+			pReader->CreateReader(iSessionId);
 	}
 
 	bool GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final
 	{
-		return GetDocFromRtSnapshot ( m_tGuard, tDoc, tDocID, pFieldIds, iSessionId, bPack );
+		if ( !m_pFields )
+			return false;
+		// Row IDs and docid-to-rowid maps of published RAM segments remain
+		// unchanged by schema ALTER; only the docstore itself is replaced.
+		for ( int i=0; i<m_tGuard.m_dRamSegs.GetLength(); ++i )
+		{
+			const auto & pSeg = m_tGuard.m_dRamSegs[i];
+			const auto & pDocstore = m_dRam[i];
+			if ( !pDocstore )
+				continue;
+			const RowID_t tRowID = pSeg->GetRowidByDocid(tDocID);
+			if ( tRowID==INVALID_ROWID || m_tGuard.RamVersion(pSeg.Ptr())->IsSet(tRowID) )
+				continue;
+			tDoc = pDocstore->GetDoc(tRowID,pFieldIds,iSessionId,bPack);
+			return true;
+		}
+		for ( const auto & pReader : m_dDisk )
+			if ( pReader->GetDoc(tDoc,tDocID,pFieldIds,iSessionId,bPack) )
+				return true;
+		return false;
 	}
 
 	int GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final
@@ -1379,6 +1418,8 @@ public:
 private:
 	RtGuard_t m_tGuard;
 	std::shared_ptr<const DocstoreFields_i> m_pFields;
+	std::vector<std::shared_ptr<const DocstoreRT_i>> m_dRam;
+	std::vector<std::shared_ptr<const DocstoreReader_i>> m_dDisk;
 };
 
 static void SetRtResultDocstore ( CSphQueryResult & tResult, const RtGuard_t & tGuard, const std::shared_ptr<DocstoreFields_i> & pFields, const DocstoreReader_i * pIndex )
@@ -3287,7 +3328,8 @@ RtSegment_t * CreateSegment ( RtAccum_t* pAcc, int iWordsCheckpoint, ESphHitless
 
 	pSeg->m_dRows.SwapData ( pAcc->m_dAccumRows );
 	pSeg->m_dBlobs.SwapData ( pAcc->m_dBlobs) ;
-	std::swap ( pSeg->m_pDocstore, pAcc->m_pDocstore );
+	assert ( !pSeg->m_pDocstore );
+	pSeg->m_pDocstore = std::move ( pAcc->m_pDocstore );
 
 	if ( pAcc->m_pColumnarBuilder )
 	{

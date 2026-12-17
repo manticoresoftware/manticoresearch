@@ -926,6 +926,16 @@ TEST_F ( RT, CowPinnedDocstore )
 		fnCheck(*pOld,"old text");
 		fnCheck(*pDisk,"new text");
 		fnCheck(*pIndex,"third text");
+		auto pRam = pIndex->CreateReadSnapshot();
+		ASSERT_TRUE(pRam);
+
+		// ALTER rebuilds docstores in place, unlike REPLACE or compaction.
+		// Existing readers must still interpret the original field layout.
+		ASSERT_TRUE(pIndex->AddRemoveField(true,"extra",tField.m_uFieldFlags,sError)) << sError.cstr();
+		ASSERT_TRUE(pIndex->AddRemoveField(false,"body",tField.m_uFieldFlags,sError)) << sError.cstr();
+		fnCheck(*pOld,"old text");
+		fnCheck(*pDisk,"new text");
+		fnCheck(*pRam,"third text");
 
 		CSphIndexStatus tStatus;
 		pIndex->GetStatus(&tStatus);

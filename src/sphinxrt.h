@@ -360,7 +360,7 @@ public:
 	OpenHashTable_T<DocID_t, RowID_t>	m_tDocIDtoRowID;		///< speeds up docid-rowid lookups
 	OpenHashTable_T<UuidDocidKey_t, DocID_t, UuidDocidKeyHash_fn> m_tUuidDocID { 0 }; ///< speeds up UUID public-id lookups
 	DeadRowMap_Ram_c				m_tDeadRowMap;
-	std::unique_ptr<DocstoreRT_i>	m_pDocstore;
+	std::shared_ptr<DocstoreRT_i>	m_pDocstore;
 	std::unique_ptr<ColumnarRT_i>	m_pColumnar;
 	const ISphSchema&				m_tSchema;
 

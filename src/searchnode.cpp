@@ -243,6 +243,7 @@ public:
 						ExtTerm_T ( ISphQword * pQword, const ISphQwordSetup & tSetup );
 						ExtTerm_T() { m_dQueriedFields.UnsetAll(); }
 
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & tContext ) override;
 	bool				WasStopped() const override { return m_bStopped; }
 	void				Init ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted );
 	void				Reset ( const ISphQwordSetup & tSetup ) override;
@@ -1411,9 +1412,225 @@ std::unique_ptr<WindowDocsAdapter_i> CreateWindowDocsAdapter ( std::unique_ptr<Q
 }
 
 
+// Shared window state and OR traversal for posting cursors and query-node cursors.
+class ExtWindowRoot_c : public WindowNode_i
+{
+public:
+	bool				CheckContinue() override				{ return CheckInterrupted(); }
+	void				SetAtomPos ( int iPos ) override		{ m_iAtomPos = iPos; }
+	int					GetAtomPos() const override				{ return m_iAtomPos; }
+	bool				TimeExceeded() const override			{ return sph::TimeExceeded(m_iMaxTimer); }
+	int64_t				GetMaxTimeout() const override			{ return m_iMaxTimer; }
+
+protected:
+	CountWindow_t			m_tWindow;
+	RowIdBoundaries_t		m_tBounds;
+	RowIdBoundaries_t		m_tInitialBounds;
+	CSphString *			m_pWarning = nullptr;
+	CSphQueryStats *		m_pStats = nullptr;
+	RowID_t					m_dSingleRows[128];
+	int						m_iSingleChild = -1;
+	uint64_t				m_uSingleEnd = 0;
+	bool					m_bOrPositioned = false;
+	bool					m_bStopped = false;
+	int						m_iAtomPos = 0;
+	int64_t					m_iMaxTimer;
+	const int64_t &			m_iCheckTimePoint { Threads::Coro::GetNextTimePointUS() };
+
+	explicit ExtWindowRoot_c ( const ISphQwordSetup & tSetup )
+		: m_pWarning ( tSetup.m_pWarning )
+		, m_pStats ( tSetup.m_pStats )
+		, m_iMaxTimer ( tSetup.m_iMaxTimer )
+	{}
+
+	void ResetWindow ( const ISphQwordSetup & tSetup )
+	{
+		m_iMaxTimer = tSetup.m_iMaxTimer;
+		m_pWarning = tSetup.m_pWarning;
+		m_pStats = tSetup.m_pStats;
+		m_bStopped = false;
+		m_iSingleChild = -1;
+		m_bOrPositioned = false;
+		m_tWindow.m_pRows = nullptr;
+		m_tWindow.m_iRows = 0;
+		m_tBounds = m_tInitialBounds;
+	}
+
+	bool CheckInterrupted()
+	{
+		if ( m_bStopped )
+			return false;
+
+		const char * sWarning = nullptr;
+		if ( TimeExceeded() )
+			sWarning = "query time exceeded max_query_time";
+
+		else if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
+		{
+			if ( g_bInterruptNow )
+				sWarning = "Server shutdown in progress";
+			else if ( session::GetKilled() )
+				sWarning = "query was killed";
+			else
+				Threads::Coro::RescheduleAndKeepCrashQuery();
+		}
+		if ( !sWarning )
+			return true;
+
+		if ( m_pWarning )
+			*m_pWarning = sWarning;
+
+		m_bStopped = true;
+		return false;
+	}
+
+	PostingWindowContext_t CursorContext()
+	{
+		return { this, [] ( void * pContext ) { return static_cast<ExtWindowRoot_c *>(pContext)->CheckInterrupted(); }, m_pStats };
+	}
+
+	MatchWindow_t WindowRange() const
+	{
+		return { m_tWindow.m_tBase, Max ( m_tWindow.m_tBase, m_tBounds.m_tMinRowID ),
+			Min ( uint64_t(m_tWindow.m_tBase)+CountWindow_t::ROWS, uint64_t(m_tBounds.m_tMaxRowID)+1 ) };
+	}
+
+	template<typename CHILDREN>
+	CountWindow_t * FillSingleChild ( CHILDREN & dChildren )
+	{
+		const auto tRange = WindowRange();
+		if ( tRange.m_tMin>=tRange.m_uEnd ) // a hint skipped the remaining range
+		{
+			m_iSingleChild = -1;
+			return nullptr;
+		}
+
+		auto & tChild = dChildren[m_iSingleChild];
+		const auto tResult = tChild.m_pCursor->ReadRows ( tRange, m_dSingleRows, std::size(m_dSingleRows) );
+		tChild.m_tNext = tResult.m_tNext;
+		m_bStopped |= tResult.m_bStopped;
+		m_tWindow.m_pRows = m_dSingleRows;
+		m_tWindow.m_iRows = tResult.m_iRows;
+		if ( tResult.m_tNext==INVALID_ROWID || uint64_t(tResult.m_tNext)>=m_uSingleEnd )
+			m_iSingleChild = -1;
+
+		return !m_bStopped && m_tWindow.m_iRows ? &m_tWindow : nullptr;
+	}
+
+	template<typename CHILDREN>
+	RowID_t AdvanceOrChildren ( CHILDREN & dChildren )
+	{
+		RowID_t tFirst = INVALID_ROWID;
+		for ( auto & tChild : dChildren )
+		{
+			// After the first window, each cursor already reports its next row or EOF.
+			if ( !m_bOrPositioned || tChild.m_tNext<m_tBounds.m_tMinRowID )
+			{
+				const auto tResult = tChild.m_pCursor->AdvanceTo(m_tBounds.m_tMinRowID);
+				tChild.m_tNext = tResult.m_tNext;
+				m_bStopped |= tResult.m_bStopped;
+				if ( m_bStopped )
+					return INVALID_ROWID;
+			}
+
+			tFirst = Min ( tFirst, tChild.m_tNext );
+		}
+
+		m_bOrPositioned = true;
+		return tFirst;
+	}
+
+	template<typename CHILDREN>
+	bool SelectSingleChild ( CHILDREN & dChildren, uint64_t uEnd )
+	{
+		int iContributors = 0;
+		ARRAY_FOREACH ( i, dChildren )
+		{
+			const auto & tChild = dChildren[i];
+			// Each cursor retains its first unread candidate. A clause
+			// outside this window cannot contribute before uEnd. Field masks may
+			// overestimate contributors, which only forgoes the shortcut.
+			if ( tChild.m_tNext!=INVALID_ROWID && uint64_t(tChild.m_tNext)<uEnd )
+			{
+				m_iSingleChild = i;
+				if ( ++iContributors==2 )
+					break;
+			}
+		}
+
+		if ( iContributors==1 )
+		{
+			m_uSingleEnd = uEnd;
+			return true; // stream rows without clearing, setting or scanning a bitmap
+		}
+
+		m_iSingleChild = -1;
+		return false;
+	}
+
+	template<typename CHILDREN>
+	bool FillOrBitmap ( CHILDREN & dChildren, const MatchWindow_t & tRange )
+	{
+		m_tWindow.m_pRows = nullptr;
+		m_tWindow.m_iRows = 0;
+		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
+		bool bAny = false;
+		for ( auto & tChild : dChildren )
+		{
+			if ( tChild.m_tNext==INVALID_ROWID || uint64_t(tChild.m_tNext)>=tRange.m_uEnd )
+				continue;
+
+			const auto tResult = tChild.m_pCursor->FillOr ( tRange, m_tWindow.m_dBits );
+			tChild.m_tNext = tResult.m_tNext;
+			m_bStopped |= tResult.m_bStopped;
+			if ( m_bStopped )
+				return false;
+
+			bAny |= tResult.m_iRows!=0;
+		}
+
+		return bAny;
+	}
+
+	template<typename CHILDREN>
+	CountWindow_t * FillOrWindow ( CHILDREN & dChildren )
+	{
+		while ( CheckInterrupted() )
+		{
+			if ( m_iSingleChild>=0 )
+			{
+				if ( auto * pRows = FillSingleChild(dChildren) )
+					return pRows;
+
+				if ( m_bStopped )
+					return nullptr;
+			}
+
+			const RowID_t tFirst = AdvanceOrChildren(dChildren);
+			if ( tFirst==INVALID_ROWID || tFirst>m_tBounds.m_tMaxRowID )
+				return nullptr;
+
+			m_tWindow.m_tBase = tFirst & ~(RowID_t(CountWindow_t::ROWS)-1);
+			const auto tRange = WindowRange();
+			if ( dChildren.GetLength()>1 && SelectSingleChild ( dChildren, tRange.m_uEnd ) )
+				continue;
+
+			const bool bAny = FillOrBitmap ( dChildren, tRange );
+			if ( m_bStopped )
+				return nullptr;
+
+			if ( bAny )
+				return &m_tWindow;
+		}
+
+		return nullptr;
+	}
+};
+
+
 // Membership-only boolean windows over disk qwords. Document consumers use WindowDocsAdapter_c.
 template<bool IS_AND, bool IS_QUORUM=false>
-class ExtWindowBool_T final : public WindowNode_i
+class ExtWindowBool_T final : public ExtWindowRoot_c
 {
 	struct Term_t
 	{
@@ -1432,11 +1649,9 @@ public:
 	};
 
 	ExtWindowBool_T ( const VecTraits_T<Leaf_t> & dLeaves, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, int iThreshold=1 )
-		: m_dTerms ( dLeaves.GetLength() )
+		: ExtWindowRoot_c(tSetup)
+		, m_dTerms ( dLeaves.GetLength() )
 		, m_iThreshold(iThreshold)
-		, m_pWarning ( tSetup.m_pWarning )
-		, m_pStats ( tSetup.m_pStats )
-		, m_iMaxTimer ( tSetup.m_iMaxTimer )
 	{
 		ARRAY_FOREACH ( i, m_dTerms )
 		{
@@ -1534,14 +1749,9 @@ public:
 		else if constexpr ( IS_AND )
 			return FillAndWindow();
 		else
-			return FillWindow();
+			return FillOrWindow(m_dTerms);
 	}
 
-	bool				CheckContinue() override				{ return CheckInterrupted(); }
-	void				SetAtomPos ( int iPos ) override		{ m_iAtomPos = iPos; }
-	int					GetAtomPos() const override				{ return m_iAtomPos; }
-	bool				TimeExceeded() const override			{ return sph::TimeExceeded(m_iMaxTimer); }
-	int64_t				GetMaxTimeout() const override			{ return m_iMaxTimer; }
 	void HintRowID ( RowID_t tRow ) override
 	{
 		m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow );
@@ -1559,15 +1769,7 @@ public:
 
 	void Reset ( const ISphQwordSetup & tSetup ) override
 	{
-		m_iMaxTimer = tSetup.m_iMaxTimer;
-		m_pWarning = tSetup.m_pWarning;
-		m_pStats = tSetup.m_pStats;
-		m_bStopped = false;
-		m_iSingleTerm = -1;
-		m_bOrPositioned = false;
-		m_tWindow.m_pRows = nullptr;
-		m_tWindow.m_iRows = 0;
-		m_tBounds = m_tInitialBounds;
+		ResetWindow(tSetup);
 		m_pProducer.reset();
 		m_pOrFilter = nullptr;
 		m_iFilteredRead = m_iFilteredCount = 0;
@@ -1700,20 +1902,7 @@ private:
 	std::unique_ptr<PostingProducer_i> m_pProducer;
 	int						m_iThreshold = 1;
 	bool					m_bDistinct = true;
-	CountWindow_t			m_tWindow;
-	RowIdBoundaries_t		m_tBounds;
-	RowIdBoundaries_t		m_tInitialBounds;
-	CSphString *			m_pWarning = nullptr;
-	CSphQueryStats *		m_pStats = nullptr;
-	RowID_t					m_dSingleRows[128];
-	int						m_iSingleTerm = -1;
-	uint64_t				m_uSingleEnd = 0;
-	bool					m_bOrPositioned = false;
-	bool					m_bStopped = false;
 	bool					m_bDense = true;
-	int						m_iAtomPos = 0;
-	int64_t					m_iMaxTimer;
-	const int64_t &			m_iCheckTimePoint { Threads::Coro::GetNextTimePointUS() };
 
 	void SetupPackedTerm ( Term_t & tTerm, const ISphQwordSetup & tSetup )
 	{
@@ -1723,66 +1912,6 @@ private:
 		tTerm.m_pCursor = CreatePackedExpansionWindow ( *tTerm.m_pWord, tTerm.m_uFields, CursorContext() );
 	}
 
-
-	bool CheckInterrupted()
-	{
-		if ( m_bStopped )
-			return false;
-
-		const char * sWarning = nullptr;
-		if ( TimeExceeded() )
-			sWarning = "query time exceeded max_query_time";
-
-		else if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
-		{
-			if ( g_bInterruptNow )
-				sWarning = "Server shutdown in progress";
-			else if ( session::GetKilled() )
-				sWarning = "query was killed";
-			else
-				Threads::Coro::RescheduleAndKeepCrashQuery();
-		}
-		if ( !sWarning )
-			return true;
-
-		if ( m_pWarning )
-			*m_pWarning = sWarning;
-
-		m_bStopped = true;
-		return false;
-	}
-
-	PostingWindowContext_t CursorContext()
-	{
-		return { this, [] ( void * pContext ) { return static_cast<ExtWindowBool_T *>(pContext)->CheckInterrupted(); }, m_pStats };
-	}
-
-	MatchWindow_t WindowRange() const
-	{
-		return { m_tWindow.m_tBase, Max ( m_tWindow.m_tBase, m_tBounds.m_tMinRowID ),
-			Min ( uint64_t(m_tWindow.m_tBase)+CountWindow_t::ROWS, uint64_t(m_tBounds.m_tMaxRowID)+1 ) };
-	}
-
-	CountWindow_t * FillSingleTerm()
-	{
-		const auto tRange = WindowRange();
-		if ( tRange.m_tMin>=tRange.m_uEnd ) // a hint skipped the remaining range
-		{
-			m_iSingleTerm = -1;
-			return nullptr;
-		}
-
-		auto & tTerm = m_dTerms[m_iSingleTerm];
-		const auto tResult = tTerm.m_pCursor->ReadRows ( tRange, m_dSingleRows, 128 );
-		tTerm.m_tNext = tResult.m_tNext;
-		m_bStopped |= tResult.m_bStopped;
-		m_tWindow.m_pRows = m_dSingleRows;
-		m_tWindow.m_iRows = tResult.m_iRows;
-		if ( tResult.m_tNext==INVALID_ROWID || uint64_t(tResult.m_tNext)>=m_uSingleEnd )
-			m_iSingleTerm = -1;
-
-		return !m_bStopped && m_tWindow.m_iRows ? &m_tWindow : nullptr;
-	}
 
 	// Only candidates surviving the materialized clauses are probed. A cursor
 	// that jumps ahead lets us discard all candidates before its next posting.
@@ -1886,84 +2015,12 @@ private:
 		return nullptr;
 	}
 
-	RowID_t AdvanceOrTerms()
-	{
-		RowID_t tFirst = INVALID_ROWID;
-		for ( auto & tTerm : m_dTerms )
-		{
-			// After the first window, each cursor already reports its next row or EOF.
-			if ( !m_bOrPositioned || tTerm.m_tNext<m_tBounds.m_tMinRowID )
-			{
-				const auto tResult = tTerm.m_pCursor->AdvanceTo(m_tBounds.m_tMinRowID);
-				tTerm.m_tNext = tResult.m_tNext;
-				m_bStopped |= tResult.m_bStopped;
-				if ( m_bStopped )
-					return INVALID_ROWID;
-			}
-
-			tFirst = Min ( tFirst, tTerm.m_tNext );
-		}
-
-		m_bOrPositioned = true;
-		return tFirst;
-	}
-
-	bool SelectSingleTerm ( uint64_t uEnd )
-	{
-		int iContributors = 0;
-		ARRAY_FOREACH ( i, m_dTerms )
-		{
-			const auto & tTerm = m_dTerms[i];
-			// Each cursor retains its first unread candidate. A clause
-			// outside this window cannot contribute before uEnd. Field masks may
-			// overestimate contributors, which only forgoes the shortcut.
-			if ( tTerm.m_tNext!=INVALID_ROWID && uint64_t(tTerm.m_tNext)<uEnd )
-			{
-				m_iSingleTerm = i;
-				if ( ++iContributors==2 )
-					break;
-			}
-		}
-
-		if ( iContributors==1 )
-		{
-			m_uSingleEnd = uEnd;
-			return true; // stream rows without clearing, setting or scanning a bitmap
-		}
-
-		m_iSingleTerm = -1;
-		return false;
-	}
-
-	bool FillOrBitmap ( const MatchWindow_t & tRange )
-	{
-		m_tWindow.m_pRows = nullptr;
-		m_tWindow.m_iRows = 0;
-		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
-		bool bAny = false;
-		for ( auto & tTerm : m_dTerms )
-		{
-			if ( tTerm.m_tNext==INVALID_ROWID || uint64_t(tTerm.m_tNext)>=tRange.m_uEnd )
-				continue;
-
-			const auto tResult = tTerm.m_pCursor->FillOr ( tRange, m_tWindow.m_dBits );
-			tTerm.m_tNext = tResult.m_tNext;
-			m_bStopped |= tResult.m_bStopped;
-			if ( m_bStopped )
-				return false;
-
-			bAny |= tResult.m_iRows!=0;
-		}
-
-		return bAny;
-	}
-
 	CountWindow_t * FillQuorumWindow()
 	{
 		PostingQuorum_c tQuorum(m_iThreshold);
 		while ( CheckInterrupted() )
 		{
-			if ( AdvanceOrTerms()==INVALID_ROWID )
+			if ( AdvanceOrChildren(m_dTerms)==INVALID_ROWID )
 				return nullptr;
 
 			RowID_t dStarts[32];
@@ -2006,7 +2063,7 @@ private:
 	bool ReadFilteredOrRows ( RowID_t tMin )
 	{
 		m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tMin );
-		auto * pWindow = FillWindow();
+		auto * pWindow = FillOrWindow(m_dTerms);
 		if ( !pWindow )
 			return false;
 
@@ -2061,39 +2118,6 @@ private:
 		return nullptr;
 	}
 
-
-	CountWindow_t * FillWindow()
-	{
-		while ( CheckInterrupted() )
-		{
-			if ( m_iSingleTerm>=0 )
-			{
-				if ( auto * pRows = FillSingleTerm() )
-					return pRows;
-
-				if ( m_bStopped )
-					return nullptr;
-			}
-
-			const RowID_t tFirst = AdvanceOrTerms();
-			if ( tFirst==INVALID_ROWID || tFirst>m_tBounds.m_tMaxRowID )
-				return nullptr;
-
-			m_tWindow.m_tBase = tFirst & ~(RowID_t(CountWindow_t::ROWS)-1);
-			const auto tRange = WindowRange();
-			if ( m_dTerms.GetLength()>1 && SelectSingleTerm(tRange.m_uEnd) )
-				continue;
-
-			const bool bAny = FillOrBitmap(tRange);
-			if ( m_bStopped )
-				return nullptr;
-
-			if ( bAny )
-				return &m_tWindow;
-		}
-
-		return nullptr;
-	}
 };
 
 using ExtWindowOr_c = ExtWindowBool_T<false>;
@@ -2461,6 +2485,176 @@ static ExtNode_i * CreatePositionalMultiAnd ( const XQNode_t & tNode, const ISph
 
 	ExtNode_i * pAnd = CreateMultiAndTerms ( dTerms, tSetup, bUseBM25, true );
 	return new T ( pAnd, dAtomPos, tNode, tSetup );
+}
+
+
+// Combine verified phrase matches and native term postings in query order.
+class ExtMixedOr_c final : public ExtWindowRoot_c
+{
+public:
+	explicit ExtMixedOr_c ( const ISphQwordSetup & tSetup ) : ExtWindowRoot_c(tSetup) {}
+
+	bool				Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, const RowIdBoundaries_t * pBounds );
+	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override;
+	void				HintRowID ( RowID_t tRow ) override { m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow ); }
+	CountWindow_t *		NextWindow() override { return FillOrWindow(m_dChildren); }
+
+	int					GetQwords ( ExtQwordsHash_t & hWords ) override;
+	void				SetQwordsIDF ( const ExtQwordsHash_t & hWords ) override;
+	void				GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dDupes ) const override;
+	bool				GotHitless() override { return false; }
+	uint64_t			GetWordID() const override { return 0; }
+	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
+	void				DebugDump ( int iLevel ) override;
+
+private:
+	struct Child_t
+	{
+		std::unique_ptr<ExtNode_i>		m_pNode;
+		std::unique_ptr<MatchWindow_c>	m_pCursor;
+		RowID_t							m_tNext = INVALID_ROWID;
+	};
+
+	CSphFixedVector<Child_t>	m_dChildren { 2 };
+	int							m_iPhrase = 0;
+
+	bool				BindCursors();
+};
+
+
+bool ExtMixedOr_c::BindCursors()
+{
+	for ( auto & tChild : m_dChildren )
+	{
+		tChild.m_tNext = INVALID_ROWID;
+		tChild.m_pCursor = tChild.m_pNode->CreateWindowCursor ( CursorContext() );
+		if ( !tChild.m_pCursor )
+			return false;
+	}
+
+	return true;
+}
+
+
+bool ExtMixedOr_c::Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, const RowIdBoundaries_t * pBounds )
+{
+	m_iPhrase = iPhrase;
+	m_dChildren[iPhrase].m_pNode = std::move(pPhrase);
+	m_dChildren[1-iPhrase].m_pNode = std::move(pTerm);
+	m_iAtomPos = m_dChildren[0].m_pNode->GetAtomPos();
+	const int iRight = m_dChildren[1].m_pNode->GetAtomPos();
+	if ( iRight && iRight<m_iAtomPos && m_iAtomPos )
+		m_iAtomPos = iRight;
+
+	if ( pBounds )
+		SetRowidBoundaries(*pBounds);
+
+	return BindCursors();
+}
+
+
+void ExtMixedOr_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBounds )
+{
+	m_tInitialBounds = m_tBounds = tBounds;
+
+	// The root clips native term reads. Limit phrase verification before it produces a batch.
+	m_dChildren[m_iPhrase].m_pNode->SetRowidBoundaries(tBounds);
+}
+
+
+void ExtMixedOr_c::Reset ( const ISphQwordSetup & tSetup )
+{
+	for ( auto & tChild : m_dChildren )
+		tChild.m_pCursor.reset();
+
+	ResetWindow(tSetup);
+	for ( auto & tChild : m_dChildren )
+		tChild.m_pNode->Reset(tSetup);
+
+	SetRowidBoundaries(m_tInitialBounds);
+	if ( !BindCursors() )
+	{
+		m_bStopped = true;
+		if ( m_pWarning )
+			*m_pWarning = "failed to reset mixed OR window cursors";
+	}
+}
+
+
+int ExtMixedOr_c::GetQwords ( ExtQwordsHash_t & hWords )
+{
+	int iMax = -1;
+	for ( auto & tChild : m_dChildren )
+		iMax = Max ( iMax, tChild.m_pNode->GetQwords(hWords) );
+
+	return iMax;
+}
+
+
+void ExtMixedOr_c::SetQwordsIDF ( const ExtQwordsHash_t & hWords )
+{
+	for ( auto & tChild : m_dChildren )
+		tChild.m_pNode->SetQwordsIDF(hWords);
+}
+
+
+void ExtMixedOr_c::GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dDupes ) const
+{
+	for ( const auto & tChild : m_dChildren )
+		tChild.m_pNode->GetTerms ( hWords, dDupes );
+}
+
+
+void ExtMixedOr_c::DebugDump ( int iLevel )
+{
+	DebugIndent(iLevel);
+	printf ( "Mixed OR\n" );
+	for ( auto & tChild : m_dChildren )
+		tChild.m_pNode->DebugDump(iLevel+1);
+}
+
+
+static bool IsSimpleWindowOperand ( const XQNode_t & tNode )
+{
+	return !tNode.m_bNotWeighted && tNode.m_iAtomPos==-1 && CanUsePositionalMultiAnd(tNode);
+}
+
+
+WindowNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+{
+	if ( !pNode || pNode->GetOp()!=SPH_QUERY_OR || pNode->dChildren().GetLength()!=2 || !pNode->dWords().IsEmpty()
+		|| pNode->m_bVirtuallyPlain || !IsSimpleWindowOperand(*pNode) || !tSetup.m_pIndex || tSetup.m_pIndex->GetMatchSchema().GetFieldsCount()>32
+		|| tSetup.m_pIndex->GetSettings().m_eHitless!=SPH_HITLESS_NONE )
+		return nullptr;
+
+	const int iPhrase = pNode->dChildren()[0]->GetOp()==SPH_QUERY_PHRASE ? 0 : 1;
+	const auto & tPhrase = *pNode->dChildren()[iPhrase];
+	const auto & tTerm = *pNode->dChildren()[1-iPhrase];
+	if ( tPhrase.GetOp()!=SPH_QUERY_PHRASE || !IsSimpleWindowOperand(tPhrase) || tTerm.m_bVirtuallyPlain || !IsSimpleWindowOperand(tTerm)
+		|| ( tTerm.GetOp()!=SPH_QUERY_AND && tTerm.GetOp()!=SPH_QUERY_OR ) || !tTerm.dChildren().IsEmpty()
+		|| tTerm.dWords().GetLength()!=1 || tTerm.dWord(0).m_sWord.IsEmpty() )
+		return nullptr;
+
+	// Infix-enabled indexes also rewrite exact phrases into one child per word.
+	// The positional builder checks every child for expansions and hit restrictions.
+	for ( const auto * pChild : tPhrase.dChildren() )
+		if ( pChild->m_bNotWeighted || pChild->m_bVirtuallyPlain )
+			return nullptr;
+
+	std::unique_ptr<ExtNode_i> pPhrase ( CreatePositionalMultiAnd<ExtPhrase_c> ( tPhrase, tSetup, false ) );
+	if ( !pPhrase )
+		return nullptr;
+
+	std::unique_ptr<ExtNode_i> pTerm ( ExtNode_i::Create ( tTerm.dWord(0), &tTerm, tSetup, false ) );
+	if ( !pTerm || pTerm->GotHitless() )
+		return nullptr;
+
+	auto pRoot = std::make_unique<ExtMixedOr_c>(tSetup);
+	if ( !pRoot->Bind ( std::move(pPhrase), std::move(pTerm), iPhrase, pBounds ) )
+		return nullptr;
+
+	return pRoot.release();
 }
 
 
@@ -3613,6 +3807,21 @@ bool ExtTerm_T<USE_BM25,STATS>::CheckContinue()
 	}
 
 	return true;
+}
+
+
+template<bool USE_BM25, bool STATS>
+std::unique_ptr<MatchWindow_c> ExtTerm_T<USE_BM25,STATS>::CreateWindowCursor ( const PostingWindowContext_t & tContext )
+{
+	if ( !m_pQword || m_bStopped || m_pProducer )
+		return nullptr;
+
+	// Without a parent continuation check, keep the term node in charge of cancellation.
+	if ( !tContext.m_fnContinue || USE_BM25 || m_bCollectHits || m_bHasWideFields || m_pQword->m_bExpanded || !m_pQword->m_bHasHitlist
+		|| m_pQword->m_iTermPos!=TERM_POS_NONE || m_tProducerHint || m_tBoundaries.m_tMaxRowID!=INVALID_ROWID )
+		return ExtNode_i::CreateWindowCursor(tContext);
+
+	return m_pQword->CreatePostingWindow ( m_dQueriedFields.GetMask32(), tContext );
 }
 
 
@@ -5690,12 +5899,10 @@ void ExtOr_c::DebugDump ( int iLevel )
 }
 
 
-NodeEstimate_t ExtOr_c::Estimate ( int64_t iTotalDocs ) const
+static NodeEstimate_t EstimateOr ( const ExtNode_i & tLeft, const ExtNode_i & tRight, int64_t iTotalDocs )
 {
-	assert ( m_pLeft && m_pRight );
-
-	auto tLeftEstimate = m_pLeft->Estimate(iTotalDocs);
-	auto tRightEstimate = m_pRight->Estimate(iTotalDocs);
+	auto tLeftEstimate = tLeft.Estimate(iTotalDocs);
+	auto tRightEstimate = tRight.Estimate(iTotalDocs);
 
 	float fIntersection = float(tLeftEstimate.m_iDocs)/iTotalDocs*float(tRightEstimate.m_iDocs)/iTotalDocs;
 	int64_t iIntersectionDocs = int64_t(fIntersection*iTotalDocs);
@@ -5704,6 +5911,19 @@ NodeEstimate_t ExtOr_c::Estimate ( int64_t iTotalDocs ) const
 
 	float fMergeCost = float(tLeftEstimate.m_iDocs + tRightEstimate.m_iDocs)*COST_SCALE*10.0f;
 	return { tLeftEstimate.m_fCost + tRightEstimate.m_fCost + fMergeCost, iResDocs, tLeftEstimate.m_iTerms + tRightEstimate.m_iTerms };
+}
+
+
+NodeEstimate_t ExtOr_c::Estimate ( int64_t iTotalDocs ) const
+{
+	assert ( m_pLeft && m_pRight );
+	return EstimateOr ( *m_pLeft, *m_pRight, iTotalDocs );
+}
+
+
+NodeEstimate_t ExtMixedOr_c::Estimate ( int64_t iTotalDocs ) const
+{
+	return EstimateOr ( *m_dChildren[0].m_pNode, *m_dChildren[1].m_pNode, iTotalDocs );
 }
 
 //////////////////////////////////////////////////////////////////////////

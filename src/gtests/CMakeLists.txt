@@ -8,6 +8,7 @@ endif ()
 
 set ( GTESTS_SRC
 		gtests_bitmap.cpp
+		gtests_intersection.cpp
 		gtests_docidlookup.cpp
 		gtests_rtstuff.cpp
 		gtests_windowcount.cpp

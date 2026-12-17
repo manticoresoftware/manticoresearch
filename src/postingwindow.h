@@ -66,9 +66,20 @@ struct DecodedPostingRows_t
 		if ( m_pRows[i]>=tTarget )
 			return i;
 
+		// In a sorted group the number of smaller row IDs is the offset of
+		// the first match or overshoot. The fixed-size loop allows vectorization.
 		constexpr int STEP = 8;
-		while ( i+STEP<=m_iEnd && m_pRows[i+STEP-1]<tTarget )
+		while ( i+STEP<=m_iEnd )
+		{
+			int iBelow = 0;
+			for ( int j=0; j<STEP; ++j )
+				iBelow += m_pRows[i+j]<tTarget;
+
+			if ( iBelow<STEP )
+				return i+iBelow;
+
 			i += STEP;
+		}
 
 		while ( m_pRows[i]<tTarget )
 			++i;

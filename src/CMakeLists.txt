@@ -53,6 +53,7 @@ add_subdirectory ( dict )
 add_subdirectory ( sphinxquery )
 add_subdirectory ( indexing_sources )
 add_subdirectory ( postings )
+add_subdirectory ( postings/intersection )
 
 set ( POSTING_PRODUCER_SOURCES
 		postingsproducers/termproducer.cpp postingsproducers/andproducer.cpp
@@ -95,6 +96,7 @@ int main() { return 0; }" SEARCH_TARGET_X86 )
 
 		check_cxx_compiler_flag ( "${SEARCH_BRANCH_ALIGNMENT_FLAG}" SEARCH_HAVE_BRANCH_ALIGNMENT )
 		if ( SEARCH_HAVE_BRANCH_ALIGNMENT )
+			target_compile_options ( manticore_intersection PRIVATE "${SEARCH_BRANCH_ALIGNMENT_FLAG}" )
 			set_property ( SOURCE sphinxsearch.cpp diskqword.cpp postingwindow.cpp ${POSTING_PRODUCER_SOURCES} postings/blockwindow.cpp APPEND PROPERTY COMPILE_OPTIONS "${SEARCH_BRANCH_ALIGNMENT_FLAG}" )
 		endif ()
 		unset ( SEARCH_BRANCH_ALIGNMENT_FLAG )
@@ -111,7 +113,7 @@ target_link_libraries ( indexcheck PRIVATE lextra roaring::roaring )
 target_link_libraries ( lmanticore PUBLIC indexcheck )
 
 target_link_libraries ( lmanticore PUBLIC lextra indexcheck conversion manticore_std stripper tokenizer
-		schema dict sphinxquery sourcedoc lmanticore_coro manticore_postings )
+		schema dict sphinxquery sourcedoc lmanticore_coro manticore_postings manticore_intersection )
 
 if (WITH_ICU OR WITH_JIEBA)
 	add_library ( lcjk cjkpreprocessor.cpp )

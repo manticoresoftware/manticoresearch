@@ -11,7 +11,7 @@
 #include "andproducer.h"
 #include "../andproducerbase.h"
 
-#include "postings/codec.h"
+#include "postings/intersection/intersection.h"
 
 #include <algorithm>
 #include <array>
@@ -41,7 +41,9 @@ private:
 	bool						IntersectTwoTerms ( const MatchWindow_t & tWindow );
 	bool						IntersectManyTerms ( const MatchWindow_t & tWindow );
 
-	using RowOrdinals_t = std::array<uint16_t,postings::MAX_VALUES>;
+	using RowOrdinals_t = intersection::RowOrdinals_t;
+
+	intersection::IntersectMany_fn		m_fnIntersectMany = intersection::GetOperations().m_fnIntersectMany;
 
 	std::unique_ptr<RowOrdinals_t[]>	m_pOrdinals;
 	bool							m_bHaveOrdinals = false;
@@ -123,8 +125,6 @@ int BlockAndProducer_c::MergeBalancedRows ( const DecodedPostingRows_t & tLeft, 
 }
 
 
-// Save each term's posting index in the same output slot. A rejected candidate
-// leaves the slot available for the next row from the leading list.
 bool BlockAndProducer_c::IntersectManyTerms ( const MatchWindow_t & tWindow )
 {
 	constexpr int MAX_TERMS = 8;
@@ -143,55 +143,9 @@ bool BlockAndProducer_c::IntersectManyTerms ( const MatchWindow_t & tWindow )
 	if ( !m_pOrdinals )
 		m_pOrdinals = std::make_unique<RowOrdinals_t[]>(iTerms);
 
-	m_iCount = 0;
-	const auto & tLead = dTerms[0];
-	int iNext = tLead.m_iBegin;
-	while ( iNext<tLead.m_iEnd )
-	{
-		const int i = iNext++;
-		const RowID_t tRow = tLead.m_pRows[i];
-		if ( tRow>=tWindow.m_uEnd )
-		{
-			m_tNext = tRow;
-			break;
-		}
-
-		if ( tRow<tWindow.m_tMin || !tLead.PassesFieldCheck(i) )
-			continue;
-
-		int iTerm = 1;
-		for ( ; iTerm<iTerms; ++iTerm )
-		{
-			auto & tTerm = dTerms[iTerm];
-			int & j = tTerm.m_iBegin;
-			j = tTerm.AdvanceTo ( j, tRow );
-			const RowID_t tOther = tTerm.m_pRows[j];
-			if ( tOther>tRow )
-			{
-				// This term has no rows in [tRow,tOther). Skip that gap in the lead.
-				if ( tOther>=tWindow.m_uEnd )
-				{
-					m_tNext = tOther;
-					return true;
-				}
-
-				iNext = tLead.AdvanceTo ( iNext, tOther );
-				break;
-			}
-
-			if ( !tTerm.PassesFieldCheck(j) )
-				break;
-
-			m_pOrdinals[iTerm][m_iCount] = uint16_t(j++);
-		}
-
-		if ( iTerm==iTerms )
-		{
-			m_pOrdinals[0][m_iCount] = uint16_t(i);
-			m_dRows[m_iCount++] = tRow;
-		}
-	}
-
+	const auto tResult = m_fnIntersectMany ( dTerms, iTerms, tWindow, m_dRows.data(), m_pOrdinals.get() );
+	m_iCount = tResult.m_iCount;
+	m_tNext = tResult.m_tNext;
 	return true;
 }
 

@@ -14,7 +14,7 @@ if ( CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR )
 	enable_testing ()
 endif ()
 
-option ( WITH_POSTINGS_SIMD "Build baseline x86-64 SSE2 posting packing kernels" ON )
+option ( WITH_POSTINGS_SIMD "Build baseline x86-64 SSE2 posting kernels" ON )
 option ( WITH_POSTINGS_TOOLS "Build posting codec tests and benchmark" ${POSTINGS_STANDALONE} )
 add_library ( manticore_postings STATIC codec.cpp packing.cpp hitrefs.cpp stream.cpp streamvalidation.cpp )
 set_source_files_properties ( streamvalidation.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON )

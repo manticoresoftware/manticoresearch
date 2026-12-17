@@ -356,7 +356,7 @@ public:
 	CSphTightVector<CSphRowitem>	m_dRows GUARDED_BY ( m_tLock );				///< row data storage
 	CSphTightVector<BYTE>			m_dBlobs GUARDED_BY ( m_tLock );            ///< storage for blob attrs
 	CSphVector<BYTE>				m_dKeywordCheckpoints;
-	std::atomic<int64_t> *			m_pRAMCounter = nullptr;///< external RAM counter
+	std::shared_ptr<std::atomic<int64_t>> m_pRAMCounter; ///< shared with the table and retained snapshots
 	OpenHashTable_T<DocID_t, RowID_t>	m_tDocIDtoRowID;		///< speeds up docid-rowid lookups
 	OpenHashTable_T<UuidDocidKey_t, DocID_t, UuidDocidKeyHash_fn> m_tUuidDocID { 0 }; ///< speeds up UUID public-id lookups
 	DeadRowMap_Ram_c				m_tDeadRowMap;

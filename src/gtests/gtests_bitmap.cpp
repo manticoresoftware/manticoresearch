@@ -225,3 +225,31 @@ TEST ( DeadRowSnapshot, ExistingWordsAndTail )
 	EXPECT_EQ(*pWords,7U);
 	EXPECT_EQ(iAvailable,DeadRowMapVersion_c::PAGE_WORDS-1);
 }
+
+TEST ( DeadRowSnapshot, TrackedAllocations )
+{
+	using Map = DeadRowMapVersion_c;
+	auto pBytes = std::make_shared<DeadRowMemory_c>();
+	auto pOld = Map::Create ( 4194304, nullptr, pBytes );
+	ASSERT_TRUE(pOld->Set(10));
+	const auto iBefore = pBytes->Bytes();
+	ASSERT_GT(iBefore,0);
+
+	// References themselves do not allocate bitmap memory.
+	auto pReader = pOld;
+	EXPECT_EQ(pBytes->Bytes(),iBefore);
+	auto pNew = pOld->Clone();
+	ASSERT_TRUE(pNew->Set(11));
+	ASSERT_TRUE(pNew->Set(Map::PAGE_WORDS*32*Map::DIR_PAGES));
+	const auto iWithReader = pBytes->Bytes();
+	EXPECT_GT(iWithReader,iBefore);
+	EXPECT_FALSE(pReader->IsSet(11));
+
+	pOld.reset();
+	EXPECT_EQ(pBytes->Bytes(),iWithReader);
+	pReader.reset();
+	EXPECT_LT(pBytes->Bytes(),iWithReader);
+	EXPECT_TRUE(pNew->IsSet(11));
+	pNew.reset();
+	EXPECT_EQ(pBytes->Bytes(),0);
+}

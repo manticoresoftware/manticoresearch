@@ -5,6 +5,7 @@ import concurrent.futures
 import http.client
 import json
 import threading
+import time
 
 
 HOST = "127.0.0.1"
@@ -29,7 +30,7 @@ def connect():
 
 
 def replace(conn, table, size, generation):
-    values = ",".join(f"({doc_id}, 'needle', {generation})"
+    values = ",".join(f"({doc_id}, 'needle {generation}', {generation})"
                       for doc_id in range(1, size + 1))
     result = sql(conn, f"REPLACE INTO {table} (id, body, generation) VALUES {values}")
     if result["total"] != size:
@@ -49,7 +50,7 @@ def snapshot(conn, table, count_only=False, fullscan=False):
 
 
 def valid(row, size, count_only=False):
-    return int(row["n"]) == size and (
+    return not row.get("stored_mismatch") and int(row["n"]) == size and (
         count_only or int(row["lo"]) == int(row["hi"]))
 
 
@@ -60,7 +61,22 @@ def verify_committed(conn, table, size, generation):
                            f"generation {generation}, got {row!r}")
 
 
-def run_case(name, size, rounds, disk=False):
+def stored_snapshot(conn, table, size, fullscan):
+    where = "" if fullscan else "WHERE MATCH('needle')"
+    rows = sql(conn, f"SELECT id, generation, body FROM {table} {where} "
+                     f"ORDER BY id ASC LIMIT {size} OPTION max_matches=10000, cutoff=0, ranker=none")["data"]
+    generations = {int(row["generation"]) for row in rows}
+    if len(rows) != size or len(generations) != 1 or any(
+            int(row["id"]) != i or row["body"] != f"needle {row['generation']}"
+            for i, row in enumerate(rows, 1)):
+        return {"n": len(rows), "lo": min(generations, default=-1),
+                "hi": max(generations, default=-1), "stored_mismatch": True,
+                "sample": rows[:2]}
+    generation = generations.pop()
+    return {"n": len(rows), "lo": generation, "hi": generation}
+
+
+def run_case(name, size, rounds, disk=False, stored=False):
     table = f"issue397_{name}"
     with_connection = connect()
     stop = threading.Event()
@@ -73,14 +89,16 @@ def run_case(name, size, rounds, disk=False):
         bad = None
         try:
             # Ensure every reader can execute its query before starting writes.
-            row = snapshot(conn, table, count_only, fullscan)
+            row = (stored_snapshot(conn, table, size, fullscan) if stored
+                   else snapshot(conn, table, count_only, fullscan))
             if not valid(row, size, count_only):
                 raise RuntimeError(f"Invalid initial state: {row!r}")
             ready.wait()
             if not begun.wait(timeout=30):
                 raise RuntimeError("Writer did not start")
             while not stop.is_set():
-                row = snapshot(conn, table, count_only, fullscan)
+                row = (stored_snapshot(conn, table, size, fullscan) if stored
+                   else snapshot(conn, table, count_only, fullscan))
                 checked += 1
                 if not valid(row, size, count_only) and bad is None:
                     bad = row
@@ -180,6 +198,8 @@ def main():
         run_case("single", 1, 2000),
         run_case("ram_batch", 4096, 80),
         run_case("disk_batch", 4096, 20, disk=True),
+        run_case("stored_ram", 512, 100, stored=True),
+        run_case("stored_disk", 512, 25, disk=True, stored=True),
         run_freeze_case(),
     ]
     if not all(results):

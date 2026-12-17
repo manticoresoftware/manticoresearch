@@ -1086,7 +1086,7 @@ int AggrResult_t::GetLength () const
 	return iCount;
 }
 
-bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff )
+bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff, std::shared_ptr<const DocstoreReader_i> pOwner )
 {
 	assert ( pQueue );
 
@@ -1099,6 +1099,7 @@ bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader
 	// extract matches from sorter
 	auto & tOneRes = m_dResults.Add ();
 	tOneRes.m_pDocstore = pDocstore;
+	tOneRes.m_pDocstoreOwner = std::move(pOwner);
 	tOneRes.m_iTag = iTag;
 	tOneRes.FillFromSorter ( pQueue );
 
@@ -1112,10 +1113,11 @@ bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader
 	return true;
 }
 
-void AggrResult_t::AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema )
+void AggrResult_t::AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema, std::shared_ptr<const DocstoreReader_i> pOwner )
 {
 	auto & tOneRes = m_dResults.Add();
 	tOneRes.m_pDocstore = pDocstore;
+	tOneRes.m_pDocstoreOwner = std::move(pOwner);
 	tOneRes.m_iTag = iTag;
 	tOneRes.m_tSchema = tSchema;
 }
@@ -11503,6 +11505,8 @@ static void AddDiskIndexStatus ( VectorLike & dStatus, const CSphIndex * pIndex,
 		dStatus.MatchTupletf ( "mem_limit", "%l", tStatus.m_iMemLimit );
 		dStatus.MatchTupletf ( "mem_limit_rate", "%0.2F%%", PercentOf ( tStatus.m_fSaveRateLimit, 1.0, 2 ) );
 		dStatus.MatchTupletf ( "ram_bytes_retired", "%l", tStatus.m_iRamRetired );
+		if ( tStatus.m_iVisibilityBytes )
+			dStatus.MatchTupletf ( "visibility_bytes", "%l", tStatus.m_iVisibilityBytes );
 		dStatus.MatchTupletf ( "optimizing", "%l", tStatus.m_iOptimizesCount );
 		dStatus.MatchTupletf ( "locked", "%d", tStatus.m_iLockCount );
 	}

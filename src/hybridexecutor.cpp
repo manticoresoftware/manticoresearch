@@ -619,6 +619,7 @@ bool HybridExecutor_c::RunSubQuery ( const CSphQuery & tQuery, const CSphMultiQu
 	tSubArgs.m_iTotalDocs = tArgs.m_iTotalDocs;
 	tSubArgs.m_iThreads = tArgs.m_iThreads;
 	tSubArgs.m_iTotalThreads = tArgs.m_iTotalThreads;
+	tSubArgs.m_pReadSnapshot = tArgs.m_pReadSnapshot;
 
 	ISphMatchSorter * pSorterRaw = tSubResult.m_pSorter.get();
 	if ( !m_pIndex->MultiQuery ( tResult, tQuery, { &pSorterRaw, 1 }, tSubArgs ) )
@@ -962,7 +963,8 @@ bool HybridExecutor_c::Execute ( CSphQueryResult & tResult, ISphMatchSorter * pO
 		tMeta.MergeWordStats ( m_dSubResults[i].m_tMeta );
 
 	// propagate docstore from the index so postlimit expressions (stored fields) work
-	tResult.m_pDocstore = m_pIndex;
+	tResult.m_pDocstoreOwner = tArgs.m_pReadSnapshot;
+	tResult.m_pDocstore = tResult.m_pDocstoreOwner ? tResult.m_pDocstoreOwner.get() : m_pIndex;
 
 	return true;
 }

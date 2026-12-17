@@ -15,6 +15,8 @@
 #include "sphinxint.h"
 #include "attribute.h"
 #include "sphinxrt.h"
+#include "docstore.h"
+#include "killlist.h"
 #include "sphinxsort.h"
 #include "searchdaemon.h"
 #include "binlog.h"
@@ -858,4 +860,76 @@ TEST ( FastCount, Aggregate64 )
 	CSphMatch tMatch;
 	ASSERT_EQ ( pSorter->Flatten ( &tMatch ), 1 );
 	EXPECT_EQ ( tMatch.GetAttr ( pSorter->GetSchema()->GetAttr("@count")->m_tLocator ), 2*iLarge );
+}
+
+// Hold a real RT snapshot across a committed replacement and flush. No timing
+// assumptions: the same coroutine still owns the reader when the writer returns.
+TEST_F ( RT, CowPinnedDocstore )
+{
+	if ( !RtCowVisibilityEnabled() )
+		GTEST_SKIP() << "run with MANTICORE_RT_COW_VISIBILITY=1";
+
+	static constexpr const char * COW_PATH = "test_cow_pinned_docstore";
+	DeleteAttachTestFiles(COW_PATH);
+	Threads::CallCoroutine ( [&] {
+		CSphSchema tSchema;
+		CSphColumnInfo tField ( "body" );
+		tField.m_uFieldFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED;
+		tSchema.AddField(tField);
+		CSphColumnInfo tId ( "id", SPH_ATTR_BIGINT );
+		tSchema.AddAttr ( tId, false );
+
+		auto pDict = sphCreateDictionaryCRC ( tDictSettings, nullptr, pTok, "cow", false, 32, nullptr, sError );
+		ASSERT_TRUE(pDict);
+		auto pIndex = sphCreateIndexRT ( "cow_pinned_docstore", COW_PATH, tSchema, 32*1024*1024 );
+		pIndex->SetTokenizer ( pTok->Clone(SPH_CLONE_INDEX) );
+		pIndex->SetDictionary ( pDict->Clone() );
+		pIndex->PostSetup();
+		StrVec_t dWarnings;
+		ASSERT_TRUE(pIndex->Prealloc(false,nullptr,dWarnings));
+
+		auto fnReplace = [&] ( const char * szText, bool bReplace ) {
+			InsertDocData_c tDoc(pIndex->GetMatchSchema());
+			tDoc.SetID(101);
+			tDoc.m_dFields.Add ( { szText, (int64_t)strlen(szText) } );
+			RtAccum_t tAcc;
+			CSphString sFilter;
+			sError = "";
+			return pIndex->AddDocument(tDoc,bReplace,sFilter,sError,sWarning,&tAcc)
+				&& pIndex->Commit(nullptr,&tAcc,&sError);
+		};
+
+		ASSERT_TRUE(fnReplace("old text",false)) << sError.cstr();
+		auto pOld = pIndex->CreateReadSnapshot();
+		ASSERT_TRUE(pOld);
+
+		auto fnCheck = [&] ( const DocstoreReader_i & tReader, const char * szExpected ) {
+			DocstoreSession_c tSession;
+			tReader.CreateReader(tSession.GetUID());
+			DocstoreDoc_t tDoc;
+			ASSERT_TRUE(tReader.GetDoc(tDoc,101,nullptr,tSession.GetUID(),false));
+			ASSERT_EQ(tDoc.m_dFields.GetLength(),1);
+			const auto & dField = tDoc.m_dFields[0];
+			ASSERT_GE(dField.GetLength(),(int)strlen(szExpected));
+			EXPECT_EQ(memcmp(dField.Begin(),szExpected,strlen(szExpected)),0);
+		};
+
+		// The replacement completes while the old RAM snapshot is pinned.
+		ASSERT_TRUE(fnReplace("new text",true)) << sError.cstr();
+		fnCheck(*pOld,"old text");
+		fnCheck(*pIndex,"new text");
+
+		ASSERT_TRUE(pIndex->ForceDiskChunk());
+		auto pDisk = pIndex->CreateReadSnapshot();
+		ASSERT_TRUE(pDisk);
+		ASSERT_TRUE(fnReplace("third text",true)) << sError.cstr();
+		fnCheck(*pOld,"old text");
+		fnCheck(*pDisk,"new text");
+		fnCheck(*pIndex,"third text");
+
+		CSphIndexStatus tStatus;
+		pIndex->GetStatus(&tStatus);
+		EXPECT_GT(tStatus.m_iVisibilityBytes,0);
+	});
+	DeleteAttachTestFiles(COW_PATH);
 }

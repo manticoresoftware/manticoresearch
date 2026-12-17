@@ -1132,9 +1132,18 @@ CSphRefcountedPtr<RefCountedVec_T<CHUNK>> SliceToVec ( const VecTraits_T<CHUNK> 
 // Version roots are published with the chunk lists; keys survive chunk filtering.
 struct RtVisibility_t
 {
-	std::unordered_map<const DiskChunk_c *, DeadRowVersionPtr_t> m_dDisk;
-	std::unordered_map<const RtSegment_t *, DeadRowVersionPtr_t> m_dRam;
+	using DiskKey_t = const DiskChunk_c *;
+	using RamKey_t = const RtSegment_t *;
+	using DiskAlloc_t = DeadRowAllocator_t<std::pair<const DiskKey_t,DeadRowVersionPtr_t>>;
+	using RamAlloc_t = DeadRowAllocator_t<std::pair<const RamKey_t,DeadRowVersionPtr_t>>;
+	std::unordered_map<DiskKey_t,DeadRowVersionPtr_t,std::hash<DiskKey_t>,std::equal_to<DiskKey_t>,DiskAlloc_t> m_dDisk;
+	std::unordered_map<RamKey_t,DeadRowVersionPtr_t,std::hash<RamKey_t>,std::equal_to<RamKey_t>,RamAlloc_t> m_dRam;
 	int64_t m_iTotalDocs = 0;
+
+	explicit RtVisibility_t ( const std::shared_ptr<DeadRowMemory_c> & pMemory )
+		: m_dDisk ( DiskAlloc_t(pMemory) )
+		, m_dRam ( RamAlloc_t(pMemory) )
+	{}
 };
 
 struct ConstRtData {
@@ -1187,6 +1196,9 @@ class RtData_c
 	ConstDiskChunkVecRefPtr_t	m_pChunks GUARDED_BY ( m_tLock );
 	ConstRtSegVecRefPtr_t		m_pSegments GUARDED_BY ( m_tLock );
 	std::shared_ptr<const RtVisibility_t> m_pVisibility GUARDED_BY ( m_tLock );
+	std::shared_ptr<DeadRowMemory_c> m_pRamVisibilityMemory;
+	std::shared_ptr<DeadRowMemory_c> m_pDiskVisibilityMemory;
+	std::shared_ptr<DeadRowMemory_c> m_pStateVisibilityMemory;
 
 	friend class RtWriter_c;
 
@@ -1196,10 +1208,30 @@ public:
 		m_pChunks = new DiskChunkVec_c;
 		m_pSegments = new RtSegVec_c;
 		if ( RtCowVisibilityEnabled() )
-			m_pVisibility = std::make_shared<RtVisibility_t>();
+		{
+			m_pRamVisibilityMemory = std::make_shared<DeadRowMemory_c>();
+			m_pDiskVisibilityMemory = std::make_shared<DeadRowMemory_c>();
+			m_pStateVisibilityMemory = std::make_shared<DeadRowMemory_c>();
+			m_pVisibility = NewVisibility();
+		}
 	}
 
 	~RtData_c () = default;
+
+	int64_t RamVisibilityBytes() const { return m_pRamVisibilityMemory ? m_pRamVisibilityMemory->Bytes() : 0; }
+	int64_t VisibilityBytes() const
+	{
+		return RamVisibilityBytes() + (m_pDiskVisibilityMemory ? m_pDiskVisibilityMemory->Bytes() : 0)
+			+ (m_pStateVisibilityMemory ? m_pStateVisibilityMemory->Bytes() : 0);
+	}
+
+private:
+	std::shared_ptr<RtVisibility_t> NewVisibility() const
+	{
+		return std::allocate_shared<RtVisibility_t> ( DeadRowAllocator_t<RtVisibility_t>(m_pStateVisibilityMemory), m_pStateVisibilityMemory );
+	}
+
+public:
 
 	ConstDiskChunkRefPtr_t DiskChunkByID ( int iChunkID ) const EXCLUDES ( m_tLock )
 	{
@@ -1290,6 +1322,75 @@ struct RtGuard_t
 		return i!=p->m_dDisk.end() ? i->second.get() : nullptr;
 	}
 };
+
+// The result may be evaluated after MultiQuery has returned. Keep the chunk
+// lists, bitmaps and field descriptors together until the last result owner dies.
+static bool GetDocFromRtSnapshot ( const RtGuard_t & tGuard, DocstoreDoc_t & tDoc, DocID_t tDocID,
+	const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack )
+{
+	for ( const auto & i : tGuard.m_dRamSegs )
+	{
+		assert(i);
+		if ( !i->m_pDocstore )
+			continue;
+		RowID_t tRowID = i->GetRowidByDocid(tDocID);
+		if ( tRowID==INVALID_ROWID || i->m_tDeadRowMap.IsSet(tRowID,tGuard.RamVersion(i.Ptr())) )
+			continue;
+
+		tDoc = i->m_pDocstore->GetDoc ( tRowID, pFieldIds, iSessionId, bPack );
+		return true;
+	}
+
+	for ( const auto & i : tGuard.m_dDiskChunks )
+	{
+		assert(i);
+		if ( i->Cidx().GetDocAtVersion ( tDoc, tDocID, pFieldIds, iSessionId, bPack, tGuard.DiskVersion(i.Ptr()) ) )
+			return true;
+	}
+
+	return false;
+}
+
+class RtSnapshotDocstore_c final : public DocstoreReader_i
+{
+public:
+	RtSnapshotDocstore_c ( ConstRtData tData, std::shared_ptr<const DocstoreFields_i> pFields )
+		: m_tGuard ( std::move(tData) ), m_pFields ( std::move(pFields) )
+	{}
+
+	ConstRtData Data() const { return m_tGuard.m_tSegmentsAndChunks; }
+
+	void CreateReader ( int64_t iSessionId ) const final
+	{
+		for ( const auto & pChunk : m_tGuard.m_dDiskChunks )
+			pChunk->Cidx().CreateReader(iSessionId);
+	}
+
+	bool GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final
+	{
+		return GetDocFromRtSnapshot ( m_tGuard, tDoc, tDocID, pFieldIds, iSessionId, bPack );
+	}
+
+	int GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final
+	{
+		return m_pFields ? m_pFields->GetFieldId(sName,eType) : -1;
+	}
+
+private:
+	RtGuard_t m_tGuard;
+	std::shared_ptr<const DocstoreFields_i> m_pFields;
+};
+
+static void SetRtResultDocstore ( CSphQueryResult & tResult, const RtGuard_t & tGuard, const std::shared_ptr<DocstoreFields_i> & pFields, const DocstoreReader_i * pIndex )
+{
+	tResult.m_pDocstoreOwner.reset();
+	tResult.m_pDocstore = nullptr;
+	if ( !pFields )
+		return;
+	if ( tGuard.m_tSegmentsAndChunks.m_pVisibility )
+		tResult.m_pDocstoreOwner = std::make_shared<RtSnapshotDocstore_c> ( tGuard.m_tSegmentsAndChunks, pFields );
+	tResult.m_pDocstore = tResult.m_pDocstoreOwner ? tResult.m_pDocstoreOwner.get() : pIndex;
+}
 
 CSphVector<int> GetChunkIds ( const VecTraits_T<DiskChunkRefPtr_t> & dChunks )
 {
@@ -1391,16 +1492,18 @@ public:
 			auto tOld = m_tOwner.RtData();
 			const auto & dRam = m_pNewRamSegs ? *m_pNewRamSegs : *tOld.m_pSegs;
 			const auto & dDisk = m_pNewDiskChunks ? *m_pNewDiskChunks : *tOld.m_pChunks;
-			pVisibility = std::make_shared<RtVisibility_t>();
+			pVisibility = m_tOwner.NewVisibility();
+			pVisibility->m_dRam.reserve(dRam.GetLength());
+			pVisibility->m_dDisk.reserve(dDisk.GetLength());
 			for ( const auto & pSeg : dRam )
 			{
-				auto pVersion = pSeg->m_tDeadRowMap.Snapshot();
+				auto pVersion = pSeg->m_tDeadRowMap.Snapshot(m_tOwner.m_pRamVisibilityMemory);
 				pVisibility->m_iTotalDocs += pVersion->GetNumAlive();
 				pVisibility->m_dRam.emplace(pSeg.Ptr(),std::move(pVersion));
 			}
 			for ( const auto & pChunk : dDisk )
 			{
-				auto pVersion = pChunk->Cidx().SnapshotDeadRows();
+				auto pVersion = pChunk->Cidx().SnapshotDeadRows(m_tOwner.m_pDiskVisibilityMemory);
 				assert(pVersion);
 				pVisibility->m_iTotalDocs += pVersion ? pVersion->GetNumAlive() : pChunk->Cidx().GetCount();
 				pVisibility->m_dDisk.emplace(pChunk.Ptr(),std::move(pVersion));
@@ -1809,6 +1912,7 @@ public:
 
 	void				SetDebugCheck ( bool bCheckIdDups, int iCheckChunk ) final;
 
+	std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot() const final;
 	void				CreateReader ( int64_t iSessionId ) const final;
 	bool				GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final;
 	int					GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final;
@@ -1834,7 +1938,7 @@ private:
 	int							m_iStride;
 	uint64_t					m_uSchemaHash = 0;
 	UuidDocidRegistryPtr_t		m_pUuidRegistry;
-	std::atomic<int64_t>		m_iRamChunksAllocatedRAM { 0 };
+	std::shared_ptr<std::atomic<int64_t>> m_pRamChunksAllocatedRAM = std::make_shared<std::atomic<int64_t>>(0);
 
 	std::atomic<bool>			m_bOptimizeStop { false };
 	std::atomic<int>			m_iManualOptimizeCutoff { 0 };
@@ -1880,7 +1984,7 @@ private:
 	CSphFixedVector<int64_t>	m_dFieldLensDisk { SPH_MAX_FIELDS };	///< field lengths summed over all disk chunks
 	CSphVector<SphWordID_t>		m_dHitlessWords;
 
-	std::unique_ptr<DocstoreFields_i> m_pDocstoreFields;	// rt index doesn't have its own docstore, but it must keep all fields to get their ids for GetDoc
+	std::shared_ptr<DocstoreFields_i> m_pDocstoreFields;	// rt index doesn't have its own docstore, but it must keep all fields to get their ids for GetDoc
 	mutable int					m_iTrackFailedRamActions;
 	int							m_iAlterGeneration = 0;		// increased every time index altered
 
@@ -3968,7 +4072,7 @@ ConstRtSegmentRefPtf_t RtIndex_c::AdoptSegment ( RtSegment_t * pNewSeg )
 	if ( pNewSeg )
 	{
 		pNewSeg->AddRef ();
-		pNewSeg->m_pRAMCounter = &m_iRamChunksAllocatedRAM;
+		pNewSeg->m_pRAMCounter = m_pRamChunksAllocatedRAM;
 		pNewSeg->UpdateUsedRam();
 	}
 	return tResult;
@@ -4167,8 +4271,12 @@ bool RtIndex_c::MergeSegmentsStep ( MergeSeg_e eVal ) REQUIRES ( m_tWorkers.Seri
 {
 	TRACE_SCHED ( "rt", "MergeSegmentsStep" );
 	// collect all RAM segments not occupied by any op (only ops we know is 'merge segments' and 'save ram chunk')
-	int64_t iHardRamLeft { m_iRtMemLimit };
-	int64_t iSoftRamLeft { m_iSoftRamLimit };
+	// Include RAM COW allocations (including retained pages) in the RAM
+	// flush budget. Disk chunk visibility remains separately accounted;
+	// flushing RAM cannot reclaim the current disk bitmap.
+	const int64_t iVisibilityRAM = m_tRtChunks.RamVisibilityBytes();
+	int64_t iHardRamLeft { m_iRtMemLimit-iVisibilityRAM };
+	int64_t iSoftRamLeft { m_iSoftRamLimit-iVisibilityRAM };
 	LazyVector_T<ConstRtSegmentRefPtf_t> dSegments;
 	for ( const auto& dSeg : *m_tRtChunks.RamSegs() )
 	{
@@ -4184,6 +4292,11 @@ bool RtIndex_c::MergeSegmentsStep ( MergeSeg_e eVal ) REQUIRES ( m_tWorkers.Seri
 	TRACE_COUNTER ( "mem", perfetto::CounterTrack ( "HardRamLeft", "bytes" ).set_unit_multiplier ( 1024 ), iHardRamLeft >> 10 );
 
 	RTLOGV << "Totally we have " << m_tRtChunks.GetRamSegmentsCount() << " segments onboard.";
+
+	// Old pinned versions may alone exceed the budget. There is nothing
+	// to flush when the RAM segment list is empty.
+	if ( dSegments.IsEmpty() && iVisibilityRAM )
+		return false;
 
 	std::pair<int, int> tSmallest;
 	auto eMergeAction = CheckWeCanMerge ( tSmallest, dSegments, iHardRamLeft, iSoftRamLeft, eVal == MergeSeg_e::NEWSEG );
@@ -5590,7 +5703,7 @@ RtActionResult_e RtIndex_c::SaveDiskChunk ( bool bForced, bool bEmergent ) REQUI
 	UpdateUnlockedCount();
 
 	RTSAVELOG << "SaveDiskChunk process " << dSegments.GetLength() << " segments. Active jobs " << m_tNSavesNow.GetValue() << ", op " << iSaveOp
-		<< " RAM visible+retired/locked/acquired " << iNotMyOpRAM + iMyOpRAM << "+" << m_iRamChunksAllocatedRAM.load ( std::memory_order_relaxed )- iNotMyOpRAM - iMyOpRAM << "/" << iNotMyOpRAM << "/" << iMyOpRAM;
+		<< " RAM visible+retired/locked/acquired " << iNotMyOpRAM + iMyOpRAM << "+" << m_pRamChunksAllocatedRAM->load ( std::memory_order_relaxed )- iNotMyOpRAM - iMyOpRAM << "/" << iNotMyOpRAM << "/" << iMyOpRAM;
 	if ( dSegments.IsEmpty() )
 		return RtActionResult_e::OK;
 
@@ -6336,7 +6449,7 @@ bool RtIndex_c::Prealloc ( bool bStripPath, FilenameBuilder_i * pFilenameBuilder
 	}
 
 	// neet to set m_iSoftRamLimit more than iUsedRam to prevent flush of disk chunk right after index load
-	int64_t iUsedRam = SegmentsGetUsedRam ( *m_tRtChunks.RamSegs() );
+	int64_t iUsedRam = SegmentsGetUsedRam ( *m_tRtChunks.RamSegs() ) + m_tRtChunks.RamVisibilityBytes();
 	RecalculateRateLimit ( iUsedRam, 1, false );
 
 	RunMergeSegmentsWorker();
@@ -9347,7 +9460,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	// FIXME! eliminate this const breakage
 	const_cast<CSphQuery*> ( &tQuery )->m_eMode = SPH_MATCH_EXTENDED2;
 
-	auto tRtData = RtData();
+	auto tRtData = tArgs.m_pReadSnapshot ? static_cast<const RtSnapshotDocstore_c *>(tArgs.m_pReadSnapshot.get())->Data() : RtData();
 
 	// debug hack (don't use ram chunk in debug modeling mode)
 	if_const( MODELING )
@@ -9518,7 +9631,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 		for ( auto i : dSorters )
 			tSSTransform.Transform ( i, tGuard );
 
-		tResult.m_pDocstore = m_tSchema.HasStoredFields () || m_tSchema.HasStoredAttrs() ? this : nullptr;
+		SetRtResultDocstore ( tResult, tGuard, m_pDocstoreFields, this );
 		tMeta.SetQueryTimeUs ( 0 );
 		return true;
 	}
@@ -9566,7 +9679,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	for ( auto i : dSorters )
 		tSSTransform.Transform ( i, tGuard );
 
-	tResult.m_pDocstore = m_tSchema.HasStoredFields() || m_tSchema.HasStoredAttrs() ? this : nullptr;
+	SetRtResultDocstore ( tResult, tGuard, m_pDocstoreFields, this );
 	tMeta.SetQueryTimeUs ( sphMicroTimer() - tmQueryStart );
 	tMeta.m_iCpuTime += sphTaskCpuTimer ()-tmCpuQueryStart;
 	return true;
@@ -12174,8 +12287,9 @@ void RtIndex_c::GetStatus ( CSphIndexStatus * pRes ) const
 	pRes->m_iDead = SegmentsGetDeadRows ( tGuard.m_dRamSegs );
 
 	pRes->m_iRamChunkSize = iUsedRam + tGuard.m_dRamSegs.GetLength()*int(sizeof(RtSegment_t));
-	pRes->m_iRamUse = sizeof( RtIndex_c ) + pRes->m_iRamChunkSize + ( m_pUuidRegistry ? m_pUuidRegistry->AllocatedBytes() : 0 );
-	pRes->m_iRamRetired = m_iRamChunksAllocatedRAM.load(std::memory_order_relaxed) - iUsedRam;
+	pRes->m_iVisibilityBytes = m_tRtChunks.VisibilityBytes();
+	pRes->m_iRamUse = sizeof( RtIndex_c ) + pRes->m_iRamChunkSize + pRes->m_iVisibilityBytes + ( m_pUuidRegistry ? m_pUuidRegistry->AllocatedBytes() : 0 );
+	pRes->m_iRamRetired = m_pRamChunksAllocatedRAM->load(std::memory_order_relaxed) - iUsedRam;
 
 	pRes->m_iMemLimit = m_iRtMemLimit;
 	pRes->m_fSaveRateLimit = m_fSaveRateLimit;
@@ -12633,29 +12747,18 @@ void RtIndex_c::CreateReader ( int64_t iSessionId ) const
 }
 
 
+std::shared_ptr<const DocstoreReader_i> RtIndex_c::CreateReadSnapshot() const
+{
+	if ( !RtCowVisibilityEnabled() )
+		return {};
+	return std::make_shared<RtSnapshotDocstore_c> ( RtData(), m_pDocstoreFields );
+}
+
+
 bool RtIndex_c::GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const
 {
 	auto tGuard = RtGuard();
-
-	for ( const auto & i : tGuard.m_dRamSegs )
-	{
-		assert ( i && i->m_pDocstore );
-		RowID_t tRowID = i->GetRowidByDocid(tDocID);
-		if ( tRowID==INVALID_ROWID || i->m_tDeadRowMap.IsSet(tRowID,tGuard.RamVersion(i.Ptr())) )
-			continue;
-
-		tDoc = i->m_pDocstore->GetDoc ( tRowID, pFieldIds, iSessionId, bPack );
-		return true;
-	}
-
-	for ( const auto & i : tGuard.m_dDiskChunks )
-	{
-		assert(i);
-		if ( i->Cidx().GetDocAtVersion ( tDoc, tDocID, pFieldIds, iSessionId, bPack, tGuard.DiskVersion(i.Ptr()) ) )
-			return true;
-	}
-
-	return false;
+	return GetDocFromRtSnapshot ( tGuard, tDoc, tDocID, pFieldIds, iSessionId, bPack );
 }
 
 

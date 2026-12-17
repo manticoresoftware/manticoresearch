@@ -823,7 +823,7 @@ public:
 				SafeDelete ( j.m_pSorter );
 	}
 
-	bool StoreSorter ( int iQuery, int iIndex, ISphMatchSorter * & pSorter, const DocstoreReader_i * pDocstore, int iTag ) const
+	bool StoreSorter ( int iQuery, int iIndex, ISphMatchSorter * & pSorter, const DocstoreReader_i * pDocstore, int iTag, const std::shared_ptr<const DocstoreReader_i> & pOwner ) const
 	{
 		// FACET head is the plain query wo group sorter and can not move all result set into single sorter
 		// could be replaced with !pSorter->IspSorter->IsGroupby()
@@ -831,7 +831,7 @@ public:
 			return false;
 
 		// take ownership of the sorter
-		m_dSorters[iQuery][iIndex] = { pSorter, pDocstore, iTag };
+		m_dSorters[iQuery][iIndex] = { pSorter, pDocstore, iTag, pOwner };
 		pSorter = nullptr;
 
 		return true;
@@ -875,7 +875,7 @@ public:
 			dResults[iQuery].m_iTotalMatches = tLastSorter.m_pSorter->GetTotalCount();
 
 			// we already assigned index/docstore tags to all matches; no need to do it again
-			if ( dResults[iQuery].AddResultset ( tLastSorter.m_pSorter, tLastSorter.m_pDocstore, tLastSorter.m_iTag, m_dQueries[iQuery].m_iCutoff ) )
+			if ( dResults[iQuery].AddResultset ( tLastSorter.m_pSorter, tLastSorter.m_pDocstore, tLastSorter.m_iTag, m_dQueries[iQuery].m_iCutoff, tLastSorter.m_pDocstoreOwner ) )
 				dResults[iQuery].m_dResults.Last().m_bTagsAssigned = true;
 
 			// add fake empty result sets for the other sources (for tag->docstore and tag->post-limit expressions lookup).
@@ -883,7 +883,7 @@ public:
 			for ( int iIndex = 0; iIndex<iNumIndexes-1; iIndex++ )
 			{
 				const SorterData_t & tSorter = *dValidSorters[iIndex];
-				dResults[iQuery].AddEmptyResultset ( tSorter.m_pDocstore, tSorter.m_iTag, *tSorter.m_pSorter->GetSchema() );
+				dResults[iQuery].AddEmptyResultset ( tSorter.m_pDocstore, tSorter.m_iTag, *tSorter.m_pSorter->GetSchema(), tSorter.m_pDocstoreOwner );
 			}
 		}
 	}
@@ -894,6 +894,7 @@ private:
 		ISphMatchSorter *			m_pSorter = nullptr;
 		const DocstoreReader_i *	m_pDocstore = nullptr;
 		int							m_iTag = 0;
+		std::shared_ptr<const DocstoreReader_i> m_pDocstoreOwner;
 	};
 
 	const VecTraits_T<CSphQuery> &			m_dQueries;
@@ -952,7 +953,9 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 
 	AggrResult_t & tNRes = dNAggrResults[iQuery];
 	int64_t tmQTimeForStatsUs = tNRes.GetQueryTimeUs();
-	auto pDocstore = bLocalMultiQueue ? tMqRes.m_pDocstore : dNResults[iQuery].m_pDocstore;
+	const auto & tLocalRes = bLocalMultiQueue ? tMqRes : dNResults[iQuery];
+	auto pDocstore = tLocalRes.m_pDocstore;
+	const auto & pDocstoreOwner = tLocalRes.m_pDocstoreOwner;
 
 	// multi-queue only returned one result set meta, so we need to replicate it
 	if ( bLocalMultiQueue )
@@ -989,8 +992,8 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 	m_dQueryIndexStats[iLocal].m_dStats[iQuery].m_uFoundRows = pSorter->GetTotalCount();
 
 	// extract matches from sorter
-	if ( !tGlobalSorters.StoreSorter ( iQuery, iLocal, dSorters[iQuery], pDocstore, iOrderTag ) )
-		tNRes.AddResultset ( pSorter, pDocstore, iOrderTag, m_dNQueries[iQuery].m_iCutoff );
+	if ( !tGlobalSorters.StoreSorter ( iQuery, iLocal, dSorters[iQuery], pDocstore, iOrderTag, pDocstoreOwner ) )
+		tNRes.AddResultset ( pSorter, pDocstore, iOrderTag, m_dNQueries[iQuery].m_iCutoff, pDocstoreOwner );
 
 	if ( !tNRes.m_sWarning.IsEmpty() )
 		dNFailuresSet[iQuery].Submit ( sLocal, szParent, tNRes.m_sWarning.cstr() );
@@ -1105,6 +1108,11 @@ void SearchHandler_c::RunLocalSearches()
 			auto& dNFailuresSet = tCtx.m_dFailuresSet;
 			auto& dNAggrResults = tCtx.m_dAggrResults;
 			auto& dNResults = tCtx.m_dResults;
+			for ( auto & tResult : dNResults )
+			{
+				tResult.m_pDocstore = nullptr;
+				tResult.m_pDocstoreOwner.reset();
+			}
 			auto* pExtra = tCtx.m_pExtra;
 
 			// publish crash query index
@@ -1166,6 +1174,7 @@ void SearchHandler_c::RunLocalSearches()
 				{
 					const CSphIndex * pJoinedIndex = dJoinedIndexes[0].m_dIndexes.GetLength() ? dJoinedIndexes[0].m_dIndexes[0] : nullptr;
 					auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, m_dNQueries.First().m_iMaxMatches, m_dPSInfo[iLocal].m_bForceSingleThread, &tCtx.m_tHook );
+					tMultiArgs.m_pReadSnapshot = pIndex->CreateReadSnapshot();
 					bResult = ExecuteHybridSearch ( pIndex, m_dNQueries, m_dNHybridFacetQueries, tQueueSettings, dNResults, dSorters, tMultiArgs );
 				}
 				else if ( bLocalMultiQueue )

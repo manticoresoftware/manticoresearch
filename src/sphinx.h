@@ -883,6 +883,7 @@ public:
 	CSphQueryResultMeta *	m_pMeta = nullptr; 		///< not owned
 	const BYTE *			m_pBlobPool = nullptr;	///< pointer to blob attr storage. Used only during calculations.
 	const DocstoreReader_i* m_pDocstore = nullptr;	///< pointer to docstore reader fixme! not need in aggr
+	std::shared_ptr<const DocstoreReader_i> m_pDocstoreOwner; ///< pins RT query visibility through post-limit evaluation
 	columnar::Columnar_i *	m_pColumnar = nullptr;
 };
 
@@ -1101,6 +1102,7 @@ struct CSphIndexStatus
 {
 	int64_t			m_iRamUse = 0;
 	int64_t			m_iRamRetired = 0;
+	int64_t			m_iVisibilityBytes = 0; // allocated COW bitmap and publication metadata bytes
 	int64_t			m_iMapped = 0; // total size of mmapped files
 	union {
 		int64_t			m_iMappedResident = 0;	// size of mmaped which are in core
@@ -1128,6 +1130,7 @@ struct CSphIndexStatus
 
 
 class DeadRowMapVersion_c;
+class DeadRowMemory_c;
 
 struct CSphMultiQueryArgs : public ISphNoncopyable
 {
@@ -1144,6 +1147,7 @@ struct CSphMultiQueryArgs : public ISphNoncopyable
 	bool									m_bUseSICache = false;
 
 	const DeadRowMapVersion_c * m_pDeadRowVersion = nullptr; // owned by RT query snapshot
+	std::shared_ptr<const DocstoreReader_i> m_pReadSnapshot; // shared by phases of a hybrid RT query
 
 	CSphMultiQueryArgs ( int iIndexWeight );
 };
@@ -1444,7 +1448,8 @@ public:
 	virtual bool				LoadKillList ( CSphFixedVector<DocID_t> * pKillList, KillListTargets_c & tTargets, CSphString & sError ) const { return true; }
 	virtual bool				AlterKillListTarget ( KillListTargets_c & tTargets, CSphString & sError ) { return false; }
 	virtual void				KillExistingDocids ( CSphIndex * pTarget ) const {}
-	virtual std::shared_ptr<const DeadRowMapVersion_c> SnapshotDeadRows() const { return {}; }
+	virtual std::shared_ptr<const DeadRowMapVersion_c> SnapshotDeadRows ( const std::shared_ptr<DeadRowMemory_c> & ) const { return {}; }
+	virtual std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot() const { return {}; }
 	virtual bool GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * ) const { return GetDoc(tDoc,tDocID,pFieldIds,iSessionId,bPack); }
 	virtual bool				IsAlive ( DocID_t tDocID ) const { return false; }
 	virtual DocID_t			FindAliveUuidDocid ( const UuidDocidKey_t & ) const { assert ( 0 && "uuid lookup is not supported by this index" ); return 0; }

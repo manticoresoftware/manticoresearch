@@ -41,7 +41,7 @@ protected:
 	// Only writers access the mutable root. Snapshot readers never take this lock.
 	mutable std::mutex m_tVersionLock;
 	mutable std::shared_ptr<DeadRowMapVersion_c> m_pVersion;
-	DeadRowVersionPtr_t Snapshot ( const DWORD * pData ) const;
+	DeadRowVersionPtr_t Snapshot ( const DWORD * pData, const std::shared_ptr<DeadRowMemory_c> & pMemory ) const;
 	void ResetVersion() { m_pVersion.reset(); }
 
 	void			CheckForDead ( const DWORD * pData, const DWORD * pDataEnd );
@@ -81,7 +81,7 @@ public:
 	uint64_t	GetCoreSize () const override;
 	// Clear killed/out-of-range rows in a bitmap aligned to 32 rowids.
 	void		MaskAlive ( RowID_t tBase, DWORD * pBits, int iWords, const DeadRowMapVersion_c * pVersion=nullptr ) const;
-	DeadRowVersionPtr_t Snapshot() const { return DeadRowMap_c::Snapshot ( m_tData.GetReadPtr() ); }
+	DeadRowVersionPtr_t Snapshot ( const std::shared_ptr<DeadRowMemory_c> & pMemory ) const { return DeadRowMap_c::Snapshot ( m_tData.GetReadPtr(), pMemory ); }
 	bool		Flush ( bool bWaitComplete, CSphString & sError ) const;
 	bool		Prealloc ( DWORD uRows, const CSphString & sFilename, CSphString & sError );
 	void		Dealloc();
@@ -100,7 +100,7 @@ public:
 
 	bool		Set ( RowID_t tRowID );
 	bool		IsSet ( RowID_t tRowID, const DeadRowMapVersion_c * pVersion=nullptr ) const;
-	DeadRowVersionPtr_t Snapshot() const { return DeadRowMap_c::Snapshot ( m_dData.Begin() ); }
+	DeadRowVersionPtr_t Snapshot ( const std::shared_ptr<DeadRowMemory_c> & pMemory ) const { return DeadRowMap_c::Snapshot ( m_dData.Begin(), pMemory ); }
 	void		Reset ( DWORD uRows );
 
 	int64_t		GetLengthBytes() const override;

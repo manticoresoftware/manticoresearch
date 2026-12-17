@@ -19,13 +19,13 @@ bool RtCowVisibilityEnabled()
 	return bEnabled;
 }
 
-DeadRowVersionPtr_t DeadRowMap_c::Snapshot ( const DWORD * pData ) const
+DeadRowVersionPtr_t DeadRowMap_c::Snapshot ( const DWORD * pData, const std::shared_ptr<DeadRowMemory_c> & pMemory ) const
 {
 	if ( !RtCowVisibilityEnabled() )
 		return {};
 	std::lock_guard<std::mutex> tLock(m_tVersionLock);
-	if ( !m_pVersion )
-		m_pVersion = std::make_shared<DeadRowMapVersion_c> ( m_uRows, pData );
+	if ( !m_pVersion || m_pVersion->Memory()!=pMemory )
+		m_pVersion = DeadRowMapVersion_c::Create ( m_uRows, pData, pMemory );
 	return m_pVersion;
 }
 
@@ -107,7 +107,7 @@ bool DeadRowMap_c::Set ( RowID_t tRowID, DWORD * pData )
 	if ( bSet && m_pVersion )
 	{
 		if ( m_pVersion.use_count()!=1 )
-			m_pVersion = std::make_shared<DeadRowMapVersion_c>(*m_pVersion);
+			m_pVersion = m_pVersion->Clone();
 		[[maybe_unused]] const bool bAdded = m_pVersion->Set(tRowID);
 		assert(bAdded);
 	}

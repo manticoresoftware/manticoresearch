@@ -1018,7 +1018,7 @@ public:
 	int					KillDupes() final;
 	int					CheckThenKillMulti ( const VecTraits_T<DocID_t>& dKlist, BlockerFn&& fnWatcher ) final;
 	bool				IsAlive ( DocID_t tDocID ) const final;
-	DeadRowVersionPtr_t SnapshotDeadRows() const final { return m_tDeadRowMap.Snapshot(); }
+	DeadRowVersionPtr_t SnapshotDeadRows ( const std::shared_ptr<DeadRowMemory_c> & pMemory ) const final { return m_tDeadRowMap.Snapshot(pMemory); }
 	DocID_t				FindAliveUuidDocid ( const UuidDocidKey_t & tKey ) const final;
 
 	const CSphSourceStats &		GetStats () const final { return m_tStats; }

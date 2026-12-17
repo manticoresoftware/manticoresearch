@@ -17,48 +17,68 @@ mysql -h0 -P9306 -e "SET GLOBAL qcache_max_bytes=16000000; SET GLOBAL qcache_thr
 ––– comment –––
 DATE_ADD unit: + 1 MONTH matches nothing and is cached, + 1 DAY must still return ids 1 and 2
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, DATE_ADD(ts, INTERVAL 1 MONTH) d FROM t WHERE MATCH('hello') AND d < 1700200000 ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, DATE_ADD(ts, INTERVAL 1 MONTH) d FROM t WHERE MATCH('hello') AND d < 1700200000 ORDER BY id ASC"
 ––– output –––
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, DATE_ADD(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700200000 ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, DATE_ADD(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700200000 ORDER BY id ASC"
 ––– output –––
-1|1700086400
-2|1700186400
++------+------------+
+| id   | d          |
++------+------------+
+|    1 | 1700086400 |
+|    2 | 1700186400 |
++------+------------+
 ––– comment –––
 DATE_ADD vs DATE_SUB: + 1 DAY matches nothing and is cached, - 1 DAY must still return ids 1 and 2
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, DATE_ADD(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, DATE_ADD(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC"
 ––– output –––
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, DATE_SUB(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, DATE_SUB(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC"
 ––– output –––
-1|1699913600
-2|1700013600
++------+------------+
+| id   | d          |
++------+------------+
+|    1 | 1699913600 |
+|    2 | 1700013600 |
++------+------------+
 ––– comment –––
 DATE_FORMAT format: '%d' matches nothing and is cached, '%Y' must still return all rows
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, DATE_FORMAT(ts, '%d') f FROM t WHERE MATCH('hello') AND f = '2023' ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, DATE_FORMAT(ts, '%d') f FROM t WHERE MATCH('hello') AND f = '2023' ORDER BY id ASC"
 ––– output –––
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, DATE_FORMAT(ts, '%Y') f FROM t WHERE MATCH('hello') AND f = '2023' ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, DATE_FORMAT(ts, '%Y') f FROM t WHERE MATCH('hello') AND f = '2023' ORDER BY id ASC"
 ––– output –––
-1|2023
-2|2023
-3|2023
++------+------+
+| id   | f    |
++------+------+
+|    1 | 2023 |
+|    2 | 2023 |
+|    3 | 2023 |
++------+------+
 ––– comment –––
 LEVENSHTEIN options: length_delta=2 matches nothing and is cached, no options must still return id 1
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, LEVENSHTEIN('abcdefgh', s, {length_delta=2}) l FROM s WHERE MATCH('hello') AND l <= 3 ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, LEVENSHTEIN('abcdefgh', s, {length_delta=2}) l FROM s WHERE MATCH('hello') AND l <= 3 ORDER BY id ASC"
 ––– output –––
 ––– input –––
-mysql -h0 -P9306 -NB -e "SELECT id, LEVENSHTEIN('abcdefgh', s) l FROM s WHERE MATCH('hello') AND l <= 3 ORDER BY id ASC" | tr '\t' '|'
+mysql -h0 -P9306 -e "SELECT id, LEVENSHTEIN('abcdefgh', s) l FROM s WHERE MATCH('hello') AND l <= 3 ORDER BY id ASC"
 ––– output –––
-1|2
++------+------+
+| id   | l    |
++------+------+
+|    1 |    2 |
++------+------+
 ––– comment –––
 The same query run again is still served from the cache
 ––– input –––
-a=$(mysql -h0 -P9306 -NB -e "SHOW STATUS LIKE 'qcache_hits'" | cut -f2); mysql -h0 -P9306 -NB -e "SELECT id, DATE_SUB(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC" | tr '\t' '|'; b=$(mysql -h0 -P9306 -NB -e "SHOW STATUS LIKE 'qcache_hits'" | cut -f2); if [ "$b" -gt "$a" ]; then echo 'cache hit'; else echo 'no cache hit'; fi
+a=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); mysql -h0 -P9306 -e "SELECT id, DATE_SUB(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC"; b=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); if [ "$b" -gt "$a" ]; then echo 'cache hit'; else echo 'no cache hit'; fi
 ––– output –––
-1|1699913600
-2|1700013600
++------+------------+
+| id   | d          |
++------+------------+
+|    1 | 1699913600 |
+|    2 | 1700013600 |
++------+------------+
 cache hit

@@ -891,7 +891,7 @@ TEST_F ( RT, CowPinnedDocstore )
 		auto fnReplace = [&] ( const char * szText, bool bReplace ) {
 			InsertDocData_c tDoc(pIndex->GetMatchSchema());
 			tDoc.SetID(101);
-			tDoc.m_dFields.Add ( { szText, (int64_t)strlen(szText) } );
+			tDoc.m_dFields[0] = { szText, (int64_t)strlen(szText) };
 			RtAccum_t tAcc;
 			CSphString sFilter;
 			sError = "";

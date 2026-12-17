@@ -4317,11 +4317,11 @@ void DoDateMath ( DateMathOp_e eOp, DateUnit_e eUnit, int iVal, time_t & tDateTi
 	break;
 
 	case DateUnit_e::month:
-		tDateTime = ConvertTime ( cctz::civil_second ( tSrcTime.year(), tSrcTime.month() + iVal, tSrcTime.day(), tSrcTime.hour(), tSrcTime.minute(), tSrcTime.second() ) );
+		tDateTime = ConvertTime ( AddMonths ( tSrcTime, iVal ) );
 	break;
 
 	case DateUnit_e::year:
-		tDateTime = ConvertTime ( cctz::civil_second ( tSrcTime.year() + iVal, tSrcTime.month(), tSrcTime.day(), tSrcTime.hour(), tSrcTime.minute(), tSrcTime.second() ) );
+		tDateTime = ConvertTime ( AddMonths ( tSrcTime, int64_t(iVal)*12 ) );
 	break;
 
 	default:

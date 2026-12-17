@@ -287,6 +287,8 @@ insert into table_gh4466_json_aggs (id,foo,comments) values
 }
 </query>
 <sphinxql>select count(*), date_range(tm, {range_to='2017||+2M/M'},{range_from='2017||+2M/M',range_to='2017||+4M/M'},{range_from='2017||+4M/M'}) as points from idx_dates group by points order by points asc</sphinxql>
+<!-- +1M and +1y clamp the day to the last day of the target month: both bounds are 2017-02-28 -->
+<query endpoint="json/search">{ "table": "idx_dates", "size":0, "aggs":{ "points": { "date_range": { "field": "tm", "keyed":true, "ranges": [{"to":"2017-01-31||+1M"},{"from":"2016-02-29||+1y"}] } }} }</query>
 
 <!-- count(*) -->
 <query endpoint="json/search">{ "table": "test_group2", "size":0, "aggs":{}}</query>

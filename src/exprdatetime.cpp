@@ -622,11 +622,7 @@ int Expr_DateAdd_c::IntEval ( const CSphMatch & tMatch ) const
 		else if ( m_eUnit==TimeUnit_e::YEAR )
 			iMonths *= 12;
 
-		// clamp the day to the last day of the target month (e.g. Jan 31 + 1 month = Feb 28), keep the time of day
-		const auto tNextMonth = cctz::civil_month(tCS) + iMonths;
-		const auto tLastDayOfNextMonth = cctz::civil_day(tNextMonth + 1) - 1;
-		const int iDay = std::min ( tCS.day(), tLastDayOfNextMonth.day() );
-		return ConvertTime ( cctz::civil_second ( tNextMonth.year(), tNextMonth.month(), iDay, tCS.hour(), tCS.minute(), tCS.second() ) );
+		return ConvertTime ( AddMonths ( tCS, iMonths ) );
 	}
 
 	default:

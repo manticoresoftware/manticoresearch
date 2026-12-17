@@ -8287,6 +8287,8 @@ public:
 	{
 		EXPR_CLASS_NAME("Expr_StrIn_c");
 		CALC_POD_HASH(m_fnStrCmp);
+		for ( const auto & sVal : m_dStringValues )
+			CALC_STR_HASH ( sVal, sVal.Length() );
 		return CALC_PARENT_HASH_EX(m_uValueHash);
 	}
 

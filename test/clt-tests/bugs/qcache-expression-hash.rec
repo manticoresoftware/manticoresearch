@@ -1,8 +1,9 @@
 ––– comment –––
 The query cache must not reuse a cached result set for a filter on an expression that differs only in
-the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format, the LEVENSHTEIN options, POLY2D vs GEOPOLY2D or the SUBSTRING_INDEX delimiter.
+the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format, the LEVENSHTEIN options, POLY2D vs GEOPOLY2D,
+the SUBSTRING_INDEX delimiter or the string constants of IN().
 These expressions left that state out of their hash, so the second query of each pair below got the
-first query's (empty) result from the cache.
+first query's result from the cache and lost rows.
 ––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "SET GLOBAL timezone='UTC'; CREATE TABLE t (title text, ts timestamp); INSERT INTO t (id, title, ts) VALUES (1,'hello',1700000000),(2,'hello',1700100000),(3,'hello',1702000000); FLUSH RAMCHUNK t; CREATE TABLE s (title text, s string); INSERT INTO s (id, title, s) VALUES (1,'hello','abcdef'),(2,'hello','abc'); FLUSH RAMCHUNK s"; echo $?
@@ -121,6 +122,24 @@ a=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); mysql -
 |    2 | x    |
 +------+------+
 cache hit
+––– comment –––
+IN() over a string attribute: the constants were hashed by their offset and length in the expression,
+so 'qqq' (matches nothing, cached) and 'xyz' got the same key; 'xyz' must still return id 2
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE w (title text, s string, j json); INSERT INTO w (id, title, s, j) VALUES (1,'hello','abc','{\"a\":\"abc\",\"b\":\"xyz\"}'),(2,'hello','xyz','{\"a\":\"xyz\",\"b\":\"abc\"}'); FLUSH RAMCHUNK w"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(s, 'qqq') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(s, 'xyz') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 |    1 |
++------+------+
 ––– comment –––
 The same query run again is still served from the cache
 ––– input –––

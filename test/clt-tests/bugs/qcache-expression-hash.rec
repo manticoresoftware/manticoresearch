@@ -1,7 +1,7 @@
 ––– comment –––
 The query cache must not reuse a cached result set for a filter on an expression that differs only in
 the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format, the LEVENSHTEIN options, POLY2D vs GEOPOLY2D,
-the SUBSTRING_INDEX delimiter or the string constants of IN().
+the SUBSTRING_INDEX delimiter, the string constants of IN() or the REGEX() argument.
 These expressions left that state out of their hash, so the second query of each pair below got the
 first query's result from the cache and lost rows.
 ––– block: ../base/start-searchd –––
@@ -152,6 +152,25 @@ mysql -h0 -P9306 -e "SELECT id, IN(j.a, 'xyz') x FROM w WHERE MATCH('hello') AND
 | id   | x    |
 +------+------+
 |    2 |    1 |
++------+------+
+––– comment –––
+REGEX() argument: j.a and j.b share the dependent column j, and the argument was not hashed;
+REGEX(j.a, '^x') caches id 2, REGEX(j.b, '^x') must return id 1
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, REGEX(j.a, '^x') r FROM w WHERE MATCH('hello') AND r=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | r    |
++------+------+
+|    2 |    1 |
++------+------+
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, REGEX(j.b, '^x') r FROM w WHERE MATCH('hello') AND r=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | r    |
++------+------+
+|    1 |    1 |
 +------+------+
 ––– comment –––
 The same query run again is still served from the cache

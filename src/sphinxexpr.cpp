@@ -8723,6 +8723,7 @@ public:
 	{
 		EXPR_CLASS_NAME("Expr_Regex_c");
 		uHash ^= m_uFilterHash;
+		CALC_CHILD_HASH(m_pArg);
 		return CALC_DEP_HASHES();
 	}
 

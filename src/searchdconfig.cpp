@@ -1891,10 +1891,12 @@ static bool DropLocalIndex ( const CSphString& sIndex, CSphString& sError, CSphS
 	if ( !IsInsideCoroutine() )
 		return DropLocalIndexWithCb ( sIndex, sError, pWarning );
 
-	Coro::Waitable_T<bool> bDestroyed { false };
-	if ( !DropLocalIndexWithCb ( sIndex, sError, pWarning, [&bDestroyed] { bDestroyed.SetValueAndNotifyOne ( true ); } ) )
+	// the last reference to the table may be dropped on another thread, which is still inside NotifyOne() when this
+	// coroutine wakes up and returns: the callback shares the waitable, so it never lives on this stack
+	auto pDestroyed = std::make_shared<Coro::Waitable_T<bool>> ( false );
+	if ( !DropLocalIndexWithCb ( sIndex, sError, pWarning, [pDestroyed] { pDestroyed->SetValueAndNotifyOne ( true ); } ) )
 		return false;
-	bDestroyed.Wait ( [] ( bool bVal ) { return bVal; } );
+	pDestroyed->Wait ( [] ( bool bVal ) { return bVal; } );
 	return true;
 }
 

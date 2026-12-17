@@ -6393,6 +6393,7 @@ public:
 	uint64_t GetHash ( const ISphSchema & tSorterSchema, uint64_t uPrevHash, bool & bDisable ) final
 	{
 		EXPR_CLASS_NAME("Expr_ContainsStrattr_c");
+		CALC_POD_HASH(m_bGeo);
 		CALC_CHILD_HASH(m_pStr);
 		return CALC_PARENT_HASH();
 	}

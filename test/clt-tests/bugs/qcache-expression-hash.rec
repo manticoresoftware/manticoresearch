@@ -1,6 +1,6 @@
 ––– comment –––
 The query cache must not reuse a cached result set for a filter on an expression that differs only in
-the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format or the LEVENSHTEIN options.
+the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format, the LEVENSHTEIN options or POLY2D vs GEOPOLY2D.
 These expressions left that state out of their hash, so the second query of each pair below got the
 first query's (empty) result from the cache.
 ––– block: ../base/start-searchd –––
@@ -69,6 +69,30 @@ mysql -h0 -P9306 -e "SELECT id, LEVENSHTEIN('abcdefgh', s) l FROM s WHERE MATCH(
 | id   | l    |
 +------+------+
 |    1 |    2 |
++------+------+
+––– comment –––
+CONTAINS over a string attribute: POLY2D (planar) vs GEOPOLY2D (geodesic). Point (63,45) is outside the
+planar polygon and inside the geodesic one, so POLY2D caches id 2 only and GEOPOLY2D must return ids 1 and 2
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE g (title text, p string, lat float, lon float); INSERT INTO g (id, title, p, lat, lon) VALUES (1,'hello','0,0,60,0,60,90,0,90',63,45),(2,'hello','0,0,60,0,60,90,0,90',30,45); FLUSH RAMCHUNK g"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, CONTAINS(POLY2D(p), lat, lon) c FROM g WHERE MATCH('hello') AND c=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | c    |
++------+------+
+|    2 |    1 |
++------+------+
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, CONTAINS(GEOPOLY2D(p), lat, lon) c FROM g WHERE MATCH('hello') AND c=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | c    |
++------+------+
+|    1 |    1 |
+|    2 |    1 |
 +------+------+
 ––– comment –––
 The same query run again is still served from the cache

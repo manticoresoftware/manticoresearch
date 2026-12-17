@@ -5,7 +5,7 @@ continue to prevent expansion when index_exact_words is enabled.
 ––– block: ../base/start-searchd –––
 ––– input –––
 sql() { mysql -h0 -P9306 -E -e "$1"; }
-ids() ( set -o pipefail; sql "SELECT id FROM t WHERE MATCH('$1') ORDER BY id $2" | sed -n 's/^ *id: //p' | paste -sd, -; )
+ids() ( set -o pipefail; sql "SELECT id FROM t WHERE MATCH('$1') ORDER BY id ASC $2" | sed -n 's/^ *id: //p' | paste -sd, -; )
 query() { local actual; actual=$(ids "$1" "") || return 1; printf '%s: %s\n' "$1" "$actual"; }
 check_wildcards() {
   local q actual unexpanded

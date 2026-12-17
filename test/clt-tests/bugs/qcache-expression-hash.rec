@@ -1,0 +1,186 @@
+––– comment –––
+The query cache must not reuse a cached result set for a filter on an expression that differs only in
+the DATE_ADD/DATE_SUB unit or sign, the DATE_FORMAT format, the LEVENSHTEIN options, POLY2D vs GEOPOLY2D,
+the SUBSTRING_INDEX delimiter, the string constants of IN() or the REGEX() argument.
+These expressions left that state out of their hash, so the second query of each pair below got the
+first query's result from the cache and lost rows.
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "SET GLOBAL timezone='UTC'; CREATE TABLE t (title text, ts timestamp); INSERT INTO t (id, title, ts) VALUES (1,'hello',1700000000),(2,'hello',1700100000),(3,'hello',1702000000); FLUSH RAMCHUNK t; CREATE TABLE s (title text, s string); INSERT INTO s (id, title, s) VALUES (1,'hello','abcdef'),(2,'hello','abc'); FLUSH RAMCHUNK s"; echo $?
+––– output –––
+0
+––– comment –––
+Cache every query (threshold 0 ms)
+––– input –––
+mysql -h0 -P9306 -e "SET GLOBAL qcache_max_bytes=16000000; SET GLOBAL qcache_thresh_msec=0; SET GLOBAL qcache_ttl_sec=600"; echo $?
+––– output –––
+0
+––– comment –––
+DATE_ADD unit: + 1 MONTH matches nothing and is cached, + 1 DAY must still return ids 1 and 2
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, DATE_ADD(ts, INTERVAL 1 MONTH) d FROM t WHERE MATCH('hello') AND d < 1700200000 ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, DATE_ADD(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700200000 ORDER BY id ASC"
+––– output –––
++------+------------+
+| id   | d          |
++------+------------+
+|    1 | 1700086400 |
+|    2 | 1700186400 |
++------+------------+
+––– comment –––
+DATE_ADD vs DATE_SUB: + 1 DAY matches nothing and is cached, - 1 DAY must still return ids 1 and 2
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, DATE_ADD(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, DATE_SUB(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC"
+––– output –––
++------+------------+
+| id   | d          |
++------+------------+
+|    1 | 1699913600 |
+|    2 | 1700013600 |
++------+------------+
+––– comment –––
+DATE_FORMAT format: '%d' matches nothing and is cached, '%Y' must still return all rows
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, DATE_FORMAT(ts, '%d') f FROM t WHERE MATCH('hello') AND f = '2023' ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, DATE_FORMAT(ts, '%Y') f FROM t WHERE MATCH('hello') AND f = '2023' ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | f    |
++------+------+
+|    1 | 2023 |
+|    2 | 2023 |
+|    3 | 2023 |
++------+------+
+––– comment –––
+LEVENSHTEIN options: length_delta=2 matches nothing and is cached, no options must still return id 1
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, LEVENSHTEIN('abcdefgh', s, {length_delta=2}) l FROM s WHERE MATCH('hello') AND l <= 3 ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, LEVENSHTEIN('abcdefgh', s) l FROM s WHERE MATCH('hello') AND l <= 3 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | l    |
++------+------+
+|    1 |    2 |
++------+------+
+––– comment –––
+CONTAINS over a string attribute: POLY2D (planar) vs GEOPOLY2D (geodesic). Point (63,45) is outside the
+planar polygon and inside the geodesic one, so POLY2D caches id 2 only and GEOPOLY2D must return ids 1 and 2
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE g (title text, p string, lat float, lon float); INSERT INTO g (id, title, p, lat, lon) VALUES (1,'hello','0,0,60,0,60,90,0,90',63,45),(2,'hello','0,0,60,0,60,90,0,90',30,45); FLUSH RAMCHUNK g"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, CONTAINS(POLY2D(p), lat, lon) c FROM g WHERE MATCH('hello') AND c=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | c    |
++------+------+
+|    2 |    1 |
++------+------+
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, CONTAINS(GEOPOLY2D(p), lat, lon) c FROM g WHERE MATCH('hello') AND c=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | c    |
++------+------+
+|    1 |    1 |
+|    2 |    1 |
++------+------+
+––– comment –––
+SUBSTRING_INDEX delimiter: '.' matches nothing and is cached, ',' must still return id 2,
+and the ',' query run again is served from the cache (the delimiter was hashed by its address)
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE u (title text, s string); INSERT INTO u (id, title, s) VALUES (1,'hello','a.b,c'),(2,'hello','x,y.z'); FLUSH RAMCHUNK u"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, SUBSTRING_INDEX(s, '.', 1) x FROM u WHERE MATCH('hello') AND x='x' ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, SUBSTRING_INDEX(s, ',', 1) x FROM u WHERE MATCH('hello') AND x='x' ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 | x    |
++------+------+
+––– input –––
+a=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); mysql -h0 -P9306 -e "SELECT id, SUBSTRING_INDEX(s, ',', 1) x FROM u WHERE MATCH('hello') AND x='x' ORDER BY id ASC"; b=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); if [ "$b" -gt "$a" ]; then echo 'cache hit'; else echo 'no cache hit'; fi
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 | x    |
++------+------+
+cache hit
+––– comment –––
+IN() over a string attribute: the constants were hashed by their offset and length in the expression,
+so 'qqq' (matches nothing, cached) and 'xyz' got the same key; 'xyz' must still return id 2
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE w (title text, s string, j json); INSERT INTO w (id, title, s, j) VALUES (1,'hello','abc','{\"a\":\"abc\",\"b\":\"xyz\"}'),(2,'hello','xyz','{\"a\":\"xyz\",\"b\":\"abc\"}'); FLUSH RAMCHUNK w"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(s, 'qqq') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(s, 'xyz') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 |    1 |
++------+------+
+––– comment –––
+The same for IN() over a JSON key: 'xyz' must still return id 2
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(j.a, 'qqq') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(j.a, 'xyz') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 |    1 |
++------+------+
+––– comment –––
+REGEX() argument: j.a and j.b share the dependent column j, and the argument was not hashed;
+REGEX(j.a, '^x') caches id 2, REGEX(j.b, '^x') must return id 1
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, REGEX(j.a, '^x') r FROM w WHERE MATCH('hello') AND r=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | r    |
++------+------+
+|    2 |    1 |
++------+------+
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, REGEX(j.b, '^x') r FROM w WHERE MATCH('hello') AND r=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | r    |
++------+------+
+|    1 |    1 |
++------+------+
+––– comment –––
+The same query run again is still served from the cache
+––– input –––
+a=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); mysql -h0 -P9306 -e "SELECT id, DATE_SUB(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC"; b=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); if [ "$b" -gt "$a" ]; then echo 'cache hit'; else echo 'no cache hit'; fi
+––– output –––
++------+------------+
+| id   | d          |
++------+------------+
+|    1 | 1699913600 |
+|    2 | 1700013600 |
++------+------------+
+cache hit

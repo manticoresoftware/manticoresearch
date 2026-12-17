@@ -10,6 +10,8 @@
 
 #include <gtest/gtest.h>
 #include "std/bitmap/bitmap.h"
+#include "deadrow_snapshot.h"
+#include <future>
 #include <algorithm>
 #include <random>
 #include <vector>
@@ -166,3 +168,60 @@ TEST ( BitmapDispatch, SelectionAndWrappers )
 	bitmap::AndNot ( d, a, b, 2 ); EXPECT_EQ ( d[0], 0x55555555u ); EXPECT_EQ ( d[1], 0u );
 }
 } // namespace
+
+// COW visibility can advance while a reader holds an old version.
+TEST ( DeadRowSnapshot, PinnedReader )
+{
+	using Map = DeadRowMapVersion_c;
+	constexpr uint32_t uPage = Map::PAGE_WORDS*32;
+	constexpr uint32_t uDir = uPage*Map::DIR_PAGES;
+	constexpr uint32_t uRows = uDir+uPage+3;
+
+	auto pInitial = std::make_shared<Map>(uRows);
+	ASSERT_TRUE(pInitial->Set(31));
+	DeadRowVersionPtr_t pPublished = pInitial;
+	pInitial.reset();
+
+	std::promise<void> tPinned;
+	std::promise<void> tCommitted;
+	auto tWait = tCommitted.get_future();
+	auto tReader = std::async ( std::launch::async, [&] {
+		auto pOld = std::atomic_load(&pPublished);
+		tPinned.set_value();
+		tWait.wait();
+		EXPECT_TRUE(pOld->IsSet(31));
+		EXPECT_FALSE(pOld->IsSet(uPage));
+		EXPECT_FALSE(pOld->IsSet(uDir));
+		EXPECT_EQ(pOld->GetNumDeads(),1U);
+	});
+	tPinned.get_future().wait();
+
+	auto pNew = std::make_shared<Map>(*std::atomic_load(&pPublished));
+	const uint32_t dRows[] = { 32, uPage-1, uPage, uDir-1, uDir, uRows-1 };
+	for ( auto uRow : dRows )
+		EXPECT_TRUE(pNew->Set(uRow));
+	EXPECT_FALSE(pNew->Set(uRows));
+	EXPECT_FALSE(pNew->Set(31));
+	std::atomic_store ( &pPublished, DeadRowVersionPtr_t(pNew) );
+	tCommitted.set_value();
+	tReader.get();
+
+	EXPECT_EQ(pPublished->GetNumDeads(),7U);
+	EXPECT_EQ(pPublished->GetNumAlive(),uRows-7);
+	for ( auto uRow : dRows )
+		EXPECT_TRUE(pPublished->IsSet(uRow));
+}
+
+TEST ( DeadRowSnapshot, ExistingWordsAndTail )
+{
+	DWORD dWords[] = { 0x80000001U, 0xffffffffU };
+	DeadRowMapVersion_c tMap ( 35, dWords );
+	EXPECT_EQ(tMap.GetNumDeads(),5U);
+	EXPECT_FALSE(tMap.IsSet(35));
+	for ( uint32_t uRow : { 0U, 31U, 32U, 33U, 34U } )
+		EXPECT_TRUE(tMap.IsSet(uRow));
+	size_t iAvailable = 0;
+	const auto * pWords = tMap.WordsAt ( 1, iAvailable );
+	EXPECT_EQ(*pWords,7U);
+	EXPECT_EQ(iAvailable,DeadRowMapVersion_c::PAGE_WORDS-1);
+}

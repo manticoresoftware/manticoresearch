@@ -13,6 +13,11 @@
 
 #include "fileutils.h"
 #include "sphinxdefs.h"
+#include "deadrow_snapshot.h"
+#include <mutex>
+
+// Experimental opt-in, process-wide. On-disk row maps remain unchanged.
+bool RtCowVisibilityEnabled();
 
 class CSphReader;
 class CSphWriter;
@@ -23,8 +28,8 @@ class DeadRowMap_c
 public:
 	virtual			~DeadRowMap_c(){}
 
-	bool			HasDead() const;
-	DWORD			GetNumDeads() const;
+	bool			HasDead ( const DeadRowMapVersion_c * pVersion=nullptr ) const;
+	DWORD			GetNumDeads ( const DeadRowMapVersion_c * pVersion=nullptr ) const;
 	virtual	int64_t	GetLengthBytes() const = 0;
 	virtual uint64_t GetCoreSize () const = 0;
 
@@ -32,6 +37,12 @@ protected:
 	bool			m_bHaveDead {false};
 	mutable int64_t	m_iNumDeads = -1;		// means 'not initialized'
 	DWORD			m_uRows {0};
+
+	// Only writers access the mutable root. Snapshot readers never take this lock.
+	mutable std::mutex m_tVersionLock;
+	mutable std::shared_ptr<DeadRowMapVersion_c> m_pVersion;
+	DeadRowVersionPtr_t Snapshot ( const DWORD * pData ) const;
+	void ResetVersion() { m_pVersion.reset(); }
 
 	void			CheckForDead ( const DWORD * pData, const DWORD * pDataEnd );
 	bool			Set ( RowID_t tRowID, DWORD * pData );
@@ -61,15 +72,16 @@ public:
 				~DeadRowMap_Disk_c() override;
 
 	bool		Set ( RowID_t tRowID );
-	inline bool	IsSet ( RowID_t tRowID ) const
+	inline bool	IsSet ( RowID_t tRowID, const DeadRowMapVersion_c * pVersion=nullptr ) const
 	{
-		return DeadRowMap_c::IsSet ( tRowID, m_tData.GetReadPtr() );
+		return pVersion ? pVersion->IsSet(tRowID) : DeadRowMap_c::IsSet ( tRowID, m_tData.GetReadPtr() );
 	}
 
 	int64_t		GetLengthBytes() const override;
 	uint64_t	GetCoreSize () const override;
 	// Clear killed/out-of-range rows in a bitmap aligned to 32 rowids.
-	void		MaskAlive ( RowID_t tBase, DWORD * pBits, int iWords ) const;
+	void		MaskAlive ( RowID_t tBase, DWORD * pBits, int iWords, const DeadRowMapVersion_c * pVersion=nullptr ) const;
+	DeadRowVersionPtr_t Snapshot() const { return DeadRowMap_c::Snapshot ( m_tData.GetReadPtr() ); }
 	bool		Flush ( bool bWaitComplete, CSphString & sError ) const;
 	bool		Prealloc ( DWORD uRows, const CSphString & sFilename, CSphString & sError );
 	void		Dealloc();
@@ -87,12 +99,13 @@ public:
 				explicit DeadRowMap_Ram_c ( DWORD uRows );
 
 	bool		Set ( RowID_t tRowID );
-	bool		IsSet ( RowID_t tRowID ) const;
+	bool		IsSet ( RowID_t tRowID, const DeadRowMapVersion_c * pVersion=nullptr ) const;
+	DeadRowVersionPtr_t Snapshot() const { return DeadRowMap_c::Snapshot ( m_dData.Begin() ); }
 	void		Reset ( DWORD uRows );
 
 	int64_t		GetLengthBytes() const override;
 	uint64_t	GetCoreSize () const override;
-	DWORD		GetNumAlive() const;
+	DWORD		GetNumAlive ( const DeadRowMapVersion_c * pVersion=nullptr ) const;
 
 	void		Load ( DWORD uRows, CSphReader & tReader, CSphString & sError );
 	void		Save ( CSphWriter & tWriter ) const;

@@ -1127,6 +1127,8 @@ struct CSphIndexStatus
 };
 
 
+class DeadRowMapVersion_c;
+
 struct CSphMultiQueryArgs : public ISphNoncopyable
 {
 	const int								m_iIndexWeight;
@@ -1140,6 +1142,8 @@ struct CSphMultiQueryArgs : public ISphNoncopyable
 	int										m_iThreads = 1;
 	int										m_iTotalThreads = 1;
 	bool									m_bUseSICache = false;
+
+	const DeadRowMapVersion_c * m_pDeadRowVersion = nullptr; // owned by RT query snapshot
 
 	CSphMultiQueryArgs ( int iIndexWeight );
 };
@@ -1440,6 +1444,8 @@ public:
 	virtual bool				LoadKillList ( CSphFixedVector<DocID_t> * pKillList, KillListTargets_c & tTargets, CSphString & sError ) const { return true; }
 	virtual bool				AlterKillListTarget ( KillListTargets_c & tTargets, CSphString & sError ) { return false; }
 	virtual void				KillExistingDocids ( CSphIndex * pTarget ) const {}
+	virtual std::shared_ptr<const DeadRowMapVersion_c> SnapshotDeadRows() const { return {}; }
+	virtual bool GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * ) const { return GetDoc(tDoc,tDocID,pFieldIds,iSessionId,bPack); }
 	virtual bool				IsAlive ( DocID_t tDocID ) const { return false; }
 	virtual DocID_t			FindAliveUuidDocid ( const UuidDocidKey_t & ) const { assert ( 0 && "uuid lookup is not supported by this index" ); return 0; }
 

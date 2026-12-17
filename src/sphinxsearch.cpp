@@ -266,16 +266,16 @@ public:
 								ExtRanker_T ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup, const RankerSettings_t & tSettings );
 
 	virtual const ExtDoc_t *	GetFilteredDocs ();
-	int64_t						CountDocs ( const DeadRowMap_Disk_c * pDeadRows ) override;
+	int64_t						CountDocs ( const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion ) override;
 	// Queried after CountDocs; its path is determined by the current root.
 	bool UsedCountWindows() const override { return m_pRoot && m_pRoot->GetCountWindows(); }
 	const char * GetCountWindowName() const override { return UsedCountWindows() ? m_pRoot->GetCountWindows()->GetName() : nullptr; }
 
 private:
-	int64_t						CountDocsWindowed ( CountWindowIterator_i & tWindows, const DeadRowMap_Disk_c * pDeadRows, bool bFilter );
-	int64_t						CountDocsWindowless ( const DeadRowMap_Disk_c * pDeadRows, bool bFilter );
-	bool						CountWindowRows ( CountWindowIterator_i & tWindows, const CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, bool bFilter, int64_t & iCount );
-	bool						CountWindowBitmap ( CountWindowIterator_i & tWindows, CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, bool bFilter, int64_t & iCount );
+	int64_t						CountDocsWindowed ( CountWindowIterator_i & tWindows, const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter );
+	int64_t						CountDocsWindowless ( const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter );
+	bool						CountWindowRows ( CountWindowIterator_i & tWindows, const CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter, int64_t & iCount );
+	bool						CountWindowBitmap ( CountWindowIterator_i & tWindows, CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter, int64_t & iCount );
 };
 
 
@@ -1288,7 +1288,7 @@ const ExtDoc_t * ExtRanker_T<USE_BM25>::GetFilteredDocs ()
 //////////////////////////////////////////////////////////////////////////
 
 template <bool USE_BM25>
-int64_t ExtRanker_T<USE_BM25>::CountDocs ( const DeadRowMap_Disk_c * pDeadRows )
+int64_t ExtRanker_T<USE_BM25>::CountDocs ( const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion )
 {
 	if ( !m_pRoot )
 		return 0;
@@ -1302,22 +1302,22 @@ int64_t ExtRanker_T<USE_BM25>::CountDocs ( const DeadRowMap_Disk_c * pDeadRows )
 	// which may already have been removed from the query context.
 	auto * pWindows = m_pRoot->GetCountWindows();
 	if ( pWindows )
-		return CountDocsWindowed ( *pWindows, pDeadRows, bFilter );
+		return CountDocsWindowed ( *pWindows, pDeadRows, pVersion, bFilter );
 
-	return CountDocsWindowless ( pDeadRows, bFilter );
+	return CountDocsWindowless ( pDeadRows, pVersion, bFilter );
 }
 
 
 template <bool USE_BM25>
-int64_t ExtRanker_T<USE_BM25>::CountDocsWindowed ( CountWindowIterator_i & tWindows, const DeadRowMap_Disk_c * pDeadRows, bool bFilter )
+int64_t ExtRanker_T<USE_BM25>::CountDocsWindowed ( CountWindowIterator_i & tWindows, const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter )
 {
 	int64_t iCount = 0;
 	while ( auto * pWindow = tWindows.NextWindow() )
 	{
 		// Helpers retain accepted rows in iCount even when interrupted mid-window.
 		const bool bComplete = pWindow->m_pRows
-			? CountWindowRows ( tWindows, *pWindow, pDeadRows, bFilter, iCount )
-			: CountWindowBitmap ( tWindows, *pWindow, pDeadRows, bFilter, iCount );
+			? CountWindowRows ( tWindows, *pWindow, pDeadRows, pVersion, bFilter, iCount )
+			: CountWindowBitmap ( tWindows, *pWindow, pDeadRows, pVersion, bFilter, iCount );
 		if ( !bComplete )
 			break;
 	}
@@ -1327,9 +1327,9 @@ int64_t ExtRanker_T<USE_BM25>::CountDocsWindowed ( CountWindowIterator_i & tWind
 
 
 template <bool USE_BM25>
-bool ExtRanker_T<USE_BM25>::CountWindowRows ( CountWindowIterator_i & tWindows, const CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, bool bFilter, int64_t & iCount )
+bool ExtRanker_T<USE_BM25>::CountWindowRows ( CountWindowIterator_i & tWindows, const CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter, int64_t & iCount )
 {
-	if ( !bFilter && (!pDeadRows || !pDeadRows->HasDead()) )
+	if ( !bFilter && (!pDeadRows || !pDeadRows->HasDead(pVersion)) )
 	{
 		iCount += tWindow.m_iRows;
 		return true;
@@ -1341,7 +1341,7 @@ bool ExtRanker_T<USE_BM25>::CountWindowRows ( CountWindowIterator_i & tWindows, 
 			return false;
 
 		const RowID_t tRow = tWindow.m_pRows[i];
-		if ( pDeadRows && pDeadRows->IsSet(tRow) )
+		if ( pDeadRows && pDeadRows->IsSet(tRow,pVersion) )
 			continue;
 
 		if ( bFilter )
@@ -1359,10 +1359,10 @@ bool ExtRanker_T<USE_BM25>::CountWindowRows ( CountWindowIterator_i & tWindows, 
 
 
 template <bool USE_BM25>
-bool ExtRanker_T<USE_BM25>::CountWindowBitmap ( CountWindowIterator_i & tWindows, CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, bool bFilter, int64_t & iCount )
+bool ExtRanker_T<USE_BM25>::CountWindowBitmap ( CountWindowIterator_i & tWindows, CountWindow_t & tWindow, const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter, int64_t & iCount )
 {
 	if ( pDeadRows )
-		pDeadRows->MaskAlive ( tWindow.m_tBase, tWindow.m_dBits, CountWindow_t::WORDS );
+		pDeadRows->MaskAlive ( tWindow.m_tBase, tWindow.m_dBits, CountWindow_t::WORDS, pVersion );
 
 	if ( !bFilter )
 	{
@@ -1393,7 +1393,7 @@ bool ExtRanker_T<USE_BM25>::CountWindowBitmap ( CountWindowIterator_i & tWindows
 
 
 template <bool USE_BM25>
-int64_t ExtRanker_T<USE_BM25>::CountDocsWindowless ( const DeadRowMap_Disk_c * pDeadRows, bool bFilter )
+int64_t ExtRanker_T<USE_BM25>::CountDocsWindowless ( const DeadRowMap_Disk_c * pDeadRows, const DeadRowMapVersion_c * pVersion, bool bFilter )
 {
 	int64_t iCount = 0;
 	while ( true )
@@ -1404,7 +1404,7 @@ int64_t ExtRanker_T<USE_BM25>::CountDocsWindowless ( const DeadRowMap_Disk_c * p
 
 		for ( ; pDoc->m_tRowID!=INVALID_ROWID; pDoc++ )
 		{
-			if ( pDeadRows && pDeadRows->IsSet ( pDoc->m_tRowID ) )
+			if ( pDeadRows && pDeadRows->IsSet ( pDoc->m_tRowID, pVersion ) )
 				continue;
 
 			if ( bFilter )

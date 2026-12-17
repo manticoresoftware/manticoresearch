@@ -1018,6 +1018,7 @@ public:
 	int					KillDupes() final;
 	int					CheckThenKillMulti ( const VecTraits_T<DocID_t>& dKlist, BlockerFn&& fnWatcher ) final;
 	bool				IsAlive ( DocID_t tDocID ) const final;
+	DeadRowVersionPtr_t SnapshotDeadRows() const final { return m_tDeadRowMap.Snapshot(); }
 	DocID_t				FindAliveUuidDocid ( const UuidDocidKey_t & tKey ) const final;
 
 	const CSphSourceStats &		GetStats () const final { return m_tStats; }
@@ -1046,6 +1047,7 @@ public:
 	// docstore-related section
 	void				CreateReader ( int64_t iSessionId ) const final;
 	bool				GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final;
+	bool GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * pVersion ) const final;
 	int					GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final;
 	Bson_t				ExplainQuery ( const CSphString & sQuery ) const final;
 
@@ -8089,7 +8091,7 @@ void CSphIndex_VLN::MatchExtended ( CSphQueryContext& tCtx, const CSphQuery & tQ
 			CSphMatch & tMatch = pMatch[i];
 			if constexpr ( USE_KLIST )
 			{
-				if ( m_tDeadRowMap.IsSet ( tMatch.m_tRowID ) )
+				if ( m_tDeadRowMap.IsSet ( tMatch.m_tRowID,tCtx.m_pDeadRowVersion ) )
 					continue;
 			}
 
@@ -8274,10 +8276,11 @@ template <bool HAVE_DEAD>
 class RowIterator_T : public ISphNoncopyable
 {
 public:
-	RowIterator_T ( const RowIdBoundaries_t & tBoundaries, const DeadRowMap_Disk_c & tDeadRowMap )
+	RowIterator_T ( const RowIdBoundaries_t & tBoundaries, const DeadRowMap_Disk_c & tDeadRowMap, const DeadRowMapVersion_c * pVersion )
 		: m_tRowID ( tBoundaries.m_tMinRowID )
 		, m_tBoundaries ( tBoundaries )
 		, m_tDeadRowMap	( tDeadRowMap )
+		, m_pVersion (pVersion)
 	{}
 
 	FORCE_INLINE bool GetNextRowIdBlock ( RowIdBlock_t & dRowIdBlock );
@@ -8291,6 +8294,7 @@ private:
 	RowIdBoundaries_t			m_tBoundaries;
 	CSphFixedVector<RowID_t>	m_dCollected {MAX_COLLECTED};		// store 128 values (same as .spa attr block size)
 	const DeadRowMap_Disk_c &	m_tDeadRowMap;
+	const DeadRowMapVersion_c * m_pVersion;
 };
 
 template <>
@@ -8302,7 +8306,7 @@ bool RowIterator_T<true>::GetNextRowIdBlock ( RowIdBlock_t & dRowIdBlock )
 
 	while ( pRowID<pRowIdMax && m_tRowID<=m_tBoundaries.m_tMaxRowID )
 	{
-		if ( !m_tDeadRowMap.IsSet(m_tRowID) )
+		if ( !m_tDeadRowMap.IsSet(m_tRowID,m_pVersion) )
 			*pRowID++ = m_tRowID;
 
 		m_tRowID++;
@@ -8331,9 +8335,10 @@ bool RowIterator_T<false>::GetNextRowIdBlock ( RowIdBlock_t & dRowIdBlock )
 class RowIteratorAlive_c : public ISphNoncopyable
 {
 public:
-	RowIteratorAlive_c ( RowidIterator_i * pIterator, const DeadRowMap_Disk_c & tDeadRowMap )
+	RowIteratorAlive_c ( RowidIterator_i * pIterator, const DeadRowMap_Disk_c & tDeadRowMap, const DeadRowMapVersion_c * pVersion )
 		: m_pIterator	( pIterator )
 		, m_tDeadRowMap	( tDeadRowMap )
+		, m_pVersion (pVersion)
 	{
 		assert(pIterator);
 	}
@@ -8351,7 +8356,7 @@ public:
 
 		for ( auto i : dIteratorRowIDs )
 		{
-			if ( !m_tDeadRowMap.IsSet(i) )
+			if ( !m_tDeadRowMap.IsSet(i,m_pVersion) )
 				*pRowID++ = i;
 		}
 
@@ -8366,6 +8371,7 @@ private:
 	RowidIterator_i *				m_pIterator;
 	CSphVector<RowID_t>				m_dCollected {0};
 	const DeadRowMap_Disk_c &		m_tDeadRowMap;
+	const DeadRowMapVersion_c * m_pVersion;
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -8499,14 +8505,14 @@ bool CSphIndex_VLN::RunFullscanOnAttrs ( const RowIdBoundaries_t & tBoundaries, 
 	int iStride = m_tSchema.GetRowSize();
 	auto fnToStatic = [pStart, iStride]( RowID_t tRowID ){ return pStart+(int64_t)tRowID*iStride; };
 
-	if ( m_tDeadRowMap.HasDead() )
+	if ( m_tDeadRowMap.HasDead(tCtx.m_pDeadRowVersion) )
 	{
-		RowIterator_T<true> tIt ( tBoundaries, m_tDeadRowMap );
+		RowIterator_T<true> tIt ( tBoundaries, m_tDeadRowMap, tCtx.m_pDeadRowVersion );
 		return RunFullscan ( tIt, fnToStatic, tCtx, tMeta, dSorters, tMatch, iCutoff, bRandomize, iIndexWeight, tmMaxTimer );
 	}
 	else
 	{
-		RowIterator_T<false> tIt ( tBoundaries, m_tDeadRowMap );
+		RowIterator_T<false> tIt ( tBoundaries, m_tDeadRowMap, tCtx.m_pDeadRowVersion );
 		return RunFullscan ( tIt, fnToStatic, tCtx, tMeta, dSorters, tMatch, iCutoff, bRandomize, iIndexWeight, tmMaxTimer );
 	}
 }
@@ -8518,9 +8524,9 @@ bool CSphIndex_VLN::RunFullscanOnIterator ( RowidIterator_i * pIterator, const C
 	int iStride = m_tSchema.GetRowSize();
 	auto fnToStatic = [pStart, iStride]( RowID_t tRowID ){ return pStart+(int64_t)tRowID*iStride; };
 
-	if ( m_tDeadRowMap.HasDead() )
+	if ( m_tDeadRowMap.HasDead(tCtx.m_pDeadRowVersion) )
 	{
-		RowIteratorAlive_c tIt ( pIterator, m_tDeadRowMap );
+		RowIteratorAlive_c tIt ( pIterator, m_tDeadRowMap, tCtx.m_pDeadRowVersion );
 		return RunFullscan ( tIt, fnToStatic, tCtx, tMeta, dSorters, tMatch, iCutoff, bRandomize, iIndexWeight, tmMaxTimer );
 	}
 
@@ -8863,12 +8869,12 @@ bool CSphIndex_VLN::ChooseIterators ( CSphVector<SecondaryIndexInfo_t> & dSIInfo
 
 // An iterator with a cutoff stops after that many rowids, so the cutoff holds only if each rowid it emits is a match.
 // Deleted rows are dropped after the iterator, so their count is added; a join drops rows in the joined table, so no cutoff.
-static int GetIteratorCutoff ( int iCutoff, const CSphQuery & tQuery, const DeadRowMap_Disk_c & tDeadRowMap )
+static int GetIteratorCutoff ( int iCutoff, const CSphQuery & tQuery, const DeadRowMap_Disk_c & tDeadRowMap, const DeadRowMapVersion_c * pVersion )
 {
 	if ( iCutoff<0 || !tQuery.m_sJoinIdx.IsEmpty() )
 		return -1;
 
-	return (int)Min ( (int64_t)iCutoff + tDeadRowMap.GetNumDeads(), (int64_t)INT_MAX );
+	return (int)Min ( (int64_t)iCutoff + tDeadRowMap.GetNumDeads(pVersion), (int64_t)INT_MAX );
 }
 
 
@@ -8949,7 +8955,7 @@ std::pair<RowidIterator_i *, bool> CSphIndex_VLN::SpawnIterators ( const CSphQue
 	bKNNIteratorCreated = !dKNNIterators.IsEmpty();
 
 	// secondary index iterators: fulltext, knn (its iterator or the late no-vector filter) and joins drop rows after them, so cutoff applies only to the final matches
-	int iSICutoff = ( pRanker || tQuery.HasKnn() ) ? -1 : GetIteratorCutoff ( iCutoff, tQuery, m_tDeadRowMap );
+	int iSICutoff = ( pRanker || tQuery.HasKnn() ) ? -1 : GetIteratorCutoff ( iCutoff, tQuery, m_tDeadRowMap, tCtx.m_pDeadRowVersion );
 	dSIIterators = m_tSI.CreateSecondaryIndexIterator ( dSIInfo, dFilters, tQuery.m_eCollation, tMaxSorterSchema, RowID_t(m_iDocinfo), iSICutoff, bUseSICache, tMeta.m_sWarning );
 
 	// lookup-by-id (.SPT) iterators
@@ -9143,6 +9149,7 @@ bool CSphIndex_VLN::MultiScan ( CSphQueryResult & tResult, const CSphQuery & tQu
 		tPrio.emplace();
 
 	CSphQueryContext tCtx(tQuery);
+	tCtx.m_pDeadRowVersion = tArgs.m_pDeadRowVersion;
 	CreateFilterContext_t tFlx;
 	const ISphSchema * pMaxSorterSchema = nullptr;
 	CSphVector<const ISphSchema *> dSorterSchemas;
@@ -9224,7 +9231,7 @@ bool CSphIndex_VLN::MultiScan ( CSphQueryResult & tResult, const CSphQuery & tQu
 	bool bCutoffHit =  false;
 	if ( pIterator )
 	{
-		int iIteratorCutoff = GetIteratorCutoff ( iCutoff, tQuery, m_tDeadRowMap );
+		int iIteratorCutoff = GetIteratorCutoff ( iCutoff, tQuery, m_tDeadRowMap, tCtx.m_pDeadRowVersion );
 		if ( iIteratorCutoff>=0 && !tCtx.m_pFilter && !tCtx.m_pWeightFilter )
 			pIterator->SetCutoff(iIteratorCutoff);
 
@@ -11718,6 +11725,7 @@ static bool RunSplitQuery ( RUN && tRun, const CSphQuery & tQuery, CSphQueryResu
 			tMultiArgs.m_iTotalDocs = iTotalDocs;
 			tMultiArgs.m_bModifySorterSchemas = false;
 			tMultiArgs.m_iTotalThreads = iConcurrency;
+			tMultiArgs.m_pDeadRowVersion = tArgs.m_pDeadRowVersion;
 
 			CSphQuery tQueryWithExtraFilter = tQuery;
 			SetupSplitFilter ( tQueryWithExtraFilter.m_dFilters.Add(), iJob, iJobs );
@@ -11826,7 +11834,7 @@ bool CSphIndex_VLN::RunParsedMultiQuery ( int iStackNeed, DictRefPtr_c & pDict, 
 bool CSphIndex_VLN::TryFastTermCount ( CSphQueryResult & tResult, const VecTraits_T<ISphMatchSorter*> & dSorters, const XQKeyword_t & tWord, const DictRefPtr_c & pDict, const CSphMultiQueryArgs & tArgs ) const
 {
 	// dictionary doc counts include killed rows; such chunks take the regular path
-	if ( !m_bPassedAlloc || m_tDeadRowMap.HasDead() )
+	if ( !m_bPassedAlloc || m_tDeadRowMap.HasDead(tArgs.m_pDeadRowVersion) )
 		return false;
 
 	auto & tMeta = *tResult.m_pMeta;
@@ -11981,7 +11989,7 @@ bool CSphIndex_VLN::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQ
 		tMeta.m_sWarning = tParsed.m_sParseWarning;
 
 	// single-term count(*) fast path
-	const bool bFastTermCount = IsFastTermCountQuery ( tQuery, dSorters, tArgs ) && !m_tDeadRowMap.HasDead() && GetFastTermCountKeyword ( tParsed.m_pRoot, m_tSchema );
+	const bool bFastTermCount = IsFastTermCountQuery ( tQuery, dSorters, tArgs ) && !m_tDeadRowMap.HasDead(tArgs.m_pDeadRowVersion) && GetFastTermCountKeyword ( tParsed.m_pRoot, m_tSchema );
 
 	// transform query if needed (quorum transform, etc.)
 	SwitchProfile ( pProfile, SPH_QSTATE_TRANSFORMS );
@@ -12290,6 +12298,10 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	}
 
 	CSphQueryContext tCtx ( tQuery, tQuerySettings );
+	tCtx.m_pDeadRowVersion = tArgs.m_pDeadRowVersion;
+	// Qcache entries are not keyed by an RT visibility version.
+	if ( tCtx.m_pDeadRowVersion )
+		tCtx.m_bSkipQCache = true;
 	CreateFilterContext_t tFlx;
 	const ISphSchema * pMaxSorterSchema = nullptr;
 	CSphVector<const ISphSchema *> dSorterSchemas;
@@ -12456,7 +12468,7 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	dSorters.Apply ( [&bHaveRandom] ( const ISphMatchSorter * p ) { bHaveRandom |= p->IsRandom(); } );
 
 	bool bUseFactors = !!( tCtx.GetPackedFactor() & SPH_FACTOR_ENABLE );
-	bool bUseKlist = m_tDeadRowMap.HasDead();
+	bool bUseKlist = m_tDeadRowMap.HasDead(tCtx.m_pDeadRowVersion);
 	bool bHasSortCalc = !tCtx.m_dCalcSort.IsEmpty();
 	bool bHasWeightFilter = !!tCtx.m_pWeightFilter;
 	bool bHasFilterCalc = !tCtx.m_dCalcFilter.IsEmpty();
@@ -12467,7 +12479,7 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	bool bCounted = false;
 	if ( bRanklessCount )
 	{
-		int64_t iCount = pRanker->CountDocs ( bUseKlist ? &m_tDeadRowMap : nullptr );
+		int64_t iCount = pRanker->CountDocs ( bUseKlist ? &m_tDeadRowMap : nullptr, tCtx.m_pDeadRowVersion );
 		if ( iCount>=0 )
 		{
 			PushFastCountMatch ( dSorters, GetRawAttrs(), iMyTag, tArgs.m_iIndexWeight, iCount );
@@ -12566,11 +12578,16 @@ void CSphIndex_VLN::CreateReader ( int64_t iSessionId ) const
 
 bool CSphIndex_VLN::GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const
 {
+	return GetDocAtVersion(tDoc,tDocID,pFieldIds,iSessionId,bPack,nullptr);
+}
+
+bool CSphIndex_VLN::GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * pVersion ) const
+{
 	if ( !m_pDocstore )
 		return false;
 
 	RowID_t tRowID = GetRowidByDocid ( tDocID );
-	if ( tRowID==INVALID_ROWID || m_tDeadRowMap.IsSet(tRowID) )
+	if ( tRowID==INVALID_ROWID || m_tDeadRowMap.IsSet(tRowID,pVersion) )
 		return false;
 
 	tDoc = m_pDocstore->GetDoc ( tRowID, pFieldIds, iSessionId, bPack );

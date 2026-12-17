@@ -11,6 +11,8 @@
 //
 
 #include "sphinxint.h"
+#include <unordered_map>
+#include <optional>
 #include "fastcount.h"
 #include "sphinxrt.h"
 #include "sphinxpq.h"
@@ -1127,9 +1129,18 @@ CSphRefcountedPtr<RefCountedVec_T<CHUNK>> SliceToVec ( const VecTraits_T<CHUNK> 
 	return dResult;
 }
 
+// Version roots are published with the chunk lists; keys survive chunk filtering.
+struct RtVisibility_t
+{
+	std::unordered_map<const DiskChunk_c *, DeadRowVersionPtr_t> m_dDisk;
+	std::unordered_map<const RtSegment_t *, DeadRowVersionPtr_t> m_dRam;
+	int64_t m_iTotalDocs = 0;
+};
+
 struct ConstRtData {
 	ConstDiskChunkVecRefPtr_t m_pChunks;
 	ConstRtSegVecRefPtr_t m_pSegs;
+	std::shared_ptr<const RtVisibility_t> m_pVisibility;
 };
 //using MutableRtData = std::pair<DiskChunkVecRefPtr_t, RtSegVecRefPtr_t>;
 /*
@@ -1175,6 +1186,7 @@ class RtData_c
 	mutable RwLock_t			m_tLock;	// very short-term
 	ConstDiskChunkVecRefPtr_t	m_pChunks GUARDED_BY ( m_tLock );
 	ConstRtSegVecRefPtr_t		m_pSegments GUARDED_BY ( m_tLock );
+	std::shared_ptr<const RtVisibility_t> m_pVisibility GUARDED_BY ( m_tLock );
 
 	friend class RtWriter_c;
 
@@ -1183,6 +1195,8 @@ public:
 	{
 		m_pChunks = new DiskChunkVec_c;
 		m_pSegments = new RtSegVec_c;
+		if ( RtCowVisibilityEnabled() )
+			m_pVisibility = std::make_shared<RtVisibility_t>();
 	}
 
 	~RtData_c () = default;
@@ -1219,7 +1233,7 @@ public:
 	ConstRtData RtData () const EXCLUDES ( m_tLock )
 	{
 		ScRL_t rLock ( m_tLock );
-		return { m_pChunks, m_pSegments };
+		return { m_pChunks, m_pSegments, m_pVisibility };
 	}
 
 	bool IsEmpty() const EXCLUDES ( m_tLock )
@@ -1255,6 +1269,26 @@ struct RtGuard_t
 			, m_dDiskChunks { *m_tSegmentsAndChunks.m_pChunks }
 			, m_dRamSegs { *m_tSegmentsAndChunks.m_pSegs }
 	{}
+
+	const DeadRowMapVersion_c * RamVersion ( const RtSegment_t * pSeg ) const
+	{
+		const auto & p = m_tSegmentsAndChunks.m_pVisibility;
+		if ( !p )
+			return nullptr;
+		auto i = p->m_dRam.find(pSeg);
+		assert(i!=p->m_dRam.end());
+		return i!=p->m_dRam.end() ? i->second.get() : nullptr;
+	}
+
+	const DeadRowMapVersion_c * DiskVersion ( const DiskChunk_c * pChunk ) const
+	{
+		const auto & p = m_tSegmentsAndChunks.m_pVisibility;
+		if ( !p )
+			return nullptr;
+		auto i = p->m_dDisk.find(pChunk);
+		assert(i!=p->m_dDisk.end());
+		return i!=p->m_dDisk.end() ? i->second.get() : nullptr;
+	}
 };
 
 CSphVector<int> GetChunkIds ( const VecTraits_T<DiskChunkRefPtr_t> & dChunks )
@@ -1349,8 +1383,35 @@ public:
 		if ( !m_pNewDiskChunks && !m_pNewRamSegs )
 			return;
 
+		// Prepare roots outside the short publication lock. Readers retain
+		// their existing immutable roots while the canonical maps change.
+		std::shared_ptr<RtVisibility_t> pVisibility;
+		if ( RtCowVisibilityEnabled() )
+		{
+			auto tOld = m_tOwner.RtData();
+			const auto & dRam = m_pNewRamSegs ? *m_pNewRamSegs : *tOld.m_pSegs;
+			const auto & dDisk = m_pNewDiskChunks ? *m_pNewDiskChunks : *tOld.m_pChunks;
+			pVisibility = std::make_shared<RtVisibility_t>();
+			for ( const auto & pSeg : dRam )
+			{
+				auto pVersion = pSeg->m_tDeadRowMap.Snapshot();
+				pVisibility->m_iTotalDocs += pVersion->GetNumAlive();
+				pVisibility->m_dRam.emplace(pSeg.Ptr(),std::move(pVersion));
+			}
+			for ( const auto & pChunk : dDisk )
+			{
+				auto pVersion = pChunk->Cidx().SnapshotDeadRows();
+				assert(pVersion);
+				pVisibility->m_iTotalDocs += pVersion ? pVersion->GetNumAlive() : pChunk->Cidx().GetCount();
+				pVisibility->m_dDisk.emplace(pChunk.Ptr(),std::move(pVersion));
+			}
+		}
+
+		std::shared_ptr<const RtVisibility_t> pRetired;
 		{
 			ScWL_t wLock ( m_tOwner.m_tLock );
+			pRetired = std::move(m_tOwner.m_pVisibility);
+			m_tOwner.m_pVisibility = std::move(pVisibility);
 			// use leak since we convert 'data*' to 'const data*' here.
 			if ( m_pNewDiskChunks )
 				m_tOwner.m_pChunks = m_pNewDiskChunks.Leak();
@@ -1726,7 +1787,7 @@ public:
 	void				AddKeywordStats ( BYTE* sWord, const BYTE* sTokenized, const DictRefPtr_c& pDict, bool bGetStats, int iQpos, RtQword_t* pQueryWord, CSphVector<CSphKeywordInfo>& dKeywords, const RtSegVec_c& dRamSegs ) const;
 
 	bool				RtQwordSetup ( RtQword_t * pQword, int iSeg, const RtGuard_t& tGuard ) const;
-	bool				RtQwordSetupSegment ( RtQword_t* pQword, const RtSegment_t* pCurSeg, bool bSetup ) const;
+	bool				RtQwordSetupSegment ( RtQword_t* pQword, const RtSegment_t* pCurSeg, bool bSetup, const DeadRowMapVersion_c * pVersion=nullptr ) const;
 	bool				FastTermCountRam ( const RtSegVec_c & dRamSegs, const XQKeyword_t & tWord, const DictRefPtr_c & pDict, const VecTraits_T<ISphMatchSorter*> & dSorters, const CSphMultiQueryArgs & tArgs, CSphQueryResultMeta & tMeta ) const;
 
 	bool				IsWordDict () const { return GetDictFormat()!=DictFormat_e::CRC; }
@@ -1788,6 +1849,7 @@ private:
 
 	ChunkID_c					m_tChunkID;
 	RtData_c					m_tRtChunks;				// that is main set of disk chunks and RAM segments
+	Coro::RWLock_c m_tCommitPublish; // writer-only gate: binlog and publication order
 	WorkerSchedulers_c			m_tWorkers;
 	Coro::Waitable_T<int>		m_tUnLockedSegments { 0 }; // how many segments are not participating in any locked ops (like merge, save to disk).
 	Coro::Waitable_T<MergeSeg_e> m_eSegMergeQueued { MergeSeg_e::NEWSEG };
@@ -3298,9 +3360,10 @@ public:
 		RowID_t m_tRowID = 0;
 	};
 
-	explicit RtLiveRows_c ( const RtSegment_t & tSeg )
+	explicit RtLiveRows_c ( const RtSegment_t & tSeg, const DeadRowMapVersion_c * pVersion=nullptr )
 		: m_tRowIDMax ( tSeg.m_uRows )
 		, m_tDeadRowMap ( tSeg.m_tDeadRowMap )
+		, m_pDeadRowVersion (pVersion)
 	{}
 
 	// c++11 style iteration
@@ -3311,10 +3374,11 @@ private:
 	RowID_t		m_tRowID = 0;
 	RowID_t		m_tRowIDMax = 0;
 	const DeadRowMap_Ram_c & m_tDeadRowMap;
+	const DeadRowMapVersion_c * m_pDeadRowVersion;
 
 	RowID_t SkipDeadRows ( RowID_t tRowID ) const
 	{
-		while ( tRowID<m_tRowIDMax && m_tDeadRowMap.IsSet(tRowID) )
+		while ( tRowID<m_tRowIDMax && m_tDeadRowMap.IsSet(tRowID,m_pDeadRowVersion) )
 			++tRowID;
 
 		return tRowID;
@@ -4305,6 +4369,14 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 
 	RTLOGV << "CommitReplayable";
 
+	std::optional<SccWL_t> tCommitGate;
+	if ( RtCowVisibilityEnabled() )
+	{
+		tCommitGate.emplace(m_tCommitPublish);
+		if ( pNewSeg )
+			m_tUnLockedSegments.Wait ( [] ( int iVals ) { return iVals < MAX_SEGMENTS; } );
+	}
+
 	// first of all, binlog txn data for recovery
 	if ( !BinlogCommit ( pNewSeg, dAccKlist, iAddTotalBytes, sError ) )
 		return false;
@@ -4312,12 +4384,14 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 	// 1. Apply kill-list to existing chunks/segments
 	iTotalKilled = ApplyKillList ( dAccKlist );
 
-	// 2. Add new RAM-segment (if any). As we 1-st kill, then add - whole change is *not* atomic, ACID is broken here.
-	if ( pNewSeg )
+	// 2. Add new RAM-segment (if any). COW publishes the updated visibility
+	// roots together with the new segment, also for DELETE-only commits.
+	if ( pNewSeg || RtCowVisibilityEnabled() )
 	{
 		auto tNewState = RtWriter();
 		tNewState.InitRamSegs ( RtWriter_c::copy );
-		tNewState.m_pNewRamSegs->Add ( AdoptSegment ( pNewSeg ) );
+		if ( pNewSeg )
+			tNewState.m_pNewRamSegs->Add ( AdoptSegment ( pNewSeg ) );
 	}
 
 	// update stats
@@ -4331,6 +4405,7 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 			m_dFieldLens[i] = m_dFieldLensRam[i] + m_dFieldLensDisk[i];
 		}
 
+	tCommitGate.reset();
 	// backoff segments merging and m.b. saving disk chunk (that is not our deal, other worker will do it).
 	StartMergeSegments ( pNewSeg ? MergeSeg_e::NEWSEG : MergeSeg_e::KILLED );
 	m_tmDataWriten.store ( sphMicroTimer(), std::memory_order_relaxed );
@@ -7431,7 +7506,7 @@ public:
 				return m_tMatch;
 			}
 
-			if ( !m_pSeg->m_tDeadRowMap.IsSet ( m_tDocReader->m_tRowID ) )
+			if ( !m_pSeg->m_tDeadRowMap.IsSet ( m_tDocReader->m_tRowID, m_pDeadRowVersion ) )
 				break;
 		}
 
@@ -7472,9 +7547,10 @@ public:
 		return pIndex->RtQwordSetup ( this, iSegment, tGuard );
 	}
 
-	void SetupReader ( const RtSegment_t * pSeg, const RtWord_t & tWord )
+	void SetupReader ( const RtSegment_t * pSeg, const RtWord_t & tWord, const DeadRowMapVersion_c * pVersion )
 	{
 		m_pSeg = pSeg;
+		m_pDeadRowVersion = pVersion;
 		m_tDocReader.Init ( pSeg, tWord );
 		m_pHits = pSeg->m_dHits.begin();
 	}
@@ -7488,6 +7564,7 @@ private:
 
 	const BYTE* m_pHits {nullptr};
 	const RtSegment_t * m_pSeg {nullptr};
+	const DeadRowMapVersion_c * m_pDeadRowVersion = nullptr;
 };
 
 
@@ -7533,7 +7610,7 @@ public:
 					return m_tMatch;
 				}
 				SetupReader();
-			} else if ( !m_pSegment->m_tDeadRowMap.IsSet ( m_tDocReader->m_tRowID ) )
+			} else if ( !m_pSegment->m_tDeadRowMap.IsSet ( m_tDocReader->m_tRowID, m_pDeadRowVersion ) )
 				break;
 
 		const auto* pDoc = (const RtDoc_t*) m_tDocReader;
@@ -7569,6 +7646,7 @@ public:
 		}
 
 		m_pSegment = tGuard.m_dRamSegs[iSegment];
+		m_pDeadRowVersion = tGuard.RamVersion(m_pSegment);
 		m_uDoclist = m_pPayload->m_dSegment2Doclists[iSegment].m_uOff;
 		m_uDoclistLeft = m_pPayload->m_dSegment2Doclists[iSegment].m_uLen;
 
@@ -7596,6 +7674,7 @@ private:
 	RtDocReader_c				m_tDocReader;
 	RtHitReader_c				m_tHitReader;
 	const RtSegment_t *			m_pSegment;
+	const DeadRowMapVersion_c * m_pDeadRowVersion = nullptr;
 
 	DWORD						m_uDoclist;
 	DWORD						m_uDoclistLeft;
@@ -7623,16 +7702,18 @@ public:
 		m_iDocs = m_iRowsCount;
 		m_bDone = ( m_iRowsCount==0 );
 		m_pKilled = &pSegment->m_tDeadRowMap;
+		m_pDeadRowVersion = tGuard.RamVersion(pSegment.Ptr());
 
-		return ( pSegment->m_tAliveRows.load(std::memory_order_relaxed)>0 );
+		return m_pDeadRowVersion ? m_pDeadRowVersion->GetNumAlive()>0 : ( pSegment->m_tAliveRows.load(std::memory_order_relaxed)>0 );
 	}
 
 	bool IsAliveRow ( RowID_t tRowID ) const override
 	{
-		return !m_pKilled->IsSet ( tRowID );
+		return !m_pKilled->IsSet ( tRowID, m_pDeadRowVersion );
 	}
 private:
 	const DeadRowMap_Ram_c * m_pKilled { nullptr };
+	const DeadRowMapVersion_c * m_pDeadRowVersion = nullptr;
 };
 
 
@@ -7704,7 +7785,7 @@ ISphQword * RtQwordSetup_t::ScanSpawn ( int iAtomPos ) const
 // for RT queries, we setup qwords several times
 // first pass (with NULL segment arg) should sum all stats over all segments
 // others passes (with non-NULL segments) should setup specific segment (including local stats)
-bool RtIndex_c::RtQwordSetupSegment ( RtQword_t * pQword, const RtSegment_t * pCurSeg, bool bSetup ) const
+bool RtIndex_c::RtQwordSetupSegment ( RtQword_t * pQword, const RtSegment_t * pCurSeg, bool bSetup, const DeadRowMapVersion_c * pVersion ) const
 {
 	if ( !pCurSeg )
 		return false;
@@ -7772,7 +7853,7 @@ bool RtIndex_c::RtQwordSetupSegment ( RtQword_t * pQword, const RtSegment_t * pC
 		pQword->m_iHits += pWord->m_uHits;
 		pQword->m_bHasHitlist &= pWord->m_bHasHitlist;
 		if ( bSetup )
-			pQword->SetupReader ( pCurSeg, *pWord );
+			pQword->SetupReader ( pCurSeg, *pWord, pVersion );
 
 		return true;
 	}
@@ -7791,7 +7872,7 @@ bool RtIndex_c::RtQwordSetupSegment ( RtQword_t * pQword, const RtSegment_t * pC
 	pQword->m_iHits += pWord->m_uHits;
 	pQword->m_bHasHitlist &= pWord->m_bHasHitlist;
 	if ( bSetup )
-		pQword->SetupReader ( pCurSeg, *pWord );
+		pQword->SetupReader ( pCurSeg, *pWord, pVersion );
 
 	return true;
 }
@@ -8351,7 +8432,7 @@ bool RtIndex_c::RtQwordSetup ( RtQword_t * pQword, int iSeg, const RtGuard_t& tG
 {
 	// segment-specific setup pass
 	if ( iSeg>=0 )
-		return RtQwordSetupSegment ( pQword, tGuard.m_dRamSegs[iSeg], true );
+		return RtQwordSetupSegment ( pQword, tGuard.m_dRamSegs[iSeg], true, tGuard.RamVersion(tGuard.m_dRamSegs[iSeg].Ptr()) );
 
 	// stat-only pass
 	// loop all segments, gather stats, do not setup anything
@@ -8645,6 +8726,7 @@ static bool QueryDiskChunks ( const CSphQuery & tQuery, CSphQueryResultMeta & tR
 			tMultiArgs.m_iThreads = dSplits[iChunk];
 			tMultiArgs.m_iTotalThreads = iThreads;
 			tMultiArgs.m_bUseSICache = tArgs.m_bUseSICache;
+			tMultiArgs.m_pDeadRowVersion = tGuard.DiskVersion(tGuard.m_dDiskChunks[iChunk].Ptr());
 
 			// we use sorters in both disk chunks and ram chunks,
 			// that's why we don't want to move to a new schema before we searched ram chunks
@@ -8804,7 +8886,7 @@ static bool SetupFilters ( const CSphQuery & tQuery, const ISphSchema & tMatchSc
 }
 
 
-static bool PerformFullscan ( const VecTraits_T<RtSegmentRefPtf_t> & dRamChunks, int iMaxDynamicSize, int iIndexWeight, int iStride, int iCutoff, int64_t tmMaxTimer, QueryProfile_c * pProfiler, CSphQueryContext & tCtx, VecTraits_T<ISphMatchSorter*> & dSorters, CSphString & sWarning )
+static bool PerformFullscan ( const VecTraits_T<RtSegmentRefPtf_t> & dRamChunks, const RtGuard_t & tGuard, int iMaxDynamicSize, int iIndexWeight, int iStride, int iCutoff, int64_t tmMaxTimer, QueryProfile_c * pProfiler, CSphQueryContext & tCtx, VecTraits_T<ISphMatchSorter*> & dSorters, CSphString & sWarning )
 {
 	if ( !iCutoff )
 		return true;
@@ -8841,7 +8923,7 @@ static bool PerformFullscan ( const VecTraits_T<RtSegmentRefPtf_t> & dRamChunks,
 
 		session::Info().m_pSessionOpaque2 = (void*)tSeg.m_pDocstore.get();
 
-		for ( auto tRowID : RtLiveRows_c(tSeg) )
+		for ( auto tRowID : RtLiveRows_c(tSeg,tGuard.RamVersion(&tSeg)) )
 		{
 			tMatch.m_tRowID = tRowID;
 			tMatch.m_pStatic = tSeg.m_dRows.Begin() + (int64_t)tRowID*iStride;
@@ -8905,7 +8987,7 @@ static bool PerformFullscan ( const VecTraits_T<RtSegmentRefPtf_t> & dRamChunks,
 }
 
 
-static bool DoFullScanQuery ( const RtSegVec_c & dRamChunks, const ISphSchema & tMaxSorterSchema, const CSphQuery & tQuery, const CSphMultiQueryArgs & tArgs, int iStride, int64_t tmMaxTimer, QueryProfile_c * pProfiler, CSphQueryContext & tCtx, VecTraits_T<ISphMatchSorter*> & dSorters, CSphQueryResultMeta & tMeta )
+static bool DoFullScanQuery ( const RtSegVec_c & dRamChunks, const RtGuard_t & tGuard, const ISphSchema & tMaxSorterSchema, const CSphQuery & tQuery, const CSphMultiQueryArgs & tArgs, int iStride, int64_t tmMaxTimer, QueryProfile_c * pProfiler, CSphQueryContext & tCtx, VecTraits_T<ISphMatchSorter*> & dSorters, CSphQueryResultMeta & tMeta )
 {
 	// probably redundant, but just in case
 	SwitchProfile ( pProfiler, SPH_QSTATE_INIT );
@@ -8917,7 +8999,7 @@ static bool DoFullScanQuery ( const RtSegVec_c & dRamChunks, const ISphSchema & 
 		// FIXME! OPTIMIZE! check if we can early reject the whole index
 
 		int iCutoff = ApplyImplicitCutoff ( tQuery, dSorters, false );
-		tMeta.m_bTotalMatchesApprox |= PerformFullscan ( dRamChunks, tMaxSorterSchema.GetDynamicSize(), tArgs.m_iIndexWeight, iStride, iCutoff, tmMaxTimer, pProfiler, tCtx, dSorters, tMeta.m_sWarning );
+		tMeta.m_bTotalMatchesApprox |= PerformFullscan ( dRamChunks, tGuard, tMaxSorterSchema.GetDynamicSize(), tArgs.m_iIndexWeight, iStride, iCutoff, tmMaxTimer, pProfiler, tCtx, dSorters, tMeta.m_sWarning );
 	}
 
 	return FinalExpressionCalculation ( tCtx, dRamChunks, dSorters, tArgs.m_bFinalizeSorters, tMeta );
@@ -9149,7 +9231,7 @@ ConstRtData FilterReaderChunks ( ConstRtData tOrigin, const VecTraits_T<int64_t>
 	ConstRtSegVecRefPtr_t pConstSegments;
 	pConstChunks = pChunks;
 	pConstSegments = pSegments;
-	return { pConstChunks, pConstSegments };
+	return { pConstChunks, pConstSegments, tOrigin.m_pVisibility };
 }
 
 
@@ -9294,7 +9376,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	// in case of local_idf set but no external hash no full-scan query and RT has disk chunks
 	const SmallStringHash_T<int64_t> * pLocalDocs = tArgs.m_pLocalDocs;
 	SmallStringHash_T<int64_t> hLocalDocs;
-	int64_t iTotalDocs = ( tArgs.m_iTotalDocs ? tArgs.m_iTotalDocs : m_tStats.m_iTotalDocuments );
+	int64_t iTotalDocs = ( tArgs.m_iTotalDocs ? tArgs.m_iTotalDocs : ( tGuard.m_tSegmentsAndChunks.m_pVisibility ? tGuard.m_tSegmentsAndChunks.m_pVisibility->m_iTotalDocs : m_tStats.m_iTotalDocuments ) );
 	// already might local df calculated and set by distributed index
 	bool bGotLocalDF = ( tArgs.m_bLocalDF && tArgs.m_pLocalDocs );
 	// if not explicitly disbled lets calculate local_idf per disk chunks if it not was already calculated per distributed index
@@ -9457,7 +9539,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 
 	bool bResult;
 	if ( bParsedFullscan )
-		bResult = DoFullScanQuery ( tGuard.m_dRamSegs, tMaxSorterSchema, tQueryToRun, tArgs, m_iStride, tmMaxTimer, pProfiler, tCtx, dSorters, tMeta );
+		bResult = DoFullScanQuery ( tGuard.m_dRamSegs, tGuard, tMaxSorterSchema, tQueryToRun, tArgs, m_iStride, tmMaxTimer, pProfiler, tCtx, dSorters, tMeta );
 	else
 	{
 		CSphMultiQueryArgs tFTArgs ( tArgs.m_iIndexWeight );
@@ -9466,7 +9548,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 
 		// RAM word doc counts include killed rows; with any dead row in RAM the regular path runs for all RAM segments
 		const XQKeyword_t * pFastWord = bFastTermCount ? GetFastTermCountKeyword ( tParsed.m_pRoot, m_tSchema ) : nullptr;
-		if ( pFastWord && tGuard.m_dRamSegs.all_of ( []( const auto & pSeg ) { return !pSeg->m_tDeadRowMap.HasDead(); } ) )
+		if ( pFastWord && tGuard.m_dRamSegs.all_of ( [&tGuard]( const auto & pSeg ) { return !pSeg->m_tDeadRowMap.HasDead(tGuard.RamVersion(pSeg.Ptr())); } ) )
 			bResult = FastTermCountRam ( tGuard.m_dRamSegs, *pFastWord, pDict, dSorters, tFTArgs, tMeta );
 		else
 			bResult = DoFullTextSearch ( tGuard.m_dRamSegs, tMaxSorterSchema, tQueryToRun, tQuerySettings, tFTArgs, iMatchPoolSize, iStackNeed, tTermSetup, pProfiler, tCtx, dSorters, tParsed, tMeta, dSorters.GetLength()==1 ? dSorters[0] : nullptr, bRanklessCount && TreeAllowsRanklessCount ( tParsed ) );
@@ -10867,6 +10949,9 @@ int RtIndex_c::ChunkIDByChunkIdx ( int iChunkIdx ) const
 
 int64_t	RtIndex_c::GetCountDistinct ( const CSphString & sAttr, CSphString & sModifiedAttr ) const
 {
+	if ( RtCowVisibilityEnabled() )
+		return -1; // fallback to query against a single visibility snapshot
+
 	// fixme! add code to calculate distinct values in RAM segments
 	if ( m_tRtChunks.GetRamSegmentsCount() )
 		return -1;
@@ -10881,6 +10966,9 @@ int64_t	RtIndex_c::GetCountDistinct ( const CSphString & sAttr, CSphString & sMo
 
 int64_t RtIndex_c::GetCountFilter ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) const
 {
+	if ( RtCowVisibilityEnabled() )
+		return -1; // fallback to query against a single visibility snapshot
+
 	// fixme! add code to calculate count(*) in RAM segments
 	if ( m_tRtChunks.GetRamSegmentsCount() )
 		return -1;
@@ -10905,13 +10993,16 @@ int64_t RtIndex_c::GetCountFilter ( const CSphFilterSettings & tFilter, CSphStri
 
 int64_t RtIndex_c::GetCount() const
 {
+	auto tState = RtData();
+	if ( tState.m_pVisibility )
+		return tState.m_pVisibility->m_iTotalDocs;
 	int64_t iCount = 0;
-	auto pSegs = m_tRtChunks.RamSegs();
+	auto pSegs = tState.m_pSegs;
 	if ( pSegs )
 		for ( auto & pSeg : *pSegs )
 			iCount += const_cast<RtSegment_t*> ( pSeg.Ptr() )->m_tAliveRows;
 
-	auto pDiskChunks = m_tRtChunks.DiskChunks();
+	auto pDiskChunks = tState.m_pChunks;
 	if ( pDiskChunks )
 		for ( const auto & i : *pDiskChunks )
 		{
@@ -11429,6 +11520,11 @@ bool RtIndex_c::DedupOneChunk ( int iChunkID, int* pAffected )
 
 	// and also apply already collected kills
 	int iKilled = pVictim->CastIdx().KillDupes();
+	if ( iKilled && RtCowVisibilityEnabled() )
+	{
+		auto tNewSet = RtWriter();
+		tNewSet.InitDiskChunks ( RtWriter_c::copy );
+	}
 	m_tStats.m_iTotalDocuments -= iKilled;
 
 	if ( pAffected && iKilled>0 )
@@ -12545,7 +12641,7 @@ bool RtIndex_c::GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T
 	{
 		assert ( i && i->m_pDocstore );
 		RowID_t tRowID = i->GetRowidByDocid(tDocID);
-		if ( tRowID==INVALID_ROWID || i->m_tDeadRowMap.IsSet(tRowID) )
+		if ( tRowID==INVALID_ROWID || i->m_tDeadRowMap.IsSet(tRowID,tGuard.RamVersion(i.Ptr())) )
 			continue;
 
 		tDoc = i->m_pDocstore->GetDoc ( tRowID, pFieldIds, iSessionId, bPack );
@@ -12555,7 +12651,7 @@ bool RtIndex_c::GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T
 	for ( const auto & i : tGuard.m_dDiskChunks )
 	{
 		assert(i);
-		if ( i->Cidx().GetDoc ( tDoc, tDocID, pFieldIds, iSessionId, bPack ) )
+		if ( i->Cidx().GetDocAtVersion ( tDoc, tDocID, pFieldIds, iSessionId, bPack, tGuard.DiskVersion(i.Ptr()) ) )
 			return true;
 	}
 

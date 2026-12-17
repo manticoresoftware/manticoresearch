@@ -1,0 +1,16 @@
+––– comment –––
+Issue #397: a concurrent SELECT must see the entire old or new generation of
+a REPLACE, including a batch, without missing or duplicated documents.
+The test checks count-only and aggregate searches under continuous REPLACE
+load, both with RAM segments and with a flushed previous generation.
+––– input –––
+export MANTICORE_RT_COW_VISIBILITY=1
+––– output –––
+––– block: ../base/start-searchd –––
+––– input –––
+python3 ./test/clt-tests/scripts/issue-397-replace-atomicity.py
+––– output –––
+single: OK
+ram_batch: OK
+disk_batch: OK
+freeze: OK

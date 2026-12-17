@@ -49,6 +49,7 @@ bool		ParseAsLocalTime ( const char * szFmt, const CSphString & sTime, time_t & 
 int			GetWeekDay ( const cctz::civil_second & tTime, bool bSundayFirst );
 int			GetYearDay ( const cctz::civil_second & tTime );
 int			GetQuarter ( const cctz::civil_second & tTime );
+cctz::civil_second AddMonths ( const cctz::civil_second & tTime, int64_t iMonths );	// clamps the day to the target month (Jan 31 + 1 = Feb 28), keeps the time of day
 int			CalcNumYearDays ( const cctz::civil_second & tTime );
 bool		IsLeapYear ( const cctz::civil_second & tTime );
 

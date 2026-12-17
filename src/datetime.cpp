@@ -275,6 +275,14 @@ int GetQuarter ( const cctz::civil_second & tTime )
 }
 
 
+cctz::civil_second AddMonths ( const cctz::civil_second & tTime, int64_t iMonths )
+{
+	const auto tMonth = cctz::civil_month(tTime) + iMonths;
+	const int iLastDay = ( cctz::civil_day ( tMonth + 1 ) - 1 ).day();
+	return cctz::civil_second ( tMonth.year(), tMonth.month(), Min ( tTime.day(), iLastDay ), tTime.hour(), tTime.minute(), tTime.second() );
+}
+
+
 static FORCE_INLINE bool IsLeapYear ( int iYear )
 {
 	return ( iYear & 3 ) == 0 && ( iYear % 100 != 0 || iYear % 400 == 0 );

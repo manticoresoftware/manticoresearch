@@ -8120,6 +8120,7 @@ public:
 	uint64_t GetHash ( const ISphSchema & tSorterSchema, uint64_t uPrevHash, bool & bDisable ) final
 	{
 		EXPR_CLASS_NAME("Expr_JsonFieldIn_c");
+		CALC_POD_HASHES(m_dHashes);
 		return CALC_PARENT_HASH_EX(m_uValueHash);
 	}
 

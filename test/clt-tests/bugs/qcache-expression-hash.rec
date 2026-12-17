@@ -141,6 +141,19 @@ mysql -h0 -P9306 -e "SELECT id, IN(s, 'xyz') x FROM w WHERE MATCH('hello') AND x
 |    2 |    1 |
 +------+------+
 ––– comment –––
+The same for IN() over a JSON key: 'xyz' must still return id 2
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(j.a, 'qqq') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SELECT id, IN(j.a, 'xyz') x FROM w WHERE MATCH('hello') AND x=1 ORDER BY id ASC"
+––– output –––
++------+------+
+| id   | x    |
++------+------+
+|    2 |    1 |
++------+------+
+––– comment –––
 The same query run again is still served from the cache
 ––– input –––
 a=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); mysql -h0 -P9306 -e "SELECT id, DATE_SUB(ts, INTERVAL 1 DAY) d FROM t WHERE MATCH('hello') AND d < 1700050000 ORDER BY id ASC"; b=$(mysql -h0 -P9306 -NE -e "SHOW STATUS LIKE 'qcache_hits'" | tail -1); if [ "$b" -gt "$a" ]; then echo 'cache hit'; else echo 'no cache hit'; fi

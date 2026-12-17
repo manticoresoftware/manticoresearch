@@ -128,6 +128,50 @@ def run_case(name, size, rounds, disk=False):
             with_connection.close()
 
 
+def run_freeze_case():
+    """A disk REPLACE waiting for UNFREEZE must not block readers."""
+    table = "issue397_freeze"
+    control = connect()
+    writer = connect()
+    reader = http.client.HTTPConnection(HOST, PORT, timeout=5)
+    frozen = False
+    try:
+        sql(control, f"DROP TABLE IF EXISTS {table}")
+        sql(control, f"CREATE TABLE {table} (body text, generation integer)")
+        replace(control, table, 1, 0)
+        sql(control, f"FLUSH RAMCHUNK {table}")
+        sql(control, f"FREEZE {table}")
+        frozen = True
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            request = pool.submit(replace, writer, table, 1, 1)
+            try:
+                try:
+                    request.result(timeout=0.25)
+                except concurrent.futures.TimeoutError:
+                    pass
+                else:
+                    raise RuntimeError("REPLACE unexpectedly completed while disk chunk was frozen")
+                verify_committed(reader, table, 1, 0)
+                if request.done():
+                    raise RuntimeError("REPLACE completed before UNFREEZE")
+            finally:
+                sql(control, f"UNFREEZE {table}")
+                frozen = False
+            request.result(timeout=30)
+        verify_committed(control, table, 1, 1)
+        print("freeze: OK", flush=True)
+        return True
+    finally:
+        if frozen:
+            sql(control, f"UNFREEZE {table}")
+        try:
+            sql(control, f"DROP TABLE IF EXISTS {table}")
+        finally:
+            control.close()
+            writer.close()
+            reader.close()
+
+
 def main():
     # The original one-row reproducer, plus larger batches in RAM and on disk.
     # Run all cases even after detecting a visibility violation.
@@ -135,6 +179,7 @@ def main():
         run_case("single", 1, 2000),
         run_case("ram_batch", 4096, 80),
         run_case("disk_batch", 4096, 20, disk=True),
+        run_freeze_case(),
     ]
     if not all(results):
         raise SystemExit(1)

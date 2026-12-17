@@ -25,6 +25,7 @@
 #include "sphinxfilter.h"
 #include "sphinxint.h"
 #include "fastcount.h"
+#include "rankerwindow.h"
 #include "sphinxsearch.h"
 #include "searchnode.h"
 #include "sphinxjson.h"
@@ -12782,9 +12783,12 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	if ( bSortBound )
 		tCtx.m_bSkipQCache = true;
 
+	const int iCutoff = ApplyImplicitCutoff ( tQuery, dSorters, true );
+	const auto tWindows = PlanRankerWindows ( tQuery, dSorters, tArgs, iCutoff, bSortBound, bRanklessCount, m_tSettings.m_uPostingsFormat );
+
 	// setup query
 	// must happen before index-level reject, in order to build proper keyword stats
-	std::unique_ptr<ISphRanker> pRanker = sphCreateRanker ( tXQ, tQuery, tRankerSettings, tMeta, tTermSetup, tCtx, tMaxSorterSchema, bRanklessCount ? RankerSource_e::DISK_COUNT : RankerSource_e::DISK_DOCS );
+	std::unique_ptr<ISphRanker> pRanker = sphCreateRanker ( tXQ, tQuery, tRankerSettings, tMeta, tTermSetup, tCtx, tMaxSorterSchema, tWindows );
 	if ( !pRanker )
 		return false;
 
@@ -12831,8 +12835,6 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	}
 
 	SwitchProfile ( pProfile, SPH_QSTATE_SETUP_ITER );
-
-	int iCutoff = ApplyImplicitCutoff ( tQuery, dSorters, true );
 
 	int iOldLen = tMeta.m_tIteratorStats.m_dIterators.GetLength();
 	for ( auto & i : dSorters )

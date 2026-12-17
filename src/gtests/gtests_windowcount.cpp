@@ -1425,6 +1425,21 @@ TEST ( WindowCount, DeadMapPartialWindow )
 }
 
 
+static std::vector<RowID_t> ReadRankerMatches ( ISphRanker & tRanker )
+{
+	std::vector<RowID_t> dRows;
+	while ( int iMatches = tRanker.GetMatches() )
+		for ( int i=0; i<iMatches; ++i )
+		{
+			const auto & tMatch = tRanker.GetMatchesBuffer()[i];
+			EXPECT_EQ ( tMatch.m_iWeight, 1 );
+			dRows.push_back(tMatch.m_tRowID);
+		}
+
+	return dRows;
+}
+
+
 TEST ( WindowCount, MixedPhraseOrTerm )
 {
 	Threads::CallCoroutine ( [] {
@@ -1523,13 +1538,36 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		tContext.m_bSkipQCache = true;
 		tContext.m_iTotalDocs = tContext.m_iIndexTotalDocs = 5000;
 		tSetup.m_pCtx = &tContext;
-		for ( auto eSource : { RankerSource_e::NON_DISK, RankerSource_e::DISK_DOCS, RankerSource_e::DISK_COUNT } )
+
+		CSphQueryResultMeta tMeta;
+		auto CreateRanker = [&] ( const RankerWindowSettings_t & tWindows ) {
+			return sphCreateRanker ( tXQ, tQuery, tExec, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), tWindows );
+		};
+
+		// Mixed OR requires both general window support and permission for this query shape.
+		const RankerWindowSettings_t dDisabled[] = { {}, { true, false }, { false, true } };
+		for ( const auto & tWindows : dDisabled )
 		{
-			CSphQueryResultMeta tMeta;
-			auto pRanker = sphCreateRanker ( tXQ, tQuery, tExec, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), eSource );
+			auto pRanker = CreateRanker(tWindows);
 			ASSERT_TRUE(pRanker);
-			const bool bMixed = eSource==RankerSource_e::DISK_COUNT && env_bool ( "MANTICORE_WINDOW_OR" ).value_or(true);
+			EXPECT_FALSE ( pRanker->UsedCountWindows() );
+		}
+
+		const bool bMixed = env_bool ( "MANTICORE_WINDOW_OR" ).value_or(true);
+		for ( bool bDocs : { true, false } )
+		{
+			auto pRanker = CreateRanker ( { true, true } );
+			ASSERT_TRUE(pRanker);
 			EXPECT_EQ ( pRanker->UsedCountWindows(), bMixed );
+			if ( bDocs )
+			{
+				// Reset with unread matches in the adapter, then attach an SI to the same ranker.
+				ASSERT_GT ( pRanker->GetMatches(), 0 );
+				pRanker->Reset(tSetup);
+				EXPECT_EQ ( ReadRankerMatches(*pRanker), dExpected );
+				pRanker->Reset(tSetup);
+			}
+
 			if ( !bMixed )
 				continue;
 
@@ -1538,6 +1576,15 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 			RowidIterator_i * pIterator = &tIterator;
 			ASSERT_TRUE ( pRanker->ExtraData ( EXTRA_SET_ITERATOR, (void**)&pIterator ) );
 			EXPECT_FALSE ( pRanker->UsedCountWindows() );
+			if ( bDocs )
+			{
+				EXPECT_EQ ( ReadRankerMatches(*pRanker), ( std::vector<RowID_t> { 0, 32, 4095 } ) );
+				pRanker->Reset(tSetup);
+				ASSERT_TRUE ( pRanker->ExtraData ( EXTRA_SET_BOUNDARIES, (void**)&tBounds ) );
+				EXPECT_EQ ( ReadRankerMatches(*pRanker), dBounded );
+				continue;
+			}
+
 			EXPECT_EQ ( pRanker->CountDocs(nullptr), 3 );
 			pRanker->Reset(tSetup);
 			EXPECT_TRUE ( pRanker->UsedCountWindows() );
@@ -1634,7 +1681,7 @@ TEST ( WindowCount, RankerRestoresWindowSourceAfterSI )
 		tContext.m_iTotalDocs = tContext.m_iIndexTotalDocs = 4500;
 		tSetup.m_pCtx = &tContext;
 		CSphQueryResultMeta tMeta;
-		auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), RankerSource_e::DISK_COUNT );
+		auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), { true, true } );
 		ASSERT_TRUE ( pRanker ) << tMeta.m_sError.cstr();
 		ASSERT_TRUE ( pRanker->UsedCountWindows() );
 		EXPECT_EQ ( pRanker->CountDocs(nullptr), 600 );
@@ -1733,22 +1780,10 @@ TEST ( WindowCount, UnrankedDocumentsResetAndSI )
 			tXQ.m_pRoot->AddDirtyWord ( { "alpha", 1 } );
 			tXQ.m_pRoot->AddDirtyWord ( { "beta", 2 } );
 			CSphQueryResultMeta tMeta;
-			auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), RankerSource_e::DISK_DOCS );
+			auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), { true, false } );
 			ASSERT_TRUE ( pRanker );
 			ASSERT_TRUE ( pRanker->UsedCountWindows() );
 			const bool bAnd = eOp==SPH_QUERY_AND;
-			auto ReadMatches = [&] () {
-				std::vector<RowID_t> dRows;
-				while ( int iMatches = pRanker->GetMatches() )
-					for ( int i=0; i<iMatches; ++i )
-					{
-						const auto & tMatch = pRanker->GetMatchesBuffer()[i];
-						EXPECT_EQ ( tMatch.m_iWeight, 1 );
-						dRows.push_back(tMatch.m_tRowID);
-					}
-
-				return dRows;
-			};
 			std::vector<RowID_t> dExpected;
 			for ( RowID_t i=0; i<4500; ++i )
 				if ( bAnd ? i<100 : i<300 || (i>=4096 && i<4396) )
@@ -1769,11 +1804,11 @@ TEST ( WindowCount, UnrankedDocumentsResetAndSI )
 
 				RowidIterator_i * pIterator = &tIterator;
 				ASSERT_TRUE ( pRanker->ExtraData ( EXTRA_SET_ITERATOR, (void**)&pIterator ) );
-				EXPECT_EQ ( ReadMatches(), dFiltered );
+				EXPECT_EQ ( ReadRankerMatches(*pRanker), dFiltered );
 				pRanker->Reset(tSetup);
-				EXPECT_EQ ( ReadMatches(), dExpected );
+				EXPECT_EQ ( ReadRankerMatches(*pRanker), dExpected );
 				pRanker->Reset(tSetup);
-				EXPECT_EQ ( ReadMatches(), dExpected );
+				EXPECT_EQ ( ReadRankerMatches(*pRanker), dExpected );
 				EXPECT_EQ ( tSetup.m_iLiveQwords, 2 );
 			}
 		}
@@ -1922,7 +1957,7 @@ TEST ( WindowCount, FilteredCountingCancellationPreservesPartialCount )
 			auto * pFilter = static_cast<InterruptingFilter_c*>(tContext.m_pFilter.get());
 			tSetup.m_pCtx = &tContext;
 			CSphQueryResultMeta tMeta;
-			auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), RankerSource_e::DISK_COUNT );
+			auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), { true, true } );
 			ASSERT_TRUE ( pRanker ) << tMeta.m_sError.cstr();
 			ASSERT_TRUE ( pRanker->UsedCountWindows() );
 

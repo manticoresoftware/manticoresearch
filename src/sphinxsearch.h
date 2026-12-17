@@ -16,6 +16,7 @@
 #include "sphinxquery/sphinxquery.h"
 #include "sphinxint.h"
 #include "postingwindow.h"
+#include "rankerwindow.h"
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -186,15 +187,8 @@ public:
 	virtual NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const = 0;
 };
 
-enum class RankerSource_e
-{
-	NON_DISK,
-	DISK_DOCS,
-	DISK_COUNT
-};
-
 /// Create a ranker for the full-text query and requested ranking mode.
-std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, CSphQueryResultMeta & tMeta, const ISphQwordSetup & tTermSetup, const CSphQueryContext & tCtx, const ISphSchema & tSorterSchema, RankerSource_e eSource = RankerSource_e::NON_DISK );
+std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, CSphQueryResultMeta & tMeta, const ISphQwordSetup & tTermSetup, const CSphQueryContext & tCtx, const ISphSchema & tSorterSchema, const RankerWindowSettings_t & tWindows = {} );
 
 class QwordScan_c : public ISphQword
 {

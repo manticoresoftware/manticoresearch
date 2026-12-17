@@ -803,6 +803,10 @@ ExtRanker_c::~ExtRanker_c ()
 
 void ExtRanker_c::Reset ( const ISphQwordSetup & tSetup )
 {
+	// A consumer can stop partway through the last filtered batch.
+	m_pDoclist = nullptr;
+	m_pHitlist = nullptr;
+
 	if ( m_pRoot )
 		m_pRoot->Reset(tSetup);
 
@@ -4803,7 +4807,7 @@ static bool HasQwordDupes ( XQNode_t * pNode )
 }
 
 
-std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, CSphQueryResultMeta & tMeta, const ISphQwordSetup & tTermSetup, const CSphQueryContext & tCtx, const ISphSchema & tSorterSchema, RankerSource_e eSource )
+std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, CSphQueryResultMeta & tMeta, const ISphQwordSetup & tTermSetup, const CSphQueryContext & tCtx, const ISphSchema & tSorterSchema, const RankerWindowSettings_t & tWindows )
 {
 	// shortcut
 	const CSphIndex * pIndex = tTermSetup.m_pIndex;
@@ -4820,9 +4824,9 @@ std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQ
 	// Enabled by default; retain an opt-out for Linux comparisons and admission tuning.
 	// Cached once per process; applies to eligible unranked disk queries.
 	static const bool bWindowOr = env_bool ( "MANTICORE_WINDOW_OR" ).value_or(true);
-	const bool bWindows = eSource!=RankerSource_e::NON_DISK && tQuerySettings.m_eRanker==SPH_RANK_NONE && tXQ.m_dZones.IsEmpty() && !tXQ.m_bNeedSZlist;
+	const bool bWindows = tWindows.m_bWindows && tQuerySettings.m_eRanker==SPH_RANK_NONE && tXQ.m_dZones.IsEmpty() && !tXQ.m_bNeedSZlist;
 	tRankerSettings.m_bOrWindows = bWindows && bWindowOr;
-	tRankerSettings.m_bMixedOrWindows = tRankerSettings.m_bOrWindows && eSource==RankerSource_e::DISK_COUNT;
+	tRankerSettings.m_bMixedOrWindows = tRankerSettings.m_bOrWindows && tWindows.m_bMixedOr;
 	tRankerSettings.m_bAndWindows = bWindows;
 	tRankerSettings.m_bQuorumWindows = bWindows;
 	tRankerSettings.m_bTermWindows = bWindows;

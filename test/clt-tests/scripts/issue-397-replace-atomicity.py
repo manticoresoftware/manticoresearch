@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Issue #397: SELECT must not observe an intermediate state of REPLACE."""
+
+import concurrent.futures
+import http.client
+import json
+import threading
+
+
+HOST = "127.0.0.1"
+PORT = 9308
+READERS = 4
+
+
+def sql(conn, query):
+    conn.request("POST", "/sql?mode=raw", body=query,
+                 headers={"Content-Type": "application/x-www-form-urlencoded"})
+    response = conn.getresponse()
+    body = response.read()
+    result = json.loads(body)
+    if (response.status != 200 or not isinstance(result, list)
+            or len(result) != 1 or result[0].get("error")):
+        raise RuntimeError(f"SQL failed: {query[:160]!r}: {body[:500]!r}")
+    return result[0]
+
+
+def connect():
+    return http.client.HTTPConnection(HOST, PORT, timeout=30)
+
+
+def replace(conn, table, size, generation):
+    values = ",".join(f"({doc_id}, 'needle', {generation})"
+                      for doc_id in range(1, size + 1))
+    result = sql(conn, f"REPLACE INTO {table} (id, body, generation) VALUES {values}")
+    if result["total"] != size:
+        raise RuntimeError(f"REPLACE affected {result['total']} rows, expected {size}")
+
+
+def snapshot(conn, table, count_only=False):
+    columns = "COUNT(*) AS n" if count_only else (
+        "COUNT(*) AS n, MIN(generation) AS lo, MAX(generation) AS hi")
+    result = sql(conn, f"SELECT {columns} FROM {table} WHERE MATCH('needle') "
+                       "OPTION max_matches=10000, cutoff=0, ranker=none")
+    rows = result["data"]
+    if len(rows) != 1:
+        raise RuntimeError(f"Unexpected aggregate result: {rows!r}")
+    return rows[0]
+
+
+def valid(row, size, count_only=False):
+    return int(row["n"]) == size and (
+        count_only or int(row["lo"]) == int(row["hi"]))
+
+
+def verify_committed(conn, table, size, generation):
+    row = snapshot(conn, table)
+    if (not valid(row, size) or int(row["lo"]) != generation):
+        raise RuntimeError(f"Invalid committed state: expected {size} rows at "
+                           f"generation {generation}, got {row!r}")
+
+
+def run_case(name, size, rounds, disk=False):
+    table = f"issue397_{name}"
+    with_connection = connect()
+    stop = threading.Event()
+    ready = threading.Barrier(READERS + 1, timeout=30)
+    begun = threading.Event()
+
+    def reader(count_only):
+        conn = connect()
+        checked = 0
+        bad = None
+        try:
+            # Ensure every reader can execute its query before starting writes.
+            row = snapshot(conn, table, count_only)
+            if not valid(row, size, count_only):
+                raise RuntimeError(f"Invalid initial state: {row!r}")
+            ready.wait()
+            if not begun.wait(timeout=30):
+                raise RuntimeError("Writer did not start")
+            while not stop.is_set():
+                row = snapshot(conn, table, count_only)
+                checked += 1
+                if not valid(row, size, count_only) and bad is None:
+                    bad = row
+            return checked, bad
+        finally:
+            conn.close()
+
+    try:
+        sql(with_connection, f"DROP TABLE IF EXISTS {table}")
+        sql(with_connection, f"CREATE TABLE {table} (body text, generation integer) "
+                             "rt_mem_limit='128M' optimize_cutoff='1000000' "
+                             "diskchunk_flush_write_timeout='-1'")
+        replace(with_connection, table, size, 0)
+        if disk:
+            sql(with_connection, f"FLUSH RAMCHUNK {table}")
+        verify_committed(with_connection, table, size, 0)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=READERS) as pool:
+            readers = [pool.submit(reader, i % 2 == 0) for i in range(READERS)]
+            try:
+                ready.wait()
+                begun.set()
+                for generation in range(1, rounds + 1):
+                    replace(with_connection, table, size, generation)
+                    if disk:
+                        # The next REPLACE must kill the previous generation in a disk chunk.
+                        sql(with_connection, f"FLUSH RAMCHUNK {table}")
+            finally:
+                stop.set()
+                begun.set()
+            observations = [future.result() for future in readers]
+        verify_committed(with_connection, table, size, rounds)
+        if any(checked == 0 for checked, _ in observations):
+            raise RuntimeError(f"{name}: a reader did not execute during writer load")
+        failures = [bad for _, bad in observations if bad is not None]
+        if failures:
+            print(f"{name}: NON_ATOMIC_REPLACE: expected {size} rows from one generation; "
+                  f"observed {failures!r} ({sum(n for n, _ in observations)} concurrent SELECTs, "
+                  f"{rounds} REPLACEs)", flush=True)
+            return False
+        print(f"{name}: OK", flush=True)
+        return True
+    finally:
+        try:
+            sql(with_connection, f"DROP TABLE IF EXISTS {table}")
+        finally:
+            with_connection.close()
+
+
+def main():
+    # The original one-row reproducer, plus larger batches in RAM and on disk.
+    # Run all cases even after detecting a visibility violation.
+    results = [
+        run_case("single", 1, 2000),
+        run_case("ram_batch", 4096, 80),
+        run_case("disk_batch", 4096, 20, disk=True),
+    ]
+    if not all(results):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

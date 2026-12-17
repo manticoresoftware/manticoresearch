@@ -88,7 +88,7 @@ wait_for_rows() {
     local table=$1 expected=$2 timeout_seconds=$3
     timeout "$timeout_seconds" bash -ec '
         while true; do
-            count=$(docker exec manticore mysql -h0 -P9306 -BN -e "SELECT COUNT(*) FROM $1")
+            count=$(docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM $1")
             [[ "$count" == "$2" ]] && break
             if [[ ! "$count" =~ ^[0-9]+$ || "$count" -gt "$2" ]]; then
                 echo "Unexpected row count for $1: $count (expected $2)" >&2

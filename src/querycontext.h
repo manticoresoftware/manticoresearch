@@ -130,6 +130,7 @@ public:
 	QueryProfile_c *				m_pProfile = nullptr;
 	const SmallStringHash_T<int64_t> * m_pLocalDocs = nullptr;
 	int64_t							m_iTotalDocs = 0;
+	const int64_t *					m_pFieldLens = nullptr;	///< field length totals over m_iTotalDocs documents; null means the index own
 	int64_t							m_iIndexTotalDocs = 0;
 
 	explicit CSphQueryContext ( const CSphQuery & tQuery );

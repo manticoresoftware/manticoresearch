@@ -3087,7 +3087,7 @@ struct Expr_BM25F_T : public Expr_NoLocator_c
 		m_dAvgDocFieldLens.Fill ( 0.0f );
 		if ( m_pState->m_pFieldLens && m_pState->m_iTotalDocuments )
 			for ( int i=0; i<m_pState->m_iFields; i++ )
-				m_dAvgDocFieldLens[i] = m_pState->m_pFieldLens[i] / m_pState->m_iTotalDocuments; // FIXME? Total of documents with non empty field value is actually needed here
+				m_dAvgDocFieldLens[i] = float ( m_pState->m_pFieldLens[i] ) / m_pState->m_iTotalDocuments; // FIXME? Total of documents with non empty field value is actually needed here
 	}
 
 	float Eval ( const CSphMatch & tMatch ) const final
@@ -3801,7 +3801,10 @@ bool RankerState_Expr_fn<NEED_PACKEDFACTORS, HANDLE_DUPES>::Init ( int iFields, 
 
 	m_fAvgDocLen = 0.0f;
 	m_fParamAvgDocLen = 0.0f;
+	// totals over the documents of m_iTotalDocs (the whole RT table, local_df tables), so avgdl does not mix scopes
 	m_pFieldLens = pRanker->GetIndex()->GetFieldLens();
+	if ( m_pFieldLens && pRanker->GetCtx()->m_pFieldLens )
+		m_pFieldLens = pRanker->GetCtx()->m_pFieldLens;
 	if ( m_pFieldLens )
 		for ( int i=0; i<iFields; i++ )
 			m_fAvgDocLen += m_pFieldLens[i];

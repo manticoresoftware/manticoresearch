@@ -11874,7 +11874,9 @@ bool RtIndex_c::StartOptimize ( OptimizeTask_t tTask )
 		auto pDesc = PublishSystemInfo ( "OPTIMIZE" );
 		pDesc->m_dCrashIndex = FromSz ( GetName() );
 		Optimize ( std::move ( tTask ) );
-		StopRoutine();
+		// ~RtIndex_c waits for the routines on the serial worker: notified from another thread, it could free the table
+		// before NotifyAll() returns
+		Coro::Go ( [this] { StopRoutine(); }, m_tWorkers.SerialChunkAccess() );
 	} );
 	return true;
 }

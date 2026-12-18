@@ -54,6 +54,11 @@ set ( CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST )
 
 include ( GoogleTest )
 GTEST_DISCOVER_TESTS ( gmanticoretest PROPERTIES LABELS GOOGLE ENVIRONMENT "GTEST_DICT=${CMAKE_CURRENT_SOURCE_DIR}")
+# The COW implementation is opt-in; run its regression tests with the flag
+# enabled even while the normal test process exercises the legacy path.
+add_test ( NAME test_rt_cow_visibility COMMAND gmanticoretest --gtest_filter=RT.Cow*:DeadRowSnapshot.* )
+set_tests_properties ( test_rt_cow_visibility PROPERTIES LABELS GOOGLE
+	ENVIRONMENT "GTEST_DICT=${CMAKE_CURRENT_SOURCE_DIR};MANTICORE_RT_COW_VISIBILITY=1" )
 message ( STATUS "Discovered and added individual google-tests" )
 
 if (WIN32)

@@ -1,0 +1,21 @@
+––– comment –––
+Issue #397: check atomic REPLACE visibility during replicated writes on both nodes.
+Each SELECT may see any committed generation, but never a mix or missing rows.
+––– input –––
+export MANTICORE_RT_COW_VISIBILITY=1
+export INSTANCE=1
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=issue397
+––– output –––
+––– block: ../base/replication/create-cluster –––
+––– block: ../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+python3 ./test/clt-tests/scripts/issue-397-cow-replication.py
+––– output –––
+issue397_replication: OK

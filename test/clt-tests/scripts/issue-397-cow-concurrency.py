@@ -151,7 +151,98 @@ def run_facet_case():
             control.close()
 
 
+
+def run_update_alter_case():
+    """Independent UPDATE, REPLACE, ALTER and stored-field reads."""
+    table, size, rounds = "issue397_update_alter", 128, 40
+    control = connect()
+    stop = threading.Event()
+    ready = threading.Barrier(5, timeout=30)
+
+    def replace(conn, generation, bucket):
+        values = ",".join(f"({i},'needle {generation}',{generation},{bucket},0)"
+                          for i in range(bucket * size + 1, (bucket + 1) * size + 1))
+        assert sql(conn, f"REPLACE INTO {table} (id,body,generation,bucket,flag) VALUES {values}")["total"] == size
+
+    def writer():
+        conn = connect()
+        try:
+            ready.wait()
+            for generation in range(1, rounds + 1):
+                replace(conn, generation, 0)
+        finally:
+            conn.close()
+
+    def updater():
+        conn = connect()
+        try:
+            ready.wait()
+            for flag in range(1, rounds + 1):
+                sql(conn, f"UPDATE {table} SET flag={flag} WHERE bucket=1")
+        finally:
+            conn.close()
+
+    def alter():
+        conn = connect()
+        try:
+            ready.wait()
+            for _ in range(6):
+                sql(conn, f"ALTER TABLE {table} ADD COLUMN extra text")
+                sql(conn, f"ALTER TABLE {table} DROP COLUMN extra")
+        finally:
+            conn.close()
+
+    def reader(fullscan):
+        conn = connect()
+        count = 0
+        try:
+            ready.wait()
+            where = "" if fullscan else "WHERE MATCH('needle')"
+            while not stop.is_set():
+                rows = sql(conn, f"SELECT id,body,generation,bucket,flag FROM {table} {where}"
+                                 f" ORDER BY id ASC LIMIT {2*size} OPTION cutoff=0,ranker=none")["data"]
+                assert len(rows) == 2*size, rows[:2]
+                for i, row in enumerate(rows, 1):
+                    assert int(row["id"]) == i and row["body"] == f"needle {row['generation']}", row
+                    assert int(row["bucket"]) == (i-1)//size, row
+                assert len({row["generation"] for row in rows[:size]}) == 1, rows[:2]
+                assert all(int(row["generation"]) == 0 for row in rows[size:]), rows[size:size+2]
+                assert all(0 <= int(row["flag"]) <= rounds for row in rows[size:])
+                count += 1
+            return count
+        finally:
+            conn.close()
+
+    try:
+        sql(control, f"DROP TABLE IF EXISTS {table}")
+        sql(control, f"CREATE TABLE {table} (body text, generation integer, bucket integer, flag integer)"
+                     " rt_mem_limit='128M' optimize_cutoff='1000000' diskchunk_flush_write_timeout='-1'")
+        replace(control, 0, 0)
+        replace(control, 0, 1)
+        sql(control, f"FLUSH RAMCHUNK {table}")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            readers = [pool.submit(reader, b) for b in (False, True)]
+            changes = [pool.submit(fn) for fn in (writer, updater, alter)]
+            try:
+                for task in changes:
+                    task.result()
+            finally:
+                stop.set()
+            assert all(task.result() > 0 for task in readers)
+        rows = sql(control, f"SELECT bucket,COUNT(*) AS n,MIN(generation) AS lo,MAX(generation) AS hi,"
+                            f" MIN(flag) AS fl,MAX(flag) AS fh FROM {table} GROUP BY bucket ORDER BY bucket ASC")["data"]
+        assert [(int(row["n"]),int(row["lo"]),int(row["hi"]),int(row["fl"]),int(row["fh"])) for row in rows] == [
+            (size,rounds,rounds,0,0),(size,0,0,rounds,rounds)], rows
+        print(f"{table}: OK", flush=True)
+    finally:
+        try:
+            sql(control, f"DROP TABLE IF EXISTS {table}")
+        finally:
+            control.close()
+
+
 if __name__ == "__main__":
     run_case(True)
     run_case(False)
     run_facet_case()
+    run_update_alter_case()

@@ -520,16 +520,16 @@ void RtSegment_t::UpdateUsedRam() const NO_THREAD_SAFETY_ANALYSIS
 	iUsedRam += m_tUuidDocID.GetLengthBytes();
 	iUsedRam += m_pDocstore ? m_pDocstore->AllocatedBytes() : 0;
 	iUsedRam += m_pColumnar ? m_pColumnar->AllocatedBytes() : 0;
-	FixupRAMCounter ( iUsedRam - std::exchange ( m_iUsedRam, iUsedRam ) );
+	FixupRAMCounter ( iUsedRam - m_iUsedRam.exchange ( iUsedRam, std::memory_order_relaxed ) );
 }
 
 
 int64_t RtSegment_t::GetUsedRam() const
 {
-	if ( !m_iUsedRam )
+	if ( !GetAccountedRam() )
 		UpdateUsedRam();
 
-	return m_iUsedRam;
+	return GetAccountedRam();
 }
 
 
@@ -1139,10 +1139,18 @@ struct RtVisibility_t
 	std::unordered_map<DiskKey_t,DeadRowVersionPtr_t,std::hash<DiskKey_t>,std::equal_to<DiskKey_t>,DiskAlloc_t> m_dDisk;
 	std::unordered_map<RamKey_t,DeadRowVersionPtr_t,std::hash<RamKey_t>,std::equal_to<RamKey_t>,RamAlloc_t> m_dRam;
 	int64_t m_iTotalDocs = 0;
+	int64_t m_iBitmapBytes = 0;
+	std::shared_ptr<DeadRowMemory_c> m_pMemory;
+
+	int64_t LiveBytes() const
+	{
+		return m_iBitmapBytes + m_pMemory->Bytes() + DeadRowSharedBytes<DeadRowMemory_c>();
+	}
 
 	explicit RtVisibility_t ( const std::shared_ptr<DeadRowMemory_c> & pMemory )
 		: m_dDisk ( DiskAlloc_t(pMemory) )
 		, m_dRam ( RamAlloc_t(pMemory) )
+		, m_pMemory ( pMemory )
 	{}
 };
 
@@ -1200,6 +1208,8 @@ class RtData_c
 	std::shared_ptr<DeadRowMemory_c> m_pDiskVisibilityMemory;
 	std::shared_ptr<DeadRowMemory_c> m_pStateVisibilityMemory;
 
+	mutable std::atomic<int64_t> m_iRejectedSnapshots {0};
+
 	friend class RtWriter_c;
 
 public:
@@ -1228,7 +1238,8 @@ public:
 private:
 	std::shared_ptr<RtVisibility_t> NewVisibility() const
 	{
-		return std::allocate_shared<RtVisibility_t> ( DeadRowAllocator_t<RtVisibility_t>(m_pStateVisibilityMemory), m_pStateVisibilityMemory );
+		auto pMemory = DeadRowAllocateShared<DeadRowMemory_c> ( m_pStateVisibilityMemory, m_pStateVisibilityMemory );
+		return DeadRowAllocateShared<RtVisibility_t> ( pMemory, pMemory );
 	}
 
 public:
@@ -1266,6 +1277,44 @@ public:
 	{
 		ScRL_t rLock ( m_tLock );
 		return { m_pChunks, m_pSegments, m_pVisibility };
+	}
+
+	// The soft limit excludes the current state, regardless of its size.
+	// Unpublished writer allocations may transiently count as retained.
+	int64_t RetainedBytesLocked ( const std::atomic<int64_t> & tRam ) const REQUIRES_SHARED ( m_tLock )
+	{
+		if ( !m_pVisibility )
+			return 0;
+		const int64_t iBitmap = std::max<int64_t>(0,VisibilityBytes()-m_pVisibility->LiveBytes());
+		int64_t iCurrent = 0;
+		for ( const auto & pSeg : *m_pSegments )
+			iCurrent += pSeg->GetAccountedRam();
+		return iBitmap + std::max<int64_t>(0,tRam.load(std::memory_order_relaxed)-iCurrent);
+	}
+
+	int64_t RetainedBytes ( const std::atomic<int64_t> & tRam ) const EXCLUDES ( m_tLock )
+	{
+		ScRL_t rLock ( m_tLock );
+		return RetainedBytesLocked(tRam);
+	}
+
+	int64_t RejectedSnapshots() const { return m_iRejectedSnapshots.load(std::memory_order_relaxed); }
+
+	bool TryReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, CSphString & sError ) const EXCLUDES ( m_tLock )
+	{
+		ScRL_t rLock ( m_tLock );
+		if ( m_pVisibility && VisibilityBytes()+tRam.load(std::memory_order_relaxed)>iLimit )
+		{
+			const auto iRetained = RetainedBytesLocked(tRam);
+			if ( iRetained>iLimit )
+			{
+				m_iRejectedSnapshots.fetch_add(1,std::memory_order_relaxed);
+				sError.SetSprintf ( "RT snapshot retention limit exceeded (" INT64_FMT " bytes retained, limit " INT64_FMT "); retry the query", iRetained, iLimit );
+				return false;
+			}
+		}
+		tData = { m_pChunks, m_pSegments, m_pVisibility };
+		return true;
 	}
 
 	bool IsEmpty() const EXCLUDES ( m_tLock )
@@ -1541,6 +1590,7 @@ public:
 			{
 				auto pVersion = pSeg->m_tDeadRowMap.Snapshot(m_tOwner.m_pRamVisibilityMemory);
 				pVisibility->m_iTotalDocs += pVersion->GetNumAlive();
+				pVisibility->m_iBitmapBytes += pVersion->LiveBytes();
 				pVisibility->m_dRam.emplace(pSeg.Ptr(),std::move(pVersion));
 			}
 			for ( const auto & pChunk : dDisk )
@@ -1548,6 +1598,8 @@ public:
 				auto pVersion = pChunk->Cidx().SnapshotDeadRows(m_tOwner.m_pDiskVisibilityMemory);
 				assert(pVersion);
 				pVisibility->m_iTotalDocs += pVersion ? pVersion->GetNumAlive() : pChunk->Cidx().GetCount();
+				if ( pVersion )
+					pVisibility->m_iBitmapBytes += pVersion->LiveBytes();
 				pVisibility->m_dDisk.emplace(pChunk.Ptr(),std::move(pVersion));
 			}
 		}
@@ -1954,7 +2006,7 @@ public:
 
 	void				SetDebugCheck ( bool bCheckIdDups, int iCheckChunk ) final;
 
-	std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot() const final;
+	std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot ( CSphString * pError=nullptr ) const final;
 	void				CreateReader ( int64_t iSessionId ) const final;
 	bool				GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final;
 	int					GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final;
@@ -2139,6 +2191,11 @@ private:
 
 	// my own, or external data, if any present
 	inline ConstRtData			RtData() const { return m_tRtChunks.RtData(); }
+	int64_t SnapshotRetentionLimit() const { return std::max<int64_t>(128*1024,m_iRtMemLimit); }
+	bool TryReadData ( ConstRtData & tData, CSphString & sError ) const
+	{
+		return m_tRtChunks.TryReadData(tData,*m_pRamChunksAllocatedRAM,SnapshotRetentionLimit(),sError);
+	}
 
 	void						DebugCheckRamSegment ( const RtSegment_t & tSegment, int iSegment, DebugCheckError_i & tReporter ) const;
 	void						SaveRamFieldLengths ( CSphWriter& wrChunk ) const;
@@ -9503,7 +9560,11 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	// FIXME! eliminate this const breakage
 	const_cast<CSphQuery*> ( &tQuery )->m_eMode = SPH_MATCH_EXTENDED2;
 
-	auto tRtData = tArgs.m_pReadSnapshot ? static_cast<const RtSnapshotDocstore_c *>(tArgs.m_pReadSnapshot.get())->Data() : RtData();
+	ConstRtData tRtData;
+	if ( tArgs.m_pReadSnapshot )
+		tRtData = static_cast<const RtSnapshotDocstore_c *>(tArgs.m_pReadSnapshot.get())->Data();
+	else if ( !TryReadData(tRtData,tMeta.m_sError) )
+		return false;
 
 	// debug hack (don't use ram chunk in debug modeling mode)
 	if_const( MODELING )
@@ -12331,6 +12392,12 @@ void RtIndex_c::GetStatus ( CSphIndexStatus * pRes ) const
 
 	pRes->m_iRamChunkSize = iUsedRam + tGuard.m_dRamSegs.GetLength()*int(sizeof(RtSegment_t));
 	pRes->m_iVisibilityBytes = m_tRtChunks.VisibilityBytes();
+	if ( RtCowVisibilityEnabled() )
+	{
+		pRes->m_iVisibilityRetainedBytes = m_tRtChunks.RetainedBytes(*m_pRamChunksAllocatedRAM);
+		pRes->m_iVisibilityRetentionLimit = SnapshotRetentionLimit();
+		pRes->m_iVisibilityRejectedSnapshots = m_tRtChunks.RejectedSnapshots();
+	}
 	pRes->m_iRamUse = sizeof( RtIndex_c ) + pRes->m_iRamChunkSize + pRes->m_iVisibilityBytes + ( m_pUuidRegistry ? m_pUuidRegistry->AllocatedBytes() : 0 );
 	pRes->m_iRamRetired = m_pRamChunksAllocatedRAM->load(std::memory_order_relaxed) - iUsedRam;
 
@@ -12790,11 +12857,15 @@ void RtIndex_c::CreateReader ( int64_t iSessionId ) const
 }
 
 
-std::shared_ptr<const DocstoreReader_i> RtIndex_c::CreateReadSnapshot() const
+std::shared_ptr<const DocstoreReader_i> RtIndex_c::CreateReadSnapshot ( CSphString * pError ) const
 {
 	if ( !RtCowVisibilityEnabled() )
 		return {};
-	return std::make_shared<RtSnapshotDocstore_c> ( RtData(), m_pDocstoreFields );
+	ConstRtData tData;
+	CSphString sLocalError;
+	if ( !TryReadData(tData,pError ? *pError : sLocalError) )
+		return {};
+	return std::make_shared<RtSnapshotDocstore_c> ( std::move(tData), m_pDocstoreFields );
 }
 
 

@@ -20,11 +20,18 @@
 class DeadRowMemory_c
 {
 public:
+	explicit DeadRowMemory_c ( std::shared_ptr<DeadRowMemory_c> pParent={} ) : m_pParent(std::move(pParent)) {}
 	int64_t Bytes() const noexcept { return m_iBytes.load(std::memory_order_relaxed); }
-	void Add ( int64_t iBytes ) noexcept { m_iBytes.fetch_add(iBytes,std::memory_order_relaxed); }
+	void Add ( int64_t iBytes ) noexcept
+	{
+		m_iBytes.fetch_add(iBytes,std::memory_order_relaxed);
+		if ( m_pParent )
+			m_pParent->Add(iBytes);
+	}
 
 private:
 	std::atomic<int64_t> m_iBytes {0};
+	std::shared_ptr<DeadRowMemory_c> m_pParent;
 };
 
 template<typename T>
@@ -33,16 +40,19 @@ class DeadRowAllocator_t
 public:
 	using value_type = T;
 	DeadRowAllocator_t() = default;
-	explicit DeadRowAllocator_t ( std::shared_ptr<DeadRowMemory_c> pMemory ) noexcept : m_pMemory(std::move(pMemory)) {}
+	explicit DeadRowAllocator_t ( std::shared_ptr<DeadRowMemory_c> pMemory, std::atomic<int64_t> * pCharge=nullptr ) noexcept : m_pMemory(std::move(pMemory)), m_pCharge(pCharge) {}
 
 	template<typename U>
-	DeadRowAllocator_t ( const DeadRowAllocator_t<U> & rhs ) noexcept : m_pMemory(rhs.m_pMemory) {}
+	DeadRowAllocator_t ( const DeadRowAllocator_t<U> & rhs ) noexcept : m_pMemory(rhs.m_pMemory), m_pCharge(rhs.m_pCharge) {}
 
 	T * allocate ( size_t iCount )
 	{
 		auto * pData = std::allocator<T>().allocate(iCount);
+		const auto iBytes = int64_t(iCount*sizeof(T));
+		if ( m_pCharge )
+			m_pCharge->store(iBytes,std::memory_order_relaxed);
 		if ( m_pMemory )
-			m_pMemory->Add(int64_t(iCount*sizeof(T)));
+			m_pMemory->Add(iBytes);
 		return pData;
 	}
 
@@ -59,7 +69,26 @@ public:
 private:
 	template<typename U> friend class DeadRowAllocator_t;
 	std::shared_ptr<DeadRowMemory_c> m_pMemory;
+	std::atomic<int64_t> * m_pCharge = nullptr;
 };
+
+// Record the actual allocate_shared allocation, including the control block.
+// Each specialization always uses the same allocator and object type.
+template<typename T> inline std::atomic<int64_t> & DeadRowSharedCharge()
+{
+	static std::atomic<int64_t> iCharge {0};
+	return iCharge;
+}
+
+template<typename T, typename... ARGS> std::shared_ptr<T> DeadRowAllocateShared ( const std::shared_ptr<DeadRowMemory_c> & pMemory, ARGS&&... args )
+{
+	return std::allocate_shared<T> ( DeadRowAllocator_t<T>(pMemory,&DeadRowSharedCharge<T>()), std::forward<ARGS>(args)... );
+}
+
+template<typename T> int64_t DeadRowSharedBytes()
+{
+	return DeadRowSharedCharge<T>().load(std::memory_order_relaxed);
+}
 
 // Immutable once published; only the writer's unshared root may be edited.
 // The two-level directory avoids cloning thousands of page references for a
@@ -78,10 +107,10 @@ public:
 	{
 		const size_t iWords = ( uint64_t(uRows)+31 )/32;
 		const size_t iPages = (iWords+PAGE_WORDS-1)/PAGE_WORDS;
-		auto pZero = Allocate<Page_t>();
-		auto pZeroDir = Allocate<Directory_t>();
-		pZeroDir->m_dPages.fill ( pZero );
-		m_dDirs.assign ( (iPages+DIR_PAGES-1)/DIR_PAGES, pZeroDir );
+		m_pZeroPage = Allocate<Page_t>();
+		m_pZeroDir = Allocate<Directory_t>();
+		m_pZeroDir->m_dPages.fill ( m_pZeroPage );
+		m_dDirs.assign ( (iPages+DIR_PAGES-1)/DIR_PAGES, m_pZeroDir );
 		if ( !pWords )
 			return;
 
@@ -102,15 +131,26 @@ public:
 
 	static std::shared_ptr<DeadRowMapVersion_c> Create ( uint32_t uRows, const Word_t * pWords, const std::shared_ptr<DeadRowMemory_c> & pMemory )
 	{
-		return std::allocate_shared<DeadRowMapVersion_c> ( DeadRowAllocator_t<DeadRowMapVersion_c>(pMemory), uRows, pWords, pMemory );
+		return DeadRowAllocateShared<DeadRowMapVersion_c> ( pMemory, uRows, pWords, pMemory );
 	}
 
 	std::shared_ptr<DeadRowMapVersion_c> Clone() const
 	{
-		return std::allocate_shared<DeadRowMapVersion_c> ( DeadRowAllocator_t<DeadRowMapVersion_c>(m_pMemory), *this );
+		return DeadRowAllocateShared<DeadRowMapVersion_c> ( m_pMemory, *this );
 	}
 
 	const std::shared_ptr<DeadRowMemory_c> & Memory() const { return m_pMemory; }
+
+	// Current reachable allocations, in O(1), for a tracked Create/Clone root.
+	// Nonzero pages/directories occur only once in a root; the two shared
+	// zero nodes remain owned by all its descendants.
+	int64_t LiveBytes() const
+	{
+		return DeadRowSharedBytes<DeadRowMapVersion_c>()
+			+ int64_t(m_dDirs.capacity()*sizeof(std::shared_ptr<Directory_t>))
+			+ int64_t(m_iDirtyDirs+1)*DeadRowSharedBytes<Directory_t>()
+			+ int64_t(m_iDirtyPages+1)*DeadRowSharedBytes<Page_t>();
+	}
 
 	bool IsSet ( uint32_t uRow ) const
 	{
@@ -147,13 +187,17 @@ private:
 	struct Directory_t { std::array<std::shared_ptr<Page_t>,DIR_PAGES> m_dPages; };
 	std::shared_ptr<DeadRowMemory_c> m_pMemory;
 	std::vector<std::shared_ptr<Directory_t>,DeadRowAllocator_t<std::shared_ptr<Directory_t>>> m_dDirs;
+	std::shared_ptr<Page_t> m_pZeroPage;
+	std::shared_ptr<Directory_t> m_pZeroDir;
+	size_t m_iDirtyDirs = 0;
+	size_t m_iDirtyPages = 0;
 	uint32_t m_uRows = 0;
 	uint32_t m_uDeads = 0;
 
 	template<typename T, typename... ARGS>
 	std::shared_ptr<T> Allocate ( ARGS&&... args )
 	{
-		return std::allocate_shared<T> ( DeadRowAllocator_t<T>(m_pMemory), std::forward<ARGS>(args)... );
+		return DeadRowAllocateShared<T> ( m_pMemory, std::forward<ARGS>(args)... );
 	}
 
 	const Page_t & Page ( size_t iPage ) const
@@ -164,9 +208,13 @@ private:
 	Page_t & WritablePage ( size_t iPage )
 	{
 		auto & pDir = m_dDirs[iPage/DIR_PAGES];
+		if ( pDir==m_pZeroDir )
+			++m_iDirtyDirs;
 		if ( pDir.use_count()!=1 )
 			pDir = Allocate<Directory_t>(*pDir);
 		auto & pPage = pDir->m_dPages[iPage%DIR_PAGES];
+		if ( pPage==m_pZeroPage )
+			++m_iDirtyPages;
 		if ( pPage.use_count()!=1 )
 			pPage = Allocate<Page_t>(*pPage);
 		return *pPage;

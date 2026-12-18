@@ -369,6 +369,7 @@ public:
 							RtSegment_t ( DWORD uDocs, const ISphSchema& tSchema );
 
 	int64_t					GetUsedRam() const;				// get cached ram usage counter
+	int64_t					GetAccountedRam() const { return m_iUsedRam.load(std::memory_order_relaxed); }
 	void					UpdateUsedRam() const;			// recalculate ram usage, update index ram counter
 	DWORD					GetMergeFactor() const;
 	int						GetStride() const;
@@ -388,7 +389,7 @@ public:
 	void					UpdateAttributesOffline ( VecTraits_T<PostponedUpdate_t>& dPostUpdates ) final;
 
 private:
-	mutable int64_t			m_iUsedRam = 0;			///< ram usage counter
+	mutable std::atomic<int64_t>	m_iUsedRam {0};			///< ram usage counter
 
 							~RtSegment_t () final;
 

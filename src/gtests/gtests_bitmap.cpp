@@ -253,3 +253,32 @@ TEST ( DeadRowSnapshot, TrackedAllocations )
 	pNew.reset();
 	EXPECT_EQ(pBytes->Bytes(),0);
 }
+
+
+TEST ( DeadRowSnapshot, RetainedAllocations )
+{
+	using Map = DeadRowMapVersion_c;
+	auto pTotal = std::make_shared<DeadRowMemory_c>();
+	auto pBytes = DeadRowAllocateShared<DeadRowMemory_c>(pTotal,pTotal);
+	const auto iTracker = DeadRowSharedBytes<DeadRowMemory_c>();
+	auto pCurrent = Map::Create(4194304,nullptr,pBytes);
+	EXPECT_EQ(pCurrent->LiveBytes(),pBytes->Bytes());
+	EXPECT_EQ(pTotal->Bytes(),pBytes->Bytes()+iTracker);
+	for ( uint32_t uRow : { 1U, 8193U, 524289U, 4194303U } )
+	{
+		ASSERT_TRUE(pCurrent->Set(uRow));
+		EXPECT_EQ(pCurrent->LiveBytes(),pBytes->Bytes());
+	}
+	auto pOld = pCurrent;
+	pCurrent = pOld->Clone();
+	ASSERT_TRUE(pCurrent->Set(2));
+	ASSERT_TRUE(pCurrent->Set(1048577));
+	EXPECT_GT(pBytes->Bytes(),pCurrent->LiveBytes());
+	EXPECT_FALSE(pOld->IsSet(2));
+	pOld.reset();
+	EXPECT_EQ(pBytes->Bytes(),pCurrent->LiveBytes());
+	pCurrent.reset();
+	EXPECT_EQ(pBytes->Bytes(),0);
+	pBytes.reset();
+	EXPECT_EQ(pTotal->Bytes(),0);
+}

@@ -1148,7 +1148,14 @@ void SearchHandler_c::RunLocalSearches()
 				CSphVector<JoinedIndexes_t> dJoinedIndexes = GetRlockedJoinedIndexes ( dJoinedServed, dRLockedJoined );
 
 				// Pin RT visibility before any fast-count or facet sorter is built.
-				auto pReadSnapshot = pIndex->CreateReadSnapshot();
+				CSphString sSnapshotError;
+				auto pReadSnapshot = pIndex->CreateReadSnapshot(&sSnapshotError);
+				if ( !sSnapshotError.IsEmpty() )
+				{
+					for ( int i=0; i<iQueries; ++i )
+						dNFailuresSet[i].Submit ( sLocal, szParent, sSnapshotError.cstr() );
+					continue;
+				}
 
 				// create sorters
 				SphQueueRes_t tQueueRes;

@@ -49,7 +49,9 @@ public:
 	{
 		auto * pData = std::allocator<T>().allocate(iCount);
 		const auto iBytes = int64_t(iCount*sizeof(T));
-		if ( m_pCharge )
+		// The allocation size for each allocate_shared specialization is fixed.
+		// Avoid writing a process-wide cache line for every page allocation.
+		if ( m_pCharge && !m_pCharge->load(std::memory_order_relaxed) )
 			m_pCharge->store(iBytes,std::memory_order_relaxed);
 		if ( m_pMemory )
 			m_pMemory->Add(iBytes);

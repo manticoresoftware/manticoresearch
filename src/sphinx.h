@@ -1104,6 +1104,7 @@ struct CSphIndexStatus
 	int64_t			m_iRamRetired = 0;
 	int64_t			m_iVisibilityBytes = 0; // allocated COW bitmap and publication metadata bytes
 	int64_t			m_iVisibilityRetainedBytes = 0; // non-current visibility and RAM allocations
+	int64_t			m_iVisibilityRetiredDocstoreBytes = 0;
 	int64_t			m_iVisibilityRetentionLimit = 0;
 	int64_t			m_iVisibilityRejectedSnapshots = 0;
 	int64_t			m_iMapped = 0; // total size of mmapped files

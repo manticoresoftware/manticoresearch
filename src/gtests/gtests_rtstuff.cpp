@@ -940,6 +940,10 @@ TEST_F ( RT, CowPinnedDocstore )
 		CSphIndexStatus tStatus;
 		pIndex->GetStatus(&tStatus);
 		EXPECT_GT(tStatus.m_iVisibilityBytes,0);
+		EXPECT_GT(tStatus.m_iVisibilityRetiredDocstoreBytes,0);
+		pRam.reset();
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityRetiredDocstoreBytes,0);
 	});
 	DeleteAttachTestFiles(COW_PATH);
 }

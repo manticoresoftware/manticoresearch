@@ -383,12 +383,19 @@ public:
 	int						KillMulti ( const VecTraits_T<DocID_t> & dKlist ) override;
 
 	void					SetupDocstore ( const CSphSchema * pSchema );
+	void					TrackDocstore ( std::shared_ptr<DeadRowMemory_c> pMemory );
+	void					ReplaceDocstore ( std::shared_ptr<DocstoreRT_i> pDocstore );
 	void					BuildDocID2RowIDMap ( const CSphSchema & tSchema );
 
 	void					MaybeAddPostponedUpdate ( const RowsToUpdate_t& dRows, const UpdateContext_t& tCtx );
 	void					UpdateAttributesOffline ( VecTraits_T<PostponedUpdate_t>& dPostUpdates ) final;
 
 private:
+	struct DocstoreOwner_t;
+	std::shared_ptr<DocstoreOwner_t> m_pDocstoreOwner;
+	std::shared_ptr<DeadRowMemory_c> m_pRetiredDocstoreMemory;
+	void WrapDocstore();
+
 	mutable std::atomic<int64_t>	m_iUsedRam {0};			///< ram usage counter
 
 							~RtSegment_t () final;

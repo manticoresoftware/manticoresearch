@@ -499,6 +499,59 @@ RtSegment_t::RtSegment_t ( DWORD uDocs, const ISphSchema& tSchema )
 {
 }
 
+// A published RAM segment owns its current docstore. ALTER can replace
+// that docstore while a query still owns the old layout. Charge that detached
+// allocation until the last alias (including delayed result evaluation) dies.
+struct RtSegment_t::DocstoreOwner_t
+{
+	std::shared_ptr<DocstoreRT_i> m_pDocstore;
+	std::shared_ptr<DeadRowMemory_c> m_pMemory;
+	int64_t m_iRetiredBytes = 0;
+
+	DocstoreOwner_t ( std::shared_ptr<DocstoreRT_i> pDocstore, std::shared_ptr<DeadRowMemory_c> pMemory )
+		: m_pDocstore(std::move(pDocstore)), m_pMemory(std::move(pMemory))
+	{}
+
+	void Retire()
+	{
+		m_iRetiredBytes = m_pDocstore->AllocatedBytes();
+		m_pMemory->Add(m_iRetiredBytes);
+	}
+
+	~DocstoreOwner_t()
+	{
+		m_pDocstore.reset();
+		m_pMemory->Add(-m_iRetiredBytes);
+	}
+};
+
+void RtSegment_t::WrapDocstore()
+{
+	if ( !m_pRetiredDocstoreMemory || !m_pDocstore )
+		return;
+	auto pOwner = std::make_shared<DocstoreOwner_t>(std::move(m_pDocstore),m_pRetiredDocstoreMemory);
+	m_pDocstore = std::shared_ptr<DocstoreRT_i>(pOwner,pOwner->m_pDocstore.get());
+	m_pDocstoreOwner = std::move(pOwner);
+}
+
+void RtSegment_t::TrackDocstore ( std::shared_ptr<DeadRowMemory_c> pMemory )
+{
+	assert(!m_pRetiredDocstoreMemory);
+	m_pRetiredDocstoreMemory = std::move(pMemory);
+	WrapDocstore();
+}
+
+void RtSegment_t::ReplaceDocstore ( std::shared_ptr<DocstoreRT_i> pDocstore )
+{
+	if ( m_pDocstoreOwner )
+	{
+		m_pDocstoreOwner->Retire();
+		m_pDocstoreOwner.reset();
+	}
+	m_pDocstore = std::move(pDocstore);
+	WrapDocstore();
+}
+
 RtSegment_t::~RtSegment_t ()
 {
 	if ( m_pRAMCounter )
@@ -1207,6 +1260,7 @@ class RtData_c
 	std::shared_ptr<DeadRowMemory_c> m_pRamVisibilityMemory;
 	std::shared_ptr<DeadRowMemory_c> m_pDiskVisibilityMemory;
 	std::shared_ptr<DeadRowMemory_c> m_pStateVisibilityMemory;
+	std::shared_ptr<DeadRowMemory_c> m_pRetiredDocstoreMemory;
 
 	mutable std::atomic<int64_t> m_iRejectedSnapshots {0};
 
@@ -1222,12 +1276,15 @@ public:
 			m_pRamVisibilityMemory = std::make_shared<DeadRowMemory_c>();
 			m_pDiskVisibilityMemory = std::make_shared<DeadRowMemory_c>();
 			m_pStateVisibilityMemory = std::make_shared<DeadRowMemory_c>();
+			m_pRetiredDocstoreMemory = std::make_shared<DeadRowMemory_c>();
 			m_pVisibility = NewVisibility();
 		}
 	}
 
 	~RtData_c () = default;
 
+	const std::shared_ptr<DeadRowMemory_c> & RetiredDocstoreMemory() const { return m_pRetiredDocstoreMemory; }
+	int64_t RetiredDocstoreBytes() const { return m_pRetiredDocstoreMemory ? m_pRetiredDocstoreMemory->Bytes() : 0; }
 	int64_t RamVisibilityBytes() const { return m_pRamVisibilityMemory ? m_pRamVisibilityMemory->Bytes() : 0; }
 	int64_t VisibilityBytes() const
 	{
@@ -1289,7 +1346,7 @@ public:
 		int64_t iCurrent = 0;
 		for ( const auto & pSeg : *m_pSegments )
 			iCurrent += pSeg->GetAccountedRam();
-		return iBitmap + std::max<int64_t>(0,tRam.load(std::memory_order_relaxed)-iCurrent);
+		return iBitmap + RetiredDocstoreBytes() + std::max<int64_t>(0,tRam.load(std::memory_order_relaxed)-iCurrent);
 	}
 
 	int64_t RetainedBytes ( const std::atomic<int64_t> & tRam ) const EXCLUDES ( m_tLock )
@@ -1303,7 +1360,7 @@ public:
 	bool TryReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, CSphString & sError ) const EXCLUDES ( m_tLock )
 	{
 		ScRL_t rLock ( m_tLock );
-		if ( m_pVisibility && VisibilityBytes()+tRam.load(std::memory_order_relaxed)>iLimit )
+		if ( m_pVisibility && VisibilityBytes()+RetiredDocstoreBytes()+tRam.load(std::memory_order_relaxed)>iLimit )
 		{
 			const auto iRetained = RetainedBytesLocked(tRam);
 			if ( iRetained>iLimit )
@@ -4173,6 +4230,8 @@ ConstRtSegmentRefPtf_t RtIndex_c::AdoptSegment ( RtSegment_t * pNewSeg )
 	{
 		pNewSeg->AddRef ();
 		pNewSeg->m_pRAMCounter = m_pRamChunksAllocatedRAM;
+		if ( RtCowVisibilityEnabled() )
+			pNewSeg->TrackDocstore(m_tRtChunks.RetiredDocstoreMemory());
 		pNewSeg->UpdateUsedRam();
 	}
 	return tResult;
@@ -10371,12 +10430,12 @@ void RtIndex_c::AddRemoveFromRamDocstore ( const CSphSchema & tOldSchema, const 
 		auto * pSeg = const_cast<RtSegment_t*> ( pConstSeg.Ptr() );
 
 		if ( bLastStored )
-			pSeg->m_pDocstore.reset();
+			pSeg->ReplaceDocstore({});
 		else
 		{
 			auto pNewDocstore = CreateDocstoreRT();
 			Alter_AddRemoveFromDocstore ( *pNewDocstore, pSeg->m_pDocstore.get(), pSeg->m_uRows, tNewSchema );
-			pSeg->m_pDocstore = std::move ( pNewDocstore );
+			pSeg->ReplaceDocstore(std::move(pNewDocstore));
 		}
 
 		pSeg->UpdateUsedRam();
@@ -12395,6 +12454,7 @@ void RtIndex_c::GetStatus ( CSphIndexStatus * pRes ) const
 	if ( RtCowVisibilityEnabled() )
 	{
 		pRes->m_iVisibilityRetainedBytes = m_tRtChunks.RetainedBytes(*m_pRamChunksAllocatedRAM);
+		pRes->m_iVisibilityRetiredDocstoreBytes = m_tRtChunks.RetiredDocstoreBytes();
 		pRes->m_iVisibilityRetentionLimit = SnapshotRetentionLimit();
 		pRes->m_iVisibilityRejectedSnapshots = m_tRtChunks.RejectedSnapshots();
 	}

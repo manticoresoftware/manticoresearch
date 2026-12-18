@@ -11509,6 +11509,7 @@ static void AddDiskIndexStatus ( VectorLike & dStatus, const CSphIndex * pIndex,
 		{
 			dStatus.MatchTupletf ( "visibility_bytes", "%l", tStatus.m_iVisibilityBytes );
 			dStatus.MatchTupletf ( "visibility_retained_bytes", "%l", tStatus.m_iVisibilityRetainedBytes );
+			dStatus.MatchTupletf ( "visibility_retired_docstore_bytes", "%l", tStatus.m_iVisibilityRetiredDocstoreBytes );
 			dStatus.MatchTupletf ( "visibility_retention_limit", "%l", tStatus.m_iVisibilityRetentionLimit );
 			dStatus.MatchTupletf ( "visibility_rejected_snapshots", "%l", tStatus.m_iVisibilityRejectedSnapshots );
 		}

@@ -39,7 +39,7 @@ alive() {
   kill -0 "$pid" 2>/dev/null || return 1
   # Linux kill -0 also succeeds for an exited process that PID 1 has not reaped.
   if [ -r "/proc/$pid/stat" ]; then
-    state=$(awk '{ print $3 }' "/proc/$pid/stat") || return 1
+    state=$(awk '{ print $3 }' "/proc/$pid/stat" 2>/dev/null) || return 1
     [ "$state" != Z ] || return 1
   fi
   kill -0 "$pid" 2>/dev/null
@@ -431,7 +431,8 @@ pass 'manticore frames terminal output with timing and preserves redirected TSV'
 
 buddy_queries=
 for i in {1..100}; do
-  buddy_queries=$(cd "$local_dir" && "$MANTICORE" -e 'SHOW QUERIES' 2>/dev/null) && break
+  buddy_queries=$(cd "$local_dir" && "$MANTICORE" -e 'SHOW QUERIES' 2>/dev/null) &&
+    printf '%s' "$buddy_queries" | grep -q $'id\tquery\ttime\tprotocol\thost' && break
   sleep 0.1
 done
 printf '%s' "$buddy_queries" | grep -q $'id\tquery\ttime\tprotocol\thost' || fail 'Buddy SHOW QUERIES did not work over the local Unix socket'
@@ -1014,7 +1015,7 @@ printf '%s' "$second_stop" | grep -q 'already stopped' || fail 'idempotent local
 pass 'manticore stop waits, is idempotent, and targets only the local daemon'
 
 printf 'historical-log-sentinel\n' >> "$local_dir/manticore_data/searchd.log"
-local_restart=$(cd "$local_dir" && "$MANTICORE" start 2>&1) || fail 'implicit local daemon restart failed'
+local_restart=$(cd "$local_dir" && "$MANTICORE" start 2>&1) || fail "implicit local daemon restart failed: $local_restart"
 printf '%s' "$local_restart" | grep -q 'Manticore Search is ready' || fail 'implicit local restart returned before readiness'
 printf '%s' "$local_restart" | grep -q 'historical-log-sentinel' && fail 'restart progress replayed historical log lines'
 for i in {1..100}; do

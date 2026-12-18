@@ -2,10 +2,8 @@
 
 #include "manticorecli.h"
 
-#include "fileutils.h"
 #include "manticoreclient.h"
-#include "searchdaemon.h"
-#include "sphinxjson.h"
+#include "config.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -185,7 +183,7 @@ ChildResult_t RunCapture ( const std::vector<std::string> & dArgs, bool bMergeSt
 	if ( dArgs.empty() )
 		return tResult;
 	if ( !iDeadlineUS )
-		iDeadlineUS = sphMicroTimer()+5000000;
+		iDeadlineUS = MicroTimer()+5000000;
 	int dPipe[2];
 	if ( pipe(dPipe)<0 )
 	{
@@ -275,7 +273,7 @@ ChildResult_t RunCapture ( const std::vector<std::string> & dArgs, bool bMergeSt
 		if ( !bChildDone )
 			CheckChildDone();
 		if ( !bPipeOpen && bChildDone ) break;
-		int64_t iRemaining = iDeadlineUS-sphMicroTimer();
+		int64_t iRemaining = iDeadlineUS-MicroTimer();
 		if ( iRemaining<=0 )
 		{
 			kill ( -iPid, SIGTERM );
@@ -658,7 +656,7 @@ bool PidFileOwnedBy ( const std::string & sPath, int iPid, std::string & sError 
 		sError = sPidError;
 		return false;
 	}
-	AT_SCOPE_EXIT ( [&] { SafeClose(iFile); } );
+	ScopeExit tCleanup { [&] { SafeClose(iFile); } };
 	if ( iRecordedPid!=iPid )
 	{
 		sError = "PID file '" + sPath + "' changed while it was being validated";
@@ -697,16 +695,13 @@ InstancePaths_t LocalPaths()
 InstancePaths_t GlobalPaths()
 {
 	InstancePaths_t tPaths;
-	CSphString sConfig = sphGetConfigFile ( nullptr );
-	auto dConfig = FetchAndCheckIfChanged ( sConfig ).second;
-	CSphConfig hConf;
-	if ( !ParseConfig ( &hConf, sConfig, dConfig ) || !hConf.Exists("searchd") || !hConf["searchd"].Exists("searchd") )
-		return tPaths;
-	const CSphConfigSection & hSearchd = hConf["searchd"]["searchd"];
-	if ( CSphVariant * pLog = hSearchd("log") )
-		tPaths.m_sLog = pLog->cstr();
-	if ( CSphVariant * pPid = hSearchd("pid_file") )
-		tPaths.m_sPid = pPid->cstr();
+	Config_t tConfig;
+	std::string sError;
+	if ( ReadConfig ( nullptr, tConfig, sError ) )
+	{
+		tPaths.m_sLog = tConfig.m_sLog;
+		tPaths.m_sPid = tConfig.m_sPid;
+	}
 	return tPaths;
 }
 
@@ -756,7 +751,7 @@ bool ValidateLocalMarker ( Marker_e eMarker, Command_e eCommand, Target_e eReque
 
 bool WaitReadyWithProgress ( ManticoreClientTarget_e eTarget, int iPid, const std::string & sSystemctl, Progress_c & tProgress, std::string & sError )
 {
-	const int64_t iDeadline = sphMicroTimer() + (int64_t)StartTimeoutSec()*1000000;
+	const int64_t iDeadline = MicroTimer() + (int64_t)StartTimeoutSec()*1000000;
 	while ( !ProbeManticoreReady ( eTarget, nullptr, sError, iDeadline ) )
 	{
 		if ( g_bInterrupted )
@@ -783,7 +778,7 @@ bool WaitReadyWithProgress ( ManticoreClientTarget_e eTarget, int iPid, const st
 				return false;
 			}
 		}
-		if ( sphMicroTimer()>=iDeadline )
+		if ( MicroTimer()>=iDeadline )
 		{
 			sError = "startup readiness timed out: " + sError;
 			return false;
@@ -814,7 +809,7 @@ int RunLocalStatus()
 	bool bSocket = lstat(sSocket.c_str(),&tSocket)==0 && S_ISSOCK(tSocket.st_mode);
 	std::string sReadyError;
 	bool bReady = bOwned && bSocket && ProbeManticoreReady ( ManticoreClientTarget_e::LOCAL, nullptr, sReadyError );
-	printf ( "Target: local (%s/%s)\n", sphGetCwd().cstr(), LOCAL_DATA_DIR );
+	printf ( "Target: local (%s/%s)\n", CurrentDirectory().c_str(), LOCAL_DATA_DIR );
 	printf ( "State: %s\n", bReady ? "ready" : bAlive ? "starting" : "stopped" );
 	if ( bPid ) printf ( "PID: %d\n", iPid );
 	printf ( "Socket: %s (%s)\n", sSocket.c_str(), bSocket ? "present" : "absent" );
@@ -1076,7 +1071,6 @@ int Run ( const Options_t & tOptions, const char * szArgv0 )
 	Target_e eTarget = ResolveTarget ( tOptions.m_eTarget, eMarker );
 	if ( tOptions.m_eCommand==Command_e::CLIENT )
 	{
-		sphInitCJson();
 		const char * szQuery = tOptions.m_bExecute ? tOptions.m_sQuery.c_str() : nullptr;
 		const char * szConfig = tOptions.m_sConfig.empty() ? nullptr : tOptions.m_sConfig.c_str();
 		return ExecuteManticoreSql ( szQuery, ClientTarget(eTarget), szConfig, tOptions.m_sHost.c_str(), tOptions.m_iPort );
@@ -1103,7 +1097,7 @@ int Run ( const Options_t & tOptions, const char * szArgv0 )
 	bool bSystemd = !bLocal && SystemdAvailable ( sSystemctl );
 	const bool bStart = tOptions.m_eCommand==Command_e::START;
 	const std::string sBackend = bSystemd ? SERVICE_NAME : sSearchd;
-	const std::string sTargetDescription = bLocal ? JoinPath(sphGetCwd().cstr(),LOCAL_DATA_DIR) : "configured/global instance";
+	const std::string sTargetDescription = bLocal ? JoinPath(CurrentDirectory().c_str(),LOCAL_DATA_DIR) : "configured/global instance";
 	std::string sAction = bStart ? "Starting " : "Stopping ";
 	sAction += bLocal ? "local Manticore Search" : bSystemd ? "Manticore Search (systemd)" : "Manticore Search";
 	InterruptGuard_c tInterruptGuard;
@@ -1244,6 +1238,18 @@ int Run ( const Options_t & tOptions, const char * szArgv0 )
 		std::string sPidError;
 		if ( !bSystemd )
 		{
+			// A detached searchd can still be precaching tables between
+			// creating its PID file and publishing its PID.
+			const int64_t iDeadline = MicroTimer() + (int64_t)StartTimeoutSec()*1000000;
+			struct stat tPid {};
+			while ( lstat ( tPaths.m_sPid.c_str(), &tPid )==0 && S_ISREG(tPid.st_mode)
+				&& !tPid.st_size && MicroTimer()<iDeadline && !g_bInterrupted )
+			{
+				tProgress.Tick();
+				usleep ( 80000 );
+			}
+			if ( g_bInterrupted )
+				return 130;
 			if ( tPaths.m_sPid.empty() || !ReadPid(tPaths.m_sPid,iPid,sPidError) || !ProcessAlive(iPid) || !PidFileOwnedBy(tPaths.m_sPid,iPid,sPidError) )
 			{
 				tProgress.Failure();

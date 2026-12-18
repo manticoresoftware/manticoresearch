@@ -3,11 +3,8 @@
 // SQL client support for configless local searchd mode.
 
 #include "searchdlocalinternal.h"
-#include "searchdlocal.h"
 
-#include "json/cJSON.h"
-#include "sphinxint.h"
-#include "sphinxjson.h"
+#include <nlohmann/json.hpp>
 
 #include <cerrno>
 #include <algorithm>
@@ -25,6 +22,7 @@
 #include <poll.h>
 #include <strings.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -35,21 +33,26 @@ namespace localmode
 
 std::string TrimInput ( const std::string & sValue )
 {
-	CSphString sTrimmed = sValue.c_str();
-	sTrimmed.Trim();
-	return sTrimmed.cstr();
+	auto iStart = sValue.find_first_not_of ( " \t\r\n\f\v" );
+	if ( iStart==std::string::npos )
+		return {};
+	return sValue.substr ( iStart, sValue.find_last_not_of ( " \t\r\n\f\v" )-iStart+1 );
 }
 
 template<typename T>
-T ClientError ( CSphString & sError, T tResult, const char * szMessage, const char * szDetail=nullptr )
+T ClientError ( std::string & sError, T tResult, const char * szMessage, const char * szDetail=nullptr )
 {
-	if ( szDetail ) sError.SetSprintf ( "%s: %s", szMessage, szDetail ); else sError = szMessage;
+	if ( szDetail ) sError = Format ( "%s: %s", szMessage, szDetail ); else sError = szMessage;
 	return tResult;
 }
 
-JsonObj_c GetCaseSensitiveItem ( JsonObj_c & tObject, const char * szName )
+using Json = nlohmann::json;
+
+const Json & GetItem ( const Json & tObject, const char * szName )
 {
-	return JsonObj_c ( cJSON_GetObjectItemCaseSensitive ( tObject.GetRoot(), szName ), false );
+	static const Json tMissing;
+	auto i = tObject.find(szName);
+	return i==tObject.end() ? tMissing : *i;
 }
 
 struct LocalStatement_t
@@ -311,14 +314,14 @@ bool ReportsAffectedRows ( const std::string & sStatement )
 #if !_WIN32
 int64_t EffectiveDeadline ( int64_t iDeadlineUS )
 {
-	return iDeadlineUS ? iDeadlineUS : sphMicroTimer()+30000000;
+	return iDeadlineUS ? iDeadlineUS : MicroTimer()+30000000;
 }
 
-bool WaitSocket ( int iSocket, short iEvents, int64_t iDeadlineUS, CSphString & sError )
+bool WaitSocket ( int iSocket, short iEvents, int64_t iDeadlineUS, std::string & sError )
 {
 	while ( true )
 	{
-		int64_t iRemaining = iDeadlineUS-sphMicroTimer();
+		int64_t iRemaining = iDeadlineUS-MicroTimer();
 		if ( iRemaining<=0 )
 			return ClientError ( sError, false, "Manticore socket operation timed out" );
 		pollfd tPoll { iSocket, iEvents, 0 };
@@ -333,7 +336,7 @@ bool WaitSocket ( int iSocket, short iEvents, int64_t iDeadlineUS, CSphString & 
 	}
 }
 
-bool SendAll ( int iSocket, const char * pData, size_t iLength, CSphString & sError, int64_t iDeadlineUS=0 )
+bool SendAll ( int iSocket, const char * pData, size_t iLength, std::string & sError, int64_t iDeadlineUS=0 )
 {
 	iDeadlineUS = EffectiveDeadline ( iDeadlineUS );
 	while ( iLength )
@@ -361,7 +364,7 @@ struct MysqlPacket_t
 	std::vector<BYTE> m_dBody;
 };
 
-bool ReadExact ( int iSocket, BYTE * pData, size_t iLength, CSphString & sError, int64_t iDeadlineUS )
+bool ReadExact ( int iSocket, BYTE * pData, size_t iLength, std::string & sError, int64_t iDeadlineUS )
 {
 	iDeadlineUS = EffectiveDeadline ( iDeadlineUS );
 	while ( iLength )
@@ -383,7 +386,7 @@ bool ReadExact ( int iSocket, BYTE * pData, size_t iLength, CSphString & sError,
 	return true;
 }
 
-bool ReadMysqlPacket ( int iSocket, MysqlPacket_t & tPacket, CSphString & sError, int64_t iDeadlineUS=0 )
+bool ReadMysqlPacket ( int iSocket, MysqlPacket_t & tPacket, std::string & sError, int64_t iDeadlineUS=0 )
 {
 	static constexpr size_t MAX_CHUNK = 0xffffff;
 	static constexpr size_t MAX_PACKET = 64*1024*1024;
@@ -416,7 +419,7 @@ bool ReadMysqlPacket ( int iSocket, MysqlPacket_t & tPacket, CSphString & sError
 	}
 }
 
-bool SendMysqlPacket ( int iSocket, BYTE uSequence, const std::vector<BYTE> & dBody, CSphString & sError, int64_t iDeadlineUS=0 )
+bool SendMysqlPacket ( int iSocket, BYTE uSequence, const std::vector<BYTE> & dBody, std::string & sError, int64_t iDeadlineUS=0 )
 {
 	static constexpr size_t MAX_CHUNK = 0xffffff;
 	size_t iOffset = 0;
@@ -442,7 +445,7 @@ std::string MysqlErrorText ( const std::vector<BYTE> & dBody )
 	return "[" + std::to_string(iCode) + "] " + std::string ( (const char*)dBody.data()+iMessage, dBody.size()-iMessage );
 }
 
-bool InitializeMysqlConnection ( int iSocket, CSphString & sError, int64_t iDeadlineUS )
+bool InitializeMysqlConnection ( int iSocket, std::string & sError, int64_t iDeadlineUS )
 {
 	MysqlPacket_t tHandshake;
 	if ( !ReadMysqlPacket(iSocket,tHandshake,sError,iDeadlineUS) )
@@ -450,17 +453,17 @@ bool InitializeMysqlConnection ( int iSocket, CSphString & sError, int64_t iDead
 	if ( tHandshake.m_dBody.empty() || tHandshake.m_dBody[0]!=10 )
 		return ClientError ( sError, false, "invalid handshake from Manticore MySQL listener" );
 
-	constexpr DWORD CLIENT_LONG_PASSWORD = 1;
-	constexpr DWORD CLIENT_LONG_FLAG = 4;
-	constexpr DWORD CLIENT_PROTOCOL_41 = 0x0200;
-	constexpr DWORD CLIENT_TRANSACTIONS = 0x2000;
-	constexpr DWORD CLIENT_SECURE_CONNECTION = 0x8000;
-	constexpr DWORD CLIENT_MULTI_RESULTS = 0x20000;
-	constexpr DWORD CLIENT_PLUGIN_AUTH = 0x80000;
-	DWORD uCapabilities = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS
+	constexpr uint32_t CLIENT_LONG_PASSWORD = 1;
+	constexpr uint32_t CLIENT_LONG_FLAG = 4;
+	constexpr uint32_t CLIENT_PROTOCOL_41 = 0x0200;
+	constexpr uint32_t CLIENT_TRANSACTIONS = 0x2000;
+	constexpr uint32_t CLIENT_SECURE_CONNECTION = 0x8000;
+	constexpr uint32_t CLIENT_MULTI_RESULTS = 0x20000;
+	constexpr uint32_t CLIENT_PLUGIN_AUTH = 0x80000;
+	uint32_t uCapabilities = CLIENT_LONG_PASSWORD | CLIENT_LONG_FLAG | CLIENT_PROTOCOL_41 | CLIENT_TRANSACTIONS
 		| CLIENT_SECURE_CONNECTION | CLIENT_MULTI_RESULTS | CLIENT_PLUGIN_AUTH;
 	std::vector<BYTE> dReply;
-	auto PutDword = [&] ( DWORD uValue ) { for ( int i=0; i<4; ++i ) dReply.push_back ( (BYTE)(uValue>>(i*8)) ); };
+	auto PutDword = [&] ( uint32_t uValue ) { for ( int i=0; i<4; ++i ) dReply.push_back ( (BYTE)(uValue>>(i*8)) ); };
 	PutDword ( uCapabilities );
 	PutDword ( 16*1024*1024 );
 	dReply.push_back ( 33 );
@@ -485,7 +488,7 @@ bool InitializeMysqlConnection ( int iSocket, CSphString & sError, int64_t iDead
 	return ClientError ( sError, false, "unsupported authentication response from Manticore MySQL listener" );
 }
 
-bool StartNonblockingConnect ( int iSocket, const sockaddr * pAddress, socklen_t iLength, int64_t iDeadlineUS, CSphString & sError )
+bool StartNonblockingConnect ( int iSocket, const sockaddr * pAddress, socklen_t iLength, int64_t iDeadlineUS, std::string & sError )
 {
 	int iFlags = fcntl ( iSocket, F_GETFL, 0 );
 	if ( iFlags<0 || fcntl(iSocket,F_SETFL,iFlags|O_NONBLOCK)<0 )
@@ -506,11 +509,11 @@ bool StartNonblockingConnect ( int iSocket, const sockaddr * pAddress, socklen_t
 	return true;
 }
 
-int ConnectSocket ( CSphString & sError, const SqlEndpoint_t & tEndpoint, int64_t iDeadlineUS )
+int ConnectSocket ( std::string & sError, const SqlEndpoint_t & tEndpoint, int64_t iDeadlineUS )
 {
 	iDeadlineUS = EffectiveDeadline ( iDeadlineUS );
 	sError = "";
-	if ( tEndpoint.m_sUnix.IsEmpty() )
+	if ( tEndpoint.m_sUnix.empty() )
 	{
 		int iSocket = socket ( AF_INET, SOCK_STREAM, 0 );
 		if ( iSocket<0 )
@@ -522,8 +525,8 @@ int ConnectSocket ( CSphString & sError, const SqlEndpoint_t & tEndpoint, int64_
 		tAddress.sin_addr.s_addr = tEndpoint.m_uIP;
 		if ( !StartNonblockingConnect(iSocket,(sockaddr*)&tAddress,sizeof(tAddress),iDeadlineUS,sError) )
 		{
-			if ( sError.IsEmpty() )
-				sError.SetSprintf ( "cannot connect to Manticore instance at %s: %s", tEndpoint.m_sDescription.cstr(), strerror(errno) );
+			if ( sError.empty() )
+				sError = Format ( "cannot connect to Manticore instance at %s: %s", tEndpoint.m_sDescription.c_str(), strerror(errno) );
 			close ( iSocket );
 			return -1;
 		}
@@ -536,19 +539,19 @@ int ConnectSocket ( CSphString & sError, const SqlEndpoint_t & tEndpoint, int64_
 	}
 
 	sockaddr_un tAddress {};
-	if ( tEndpoint.m_sUnix.Length()>= (int)sizeof(tAddress.sun_path) )
-		return ClientError ( sError, -1, "Manticore socket path is too long", tEndpoint.m_sUnix.cstr() );
+	if ( tEndpoint.m_sUnix.size()>= (int)sizeof(tAddress.sun_path) )
+		return ClientError ( sError, -1, "Manticore socket path is too long", tEndpoint.m_sUnix.c_str() );
 
 	int iSocket = socket ( AF_UNIX, SOCK_STREAM, 0 );
 	if ( iSocket<0 )
 		return ClientError ( sError, -1, "failed to create Manticore socket", strerror(errno) );
 
 	tAddress.sun_family = AF_UNIX;
-	strncpy ( tAddress.sun_path, tEndpoint.m_sUnix.cstr(), sizeof(tAddress.sun_path)-1 );
+	strncpy ( tAddress.sun_path, tEndpoint.m_sUnix.c_str(), sizeof(tAddress.sun_path)-1 );
 	if ( !StartNonblockingConnect(iSocket,(sockaddr*)&tAddress,sizeof(tAddress),iDeadlineUS,sError) )
 	{
-		if ( sError.IsEmpty() )
-			sError.SetSprintf ( "cannot connect to Manticore instance at %s: %s", tEndpoint.m_sDescription.cstr(), strerror(errno) );
+		if ( sError.empty() )
+			sError = Format ( "cannot connect to Manticore instance at %s: %s", tEndpoint.m_sDescription.c_str(), strerror(errno) );
 		close ( iSocket );
 		return -1;
 	}
@@ -562,7 +565,7 @@ bool IsSocketClosed ( int iSocket )
 	return iRead==0 || ( iRead<0 && errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR );
 }
 
-bool ReadHttpResponse ( int iSocket, int & iStatus, std::string & sBody, CSphString & sError, int64_t iDeadlineUS=0 )
+bool ReadHttpResponse ( int iSocket, int & iStatus, std::string & sBody, std::string & sError, int64_t iDeadlineUS=0 )
 {
 	iDeadlineUS = EffectiveDeadline ( iDeadlineUS );
 	std::string sResponse;
@@ -621,13 +624,13 @@ bool ReadHttpResponse ( int iSocket, int & iStatus, std::string & sBody, CSphStr
 	return true;
 }
 
-QueryResult_e ProbeEndpoint ( const SqlEndpoint_t & tEndpoint, CSphString & sError, int64_t iDeadlineUS )
+QueryResult_e ProbeEndpoint ( const SqlEndpoint_t & tEndpoint, std::string & sError, int64_t iDeadlineUS )
 {
 	iDeadlineUS = EffectiveDeadline ( iDeadlineUS );
 	int iSocket = ConnectSocket ( sError, tEndpoint, iDeadlineUS );
 	if ( iSocket<0 )
 		return QueryResult_e::CONNECTION_ERROR;
-	AT_SCOPE_EXIT ( [&] { close ( iSocket ); } );
+	ScopeExit tCleanup { [&] { close ( iSocket ); } };
 
 	static constexpr char sQuery[] = "SELECT 1";
 	std::string sRequest = "POST /sql?mode=raw HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ";
@@ -643,41 +646,31 @@ QueryResult_e ProbeEndpoint ( const SqlEndpoint_t & tEndpoint, CSphString & sErr
 		return QueryResult_e::CONNECTION_ERROR;
 	if ( iStatus<200 || iStatus>=300 )
 	{
-		sError.SetSprintf ( "Manticore readiness query returned HTTP status %d", iStatus );
+		sError = Format ( "Manticore readiness query returned HTTP status %d", iStatus );
 		return QueryResult_e::SQL_ERROR;
 	}
-	JsonObj_c tRoot ( Str_t { sBody.data(), (int)sBody.size() } );
-	if ( !tRoot || !tRoot.IsArray() || tRoot.Size()!=1 )
+	const auto tRoot = Json::parse ( sBody, nullptr, false );
+	if ( !tRoot.is_array() || tRoot.size()!=1 )
 	{
 		sError = "invalid response to Manticore readiness query";
 		return QueryResult_e::SQL_ERROR;
 	}
-	JsonObj_c tResult;
-	for ( JsonObj_c tItem : tRoot )
+	const auto & tResult = tRoot.front();
+	const auto & tError = GetItem ( tResult, "error" );
+	if ( tError.is_string() && *tError.get_ref<const std::string &>().c_str() )
 	{
-		tResult = std::move(tItem);
-		break;
-	}
-	JsonObj_c tError = GetCaseSensitiveItem ( tResult, "error" );
-	if ( tError && tError.IsStr() && *tError.SzVal() )
-	{
-		sError = tError.SzVal();
+		sError = tError.get_ref<const std::string &>().c_str();
 		return QueryResult_e::SQL_ERROR;
 	}
-	JsonObj_c tRows = GetCaseSensitiveItem ( tResult, "data" );
-	if ( !tRows || !tRows.IsArray() || tRows.Size()!=1 )
+	const auto & tRows = GetItem ( tResult, "data" );
+	if ( !tRows.is_array() || tRows.size()!=1 )
 	{
 		sError = "invalid data in Manticore readiness response";
 		return QueryResult_e::SQL_ERROR;
 	}
-	JsonObj_c tRow;
-	for ( JsonObj_c tItem : tRows )
-	{
-		tRow = std::move(tItem);
-		break;
-	}
-	JsonObj_c tValue = GetCaseSensitiveItem ( tRow, "1" );
-	if ( !tValue || !( tValue.IsInt() || tValue.IsUint() ) || tValue.IntVal()!=1 )
+	const auto & tRow = tRows.front();
+	const auto & tValue = GetItem ( tRow, "1" );
+	if ( !tValue.is_number_integer() || tValue!=1 )
 	{
 		sError = "unexpected result from Manticore readiness query";
 		return QueryResult_e::SQL_ERROR;
@@ -706,26 +699,21 @@ std::string EscapeValue ( const char * szValue )
 	return sResult;
 }
 
-std::string JsonValueToString ( const JsonObj_c & tValue )
+std::string JsonValueToString ( const Json & tValue )
 {
-	if ( !tValue || tValue.IsNull() )
+	if ( tValue.is_null() )
 		return "NULL";
-	if ( tValue.IsStr() )
-		return EscapeValue ( tValue.SzVal() );
-	if ( tValue.IsBool() )
-		return tValue.BoolVal() ? "1" : "0";
-	if ( tValue.IsInt() )
-		return std::to_string ( tValue.IntVal() );
-	if ( tValue.IsUint() )
-		return std::to_string ( (uint64_t)tValue.IntVal() );
-	if ( tValue.IsDbl() )
+	if ( tValue.is_string() )
+		return EscapeValue ( tValue.get_ref<const std::string &>().c_str() );
+	if ( tValue.is_boolean() )
+		return tValue.get<bool>() ? "1" : "0";
+	if ( tValue.is_number_float() )
 	{
 		char szNumber[64];
-		snprintf ( szNumber, sizeof(szNumber), "%.17g", tValue.DblVal() );
+		snprintf ( szNumber, sizeof(szNumber), "%.17g", tValue.get<double>() );
 		return szNumber;
 	}
-
-	return EscapeValue ( tValue.AsString().cstr() );
+	return EscapeValue ( tValue.dump().c_str() );
 }
 
 struct LocalColumn_t
@@ -782,13 +770,54 @@ size_t CodepointWidth ( int iCode )
 	return bCombining ? 0 : bWide ? 2 : 1;
 }
 
+inline int DecodeUtf8 ( const BYTE * & pBuf )
+{
+	BYTE v = *pBuf++;
+	if ( !v )
+		return 0;
+
+	// check for 7-bit case
+	if ( v<128 )
+		return v;
+
+	// get number of bytes
+	int iBytes = 0;
+	while ( v & 0x80 )
+	{
+		iBytes++;
+		v <<= 1;
+	}
+
+	// check for valid number of bytes
+	if ( iBytes<2 || iBytes>4 )
+		return -1;
+
+	int iCode = ( v >> iBytes );
+	iBytes--;
+	do
+	{
+		if ( !(*pBuf) )
+			return 0; // unexpected eof
+
+		if ( ((*pBuf) & 0xC0)!=0x80 )
+			return -1; // invalid code
+
+		iCode = ( iCode<<6 ) + ( (*pBuf) & 0x3F );
+		iBytes--;
+		pBuf++;
+	} while ( iBytes );
+
+	// all good
+	return iCode;
+}
+
 size_t TerminalWidth ( const std::string & sValue )
 {
 	size_t iWidth = 0;
 	const BYTE * p = (const BYTE*)sValue.c_str();
 	while ( *p )
 	{
-		int iCode = sphUTF8Decode ( p );
+		int iCode = DecodeUtf8 ( p );
 		iWidth += iCode<0 ? 1 : CodepointWidth ( iCode );
 	}
 	return iWidth;
@@ -806,7 +835,7 @@ std::string TruncateCell ( const std::string & sValue, size_t iLimit, const char
 	while ( *p )
 	{
 		const BYTE * pStart = p;
-		int iCode = sphUTF8Decode ( p );
+		int iCode = DecodeUtf8 ( p );
 		size_t iCodeWidth = iCode<0 ? 1 : CodepointWidth ( iCode );
 		if ( iWidth+iCodeWidth>=iLimit )
 			break;
@@ -831,10 +860,10 @@ void LimitWidthsToTerminal ( std::vector<size_t> & dWidths )
 		iTotal += iWidth;
 	if ( iTotal<=iAvailable )
 		return;
-	size_t iInitial = Max ( (size_t)1, iAvailable/dWidths.size() );
+	size_t iInitial = std::max ( (size_t)1, iAvailable/dWidths.size() );
 	std::vector<size_t> dOriginal = dWidths;
 	for ( size_t & iWidth : dWidths )
-		iWidth = Min ( iWidth, iInitial );
+		iWidth = std::min ( iWidth, iInitial );
 	iTotal = 0;
 	for ( size_t iWidth : dWidths )
 		iTotal += iWidth;
@@ -902,7 +931,7 @@ void PrintVerticalRows ( const std::vector<std::string> & dColumnNames, const st
 {
 	size_t iNameWidth = 0;
 	for ( const std::string & sName : dColumnNames )
-		iNameWidth = Max ( iNameWidth, TerminalWidth(sName) );
+		iNameWidth = std::max ( iNameWidth, TerminalWidth(sName) );
 
 	for ( size_t iRow=0; iRow<dRows.size(); ++iRow )
 	{
@@ -922,43 +951,41 @@ void PrintElapsed ( int64_t iElapsedUS )
 	fputc ( '\n', stdout );
 }
 
-bool PrintSqlResponse ( const std::string & sBody, CSphString & sError, bool bInteractive, int64_t iElapsedUS, bool bAffectedRows, bool bVertical )
+bool PrintSqlResponse ( const std::string & sBody, std::string & sError, bool bInteractive, int64_t iElapsedUS, bool bAffectedRows, bool bVertical )
 {
-	JsonObj_c tRoot ( Str_t { sBody.data(), (int)sBody.size() } );
-	if ( !tRoot )
+	const auto tRoot = Json::parse ( sBody, nullptr, false );
+	if ( tRoot.is_discarded() )
 		return ClientError ( sError, false, "invalid JSON response from Manticore instance" );
 
-	if ( !tRoot.IsArray() )
+	if ( !tRoot.is_array() )
 	{
-		JsonObj_c tError = GetCaseSensitiveItem ( tRoot, "error" );
-		sError = tError && tError.IsStr() ? tError.SzVal() : sBody.c_str();
+		const auto & tError = GetItem ( tRoot, "error" );
+		sError = tError.is_string() ? tError.get_ref<const std::string &>().c_str() : sBody.c_str();
 		return false;
 	}
 
-	for ( JsonObj_c tResult : tRoot )
+	for ( const auto & tResult : tRoot )
 	{
-		JsonObj_c tError = GetCaseSensitiveItem ( tResult, "error" );
-		if ( tError && tError.IsStr() && *tError.SzVal() )
+		const auto & tError = GetItem ( tResult, "error" );
+		if ( tError.is_string() && *tError.get_ref<const std::string &>().c_str() )
 		{
-			sError = tError.SzVal();
+			sError = tError.get_ref<const std::string &>().c_str();
 			return false;
 		}
 
 		std::vector<LocalColumn_t> dColumnInfo;
-		JsonObj_c tColumns = GetCaseSensitiveItem ( tResult, "columns" );
-		if ( tColumns && tColumns.IsArray() )
-			for ( JsonObj_c tColumn : tColumns )
+		const auto & tColumns = GetItem ( tResult, "columns" );
+		if ( tColumns.is_array() )
+			for ( const auto & tColumn : tColumns )
 			{
-				if ( !tColumn.IsObj() )
+				if ( !tColumn.is_object() )
 					return ClientError ( sError, false, "invalid column metadata in Manticore response" );
 				LocalColumn_t tInfo;
-				for ( JsonObj_c tMetadata : tColumn )
+				if ( !tColumn.empty() )
 				{
-					if ( tMetadata.Name() )
-						tInfo.m_sName = tMetadata.Name();
-					JsonObj_c tType = GetCaseSensitiveItem ( tMetadata, "type" );
-					tInfo.m_bNumeric = tType && tType.IsStr() && IsNumericType ( tType.SzVal() );
-					break;
+					tInfo.m_sName = tColumn.begin().key();
+					const auto & tType = GetItem ( *tColumn.begin(), "type" );
+					tInfo.m_bNumeric = tType.is_string() && IsNumericType ( tType.get_ref<const std::string &>().c_str() );
 				}
 				if ( tInfo.m_sName.empty() )
 					return ClientError ( sError, false, "invalid column metadata in Manticore response" );
@@ -971,16 +998,16 @@ bool PrintSqlResponse ( const std::string & sBody, CSphString & sError, bool bIn
 		for ( const LocalColumn_t & tColumn : dColumnInfo )
 			dWidths.push_back ( TerminalWidth ( tColumn.m_sName ) );
 
-		JsonObj_c tRows = GetCaseSensitiveItem ( tResult, "data" );
-		if ( tRows && tRows.IsArray() )
-			for ( JsonObj_c tRow : tRows )
+		const auto & tRows = GetItem ( tResult, "data" );
+		if ( tRows.is_array() )
+			for ( const auto & tRow : tRows )
 			{
 				std::vector<std::string> dRow;
 				dRow.reserve ( dColumnInfo.size() );
 				for ( size_t i=0; i<dColumnInfo.size(); ++i )
 				{
-					dRow.push_back ( JsonValueToString ( GetCaseSensitiveItem ( tRow, dColumnInfo[i].m_sName.c_str() ) ) );
-					dWidths[i] = Max ( dWidths[i], TerminalWidth ( dRow.back() ) );
+					dRow.push_back ( JsonValueToString ( GetItem ( tRow, dColumnInfo[i].m_sName.c_str() ) ) );
+					dWidths[i] = std::max ( dWidths[i], TerminalWidth ( dRow.back() ) );
 				}
 				dRows.push_back ( std::move(dRow) );
 			}
@@ -1031,8 +1058,8 @@ bool PrintSqlResponse ( const std::string & sBody, CSphString & sError, bool bIn
 			}
 			else
 			{
-				JsonObj_c tTotal = GetCaseSensitiveItem ( tResult, "total" );
-				int64_t iAffected = tTotal && ( tTotal.IsInt() || tTotal.IsUint() ) ? tTotal.IntVal() : 0;
+				const auto & tTotal = GetItem ( tResult, "total" );
+				int64_t iAffected = tTotal.is_number_integer() ? tTotal.get<int64_t>() : 0;
 				if ( bAffectedRows || iAffected )
 					fprintf ( stdout, "Query OK, %lld row%s affected", (long long)iAffected, iAffected==1 ? "" : "s" );
 				else
@@ -1041,21 +1068,21 @@ bool PrintSqlResponse ( const std::string & sBody, CSphString & sError, bool bIn
 			PrintElapsed ( iElapsedUS );
 		}
 
-		JsonObj_c tWarning = GetCaseSensitiveItem ( tResult, "warning" );
-		if ( tWarning && tWarning.IsStr() && *tWarning.SzVal() )
-			fprintf ( stderr, "Warning: %s\n", tWarning.SzVal() );
+		const auto & tWarning = GetItem ( tResult, "warning" );
+		if ( tWarning.is_string() && *tWarning.get_ref<const std::string &>().c_str() )
+			fprintf ( stderr, "Warning: %s\n", tWarning.get_ref<const std::string &>().c_str() );
 	}
 
 	return true;
 }
 
-bool ParseHttpError ( const std::string & sBody, CSphString & sError )
+bool ParseHttpError ( const std::string & sBody, std::string & sError )
 {
-	JsonObj_c tRoot ( Str_t { sBody.data(), (int)sBody.size() } );
-	if ( !tRoot )
+	const auto tRoot = Json::parse ( sBody, nullptr, false );
+	if ( tRoot.is_discarded() )
 		return ClientError ( sError, false, sBody.c_str() );
-	JsonObj_c tError = GetCaseSensitiveItem ( tRoot, "error" );
-	sError = tError && tError.IsStr() ? tError.SzVal() : sBody.c_str();
+	const auto & tError = GetItem ( tRoot, "error" );
+	sError = tError.is_string() ? tError.get_ref<const std::string &>().c_str() : sBody.c_str();
 	return true;
 }
 
@@ -1177,7 +1204,7 @@ std::string BuildMysqlJsonResult ( const std::vector<LocalColumn_t> & dColumns, 
 	return sJson;
 }
 
-QueryResult_e ExecuteMysqlStatement ( int iSocket, const std::string & sStatement, std::string & sBody, CSphString & sError )
+QueryResult_e ExecuteMysqlStatement ( int iSocket, const std::string & sStatement, std::string & sBody, std::string & sError )
 {
 	std::vector<BYTE> dQuery { 3 }; // COM_QUERY
 	dQuery.insert ( dQuery.end(), sStatement.begin(), sStatement.end() );
@@ -1268,11 +1295,11 @@ QueryResult_e ExecuteMysqlStatement ( int iSocket, const std::string & sStatemen
 
 bool FetchCompletionColumn ( const std::string & sStatement, std::vector<std::string> & dValues, const SqlEndpoint_t & tEndpoint )
 {
-	CSphString sError;
+	std::string sError;
 	int iSocket = ConnectSocket ( sError, tEndpoint );
 	if ( iSocket<0 )
 		return false;
-	AT_SCOPE_EXIT ( [&] { close ( iSocket ); } );
+	ScopeExit tCleanup { [&] { close ( iSocket ); } };
 
 	std::string sRequest = "POST /sql?mode=raw HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ";
 	sRequest += std::to_string ( sStatement.size() );
@@ -1285,38 +1312,23 @@ bool FetchCompletionColumn ( const std::string & sStatement, std::vector<std::st
 	std::string sBody;
 	if ( !ReadHttpResponse ( iSocket, iStatus, sBody, sError ) || iStatus<200 || iStatus>=300 )
 		return false;
-	JsonObj_c tRoot ( Str_t { sBody.data(), (int)sBody.size() } );
-	if ( !tRoot || !tRoot.IsArray() || !tRoot.Size() )
+	const auto tRoot = Json::parse ( sBody, nullptr, false );
+	if ( !tRoot.is_array() || !tRoot.size() )
 		return false;
-	JsonObj_c tResult;
-	for ( JsonObj_c tItem : tRoot )
-	{
-		tResult = std::move(tItem);
-		break;
-	}
-	JsonObj_c tColumns = GetCaseSensitiveItem ( tResult, "columns" );
-	JsonObj_c tRows = GetCaseSensitiveItem ( tResult, "data" );
-	if ( !tColumns || !tColumns.IsArray() || !tColumns.Size() || !tRows || !tRows.IsArray() )
+	const auto & tResult = tRoot.front();
+	const auto & tColumns = GetItem ( tResult, "columns" );
+	const auto & tRows = GetItem ( tResult, "data" );
+	if ( !tColumns.is_array() || !tColumns.size() || !tRows.is_array() )
 		return false;
-	JsonObj_c tFirstColumn;
-	for ( JsonObj_c tColumn : tColumns )
-	{
-		tFirstColumn = std::move(tColumn);
-		break;
-	}
-	const char * szName = nullptr;
-	for ( JsonObj_c tMetadata : tFirstColumn )
-	{
-		szName = tMetadata.Name();
-		break;
-	}
-	if ( !szName )
+	const auto & tFirstColumn = tColumns.front();
+	if ( !tFirstColumn.is_object() || tFirstColumn.empty() )
 		return false;
-	for ( JsonObj_c tRow : tRows )
+	const char * szName = tFirstColumn.begin().key().c_str();
+	for ( const auto & tRow : tRows )
 	{
-		JsonObj_c tValue = GetCaseSensitiveItem ( tRow, szName );
-		if ( tValue && tValue.IsStr() )
-			dValues.emplace_back ( tValue.SzVal() );
+		const auto & tValue = GetItem ( tRow, szName );
+		if ( tValue.is_string() )
+			dValues.emplace_back ( tValue.get_ref<const std::string &>().c_str() );
 	}
 	return true;
 }
@@ -1373,7 +1385,7 @@ CompletionProvider_fn CreateCompletionProvider ( SqlEndpoint_t tEndpoint )
 		{
 			dWords.insert ( dWords.end(), dTables.begin(), dTables.end() );
 			constexpr size_t MAX_TABLES_WITH_COLUMN_COMPLETION = 100;
-			for ( size_t i=0; i<Min ( dTables.size(), MAX_TABLES_WITH_COLUMN_COMPLETION ); ++i )
+			for ( size_t i=0; i<std::min ( dTables.size(), MAX_TABLES_WITH_COLUMN_COMPLETION ); ++i )
 				FetchCompletionColumn ( "DESCRIBE " + QuoteCompletionIdentifier(dTables[i]), dWords, tEndpoint );
 		}
 #endif
@@ -1389,8 +1401,8 @@ QueryResult_e ExecuteSqlBatch ( int & iSocket, const char * szQuery, bool bPrint
 	if ( dStatements.empty() )
 		return QueryResult_e::OK;
 
-	CSphString sQueryError;
-	auto ConnectionError = [&] { fprintf ( stderr, "manticore: %s\n", sQueryError.cstr() ); return QueryResult_e::CONNECTION_ERROR; };
+	std::string sQueryError;
+	auto ConnectionError = [&] { fprintf ( stderr, "manticore: %s\n", sQueryError.c_str() ); return QueryResult_e::CONNECTION_ERROR; };
 	for ( const LocalStatement_t & tStatement : dStatements )
 	{
 		const std::string & sStatement = tStatement.m_sSql;
@@ -1413,7 +1425,7 @@ QueryResult_e ExecuteSqlBatch ( int & iSocket, const char * szQuery, bool bPrint
 			fflush ( stdout );
 		}
 
-		int64_t iStartedUS = sphMicroTimer();
+		int64_t iStartedUS = MicroTimer();
 		std::string sBody;
 		if ( tEndpoint.m_bMysql )
 		{
@@ -1421,7 +1433,7 @@ QueryResult_e ExecuteSqlBatch ( int & iSocket, const char * szQuery, bool bPrint
 			if ( eMysql==QueryResult_e::CONNECTION_ERROR ) return ConnectionError();
 			if ( eMysql==QueryResult_e::SQL_ERROR )
 			{
-				fprintf ( stderr, "ERROR: %s\n", sQueryError.cstr() );
+				fprintf ( stderr, "ERROR: %s\n", sQueryError.c_str() );
 				return eMysql;
 			}
 		}
@@ -1441,14 +1453,14 @@ QueryResult_e ExecuteSqlBatch ( int & iSocket, const char * szQuery, bool bPrint
 			if ( iStatus<200 || iStatus>=300 )
 			{
 				ParseHttpError ( sBody, sQueryError );
-				fprintf ( stderr, "ERROR %d: %s\n", iStatus, sQueryError.cstr() );
+				fprintf ( stderr, "ERROR %d: %s\n", iStatus, sQueryError.c_str() );
 				return QueryResult_e::SQL_ERROR;
 			}
 		}
 
-		if ( !PrintSqlResponse ( sBody, sQueryError, bAligned, sphMicroTimer()-iStartedUS, ReportsAffectedRows(sStatement), tStatement.m_bVertical ) )
+		if ( !PrintSqlResponse ( sBody, sQueryError, bAligned, MicroTimer()-iStartedUS, ReportsAffectedRows(sStatement), tStatement.m_bVertical ) )
 		{
-			fprintf ( stderr, "ERROR: %s\n", sQueryError.cstr() );
+			fprintf ( stderr, "ERROR: %s\n", sQueryError.c_str() );
 			return QueryResult_e::SQL_ERROR;
 		}
 	}

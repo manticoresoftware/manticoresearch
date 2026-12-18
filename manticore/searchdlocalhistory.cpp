@@ -4,7 +4,6 @@
 
 #include "searchdlocalinternal.h"
 
-#include "fileutils.h"
 
 #include <cerrno>
 #include <algorithm>
@@ -32,18 +31,18 @@ namespace localmode
 #if !_WIN32
 constexpr const char * LOCAL_HISTORY = ".history";
 constexpr const char * LOCAL_HISTORY_LOCK = ".history.lock";
-CSphString g_sLocalDataDir;
+std::string g_sLocalDataDir;
 
-CSphString LocalPath ( const char * szName )
+std::string LocalPath ( const char * szName )
 {
-	CSphString sPath;
-	sPath.SetSprintf ( "%s/%s", g_sLocalDataDir.cstr(), szName );
+	std::string sPath;
+	sPath = Format ( "%s/%s", g_sLocalDataDir.c_str(), szName );
 	return sPath;
 }
 
-bool ErrnoError ( CSphString & sError, const char * szAction, const char * szPath, int iError=errno, const char * szSuffix="" )
+bool ErrnoError ( std::string & sError, const char * szAction, const char * szPath, int iError=errno, const char * szSuffix="" )
 {
-	sError.SetSprintf ( "%s '%s'%s: %s", szAction, szPath, szSuffix, strerror(iError) );
+	sError = Format ( "%s '%s'%s: %s", szAction, szPath, szSuffix, strerror(iError) );
 	return false;
 }
 
@@ -143,24 +142,24 @@ class LocalLineEditor_c final : public LineEditor_i
 	public:
 		~HistoryLock_c() { SafeClose ( m_iFile ); }
 
-		bool Lock ( CSphString & sError )
+		bool Lock ( std::string & sError )
 		{
-			CSphString sPath = LocalPath ( LOCAL_HISTORY_LOCK );
+			std::string sPath = LocalPath ( LOCAL_HISTORY_LOCK );
 			int iFlags = LocalOpenFlags ( O_RDWR | O_CREAT, true );
-			m_iFile = open ( sPath.cstr(), iFlags, S_IRUSR | S_IWUSR );
+			m_iFile = open ( sPath.c_str(), iFlags, S_IRUSR | S_IWUSR );
 			if ( m_iFile<0 )
-				return ErrnoError ( sError, "failed to open local history lock", sPath.cstr() );
+				return ErrnoError ( sError, "failed to open local history lock", sPath.c_str() );
 
 			struct stat tStat {};
 			if ( fstat ( m_iFile, &tStat )<0 )
-				return ErrnoError ( sError, "failed to inspect local history lock", sPath.cstr() );
+				return ErrnoError ( sError, "failed to inspect local history lock", sPath.c_str() );
 			if ( !S_ISREG(tStat.st_mode) )
 			{
-				sError.SetSprintf ( "local history lock '%s' is not a regular file", sPath.cstr() );
+				sError = Format ( "local history lock '%s' is not a regular file", sPath.c_str() );
 				return false;
 			}
 			if ( fchmod ( m_iFile, S_IRUSR | S_IWUSR )<0 )
-				return ErrnoError ( sError, "failed to secure local history lock", sPath.cstr() );
+				return ErrnoError ( sError, "failed to secure local history lock", sPath.c_str() );
 
 			struct flock tLock {};
 			tLock.l_type = F_WRLCK;
@@ -169,13 +168,16 @@ class LocalLineEditor_c final : public LineEditor_i
 			{
 				if ( errno==EINTR )
 					continue;
-				return ErrnoError ( sError, "failed to lock local history", sPath.cstr() );
+				return ErrnoError ( sError, "failed to lock local history", sPath.c_str() );
 			}
 			return true;
 		}
 	};
 
-	std::unique_ptr<CSphDynamicLibrary> m_pLibrary;
+#if HAVE_DLOPEN
+	struct LibraryDeleter { void operator() ( void * p ) const { dlclose(p); } };
+	std::unique_ptr<void, LibraryDeleter> m_pLibrary;
+#endif
 	Readline_fn m_fnReadline = nullptr;
 	AddHistory_fn m_fnAddHistory = nullptr;
 	ClearHistory_fn m_fnClearHistory = nullptr;
@@ -190,7 +192,7 @@ class LocalLineEditor_c final : public LineEditor_i
 	bool m_bPersistHistory = true;
 	std::vector<std::string> m_dHistory;
 	size_t m_iUnpersistedHistory = 0;
-	CSphString m_sWarning;
+	std::string m_sWarning;
 
 	static char * CompletionGenerator ( const char *, int iState )
 	{
@@ -308,7 +310,7 @@ class LocalLineEditor_c final : public LineEditor_i
 	{
 		m_dHistory.push_back ( sLine );
 		TrimHistory ( m_dHistory );
-		m_iUnpersistedHistory = Min ( m_iUnpersistedHistory+1, HISTORY_LIMIT );
+		m_iUnpersistedHistory = std::min ( m_iUnpersistedHistory+1, HISTORY_LIMIT );
 		m_fnAddHistory ( sLine.c_str() );
 		m_fnStifleHistory ( HISTORY_LIMIT );
 	}
@@ -335,14 +337,11 @@ class LocalLineEditor_c final : public LineEditor_i
 		{
 			if ( !szLibrary || !*szLibrary )
 				continue;
-			if ( !m_pLibrary )
-				m_pLibrary = std::make_unique<CSphDynamicLibrary> ( szLibrary, false );
-			else if ( !m_pLibrary->GetLib() )
-				m_pLibrary->CSphDynamicLibraryAlternative ( szLibrary, false );
-			if ( m_pLibrary->GetLib() )
+			m_pLibrary.reset ( dlopen ( szLibrary, RTLD_NOW | RTLD_LOCAL ) );
+			if ( m_pLibrary )
 				break;
 		}
-		if ( !m_pLibrary || !m_pLibrary->GetLib() )
+		if ( !m_pLibrary )
 			return false;
 
 		const char * dNames[] = { "readline", "add_history", "clear_history", "stifle_history", "rl_free_line_state", "rl_cleanup_after_signal", "rl_initialize", "rl_end", "rl_point", "rl_line_buffer" };
@@ -352,14 +351,18 @@ class LocalLineEditor_c final : public LineEditor_i
 			(void**)&g_fnFreeLineState, (void**)&g_fnCleanupAfterSignal, (void**)&g_fnInitialize,
 			(void**)&g_pLineEnd, (void**)&g_pLinePoint, (void**)&g_ppLineBuffer
 		};
-		if ( !m_pLibrary->LoadSymbols ( dNames, dFunctions, sizeof(dFunctions)/sizeof(dFunctions[0]) ) )
-			return false;
-		m_fnCompletionMatches = (CompletionMatches_fn)dlsym ( m_pLibrary->GetLib(), "rl_completion_matches" );
-		g_pAttemptedCompletionFunction = (CompletionFunction_fn*)dlsym ( m_pLibrary->GetLib(), "rl_attempted_completion_function" );
-		g_pAttemptedCompletionOver = (int*)dlsym ( m_pLibrary->GetLib(), "rl_attempted_completion_over" );
-		g_pCompletionAppendCharacter = (int*)dlsym ( m_pLibrary->GetLib(), "rl_completion_append_character" );
-		g_ppCompleterWordBreakCharacters = (char**)dlsym ( m_pLibrary->GetLib(), "rl_completer_word_break_characters" );
-		g_ppBasicWordBreakCharacters = (const char**)dlsym ( m_pLibrary->GetLib(), "rl_basic_word_break_characters" );
+		for ( size_t i=0; i<sizeof(dFunctions)/sizeof(dFunctions[0]); ++i )
+		{
+			*dFunctions[i] = dlsym ( m_pLibrary.get(), dNames[i] );
+			if ( !*dFunctions[i] )
+				return false;
+		}
+		m_fnCompletionMatches = (CompletionMatches_fn)dlsym ( m_pLibrary.get(), "rl_completion_matches" );
+		g_pAttemptedCompletionFunction = (CompletionFunction_fn*)dlsym ( m_pLibrary.get(), "rl_attempted_completion_function" );
+		g_pAttemptedCompletionOver = (int*)dlsym ( m_pLibrary.get(), "rl_attempted_completion_over" );
+		g_pCompletionAppendCharacter = (int*)dlsym ( m_pLibrary.get(), "rl_completion_append_character" );
+		g_ppCompleterWordBreakCharacters = (char**)dlsym ( m_pLibrary.get(), "rl_completer_word_break_characters" );
+		g_ppBasicWordBreakCharacters = (const char**)dlsym ( m_pLibrary.get(), "rl_basic_word_break_characters" );
 		return true;
 #endif
 	}
@@ -384,48 +387,48 @@ class LocalLineEditor_c final : public LineEditor_i
 		return true;
 	}
 
-	bool LoadHistory ( std::vector<std::string> & dHistory, CSphString & sError )
+	bool LoadHistory ( std::vector<std::string> & dHistory, std::string & sError )
 	{
 		dHistory.clear();
-		CSphString sPath = LocalPath ( LOCAL_HISTORY );
+		std::string sPath = LocalPath ( LOCAL_HISTORY );
 		struct stat tStat {};
-		if ( lstat ( sPath.cstr(), &tStat )<0 )
+		if ( lstat ( sPath.c_str(), &tStat )<0 )
 		{
 			if ( errno==ENOENT )
 				return true;
-			return ErrnoError ( sError, "failed to inspect local history", sPath.cstr() );
+			return ErrnoError ( sError, "failed to inspect local history", sPath.c_str() );
 		}
 		if ( !S_ISREG(tStat.st_mode) )
 		{
-			sError.SetSprintf ( "local history '%s' is not a regular file", sPath.cstr() );
+			sError = Format ( "local history '%s' is not a regular file", sPath.c_str() );
 			return false;
 		}
 
 		int iFlags = LocalOpenFlags ( O_RDONLY, true );
-		int iFile = open ( sPath.cstr(), iFlags );
+		int iFile = open ( sPath.c_str(), iFlags );
 		if ( iFile<0 )
-			return ErrnoError ( sError, "failed to open local history", sPath.cstr() );
-		AT_SCOPE_EXIT ( [&] { if ( iFile>=0 ) close ( iFile ); } );
+			return ErrnoError ( sError, "failed to open local history", sPath.c_str() );
+		ScopeExit tCleanup { [&] { if ( iFile>=0 ) close ( iFile ); } };
 
 		struct stat tOpenedStat {};
 		if ( fstat ( iFile, &tOpenedStat )<0 )
-			return ErrnoError ( sError, "failed to inspect opened local history", sPath.cstr() );
+			return ErrnoError ( sError, "failed to inspect opened local history", sPath.c_str() );
 		if ( !S_ISREG(tOpenedStat.st_mode) || tOpenedStat.st_dev!=tStat.st_dev || tOpenedStat.st_ino!=tStat.st_ino )
 		{
-			sError.SetSprintf ( "local history '%s' changed while opening it", sPath.cstr() );
+			sError = Format ( "local history '%s' changed while opening it", sPath.c_str() );
 			return false;
 		}
 		if ( tOpenedStat.st_size>MAX_HISTORY_FILE_SIZE )
 		{
-			sError.SetSprintf ( "failed to read local history '%s': invalid or unsupported history format", sPath.cstr() );
+			sError = Format ( "failed to read local history '%s': invalid or unsupported history format", sPath.c_str() );
 			return false;
 		}
 		if ( fchmod ( iFile, S_IRUSR | S_IWUSR )<0 )
-			return ErrnoError ( sError, "failed to secure local history", sPath.cstr() );
+			return ErrnoError ( sError, "failed to secure local history", sPath.c_str() );
 
 		FILE * pFile = fdopen ( iFile, "r" );
 		if ( !pFile )
-			return ErrnoError ( sError, "failed to open local history stream", sPath.cstr() );
+			return ErrnoError ( sError, "failed to open local history stream", sPath.c_str() );
 		iFile = -1; // owned by pFile
 
 		char * pLine = nullptr;
@@ -471,20 +474,20 @@ class LocalLineEditor_c final : public LineEditor_i
 		}
 		if ( ferror(pFile) )
 		{
-			ErrnoError ( sError, "failed to read local history", sPath.cstr(), errno ? errno : EIO );
+			ErrnoError ( sError, "failed to read local history", sPath.c_str(), errno ? errno : EIO );
 			bValid = false;
 		}
 		free ( pLine );
 		if ( fclose ( pFile )<0 && bValid )
 		{
-			ErrnoError ( sError, "failed to close local history", sPath.cstr() );
+			ErrnoError ( sError, "failed to close local history", sPath.c_str() );
 			bValid = false;
 		}
 		if ( !bValid )
 		{
 			dHistory.clear();
-			if ( sError.IsEmpty() )
-				sError.SetSprintf ( "failed to read local history '%s': invalid or unsupported history format", sPath.cstr() );
+			if ( sError.empty() )
+				sError = Format ( "failed to read local history '%s': invalid or unsupported history format", sPath.c_str() );
 			return false;
 		}
 
@@ -492,17 +495,17 @@ class LocalLineEditor_c final : public LineEditor_i
 		return true;
 	}
 
-	bool SaveHistory ( const std::vector<std::string> & dHistory, CSphString & sError, bool & bReplaced )
+	bool SaveHistory ( const std::vector<std::string> & dHistory, std::string & sError, bool & bReplaced )
 	{
 		bReplaced = false;
-		CSphString sPath = LocalPath ( LOCAL_HISTORY );
-		CSphString sTemporary;
-		sTemporary.SetSprintf ( "%s.tmp.XXXXXX", sPath.cstr() );
-		std::vector<char> dTemporary ( sTemporary.cstr(), sTemporary.cstr()+sTemporary.Length()+1 );
+		std::string sPath = LocalPath ( LOCAL_HISTORY );
+		std::string sTemporary;
+		sTemporary = Format ( "%s.tmp.XXXXXX", sPath.c_str() );
+		std::vector<char> dTemporary ( sTemporary.c_str(), sTemporary.c_str()+sTemporary.size()+1 );
 		int iFile = mkstemp ( dTemporary.data() );
 		if ( iFile<0 )
-			return ErrnoError ( sError, "failed to create local history", sPath.cstr() );
-		AT_SCOPE_EXIT ( [&] { if ( iFile>=0 ) close ( iFile ); if ( !bReplaced ) unlink ( dTemporary.data() ); } );
+			return ErrnoError ( sError, "failed to create local history", sPath.c_str() );
+		ScopeExit tCleanup { [&] { if ( iFile>=0 ) close ( iFile ); if ( !bReplaced ) unlink ( dTemporary.data() ); } };
 
 		if ( fchmod ( iFile, S_IRUSR | S_IWUSR )<0 )
 			return ErrnoError ( sError, "failed to secure temporary local history", dTemporary.data() );
@@ -518,22 +521,22 @@ class LocalLineEditor_c final : public LineEditor_i
 			return ErrnoError ( sError, "failed to close written local history", dTemporary.data(), iError );
 		}
 		iFile = -1;
-		if ( rename ( dTemporary.data(), sPath.cstr() )<0 )
-			return ErrnoError ( sError, "failed to replace local history", sPath.cstr() );
+		if ( rename ( dTemporary.data(), sPath.c_str() )<0 )
+			return ErrnoError ( sError, "failed to replace local history", sPath.c_str() );
 		bReplaced = true;
 
 		int iDirFlags = LocalOpenFlags ( O_RDONLY, false, true );
-		int iDirectory = open ( g_sLocalDataDir.cstr(), iDirFlags );
+		int iDirectory = open ( g_sLocalDataDir.c_str(), iDirFlags );
 		if ( iDirectory<0 )
-			return ErrnoError ( sError, "failed to open local data directory", g_sLocalDataDir.cstr(), errno, " after saving history" );
+			return ErrnoError ( sError, "failed to open local data directory", g_sLocalDataDir.c_str(), errno, " after saving history" );
 		if ( fsync ( iDirectory )<0 )
 		{
 			int iError = errno;
 			close ( iDirectory );
-			return ErrnoError ( sError, "failed to sync local data directory", g_sLocalDataDir.cstr(), iError, " after saving history" );
+			return ErrnoError ( sError, "failed to sync local data directory", g_sLocalDataDir.c_str(), iError, " after saving history" );
 		}
 		if ( close ( iDirectory )<0 )
-			return ErrnoError ( sError, "failed to close local data directory", g_sLocalDataDir.cstr(), errno, " after saving history" );
+			return ErrnoError ( sError, "failed to close local data directory", g_sLocalDataDir.c_str(), errno, " after saving history" );
 		return true;
 	}
 
@@ -567,7 +570,7 @@ public:
 	}
 
 	bool IsActive() const { return m_fnReadline && m_fnAddHistory && m_fnClearHistory && m_fnStifleHistory && g_fnFreeLineState && g_fnCleanupAfterSignal && g_fnInitialize && g_pLineEnd && g_pLinePoint && g_ppLineBuffer; }
-	const CSphString & GetWarning() const { return m_sWarning; }
+	const std::string & GetWarning() const { return m_sWarning; }
 
 	bool Read ( std::string & sLine, const char * szPrompt, bool & bInterrupted ) override
 	{
@@ -622,7 +625,7 @@ public:
 		}
 	}
 
-	bool AddHistory ( const std::string & sLine, CSphString & sError ) override
+	bool AddHistory ( const std::string & sLine, std::string & sError ) override
 	{
 		if ( !m_bPersistHistory )
 		{
@@ -650,13 +653,13 @@ public:
 			RememberUnpersistedHistory ( sLine );
 			return false;
 		}
-		size_t iPendingStart = m_dHistory.size() - Min ( m_iUnpersistedHistory, m_dHistory.size() );
+		size_t iPendingStart = m_dHistory.size() - std::min ( m_iUnpersistedHistory, m_dHistory.size() );
 		dHistory.insert ( dHistory.end(), m_dHistory.begin()+iPendingStart, m_dHistory.end() );
 		dHistory.push_back ( sLine );
 		TrimHistory ( dHistory );
 		m_dHistory = std::move ( dHistory );
 		ReplayHistory();
-		m_iUnpersistedHistory = Min ( m_iUnpersistedHistory+1, HISTORY_LIMIT );
+		m_iUnpersistedHistory = std::min ( m_iUnpersistedHistory+1, HISTORY_LIMIT );
 		bool bReplaced = false;
 		bool bSaved = SaveHistory ( m_dHistory, sError, bReplaced );
 		if ( bReplaced )
@@ -676,7 +679,7 @@ public:
 };
 #endif
 
-std::unique_ptr<LineEditor_i> CreateLineEditor ( const CSphString & sDataDir, CSphString & sWarning, CompletionProvider_fn fnCompletionProvider, bool bPersistHistory )
+std::unique_ptr<LineEditor_i> CreateLineEditor ( const std::string & sDataDir, std::string & sWarning, CompletionProvider_fn fnCompletionProvider, bool bPersistHistory )
 {
 #if !_WIN32
 	g_sLocalDataDir = sDataDir;

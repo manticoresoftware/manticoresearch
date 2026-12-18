@@ -16,6 +16,8 @@
 #include "dict/dict_base.h"
 #include "searchnode.h"
 #include "querycontext.h"
+#include "queuecreator.h"
+#include "sphinxsort.h"
 #include "client_task_info.h"
 #include "killlist.h"
 #include "secondaryindex.h"
@@ -1651,6 +1653,56 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 }
 
 
+TEST ( WindowCount, MixedDocumentAdmission )
+{
+	CSphSchema tSchema;
+	tSchema.AddAttr ( CSphColumnInfo ( "id", SPH_ATTR_BIGINT ), true );
+
+	CSphQuery tQuery;
+	tQuery.m_eRanker = SPH_RANK_NONE;
+	tQuery.m_bExplicitRanker = true;
+	tQuery.m_eSort = SPH_SORT_EXTENDED;
+	tQuery.m_sSortBy = "id asc";
+
+	SphQueueSettings_t tSettings(tSchema);
+	tSettings.m_bComputeItems = true;
+	tSettings.m_iMaxMatches = tQuery.m_iMaxMatches;
+
+	SphQueueRes_t tRes;
+	CSphString sError;
+	std::unique_ptr<ISphMatchSorter> pSorter ( sphCreateQueue ( tSettings, tQuery, sError, tRes ) );
+	ASSERT_TRUE(pSorter) << sError.cstr();
+
+	CSphMultiQueryArgs tArgs(1);
+	CSphVector<ISphMatchSorter *> dSorters;
+	dSorters.Add ( pSorter.get() );
+
+	CreateFilterContext_t tFilters;
+	auto CanUseMixedDocs = [&] ( DWORD uFormat, int iCutoff=-1, bool bSortBound=false ) {
+		auto tWindows = PlanRankerWindows ( tQuery, dSorters, tArgs, tFilters, iCutoff, bSortBound, false, uFormat );
+		EXPECT_EQ ( tWindows.m_bMixedAnd, tWindows.m_bMixedOr );
+		return tWindows.m_bMixedAnd;
+	};
+
+	EXPECT_TRUE ( CanUseMixedDocs(1) );
+	EXPECT_FALSE ( CanUseMixedDocs(0) );
+	EXPECT_FALSE ( CanUseMixedDocs ( 1, 10 ) );
+	EXPECT_FALSE ( CanUseMixedDocs ( 1, -1, true ) );
+
+	// Legacy postings also support mixed counts.
+	auto tCount = PlanRankerWindows ( tQuery, dSorters, tArgs, tFilters, -1, false, true, 0 );
+	EXPECT_TRUE ( tCount.m_bMixedAnd );
+	EXPECT_TRUE ( tCount.m_bMixedOr );
+
+	tQuery.m_bExplicitRanker = false;
+	EXPECT_FALSE ( CanUseMixedDocs(1) );
+
+	tQuery.m_bExplicitRanker = true;
+	tQuery.m_eRanker = SPH_RANK_BM25;
+	EXPECT_FALSE ( CanUseMixedDocs(1) );
+}
+
+
 TEST ( WindowCount, MixedPhraseAndTerm )
 {
 	Threads::CallCoroutine ( [] {
@@ -1680,11 +1732,22 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 					tSetup.m_dCharge.push_back ( { tRow, j==10 ? 1U : 2U, 1, 0 } );
 			}
 
-		for ( RowID_t tRow : { 12287u, 12288u, 12289u, 70000u, INVALID_ROWID-1 } )
-			tSetup.m_dPhraseRows.push_back(tRow);
+		tSetup.m_dPhraseRows.insert ( tSetup.m_dPhraseRows.end(), { 12287u, 12288u, 12289u } );
+		tSetup.m_dCharge.push_back ( { 12287, 2, 1, 0 } );
 
-		for ( RowID_t tRow : { 12287u, 70000u, INVALID_ROWID-1 } )
+		// Both children contribute rows but their intersection is empty for several windows.
+		for ( RowID_t tBase=16384; tBase<40960; tBase+=MatchWindow_t::ROWS )
+		{
+			tSetup.m_dPhraseRows.push_back(tBase);
+			tSetup.m_dPhraseRows.push_back(tBase+2);
+			tSetup.m_dCharge.push_back ( { tBase+1, 2, 1, 0 } );
+		}
+
+		for ( RowID_t tRow : { 70000u, INVALID_ROWID-1 } )
+		{
+			tSetup.m_dPhraseRows.push_back(tRow);
 			tSetup.m_dCharge.push_back ( { tRow, 2, 1, 0 } );
+		}
 
 		XQLimitSpec_t tSpec;
 		tSpec.m_bFieldSpec = true;
@@ -1740,6 +1803,22 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 			pBounded->Reset(tSetup);
 			EXPECT_EQ ( ReadWindows(*pBounded), dBounded );
 
+			// A document batch can end partway through the second bitmap.
+			// A forward hint must retain the target, and a later lower hint must not rewind.
+			auto pAdapter = CreateWindowDocsAdapter ( Create() );
+			ASSERT_TRUE ( pAdapter->GetDocsChunk() );
+			ASSERT_GT ( dExpected.size(), size_t(MAX_BLOCK_DOCS) );
+
+			const RowID_t tTarget = dExpected[MAX_BLOCK_DOCS];
+			pAdapter->HintRowID(tTarget);
+			pAdapter->HintRowID(0);
+			EXPECT_EQ ( ReadChunks(*pAdapter), std::vector<RowID_t> ( dExpected.begin()+MAX_BLOCK_DOCS, dExpected.end() ) );
+
+			pAdapter->Reset(tSetup);
+			ASSERT_TRUE ( pAdapter->GetDocsChunk() );
+			pAdapter->HintRowID(70000);
+			EXPECT_EQ ( ReadChunks(*pAdapter), ( std::vector<RowID_t> { 70000, INVALID_ROWID-1 } ) );
+
 			tXQ.m_pRoot->WithChildren ( [] ( CSphVector<XQNode_t *> & dNodes ) { std::swap ( dNodes[0], dNodes[1] ); } );
 		}
 
@@ -1782,6 +1861,32 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 		}
 
 		tWindows.m_bMixedAnd = true;
+		{
+			auto pDocs = CreateRanker();
+			ASSERT_TRUE(pDocs);
+			ASSERT_TRUE ( pDocs->UsedCountWindows() );
+			ASSERT_GT ( pDocs->GetMatches(), 0 );
+			pDocs->Reset(tSetup);
+			EXPECT_EQ ( ReadRankerMatches(*pDocs), dExpected );
+
+			// Interrupt document traversal, then reuse the adapter with a fresh deadline.
+			tSetup.m_iMaxTimer = sph::MicroTimer()-10000;
+			pDocs->Reset(tSetup);
+			EXPECT_EQ ( pDocs->GetMatches(), 0 );
+			EXPECT_STREQ ( sWarning.cstr(), "query time exceeded max_query_time" );
+			tSetup.m_iMaxTimer = 0;
+			sWarning = "";
+			pDocs->Reset(tSetup);
+
+			WindowTestIterator_c tIterator;
+			tIterator.m_dRows = { 0, 3, 10, 4096, 12288, 70000 };
+			RowidIterator_i * pIterator = &tIterator;
+			ASSERT_TRUE ( pDocs->ExtraData ( EXTRA_SET_ITERATOR, (void**)&pIterator ) );
+			EXPECT_EQ ( ReadRankerMatches(*pDocs), ( std::vector<RowID_t> { 0, 3, 4096, 70000 } ) );
+			pDocs->Reset(tSetup);
+			EXPECT_EQ ( ReadRankerMatches(*pDocs), dExpected );
+		}
+
 		{
 			auto pRanker = CreateRanker();
 			ASSERT_TRUE(pRanker);

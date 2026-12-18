@@ -15,7 +15,10 @@
 
 bool RtCowVisibilityEnabled()
 {
-	static const bool bEnabled = env_long ( "MANTICORE_RT_COW_VISIBILITY" ).value_or(0)!=0;
+	// Draft full-suite validation: exercise COW in every searchd and test process,
+	// including the daemons started inside CLT containers. Explicit 0 retains
+	// the legacy path for differential tests.
+	static const bool bEnabled = env_long ( "MANTICORE_RT_COW_VISIBILITY" ).value_or(1)!=0;
 	return bEnabled;
 }
 

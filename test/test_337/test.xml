@@ -5,6 +5,7 @@
 
 <requires>
 <http/>
+<legacy_format/>
 <non-rt-indexer/>
 </requires>
 

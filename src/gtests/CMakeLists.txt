@@ -8,9 +8,12 @@ endif ()
 
 set ( GTESTS_SRC
 		gtests_bitmap.cpp
+		gtests_intersection.cpp
 		gtests_docidlookup.cpp
 		gtests_rtstuff.cpp
 		gtests_windowcount.cpp
+		gtests_sortbound.cpp
+		gtests_termproducer.cpp
 		gtests_text.cpp
 		gtests_functions.cpp
 		gtests_globalstate.cpp

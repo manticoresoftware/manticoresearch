@@ -68,7 +68,7 @@ struct RowIdBoundaries_t;
 // Reset; hints, bounds changes and CheckContinue must preserve returned storage.
 struct CountWindow_t
 {
-	static constexpr int ROWS = PostingWindow_t::ROWS;
+	static constexpr int ROWS = MatchWindow_t::ROWS;
 	static constexpr int WORDS = ROWS/32;
 
 	RowID_t			m_tBase = 0;
@@ -90,6 +90,9 @@ public:
 
 class ExtNode_i;
 
+// Return the next batch of documents satisfying the phrase or proximity constraint.
+using PositionalMatcher_fn = int (*) ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
+
 // Lifecycle and metadata shared by document and window producers.
 class QueryNode_i
 {
@@ -97,8 +100,14 @@ public:
 	virtual						~QueryNode_i() = default;
 
 	// Capabilities describe this node, never an unfiltered descendant.
+	// Attach a borrowed candidate prefilter before iteration starts.
+	virtual bool				SetCandidateFilter ( PostingCandidateFilter_c * ) { return false; }
 	virtual ExtNode_i *			GetDocsNode() { return nullptr; }
 	virtual CountWindowIterator_i * GetCountWindows() { return nullptr; }
+
+	// Create an exclusive membership cursor for caller-selected ranges. Null declines traversal.
+	virtual std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & tContext ) = 0;
+
 	virtual void				Reset ( const ISphQwordSetup & tSetup ) = 0;
 	virtual void				HintRowID ( RowID_t tRowID ) = 0;
 
@@ -124,35 +133,46 @@ class ExtNode_i : public QueryNode_i
 {
 public:
 	static ExtNode_i *			Create ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, const RowIdBoundaries_t * pBoundaries );
-	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits );
-	static ExtNode_i *			Create ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits );
-	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const ISphQwordSetup & tSetup, DictRefPtr_c pZonesDict, bool bUseBM25, bool bRowidLimits );
+	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25 );
+	static ExtNode_i *			Create ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25 );
+	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const ISphQwordSetup & tSetup, DictRefPtr_c pZonesDict, bool bUseBM25 );
 
 	ExtNode_i *					GetDocsNode() final { return this; }
 
+	// Adapt verified, sorted, unique document batches. The cursor must be destroyed before Reset.
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & tContext ) override;
+
 	virtual const ExtDoc_t *	GetDocsChunk() = 0;
+	virtual bool				WasStopped() const { return false; }	// child-local interruption during document production
 	virtual const ExtHit_t *	GetHits ( const ExtDoc_t * pDocs ) = 0;
 	virtual void				SetCollectHits() {}
+	virtual PositionalMatcher_fn	GetPositionalMatcher ( bool bProximity ) { return nullptr; }
 };
 
 // Count/membership-only producer; no document or hit iteration interface.
 class WindowNode_i : public QueryNode_i, public CountWindowIterator_i
 {
 public:
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & ) final { return nullptr; }
 	CountWindowIterator_i *		GetCountWindows() final { return this; }
 };
 
 class WindowDocsAdapter_i : public ExtNode_i
 {
 public:
+	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & ) final { return nullptr; }
 	// Recover the source after Reset and detaching the adapter from its consumer.
 	// Does not rewind a partially consumed window; invalidates adapter buffers.
 	virtual std::unique_ptr<QueryNode_i> ReleaseSource() = 0;
 };
 
 // Caller must guarantee disk qwords and a membership-only consumer (ranker=none).
+WindowNode_i * CreateWindowTermCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 WindowNode_i * CreateWindowOrCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
+WindowNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
+WindowNode_i * CreateMixedAndNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 WindowNode_i * CreateWindowAndCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
+WindowNode_i * CreateWindowQuorumCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 
 // Takes exclusive ownership of a window-only source; exposes no window capability.
 std::unique_ptr<WindowDocsAdapter_i> CreateWindowDocsAdapter ( std::unique_ptr<QueryNode_i> pSource );

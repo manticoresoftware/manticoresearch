@@ -18,7 +18,6 @@ disk_batch: OK
 stored_ram: OK
 stored_disk: OK
 freeze: OK
-
 ––– input –––
 python3 ./test/clt-tests/scripts/issue-397-cow-concurrency.py
 ––– output –––

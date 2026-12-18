@@ -1,0 +1,78 @@
+name: COW 397 endurance validation
+run-name: COW 397 endurance (Release CI 50339724661)
+on:
+  push:
+    branches: [wip/397-cow-endurance-validation]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  endurance:
+    name: COW - ${{ matrix.scenario }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: mixed
+            args: "--duration 1800 --buckets 200 --bucket-size 5000 --slow-buckets 10 --mem-limit 64M --optimize-every 30"
+          - scenario: long-reads
+            args: "--duration 1800 --buckets 100 --bucket-size 5000 --slow-buckets 40 --mem-limit 8M --optimize-every 30"
+          - scenario: burst-idle
+            args: "--duration 1800 --buckets 200 --bucket-size 5000 --slow-buckets 10 --mem-limit 64M --optimize-every 30 --cycles 6 --idle-seconds 60"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download exact green Release test artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: 50339724661
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Extract and identify executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifact/extracted
+          tar -xf release-artifact/artifact.tar -C release-artifact/extracted build/src/searchd
+          {
+            echo "Source CI: 50339724661, PR 5215 head dc6706d96c4888175bda0758a950fe7fd103e111"
+            release-artifact/extracted/build/src/searchd --version
+            sha256sum release-artifact/extracted/build/src/searchd
+            uname -a
+            nproc
+            free -h
+          } | tee environment.txt
+      - name: Run 30-minute workload
+        shell: bash
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          ARGS: ${{ matrix.args }}
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-endurance.py --binary release-artifact/extracted/build/src/searchd \
+            --label "$SCENARIO" --sample-interval 15 --query-cache --restart-check $ARGS | tee endurance.log
+      - name: Summarize results
+        if: always()
+        shell: bash
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          python3 test/issue397-cow-endurance-summary.py "$SCENARIO/events.jsonl" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload measurements and daemon logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cow-endurance-${{ matrix.scenario }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            environment.txt
+            endurance.log
+            ${{ matrix.scenario }}/events.jsonl
+            ${{ matrix.scenario }}/stdout.log
+            ${{ matrix.scenario }}/restart-stdout.log
+            ${{ matrix.scenario }}/searchd.log

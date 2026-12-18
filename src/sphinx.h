@@ -1316,6 +1316,8 @@ public:
 	virtual int		GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const = 0;
 	// For an RT read snapshot only: the count used by fast-count sorters.
 	virtual int64_t GetSnapshotCount() const { return -1; }
+	virtual int64_t GetSnapshotCountDistinct ( const CSphString &, CSphString & ) const { return -1; }
+	virtual int64_t GetSnapshotCountFilter ( const CSphFilterSettings &, CSphString & ) const { return -1; }
 };
 
 bool IsMlock ( FileAccess_e eType );
@@ -1373,6 +1375,8 @@ public:
 	virtual bool				MustRunInSingleThread ( const VecTraits_T<const CSphQuery> & dQueries, bool bHasSI, const VecTraits_T<int64_t> & dMaxCountDistinct, bool & bForceSingleThread ) const;
 	virtual int64_t				GetCountDistinct ( const CSphString & sAttr, CSphString & sModifiedAttr ) const { return -1; }	// returns values if index has some meta on its attributes
 	virtual int64_t				GetCountFilter ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) const { return -1; }	// returns values if index has some meta on its attributes
+	virtual int64_t				GetCountDistinctAtVersion ( const CSphString &, CSphString &, const DeadRowMapVersion_c * ) const { return -1; }
+	virtual int64_t				GetCountFilterAtVersion ( const CSphFilterSettings &, CSphString &, const DeadRowMapVersion_c * ) const { return -1; }
 	virtual int64_t				GetCount() const { return -1; }
 
 public:

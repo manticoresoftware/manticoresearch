@@ -253,8 +253,52 @@ def run_update_alter_case():
             control.close()
 
 
+
+def run_cache_case():
+    """Reuse a cached disk result, then never reuse it across a visibility change."""
+    table = "issue397_cache"
+    control = connect()
+    try:
+        sql(control, f"DROP TABLE IF EXISTS {table}")
+        sql(control, f"CREATE TABLE {table} (body text, generation integer)")
+        rows = ",".join(f"({i},'needle',0)" for i in range(1, 129))
+        sql(control, f"INSERT INTO {table} (id,body,generation) VALUES {rows}")
+        sql(control, f"FLUSH RAMCHUNK {table}")
+        sql(control, "SET GLOBAL qcache_max_bytes=16777216")
+        sql(control, "SET GLOBAL qcache_thresh_msec=0")
+
+        def hits():
+            return int(list(sql(control, "SHOW STATUS LIKE 'qcache_hits'")["data"][0].values())[1])
+
+        def read(ids):
+            before = hits()
+            for _ in range(3):
+                rows = sql(control, f"SELECT id FROM {table} WHERE MATCH('needle')"
+                                    " ORDER BY id ASC LIMIT 200 OPTION threads_ex='1+1'")["data"]
+                assert [int(row["id"]) for row in rows] == ids, rows
+            assert hits() > before, "query cache did not serve the unchanged visibility version"
+
+        read(list(range(1, 129)))
+        sql(control, f"REPLACE INTO {table} (id,body,generation) VALUES (1,'gone',1)")
+        sql(control, f"DELETE FROM {table} WHERE id=2")
+        read(list(range(3, 129)))
+        sql(control, f"FLUSH RAMCHUNK {table}")
+        # The old disk chunk has dead rows. Precalculated secondary-index
+        # counts must not include them, even when no RAM segments remain.
+        rows = sql(control, f"SELECT COUNT(*) AS n FROM {table} WHERE generation=0")["data"]
+        assert int(rows[0]["n"]) == 126, rows
+        read(list(range(3, 129)))
+        print(f"{table}: OK", flush=True)
+    finally:
+        try:
+            sql(control, f"DROP TABLE IF EXISTS {table}")
+        finally:
+            control.close()
+
+
 if __name__ == "__main__":
     run_case(True)
     run_case(False)
     run_facet_case()
     run_update_alter_case()
+    run_cache_case()

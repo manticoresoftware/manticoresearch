@@ -762,6 +762,7 @@ ExtRanker_c::ExtRanker_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup,
 	{
 		m_pQcacheEntry = new QcacheEntry_c();
 		m_pQcacheEntry->m_iIndexId = m_pIndex->GetIndexId();
+		m_pQcacheEntry->m_uVisibilityVersion = m_pCtx->m_pDeadRowVersion ? m_pCtx->m_pDeadRowVersion->CacheVersion() : 0;
 	}
 
 	memset ( m_dMyDocs, 0, sizeof ( m_dMyDocs ) );
@@ -4823,7 +4824,7 @@ std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQ
 	// can we serve this from cache?
 	QcacheEntryRefPtr_t pCached;
 	if ( !tRankerSettings.m_bSkipQCache )
-		pCached = QcacheFind ( pIndex->GetIndexId(), tQuery, tQuerySettings, tSorterSchema );
+		pCached = QcacheFind ( pIndex->GetIndexId(), tQuery, tQuerySettings, tSorterSchema, tCtx.m_pDeadRowVersion ? tCtx.m_pDeadRowVersion->CacheVersion() : 0 );
 
 	if ( pCached )
 		return QcacheRanker ( pCached, tTermSetup );

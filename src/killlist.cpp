@@ -29,6 +29,7 @@ DeadRowVersionPtr_t DeadRowMap_c::Snapshot ( const DWORD * pData, const std::sha
 	std::lock_guard<std::mutex> tLock(m_tVersionLock);
 	if ( !m_pVersion || m_pVersion->Memory()!=pMemory )
 		m_pVersion = DeadRowMapVersion_c::Create ( m_uRows, pData, pMemory );
+	m_pVersion->PublishCacheVersion();
 	return m_pVersion;
 }
 

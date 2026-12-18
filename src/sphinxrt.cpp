@@ -1487,6 +1487,29 @@ public:
 	ConstRtData Data() const { return m_tGuard.m_tSegmentsAndChunks; }
 	int64_t GetSnapshotCount() const final { return m_tGuard.m_tSegmentsAndChunks.m_pVisibility->m_iTotalDocs; }
 
+	int64_t GetSnapshotCountDistinct ( const CSphString & sAttr, CSphString & sModifiedAttr ) const final
+	{
+		if ( m_tGuard.m_dRamSegs.GetLength() || m_tGuard.m_dDiskChunks.GetLength()!=1 )
+			return -1;
+		const auto & pChunk = m_tGuard.m_dDiskChunks[0];
+		return pChunk->Cidx().GetCountDistinctAtVersion ( sAttr, sModifiedAttr, m_tGuard.DiskVersion(pChunk.Ptr()) );
+	}
+
+	int64_t GetSnapshotCountFilter ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) const final
+	{
+		if ( m_tGuard.m_dRamSegs.GetLength() )
+			return -1;
+		int64_t iSum = 0;
+		for ( const auto & pChunk : m_tGuard.m_dDiskChunks )
+		{
+			int64_t iCount = pChunk->Cidx().GetCountFilterAtVersion ( tFilter, sModifiedAttr, m_tGuard.DiskVersion(pChunk.Ptr()) );
+			if ( iCount==-1 )
+				return -1;
+			iSum += iCount;
+		}
+		return iSum;
+	}
+
 	void CreateReader ( int64_t iSessionId ) const final
 	{
 		for ( const auto & pReader : m_dDisk )

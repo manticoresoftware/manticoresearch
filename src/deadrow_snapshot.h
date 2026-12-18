@@ -143,6 +143,20 @@ public:
 
 	const std::shared_ptr<DeadRowMemory_c> & Memory() const { return m_pMemory; }
 
+	// Called under the owning bitmap's lock before publishing a snapshot.
+	// A published root keeps its ID until privately mutated; IDs do not pin
+	// bitmap allocations in the query cache.
+	void PublishCacheVersion()
+	{
+		if ( !m_uCacheVersion )
+		{
+			static std::atomic<uint64_t> uNext {1};
+			m_uCacheVersion = uNext.fetch_add ( 1, std::memory_order_relaxed );
+		}
+	}
+
+	uint64_t CacheVersion() const { assert(m_uCacheVersion); return m_uCacheVersion; }
+
 	// Current reachable allocations, in O(1), for a tracked Create/Clone root.
 	// Nonzero pages/directories occur only once in a root; the two shared
 	// zero nodes remain owned by all its descendants.
@@ -169,6 +183,7 @@ public:
 		const size_t iWord = uRow>>5;
 		WritablePage(iWord/PAGE_WORDS)[iWord%PAGE_WORDS] |= Word_t(1)<<(uRow&31);
 		++m_uDeads;
+		m_uCacheVersion = 0;
 		return true;
 	}
 
@@ -195,6 +210,7 @@ private:
 	size_t m_iDirtyPages = 0;
 	uint32_t m_uRows = 0;
 	uint32_t m_uDeads = 0;
+	uint64_t m_uCacheVersion = 0;
 
 	template<typename T, typename... ARGS>
 	std::shared_ptr<T> Allocate ( ARGS&&... args )

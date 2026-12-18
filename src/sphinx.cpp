@@ -1059,6 +1059,8 @@ public:
 	std::pair<int64_t,int> GetPseudoShardingMetric ( const VecTraits_T<const CSphQuery> & dQueries, const VecTraits_T<int64_t> & dMaxCountDistinct, int iThreads, bool & bForceSingleThread ) const override;
 	int64_t				GetCountDistinct ( const CSphString & sAttr, CSphString & sModifiedAttr ) const override;
 	int64_t				GetCountFilter ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) const override;
+	int64_t				GetCountDistinctAtVersion ( const CSphString & sAttr, CSphString & sModifiedAttr, const DeadRowMapVersion_c * pVersion ) const override;
+	int64_t				GetCountFilterAtVersion ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr, const DeadRowMapVersion_c * pVersion ) const override;
 	int64_t				GetCount() const override;
 
 private:
@@ -3282,7 +3284,12 @@ std::pair<int64_t,int> CSphIndex_VLN::GetPseudoShardingMetric ( const VecTraits_
 
 int64_t	CSphIndex_VLN::GetCountDistinct ( const CSphString & sAttr, CSphString & sModifiedAttr ) const
 {
-	if ( m_tDeadRowMap.HasDead() )
+	return GetCountDistinctAtVersion ( sAttr, sModifiedAttr, nullptr );
+}
+
+int64_t CSphIndex_VLN::GetCountDistinctAtVersion ( const CSphString & sAttr, CSphString & sModifiedAttr, const DeadRowMapVersion_c * pVersion ) const
+{
+	if ( m_tDeadRowMap.HasDead(pVersion) )
 		return -1;
 
 	// a json key is counted like any expression: nulls skipped, strings compared with case;
@@ -3315,7 +3322,12 @@ static bool IsExactSICount ( const CSphFilterSettings & tFilter, const CSphColum
 
 int64_t CSphIndex_VLN::GetCountFilter ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) const
 {
-	if ( m_tDeadRowMap.HasDead() )
+	return GetCountFilterAtVersion ( tFilter, sModifiedAttr, nullptr );
+}
+
+int64_t CSphIndex_VLN::GetCountFilterAtVersion ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr, const DeadRowMapVersion_c * pVersion ) const
+{
+	if ( m_tDeadRowMap.HasDead(pVersion) )
 		return -1;
 
 	CSphFilterSettings tModifiedFilter = tFilter;
@@ -12308,9 +12320,6 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 
 	CSphQueryContext tCtx ( tQuery, tQuerySettings );
 	tCtx.m_pDeadRowVersion = tArgs.m_pDeadRowVersion;
-	// Qcache entries are not keyed by an RT visibility version.
-	if ( tCtx.m_pDeadRowVersion )
-		tCtx.m_bSkipQCache = true;
 	CreateFilterContext_t tFlx;
 	const ISphSchema * pMaxSorterSchema = nullptr;
 	CSphVector<const ISphSchema *> dSorterSchemas;

@@ -25,3 +25,4 @@ issue397_multi: OK
 issue397_delete: OK
 issue397_facet: OK
 issue397_update_alter: OK
+issue397_cache: OK

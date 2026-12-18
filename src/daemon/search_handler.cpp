@@ -347,8 +347,12 @@ SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex
 	tQS.m_pHook = pHook;
 	tQS.m_iMaxMatches = GetMaxMatches ( iMaxMatches, pIndex, pReadSnapshot.get() );
 	tQS.m_bNeedDocids = m_bNeedDocIDs;	// need docids to merge results from indexes
-	tQS.m_fnGetCountDistinct	= [pIndex]( const CSphString & sAttr, CSphString & sModifiedAttr ){ return pIndex->GetCountDistinct ( sAttr, sModifiedAttr ); };
-	tQS.m_fnGetCountFilter		= [pIndex]( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ){ return pIndex->GetCountFilter ( tFilter, sModifiedAttr ); };
+	tQS.m_fnGetCountDistinct = [pIndex,pReadSnapshot,bChunkFilter]( const CSphString & sAttr, CSphString & sModifiedAttr ) {
+		return pReadSnapshot ? ( bChunkFilter ? int64_t(-1) : pReadSnapshot->GetSnapshotCountDistinct ( sAttr, sModifiedAttr ) ) : pIndex->GetCountDistinct ( sAttr, sModifiedAttr );
+	};
+	tQS.m_fnGetCountFilter = [pIndex,pReadSnapshot,bChunkFilter]( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) {
+		return pReadSnapshot ? ( bChunkFilter ? int64_t(-1) : pReadSnapshot->GetSnapshotCountFilter ( tFilter, sModifiedAttr ) ) : pIndex->GetCountFilter ( tFilter, sModifiedAttr );
+	};
 	// Fast-count sorters are built before MultiQuery. Use the exact same RT
 	// publication as the subsequent query and its facets.
 	tQS.m_fnGetCount = [pIndex,pReadSnapshot,bChunkFilter]() {

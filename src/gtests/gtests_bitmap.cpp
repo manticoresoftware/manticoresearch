@@ -212,6 +212,33 @@ TEST ( DeadRowSnapshot, PinnedReader )
 		EXPECT_TRUE(pPublished->IsSet(uRow));
 }
 
+TEST ( DeadRowSnapshot, CacheVersionChangesOnlyOnMutation )
+{
+	auto pOld = DeadRowMapVersion_c::Create ( 32, nullptr, {} );
+	pOld->PublishCacheVersion();
+	const auto uOld = pOld->CacheVersion();
+	pOld->PublishCacheVersion();
+	ASSERT_EQ ( uOld, pOld->CacheVersion() );
+
+	auto pNew = pOld->Clone();
+	pNew->PublishCacheVersion();
+	ASSERT_EQ ( uOld, pNew->CacheVersion() );
+	ASSERT_TRUE ( pNew->Set(7) );
+	pNew->PublishCacheVersion();
+	const auto uNew = pNew->CacheVersion();
+	ASSERT_NE ( uOld, uNew );
+	ASSERT_EQ ( uOld, pOld->CacheVersion() );
+	ASSERT_FALSE ( pOld->IsSet(7) );
+	ASSERT_FALSE ( pNew->Set(7) );
+	pNew->PublishCacheVersion();
+	ASSERT_EQ ( uNew, pNew->CacheVersion() );
+
+	auto pOther = DeadRowMapVersion_c::Create ( 32, nullptr, {} );
+	pOther->PublishCacheVersion();
+	ASSERT_NE ( uOld, pOther->CacheVersion() );
+	ASSERT_NE ( uNew, pOther->CacheVersion() );
+}
+
 TEST ( DeadRowSnapshot, ExistingWordsAndTail )
 {
 	DWORD dWords[] = { 0x80000001U, 0xffffffffU };

@@ -1,104 +1,91 @@
 ––– comment –––
 Explicit wildcard terms must not be expanded to a broader wildcard pattern by expand_keywords.
-Unmodified terms must still expand, including within a phrase. Exact form modifiers must
-continue to prevent expansion when index_exact_words is enabled.
+Verify the same results in RAM and on disk, with index_exact_words disabled and enabled.
 ––– block: ../base/start-searchd –––
+––– comment –––
+index_exact_words=0, RAM segment
 ––– input –––
-sql() { mysql -h0 -P9306 -E -e "$1"; }
-ids() ( set -o pipefail; sql "SELECT id FROM t WHERE MATCH('$1') ORDER BY id ASC $2" | sed -n 's/^ *id: //p' | paste -sd, -; )
-query() { local actual; actual=$(ids "$1" "") || return 1; printf '%s: %s\n' "$1" "$actual"; }
-check_wildcards() {
-  local q actual unexpanded
-  for q in '*abc' 'abc*' 'ab*cd' '?abc' 'abc?' 'ab?cd' '%abc' 'abc%' 'ab%cd'; do
-    actual=$(ids "$q" "") || return 1
-    unexpanded=$(ids "$q" "OPTION expand_keywords=0") || return 1
-    printf '%s: %s\n' "$q" "$actual"
-    if [ "$actual" != "$unexpanded" ]; then
-      printf 'With expand_keywords=0: %s\n' "$unexpanded"
-    fi
-  done
-}
-create() {
-  sql "DROP TABLE IF EXISTS t; CREATE TABLE t(f text) min_infix_len='2' expand_keywords='1' index_exact_words='$1'; INSERT INTO t VALUES (1,'abc marker'),(2,'abcd marker'),(3,'abcdx marker'),(4,'xabc marker'),(5,'xxabc marker'),(6,'xabcdx marker'),(7,'abxcd marker'),(8,'xabxcdx marker'),(9,'abcd other'),(10,'abxcdx marker'),(11,'abc markerx'),(12,'abcd markerx'),(13,'abdc marker'),(14,'abcd marker'),(15,'abxcd markerx');"
-}
-check() {
-  query 'abc' && check_wildcards &&
-  query '"ab?cd marker"' && query '"ab?cd marker"~2' && query '"ab?cd marker"/2' || return 1
-  if [ "$1" = 1 ]; then
-    query '=abc' && query '="abc marker"' && query '"ab?cd =marker"' || return 1
-  fi
-}
+mysql -h0 -P9306 -B -N -e "DROP TABLE IF EXISTS t;
+CREATE TABLE t(f text) min_infix_len='2' expand_keywords='1' index_exact_words='0';
+INSERT INTO t VALUES
+(1,'abc marker'),
+(2,'abcd marker'),
+(3,'abcdx marker'),
+(4,'xabc marker'),
+(5,'xxabc marker'),
+(6,'xabcdx marker'),
+(7,'abxcd marker'),
+(8,'xabxcdx marker'),
+(9,'abcd other'),
+(10,'abxcdx marker'),
+(11,'abc markerx'),
+(12,'abcd markerx'),
+(13,'abdc marker'),
+(14,'abcd marker'),
+(15,'abxcd markerx');"
 ––– output –––
+––– block: ../base/explicit-wildcard-expansion-queries –––
+––– comment –––
+index_exact_words=0, disk segment
 ––– input –––
-create 0 && check 0
+mysql -h0 -P9306 -B -N -e "FLUSH RAMCHUNK t"
 ––– output –––
-abc: 1,2,3,4,5,6,9,11,12,14
-*abc: 1,4,5,11
-abc*: 1,2,3,9,11,12,14
-ab*cd: 2,7,9,12,14,15
-?abc: 4
-abc?: 2,9,12,14
-ab?cd: 7,15
-%abc: 1,4,11
-abc%: 1,2,9,11,12,14
-ab%cd: 2,7,9,12,14,15
-"ab?cd marker": 7,15
-"ab?cd marker"~2: 7,15
-"ab?cd marker"/2: 7,15
+––– block: ../base/explicit-wildcard-expansion-queries –––
+––– comment –––
+index_exact_words=1, RAM segment
 ––– input –––
-sql "FLUSH RAMCHUNK t" && check 0
+mysql -h0 -P9306 -B -N -e "DROP TABLE IF EXISTS t;
+CREATE TABLE t(f text) min_infix_len='2' expand_keywords='1' index_exact_words='1';
+INSERT INTO t VALUES
+(1,'abc marker'),
+(2,'abcd marker'),
+(3,'abcdx marker'),
+(4,'xabc marker'),
+(5,'xxabc marker'),
+(6,'xabcdx marker'),
+(7,'abxcd marker'),
+(8,'xabxcdx marker'),
+(9,'abcd other'),
+(10,'abxcdx marker'),
+(11,'abc markerx'),
+(12,'abcd markerx'),
+(13,'abdc marker'),
+(14,'abcd marker'),
+(15,'abxcd markerx');"
 ––– output –––
-abc: 1,2,3,4,5,6,9,11,12,14
-*abc: 1,4,5,11
-abc*: 1,2,3,9,11,12,14
-ab*cd: 2,7,9,12,14,15
-?abc: 4
-abc?: 2,9,12,14
-ab?cd: 7,15
-%abc: 1,4,11
-abc%: 1,2,9,11,12,14
-ab%cd: 2,7,9,12,14,15
-"ab?cd marker": 7,15
-"ab?cd marker"~2: 7,15
-"ab?cd marker"/2: 7,15
+––– block: ../base/explicit-wildcard-expansion-queries –––
 ––– input –––
-create 1 && check 1
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC"
 ––– output –––
-abc: 1,2,3,4,5,6,9,11,12,14
-*abc: 1,4,5,11
-abc*: 1,2,3,9,11,12,14
-ab*cd: 2,7,9,12,14,15
-?abc: 4
-abc?: 2,9,12,14
-ab?cd: 7,15
-%abc: 1,4,11
-abc%: 1,2,9,11,12,14
-ab%cd: 2,7,9,12,14,15
-"ab?cd marker": 7,15
-"ab?cd marker"~2: 7,15
-"ab?cd marker"/2: 7,15
-=abc: 1,11
-="abc marker": 1
-"ab?cd =marker": 7
+1
+11
 ––– input –––
-sql "FLUSH RAMCHUNK t" && check 1
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=\"abc marker\"') ORDER BY id ASC"
 ––– output –––
-abc: 1,2,3,4,5,6,9,11,12,14
-*abc: 1,4,5,11
-abc*: 1,2,3,9,11,12,14
-ab*cd: 2,7,9,12,14,15
-?abc: 4
-abc?: 2,9,12,14
-ab?cd: 7,15
-%abc: 1,4,11
-abc%: 1,2,9,11,12,14
-ab%cd: 2,7,9,12,14,15
-"ab?cd marker": 7,15
-"ab?cd marker"~2: 7,15
-"ab?cd marker"/2: 7,15
-=abc: 1,11
-="abc marker": 1
-"ab?cd =marker": 7
+1
 ––– input –––
-sql "DROP TABLE t"
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd =marker\"') ORDER BY id ASC"
+––– output –––
+7
+––– comment –––
+index_exact_words=1, disk segment
+––– input –––
+mysql -h0 -P9306 -B -N -e "FLUSH RAMCHUNK t"
+––– output –––
+––– block: ../base/explicit-wildcard-expansion-queries –––
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC"
+––– output –––
+1
+11
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=\"abc marker\"') ORDER BY id ASC"
+––– output –––
+1
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd =marker\"') ORDER BY id ASC"
+––– output –––
+7
+––– input –––
+mysql -h0 -P9306 -B -N -e "DROP TABLE t"
 ––– output –––

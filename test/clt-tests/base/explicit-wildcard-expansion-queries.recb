@@ -1,0 +1,162 @@
+––– comment –––
+Check the exact document IDs returned by each query. Explicit wildcard terms must match the same IDs with expand_keywords enabled and disabled.
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc') ORDER BY id ASC"
+––– output –––
+1
+2
+3
+4
+5
+6
+9
+11
+12
+14
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC"
+––– output –––
+1
+4
+5
+11
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+1
+4
+5
+11
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC"
+––– output –––
+1
+2
+3
+9
+11
+12
+14
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+1
+2
+3
+9
+11
+12
+14
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC"
+––– output –––
+2
+7
+9
+12
+14
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+2
+7
+9
+12
+14
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC"
+––– output –––
+4
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+4
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC"
+––– output –––
+2
+9
+12
+14
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+2
+9
+12
+14
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC"
+––– output –––
+7
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+7
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC"
+––– output –––
+1
+4
+11
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+1
+4
+11
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC"
+––– output –––
+1
+2
+9
+11
+12
+14
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+1
+2
+9
+11
+12
+14
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC"
+––– output –––
+2
+7
+9
+12
+14
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC OPTION expand_keywords=0"
+––– output –––
+2
+7
+9
+12
+14
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"') ORDER BY id ASC"
+––– output –––
+7
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"~2') ORDER BY id ASC"
+––– output –––
+7
+15
+––– input –––
+mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"/2') ORDER BY id ASC"
+––– output –––
+7
+15

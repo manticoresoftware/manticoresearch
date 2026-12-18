@@ -5,7 +5,7 @@ Verify the same results in RAM and on disk, with index_exact_words disabled and 
 ––– comment –––
 index_exact_words=0, RAM segment
 ––– input –––
-mysql -h0 -P9306 -B -N -e "DROP TABLE IF EXISTS t;
+mysql -h0 -P9306 -E -e "DROP TABLE IF EXISTS t;
 CREATE TABLE t(f text) min_infix_len='2' expand_keywords='1' index_exact_words='0';
 INSERT INTO t VALUES
 (1,'abc marker'),
@@ -28,13 +28,13 @@ INSERT INTO t VALUES
 ––– comment –––
 index_exact_words=0, disk segment
 ––– input –––
-mysql -h0 -P9306 -B -N -e "FLUSH RAMCHUNK t"
+mysql -h0 -P9306 -E -e "FLUSH RAMCHUNK t"
 ––– output –––
 ––– block: ../base/explicit-wildcard-expansion-queries –––
 ––– comment –––
 index_exact_words=1, RAM segment
 ––– input –––
-mysql -h0 -P9306 -B -N -e "DROP TABLE IF EXISTS t;
+mysql -h0 -P9306 -E -e "DROP TABLE IF EXISTS t;
 CREATE TABLE t(f text) min_infix_len='2' expand_keywords='1' index_exact_words='1';
 INSERT INTO t VALUES
 (1,'abc marker'),
@@ -55,37 +55,45 @@ INSERT INTO t VALUES
 ––– output –––
 ––– block: ../base/explicit-wildcard-expansion-queries –––
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC"
 ––– output –––
-1
-11
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 11
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=\"abc marker\"') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('=\"abc marker\"') ORDER BY id ASC"
 ––– output –––
-1
+*************************** 1. row ***************************
+id: 1
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd =marker\"') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('\"ab?cd =marker\"') ORDER BY id ASC"
 ––– output –––
-7
+*************************** 1. row ***************************
+id: 7
 ––– comment –––
 index_exact_words=1, disk segment
 ––– input –––
-mysql -h0 -P9306 -B -N -e "FLUSH RAMCHUNK t"
+mysql -h0 -P9306 -E -e "FLUSH RAMCHUNK t"
 ––– output –––
 ––– block: ../base/explicit-wildcard-expansion-queries –––
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC"
 ––– output –––
-1
-11
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 11
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('=\"abc marker\"') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('=\"abc marker\"') ORDER BY id ASC"
 ––– output –––
-1
+*************************** 1. row ***************************
+id: 1
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd =marker\"') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('\"ab?cd =marker\"') ORDER BY id ASC"
 ––– output –––
-7
+*************************** 1. row ***************************
+id: 7
 ––– input –––
-mysql -h0 -P9306 -B -N -e "DROP TABLE t"
+mysql -h0 -P9306 -E -e "DROP TABLE t"
 ––– output –––

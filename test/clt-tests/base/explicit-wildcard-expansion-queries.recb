@@ -1,162 +1,256 @@
 ––– comment –––
 Check the exact document IDs returned by each query. Explicit wildcard terms must match the same IDs with expand_keywords enabled and disabled.
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('abc') ORDER BY id ASC"
 ––– output –––
-1
-2
-3
-4
-5
-6
-9
-11
-12
-14
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 2
+*************************** 3. row ***************************
+id: 3
+*************************** 4. row ***************************
+id: 4
+*************************** 5. row ***************************
+id: 5
+*************************** 6. row ***************************
+id: 6
+*************************** 7. row ***************************
+id: 9
+*************************** 8. row ***************************
+id: 11
+*************************** 9. row ***************************
+id: 12
+*************************** 10. row ***************************
+id: 14
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC"
 ––– output –––
-1
-4
-5
-11
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 4
+*************************** 3. row ***************************
+id: 5
+*************************** 4. row ***************************
+id: 11
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-1
-4
-5
-11
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 4
+*************************** 3. row ***************************
+id: 5
+*************************** 4. row ***************************
+id: 11
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC"
 ––– output –––
-1
-2
-3
-9
-11
-12
-14
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 2
+*************************** 3. row ***************************
+id: 3
+*************************** 4. row ***************************
+id: 9
+*************************** 5. row ***************************
+id: 11
+*************************** 6. row ***************************
+id: 12
+*************************** 7. row ***************************
+id: 14
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-1
-2
-3
-9
-11
-12
-14
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 2
+*************************** 3. row ***************************
+id: 3
+*************************** 4. row ***************************
+id: 9
+*************************** 5. row ***************************
+id: 11
+*************************** 6. row ***************************
+id: 12
+*************************** 7. row ***************************
+id: 14
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC"
 ––– output –––
-2
-7
-9
-12
-14
-15
+*************************** 1. row ***************************
+id: 2
+*************************** 2. row ***************************
+id: 7
+*************************** 3. row ***************************
+id: 9
+*************************** 4. row ***************************
+id: 12
+*************************** 5. row ***************************
+id: 14
+*************************** 6. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-2
-7
-9
-12
-14
-15
+*************************** 1. row ***************************
+id: 2
+*************************** 2. row ***************************
+id: 7
+*************************** 3. row ***************************
+id: 9
+*************************** 4. row ***************************
+id: 12
+*************************** 5. row ***************************
+id: 14
+*************************** 6. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC"
 ––– output –––
-4
+*************************** 1. row ***************************
+id: 4
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-4
+*************************** 1. row ***************************
+id: 4
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC"
 ––– output –––
-2
-9
-12
-14
+*************************** 1. row ***************************
+id: 2
+*************************** 2. row ***************************
+id: 9
+*************************** 3. row ***************************
+id: 12
+*************************** 4. row ***************************
+id: 14
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-2
-9
-12
-14
+*************************** 1. row ***************************
+id: 2
+*************************** 2. row ***************************
+id: 9
+*************************** 3. row ***************************
+id: 12
+*************************** 4. row ***************************
+id: 14
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC"
 ––– output –––
-7
-15
+*************************** 1. row ***************************
+id: 7
+*************************** 2. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-7
-15
+*************************** 1. row ***************************
+id: 7
+*************************** 2. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC"
 ––– output –––
-1
-4
-11
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 4
+*************************** 3. row ***************************
+id: 11
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-1
-4
-11
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 4
+*************************** 3. row ***************************
+id: 11
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC"
 ––– output –––
-1
-2
-9
-11
-12
-14
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 2
+*************************** 3. row ***************************
+id: 9
+*************************** 4. row ***************************
+id: 11
+*************************** 5. row ***************************
+id: 12
+*************************** 6. row ***************************
+id: 14
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-1
-2
-9
-11
-12
-14
+*************************** 1. row ***************************
+id: 1
+*************************** 2. row ***************************
+id: 2
+*************************** 3. row ***************************
+id: 9
+*************************** 4. row ***************************
+id: 11
+*************************** 5. row ***************************
+id: 12
+*************************** 6. row ***************************
+id: 14
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC"
 ––– output –––
-2
-7
-9
-12
-14
-15
+*************************** 1. row ***************************
+id: 2
+*************************** 2. row ***************************
+id: 7
+*************************** 3. row ***************************
+id: 9
+*************************** 4. row ***************************
+id: 12
+*************************** 5. row ***************************
+id: 14
+*************************** 6. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC OPTION expand_keywords=0"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC OPTION expand_keywords=0"
 ––– output –––
-2
-7
-9
-12
-14
-15
+*************************** 1. row ***************************
+id: 2
+*************************** 2. row ***************************
+id: 7
+*************************** 3. row ***************************
+id: 9
+*************************** 4. row ***************************
+id: 12
+*************************** 5. row ***************************
+id: 14
+*************************** 6. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"') ORDER BY id ASC"
 ––– output –––
-7
-15
+*************************** 1. row ***************************
+id: 7
+*************************** 2. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"~2') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"~2') ORDER BY id ASC"
 ––– output –––
-7
-15
+*************************** 1. row ***************************
+id: 7
+*************************** 2. row ***************************
+id: 15
 ––– input –––
-mysql -h0 -P9306 -B -N -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"/2') ORDER BY id ASC"
+mysql -h0 -P9306 -E -e "SELECT id FROM t WHERE MATCH('\"ab?cd marker\"/2') ORDER BY id ASC"
 ––– output –––
-7
-15
+*************************** 1. row ***************************
+id: 7
+*************************** 2. row ***************************
+id: 15

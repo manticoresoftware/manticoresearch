@@ -60,7 +60,11 @@ def main():
             try:
                 barrier.wait()
                 for generation in range(1, ROUNDS+1):
-                    m.replace(controls[generation % len(controls)], f"{CLUSTER}:{TABLE}", SIZE, generation)
+                    control = controls[generation % len(controls)]
+                    # Avoid certification conflicts unrelated to visibility
+                    # when the next writer has not applied the prior batch.
+                    wait_generation(control, generation-1)
+                    m.replace(control, f"{CLUSTER}:{TABLE}", SIZE, generation)
             finally:
                 stop.set()
             assert all(task.result() > 0 for task in tasks)

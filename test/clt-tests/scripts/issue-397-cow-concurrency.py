@@ -159,10 +159,22 @@ def run_update_alter_case():
     stop = threading.Event()
     ready = threading.Barrier(5, timeout=30)
 
+    def write_with_schema_retry(conn, query):
+        # A DDL transaction may invalidate a concurrent write before commit.
+        # This is expected, unlike a partially visible committed generation.
+        for attempt in range(20):
+            try:
+                return sql(conn, query)
+            except RuntimeError as error:
+                if "table was altered during txn!" not in str(error) or attempt == 19:
+                    raise
+                conn.close()  # error replies may close the HTTP connection
+                stop.wait(.01)
+
     def replace(conn, generation, bucket):
         values = ",".join(f"({i},'needle {generation}',{generation},{bucket},0)"
                           for i in range(bucket * size + 1, (bucket + 1) * size + 1))
-        assert sql(conn, f"REPLACE INTO {table} (id,body,generation,bucket,flag) VALUES {values}")["total"] == size
+        assert write_with_schema_retry(conn, f"REPLACE INTO {table} (id,body,generation,bucket,flag) VALUES {values}")["total"] == size
 
     def writer():
         conn = connect()
@@ -178,7 +190,7 @@ def run_update_alter_case():
         try:
             ready.wait()
             for flag in range(1, rounds + 1):
-                sql(conn, f"UPDATE {table} SET flag={flag} WHERE bucket=1")
+                write_with_schema_retry(conn, f"UPDATE {table} SET flag={flag} WHERE bucket=1")
         finally:
             conn.close()
 

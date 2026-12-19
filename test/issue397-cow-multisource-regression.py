@@ -2,8 +2,9 @@
 """Check multi-table admission, including partial success with missing sources.
 
 Two disjoint sets of ids, each fitting the global cap independently.
-No writer or retired data. A result must be complete or explicitly report
-failure; an apparently successful partial answer is a regression.
+No writer or retired data. A result must be complete or fail the whole
+query with an admission error. A partial result is not acceptable even
+with a warning, because the client cannot treat missing rows as absent.
 """
 import argparse, importlib.util, json, os, pathlib, subprocess, time
 spec=importlib.util.spec_from_file_location("repeat_load",pathlib.Path(__file__).with_name("issue397-cow-repeat-load.py"))
@@ -63,19 +64,26 @@ def main():
                 continue
             rows=r["data"]
             if len(rows)==2*n:verify(rows,1,2*n)
-            elif not r.get("warning"):
+            else:
                 violations+=1
-            else:assert "snapshot reservation budget" in str(r["warning"]),r["warning"]
             emit(kind="multi_source_response",attempt=i+1,global_cap=a.global_cap,rows=len(rows),total=r.get("total"),
                  error=r.get("error"),warning=r.get("warning"),first_id=rows[0]["id"] if rows else None,last_id=rows[-1]["id"] if rows else None)
+        for i in range(5):
+            try:r=load.sql(c,"SELECT COUNT(*) AS n FROM stress0,stress1")
+            except RuntimeError as e:
+                assert a.global_cap and "snapshot reservation budget" in str(e),e
+                c.close();emit(kind="explicit_count_failure",attempt=i+1,error=str(e));continue
+            count=int(r["data"][0]["n"])
+            if count!=2*n:violations+=1
+            emit(kind="multi_source_count",attempt=i+1,expected=2*n,count=count,error=r.get("error"),warning=r.get("warning"))
         after=counters()
-        emit(kind="counters",before=before,after=after,silent_partial_results=violations)
+        emit(kind="counters",before=before,after=after,incomplete_successes=violations)
         for i,t in enumerate(tables):
             verify(load.sql(c,q(t,n))["data"],i*n+1,n)
             load.sql(c,f"FLUSH RAMCHUNK {t}")
         verify(load.sql(c,q(",".join(tables),2*n))["data"],1,2*n)
         emit(kind="complete_after_flush",rows=2*n)
-        assert violations==0,f"{violations} silently incomplete multi-table answers"
+        assert violations==0,f"{violations} incomplete multi-table answers returned as success"
     finally:
         c.close();proc.terminate()
         try:proc.wait(timeout=45)

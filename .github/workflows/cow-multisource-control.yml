@@ -1,0 +1,64 @@
+name: COW 397 global quota and multi-source control
+run-name: COW - global quota concurrency and partial result regression
+on:
+  push:
+    branches: [wip/397-cow-multisource-control]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD_RUN: '50439890690'
+  BUILD_HEAD: '3704849044dcf6cc0732da7ce7bf0010aa7b8ed2'
+  TZ: UTC
+jobs:
+  controls:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [global-concurrent, multi-source-budget-off, multi-source-budget-on]
+    name: ${{ matrix.case }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify the tested PR head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$BUILD_RUN" --jq .head_sha)" = "$BUILD_HEAD"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Run control or correctness regression
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          tar -xf release-artifact/artifact.tar build/src/searchd
+          build/src/searchd --version
+          sha256sum build/src/searchd
+          cpus=$(python3 -c 'import os; x=sorted(os.sched_getaffinity(0)); assert len(x)>=4; print(",".join(map(str,x[:4])))')
+          case "$CASE" in
+            global-concurrent)
+              taskset -c "$cpus" python3 test/issue397-cow-global-multitable.py --binary build/src/searchd --label result
+              ;;
+            multi-source-budget-off)
+              taskset -c "$cpus" python3 test/issue397-cow-multisource-regression.py --binary build/src/searchd --label result --global-cap 0
+              ;;
+            multi-source-budget-on)
+              taskset -c "$cpus" python3 test/issue397-cow-multisource-regression.py --binary build/src/searchd --label result --global-cap 1572864
+              ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.case }}
+          path: |
+            result/*.jsonl
+            result/*.log

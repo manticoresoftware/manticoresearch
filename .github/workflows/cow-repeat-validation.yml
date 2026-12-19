@@ -1,0 +1,136 @@
+name: COW 397 repeat validation
+run-name: COW - matched repeats, hard reservation pressure and OPTIMIZE controls
+on:
+  push:
+    branches: [wip/397-cow-repeat-control]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD_RUN: '50439890690'
+  BUILD_HEAD: '3704849044dcf6cc0732da7ce7bf0010aa7b8ed2'
+  TZ: UTC
+jobs:
+  artifact:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify successful CI and exact artifact identity
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          base="repos/${GITHUB_REPOSITORY}/actions"
+          test "$(gh api "$base/runs/$BUILD_RUN" --jq .head_sha)" = "$BUILD_HEAD"
+          test "$(gh api "$base/runs/$BUILD_RUN" --jq .conclusion)" = success
+          gh api "$base/runs/$BUILD_RUN/artifacts?per_page=100" --jq '.artifacts[] | select(.name=="release_test_build" and .expired==false) | .id' | grep -q '[0-9]'
+  focused:
+    needs: artifact
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Explicit table-only and global-only quota saturation and recovery
+        run: |
+          set -euo pipefail
+          tar -xf release-artifact/artifact.tar build/src/searchd build/src/gtests/gmanticoretest
+          cpus=$(python3 -c 'import os; x=sorted(os.sched_getaffinity(0)); assert len(x)>=4; print(",".join(map(str,x[:4])))')
+          for scope in table global; do
+            taskset -c "$cpus" python3 test/issue397-cow-tight-budget.py --binary build/src/searchd --scope "$scope" --label "tight-$scope" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          MANTICORE_RT_COW_VISIBILITY=1 taskset -c "$cpus" build/src/gtests/gmanticoretest --gtest_filter='RT.CowRetentionLimit:RT.CowPinned*:CowSnapshotBudget.*' --gtest_output=xml:focused.xml
+          MANTICORE_RT_COW_VISIBILITY=1 MANTICORE_RT_COW_TABLE_BUDGET_BYTES=32768 MANTICORE_RT_COW_GLOBAL_BUDGET_BYTES=65536 taskset -c "$cpus" build/src/gtests/gmanticoretest --gtest_filter=RT.CowReservationAdmission --gtest_output=xml:table.xml
+          MANTICORE_RT_COW_VISIBILITY=1 MANTICORE_RT_COW_TABLE_BUDGET_BYTES=32768 MANTICORE_RT_COW_GLOBAL_BUDGET_BYTES=8192 taskset -c "$cpus" build/src/gtests/gmanticoretest --gtest_filter=RT.CowReservationAdmission --gtest_output=xml:global.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: focused-quota-results
+          path: |
+            *.xml
+            tight-*/events.jsonl
+            tight-*/searchd.log
+            tight-*/stdout.log
+            tight-*/restart-stdout.log
+  matched:
+    needs: artifact
+    runs-on: ubuntu-22.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: repeat
+            block: 0
+            duration: 600
+          - suite: repeat
+            block: 1
+            duration: 600
+          - suite: repeat
+            block: 2
+            duration: 600
+          - suite: optimize
+            block: 0
+            duration: 600
+          - suite: pressure
+            block: 0
+            duration: 240
+    name: ${{ matrix.suite }}-block-${{ matrix.block }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Extract exact executable
+        run: |
+          set -euo pipefail
+          tar -xf release-artifact/artifact.tar build/src/searchd
+          build/src/searchd --version
+          sha256sum build/src/searchd
+      - name: Sequential matched trials with exactly four identical CPUs per block
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-repeat-matrix.py --binary build/src/searchd --out results \
+            --suite '${{ matrix.suite }}' --block '${{ matrix.block }}' --duration '${{ matrix.duration }}' --cpus 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: matched-${{ matrix.suite }}-${{ matrix.block }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            results/summary.json
+            results/*.log
+            results/*/events.jsonl
+            results/*/searchd.log
+            results/*/stdout.log
+            results/*/restart-stdout.log
+  comparison:
+    needs: [matched, focused]
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: matched-*
+          path: blocks
+      - name: Compare per-runner ratios and report coverage
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-repeat-report.py blocks | tee -a "$GITHUB_STEP_SUMMARY"

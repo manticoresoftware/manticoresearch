@@ -1,0 +1,137 @@
+name: COW 397 server admission and reservation controls
+run-name: COW - server waits and reservations on exact PR build
+on:
+  push:
+    branches: [wip/397-cow-server-admission-control]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD_RUN: '50439890690'
+  BUILD_HEAD: '3704849044dcf6cc0732da7ce7bf0010aa7b8ed2'
+  TZ: UTC
+jobs:
+  artifact:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Wait for the exact PR release artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          base="repos/${GITHUB_REPOSITORY}/actions"
+          head=$(gh api "$base/runs/$BUILD_RUN" --jq .head_sha)
+          test "$head" = "$BUILD_HEAD"
+          for i in $(seq 1 90); do
+            if gh api "$base/runs/$BUILD_RUN/artifacts?per_page=100" --jq '.artifacts[] | select(.name=="release_test_build" and .expired==false) | .id' | grep -q '[0-9]'; then
+              exit 0
+            fi
+            state=$(gh api "$base/runs/$BUILD_RUN" --jq .status)
+            if [[ "$state" == completed ]]; then echo "No artifact from completed build"; exit 1; fi
+            sleep 15
+          done
+          exit 1
+  focused:
+    needs: artifact
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Test wait, lifetime and quota
+        env:
+          MANTICORE_RT_COW_VISIBILITY: '1'
+        run: |
+          set -euo pipefail
+          tar -xf release-artifact/artifact.tar build/src/gtests/gmanticoretest
+          build/src/gtests/gmanticoretest --gtest_filter='RT.CowRetentionLimit:RT.CowPinned*:CowSnapshotBudget.*' --gtest_output=xml:focused.xml
+          MANTICORE_RT_COW_TABLE_BUDGET_BYTES=32768 MANTICORE_RT_COW_GLOBAL_BUDGET_BYTES=65536 \
+            build/src/gtests/gmanticoretest --gtest_filter=RT.CowReservationAdmission --gtest_output=xml:reservation.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: focused-results
+          path: '*.xml'
+  stress:
+    needs: artifact
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: no-wait-no-budget
+            wait: 0
+            table: 0
+            global: 0
+          - name: wait-250
+            wait: 250
+            table: 0
+            global: 0
+          - name: wait-1000
+            wait: 1000
+            table: 0
+            global: 0
+          - name: wait-250-budget
+            wait: 250
+            table: 33554432
+            global: 67108864
+    name: ${{ matrix.name }}
+    env:
+      MANTICORE_RT_COW_WAIT_MS: ${{ matrix.wait }}
+      MANTICORE_RT_COW_TABLE_BUDGET_BYTES: ${{ matrix.table }}
+      MANTICORE_RT_COW_GLOBAL_BUDGET_BYTES: ${{ matrix.global }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Extract the executable and record its identity
+        run: |
+          set -euo pipefail
+          tar -xf release-artifact/artifact.tar build/src/searchd
+          {
+            build/src/searchd --version
+            sha256sum build/src/searchd
+            uname -a
+            nproc
+            free -h
+          } | tee environment.txt
+      - name: Run sustained load without client retry
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-server-admission.py --binary build/src/searchd \
+            --label result --cow 1 --duration 600 --buckets 100 --bucket-size 5000 \
+            --slow-buckets 40 --mem-limit 8M --optimize-every 30 --sample-interval 1 \
+            --read-retry-ms 0 --query-cache --restart-check > experiment.log 2>&1
+      - name: Summarize results
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-server-summary.py result | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            environment.txt
+            experiment.log
+            result/events.jsonl
+            result/searchd.log
+            result/stdout.log
+            result/restart-stdout.log

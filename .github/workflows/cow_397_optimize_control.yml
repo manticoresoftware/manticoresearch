@@ -1,0 +1,93 @@
+name: COW 397 OPTIMIZE controls
+run-name: COW vs main - OPTIMIZE cutoff under sustained writes
+on:
+  push:
+    branches: [wip/397-cow-optimize-control]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  control:
+    name: ${{ matrix.scenario }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scenario: main-8M
+            run: 50272131236
+            cow: "0"
+            limit: 8M
+          - scenario: pr-off-8M
+            run: 50339724661
+            cow: "0"
+            limit: 8M
+          - scenario: pr-on-8M
+            run: 50339724661
+            cow: "1"
+            limit: 8M
+          - scenario: pr-on-64M
+            run: 50339724661
+            cow: "1"
+            limit: 64M
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download green Release test artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: ${{ matrix.run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Extract and identify executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifact/extracted
+          tar -xf release-artifact/artifact.tar -C release-artifact/extracted build/src/searchd
+          {
+            echo "Source CI: ${{ matrix.run }}; COW: ${{ matrix.cow }}; rt_mem_limit: ${{ matrix.limit }}"
+            release-artifact/extracted/build/src/searchd --version
+            sha256sum release-artifact/extracted/build/src/searchd
+            uname -a
+            nproc
+            free -h
+          } | tee environment.txt
+      - name: Compare synchronous OPTIMIZE under continuous writes
+        shell: bash
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          COW: ${{ matrix.cow }}
+          LIMIT: ${{ matrix.limit }}
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-optimize-control.py --binary release-artifact/extracted/build/src/searchd \
+            --label "$SCENARIO" --cow "$COW" --duration 600 --buckets 100 --bucket-size 5000 \
+            --slow-buckets 40 --mem-limit "$LIMIT" --optimize-every 30 --sample-interval 15 \
+            --optimize-slo 180 --optimize-timeout 900 --query-cache --restart-check | tee experiment.log
+      - name: Summarize comparison
+        if: always()
+        shell: bash
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          python3 test/issue397-cow-optimize-summary.py "$SCENARIO" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs and samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: optimize-control-${{ matrix.scenario }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            environment.txt
+            experiment.log
+            ${{ matrix.scenario }}/events.jsonl
+            ${{ matrix.scenario }}/searchd.log
+            ${{ matrix.scenario }}/stdout.log
+            ${{ matrix.scenario }}/restart-stdout.log

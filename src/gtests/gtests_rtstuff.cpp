@@ -1005,9 +1005,29 @@ TEST_F ( RT, CowRetentionLimit )
 		// Writers still commit, even with the old snapshots alive.
 		ASSERT_TRUE(fnReplace("last text",true)) << sError.cstr();
 		EXPECT_EQ(dPinned.front()->GetSnapshotCount(),1);
-		dPinned.clear();
+		// A bounded wait must return a retention error when no snapshot
+		// can be reclaimed, and leave no waiter behind.
 		sReadError = "";
-		auto pReader = pIndex->CreateReadSnapshot(&sReadError);
+		EXPECT_FALSE(pIndex->CreateReadSnapshot(&sReadError,10));
+		EXPECT_FALSE(sReadError.IsEmpty());
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmissionTimeouts,1);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmissionWaiters,0);
+
+		// The second admission can acquire the latest publication once
+		// the old readers finish, without re-executing any SQL query.
+		Threads::Coro::Waitable_T<int> tReleased {0};
+		Threads::Coro::Go ( [&] {
+			Threads::Coro::SleepMsec(25);
+			dPinned.clear();
+			tReleased.SetValueAndNotifyAll(1);
+		}, Threads::Coro::CurrentScheduler() );
+		sReadError = "";
+		auto pReader = pIndex->CreateReadSnapshot(&sReadError,1000);
+		tReleased.Wait([] ( int iValue ) { return iValue==1; });
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmissionWaiters,0);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmittedAfterWait,1);
 		ASSERT_TRUE(pReader) << sReadError.cstr();
 		EXPECT_EQ(pReader->GetSnapshotCount(),1);
 		DocstoreSession_c tSession;

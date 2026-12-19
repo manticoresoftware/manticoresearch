@@ -11512,6 +11512,10 @@ static void AddDiskIndexStatus ( VectorLike & dStatus, const CSphIndex * pIndex,
 			dStatus.MatchTupletf ( "visibility_retired_docstore_bytes", "%l", tStatus.m_iVisibilityRetiredDocstoreBytes );
 			dStatus.MatchTupletf ( "visibility_retention_limit", "%l", tStatus.m_iVisibilityRetentionLimit );
 			dStatus.MatchTupletf ( "visibility_rejected_snapshots", "%l", tStatus.m_iVisibilityRejectedSnapshots );
+			dStatus.MatchTupletf ( "visibility_waited_snapshots", "%l", tStatus.m_iVisibilityWaitedSnapshots );
+			dStatus.MatchTupletf ( "visibility_admitted_after_wait", "%l", tStatus.m_iVisibilityAdmittedAfterWait );
+			dStatus.MatchTupletf ( "visibility_admission_timeouts", "%l", tStatus.m_iVisibilityAdmissionTimeouts );
+			dStatus.MatchTupletf ( "visibility_admission_waiters", "%l", tStatus.m_iVisibilityAdmissionWaiters );
 		}
 		dStatus.MatchTupletf ( "optimizing", "%l", tStatus.m_iOptimizesCount );
 		dStatus.MatchTupletf ( "locked", "%d", tStatus.m_iLockCount );

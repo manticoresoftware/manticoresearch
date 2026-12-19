@@ -1263,6 +1263,10 @@ class RtData_c
 	std::shared_ptr<DeadRowMemory_c> m_pRetiredDocstoreMemory;
 
 	mutable std::atomic<int64_t> m_iRejectedSnapshots {0};
+	mutable std::atomic<int64_t> m_iWaitedSnapshots {0};
+	mutable std::atomic<int64_t> m_iAdmittedAfterWait {0};
+	mutable std::atomic<int64_t> m_iAdmissionTimeouts {0};
+	mutable std::atomic<int64_t> m_iAdmissionWaiters {0};
 
 	friend class RtWriter_c;
 
@@ -1357,21 +1361,84 @@ public:
 
 	int64_t RejectedSnapshots() const { return m_iRejectedSnapshots.load(std::memory_order_relaxed); }
 
-	bool TryReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, CSphString & sError ) const EXCLUDES ( m_tLock )
+	int64_t WaitedSnapshots() const { return m_iWaitedSnapshots.load(std::memory_order_relaxed); }
+	int64_t AdmittedAfterWait() const { return m_iAdmittedAfterWait.load(std::memory_order_relaxed); }
+	int64_t AdmissionTimeouts() const { return m_iAdmissionTimeouts.load(std::memory_order_relaxed); }
+	int64_t AdmissionWaiters() const { return m_iAdmissionWaiters.load(std::memory_order_relaxed); }
+
+private:
+	// Neither the current publication nor its lock is retained on refusal.
+	bool ProbeReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, int64_t & iRetained ) const EXCLUDES ( m_tLock )
 	{
 		ScRL_t rLock ( m_tLock );
 		if ( m_pVisibility && VisibilityBytes()+RetiredDocstoreBytes()+tRam.load(std::memory_order_relaxed)>iLimit )
 		{
-			const auto iRetained = RetainedBytesLocked(tRam);
+			iRetained = RetainedBytesLocked(tRam);
 			if ( iRetained>iLimit )
-			{
-				m_iRejectedSnapshots.fetch_add(1,std::memory_order_relaxed);
-				sError.SetSprintf ( "RT snapshot retention limit exceeded (" INT64_FMT " bytes retained, limit " INT64_FMT "); retry the query", iRetained, iLimit );
 				return false;
-			}
 		}
 		tData = { m_pChunks, m_pSegments, m_pVisibility };
 		return true;
+	}
+
+	static bool TryAddWaiter ( std::atomic<int64_t> & tCounter, int64_t iMax )
+	{
+		auto iCount = tCounter.load(std::memory_order_relaxed);
+		while ( iCount<iMax )
+			if ( tCounter.compare_exchange_weak(iCount,iCount+1,std::memory_order_relaxed) )
+				return true;
+		return false;
+	}
+
+public:
+	bool TryReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, CSphString & sError, int iWaitMs=0 ) const EXCLUDES ( m_tLock )
+	{
+		int64_t iRetained = 0;
+		sError = "";
+		if ( ProbeReadData(tData,tRam,iLimit,iRetained) )
+			return true;
+
+		// Only explicitly opted-in query entry points may wait. In particular
+		// MultiQuery fallback, indexer, nested searches and existing snapshot
+		// owners must not wait for memory they might themselves be retaining.
+		static std::atomic<int64_t> iGlobalWaiters {0};
+		if ( iWaitMs>0 && Threads::IsInsideCoroutine() && TryAddWaiter(m_iAdmissionWaiters,32) )
+		{
+			auto tLocal = AtScopeExit ( [this] { m_iAdmissionWaiters.fetch_sub(1,std::memory_order_relaxed); } );
+			if ( TryAddWaiter(iGlobalWaiters,256) )
+			{
+				auto tGlobal = AtScopeExit ( [] { iGlobalWaiters.fetch_sub(1,std::memory_order_relaxed); } );
+				m_iWaitedSnapshots.fetch_add(1,std::memory_order_relaxed);
+				const int64_t tmDeadline = sphMicroTimer()+int64_t(iWaitMs)*1000;
+				int iDelay = 1;
+				// A bounded coroutine timer is safe on reclamation from any
+				// thread; no sleeping while holding the publication lock.
+				// Backoff also avoids a busy retry loop on a stuck reader.
+				while ( !sphInterrupted() && !session::GetKilled() )
+				{
+					const auto iLeftMs = (tmDeadline-sphMicroTimer())/1000;
+					if ( iLeftMs<=0 )
+						break;
+					Coro::SleepMsec((int)std::min<int64_t>(iDelay,iLeftMs));
+					if ( sphInterrupted() || session::GetKilled() || sphMicroTimer()>=tmDeadline )
+						break;
+					if ( ProbeReadData(tData,tRam,iLimit,iRetained) )
+					{
+						m_iAdmittedAfterWait.fetch_add(1,std::memory_order_relaxed);
+						return true;
+					}
+					iDelay = std::min(iDelay*2,20);
+				}
+				if ( sphInterrupted() || session::GetKilled() )
+					sError = "query was killed while waiting for RT snapshot";
+				else
+					m_iAdmissionTimeouts.fetch_add(1,std::memory_order_relaxed);
+			}
+		}
+		m_iRejectedSnapshots.fetch_add(1,std::memory_order_relaxed);
+		if ( sError.IsEmpty() )
+			sError.SetSprintf ( "RT snapshot retention limit exceeded (" INT64_FMT " bytes retained, limit " INT64_FMT "); retry the query", iRetained, iLimit );
+		return false;
 	}
 
 	bool IsEmpty() const EXCLUDES ( m_tLock )
@@ -2086,7 +2153,7 @@ public:
 
 	void				SetDebugCheck ( bool bCheckIdDups, int iCheckChunk ) final;
 
-	std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot ( CSphString * pError=nullptr ) const final;
+	std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot ( CSphString * pError=nullptr, int iWaitMs=0 ) const final;
 	void				CreateReader ( int64_t iSessionId ) const final;
 	bool				GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const final;
 	int					GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const final;
@@ -2272,9 +2339,9 @@ private:
 	// my own, or external data, if any present
 	inline ConstRtData			RtData() const { return m_tRtChunks.RtData(); }
 	int64_t SnapshotRetentionLimit() const { return std::max<int64_t>(128*1024,m_iRtMemLimit); }
-	bool TryReadData ( ConstRtData & tData, CSphString & sError ) const
+	bool TryReadData ( ConstRtData & tData, CSphString & sError, int iWaitMs=0 ) const
 	{
-		return m_tRtChunks.TryReadData(tData,*m_pRamChunksAllocatedRAM,SnapshotRetentionLimit(),sError);
+		return m_tRtChunks.TryReadData(tData,*m_pRamChunksAllocatedRAM,SnapshotRetentionLimit(),sError,iWaitMs);
 	}
 
 	void						DebugCheckRamSegment ( const RtSegment_t & tSegment, int iSegment, DebugCheckError_i & tReporter ) const;
@@ -12480,6 +12547,10 @@ void RtIndex_c::GetStatus ( CSphIndexStatus * pRes ) const
 		pRes->m_iVisibilityRetiredDocstoreBytes = m_tRtChunks.RetiredDocstoreBytes();
 		pRes->m_iVisibilityRetentionLimit = SnapshotRetentionLimit();
 		pRes->m_iVisibilityRejectedSnapshots = m_tRtChunks.RejectedSnapshots();
+		pRes->m_iVisibilityWaitedSnapshots = m_tRtChunks.WaitedSnapshots();
+		pRes->m_iVisibilityAdmittedAfterWait = m_tRtChunks.AdmittedAfterWait();
+		pRes->m_iVisibilityAdmissionTimeouts = m_tRtChunks.AdmissionTimeouts();
+		pRes->m_iVisibilityAdmissionWaiters = m_tRtChunks.AdmissionWaiters();
 	}
 	pRes->m_iRamUse = sizeof( RtIndex_c ) + pRes->m_iRamChunkSize + pRes->m_iVisibilityBytes + ( m_pUuidRegistry ? m_pUuidRegistry->AllocatedBytes() : 0 );
 	pRes->m_iRamRetired = m_pRamChunksAllocatedRAM->load(std::memory_order_relaxed) - iUsedRam;
@@ -12940,13 +13011,13 @@ void RtIndex_c::CreateReader ( int64_t iSessionId ) const
 }
 
 
-std::shared_ptr<const DocstoreReader_i> RtIndex_c::CreateReadSnapshot ( CSphString * pError ) const
+std::shared_ptr<const DocstoreReader_i> RtIndex_c::CreateReadSnapshot ( CSphString * pError, int iWaitMs ) const
 {
 	if ( !RtCowVisibilityEnabled() )
 		return {};
 	ConstRtData tData;
 	CSphString sLocalError;
-	if ( !TryReadData(tData,pError ? *pError : sLocalError) )
+	if ( !TryReadData(tData,pError ? *pError : sLocalError,iWaitMs) )
 		return {};
 	return std::make_shared<RtSnapshotDocstore_c> ( std::move(tData), m_pDocstoreFields );
 }

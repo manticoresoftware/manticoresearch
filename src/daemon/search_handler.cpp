@@ -24,6 +24,7 @@
 #include "searchdsql.h"
 
 #include "std/string.h"
+#include "std/env.h"
 
 #include "auth/auth.h"
 #include "auth/auth_common.h"
@@ -1001,7 +1002,26 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 
 	// extract matches from sorter
 	if ( !tGlobalSorters.StoreSorter ( iQuery, iLocal, dSorters[iQuery], pDocstore, iOrderTag, pDocstoreOwner ) )
-		tNRes.AddResultset ( pSorter, pDocstore, iOrderTag, m_dNQueries[iQuery].m_iCutoff, pDocstoreOwner );
+	{
+		// Single-source results without any post-limit expressions cannot
+		// need a docstore after flattening. Do not transfer the full RT
+		// snapshot into such a result (e.g. COUNT(*) on a stored table).
+		// Mixed-source/facet results stay conservative.
+		bool bKeepSnapshot = true;
+		if ( pDocstoreOwner && iNumQueries==1 && m_dLocal.GetLength()==1 && m_dQueries.GetLength()==1 )
+		{
+			bKeepSnapshot = false;
+			const auto * pSchema = pSorter->GetSchema();
+			for ( int i=0; i<pSchema->GetAttrsCount(); ++i )
+				if ( pSchema->GetAttr(i).m_eStage==SPH_EVAL_POSTLIMIT )
+				{
+					bKeepSnapshot = true;
+					break;
+				}
+		}
+		tNRes.AddResultset ( pSorter, bKeepSnapshot ? pDocstore : nullptr, iOrderTag, m_dNQueries[iQuery].m_iCutoff,
+			bKeepSnapshot ? pDocstoreOwner : nullptr );
+	}
 
 	if ( !tNRes.m_sWarning.IsEmpty() )
 		dNFailuresSet[iQuery].Submit ( sLocal, szParent, tNRes.m_sWarning.cstr() );
@@ -1153,7 +1173,19 @@ void SearchHandler_c::RunLocalSearches()
 
 				// Pin RT visibility before any fast-count or facet sorter is built.
 				CSphString sSnapshotError;
-				auto pReadSnapshot = pIndex->CreateReadSnapshot(&sSnapshotError);
+				// Do not wait while another local result or JOIN may already
+				// own the memory needed for admission. The served-index read
+				// lock protects the schema; the publication lock is never
+				// held across the coroutine wait.
+				static const int iCowWaitMs = (int)std::max<int64_t>(0,std::min<int64_t>(1000,env_long("MANTICORE_RT_COW_WAIT_MS").value_or(250)));
+				int iWaitMs = 0;
+				if ( m_dQueries.GetLength()==1 && iQueries==1 && m_dLocal.GetLength()==1 && dRLockedJoined.empty() && !m_pCollectedDocs )
+				{
+					iWaitMs = iCowWaitMs;
+					if ( m_dNQueries.First().m_uMaxQueryMsec )
+						iWaitMs = (int)std::min<int64_t>(iWaitMs,m_dNQueries.First().m_uMaxQueryMsec);
+				}
+				auto pReadSnapshot = pIndex->CreateReadSnapshot(&sSnapshotError,iWaitMs);
 				if ( !sSnapshotError.IsEmpty() )
 				{
 					for ( int i=0; i<iQueries; ++i )
@@ -1230,6 +1262,16 @@ void SearchHandler_c::RunLocalSearches()
 			// cleanup sorters
 			for ( auto &pSorter : dSorters )
 				SafeDelete ( pSorter );
+
+			// The aggregator/global sorters now own any snapshot needed for
+			// post-limit evaluation; the scratch query results no longer do.
+			for ( auto & tResult : dNResults )
+			{
+				tResult.m_pDocstore = nullptr;
+				tResult.m_pDocstoreOwner.reset();
+			}
+			tMqRes.m_pDocstore = nullptr;
+			tMqRes.m_pDocstoreOwner.reset();
 
 			LOCSEARCHINFO << "RunLocalSearches result " << bResult << " index " << sLocal;
 
@@ -2525,6 +2567,18 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 	CalcTimeStats ( tmCpu, tmSubset, dDistrServedByAgent );
 	CalcPerIndexStats ( dDistrServedByAgent );
 	CalcGlobalStats ( tmCpu, tmSubset, tmLocal, tIO, dRemotes );
+
+	// All local post-limit expressions and table functions have run. The
+	// final match data is self-contained; response serialization need not
+	// keep retired RAM segments alive for a slow client.
+	for ( auto & tRes : m_dNAggrResults )
+		for ( auto & tResult : tRes.m_dResults )
+			if ( tResult.m_pDocstoreOwner )
+			{
+				assert ( !tResult.m_bTag );
+				tResult.m_pDocstore = nullptr;
+				tResult.m_pDocstoreOwner.reset();
+			}
 }
 
 static ESphAggrFunc GetAggr ( Aggr_e eAggrFunc )

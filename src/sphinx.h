@@ -1107,6 +1107,10 @@ struct CSphIndexStatus
 	int64_t			m_iVisibilityRetiredDocstoreBytes = 0;
 	int64_t			m_iVisibilityRetentionLimit = 0;
 	int64_t			m_iVisibilityRejectedSnapshots = 0;
+	int64_t			m_iVisibilityWaitedSnapshots = 0;
+	int64_t			m_iVisibilityAdmittedAfterWait = 0;
+	int64_t			m_iVisibilityAdmissionTimeouts = 0;
+	int64_t			m_iVisibilityAdmissionWaiters = 0;
 	int64_t			m_iMapped = 0; // total size of mmapped files
 	union {
 		int64_t			m_iMappedResident = 0;	// size of mmaped which are in core
@@ -1459,7 +1463,7 @@ public:
 	virtual bool				AlterKillListTarget ( KillListTargets_c & tTargets, CSphString & sError ) { return false; }
 	virtual void				KillExistingDocids ( CSphIndex * pTarget ) const {}
 	virtual std::shared_ptr<const DeadRowMapVersion_c> SnapshotDeadRows ( const std::shared_ptr<DeadRowMemory_c> & ) const { return {}; }
-	virtual std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot ( CSphString * = nullptr ) const { return {}; }
+	virtual std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot ( CSphString * = nullptr, int iWaitMs=0 ) const { return {}; }
 	virtual std::shared_ptr<const DocstoreReader_i> CreateDiskDocstoreSnapshot ( std::shared_ptr<const DeadRowMapVersion_c> ) const { return {}; }
 	virtual bool GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * ) const { return GetDoc(tDoc,tDocID,pFieldIds,iSessionId,bPack); }
 	virtual bool				IsAlive ( DocID_t tDocID ) const { return false; }

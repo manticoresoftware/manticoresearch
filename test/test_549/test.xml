@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>explicit wildcards vs expand_keywords</name>
+
+<requires>
+	<force-rt/>
+</requires>
+
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_Settings/>
+	data_dir = <data_path path="data0"/>
+}
+</config>
+
+<queries>
+
+<!-- index_exact_words=0, RAM segment -->
+<sphinxql>
+	DROP TABLE IF EXISTS t;
+	CREATE TABLE t(f text) min_infix_len='2' expand_keywords='1' index_exact_words='0';
+	INSERT INTO t VALUES (1,'abc marker'), (2,'abcd marker'), (3,'abcdx marker'), (4,'xabc marker'), (5,'xxabc marker'), (6,'xabcdx marker'), (7,'abxcd marker'), (8,'xabxcdx marker'), (9,'abcd other'), (10,'abxcdx marker'), (11,'abc markerx'), (12,'abcd markerx'), (13,'abdc marker'), (14,'abcd marker'), (15,'abxcd markerx');
+	SELECT id FROM t WHERE MATCH('abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"~2') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"/2') ORDER BY id ASC;
+</sphinxql>
+
+<!-- index_exact_words=0, disk segment -->
+<sphinxql>
+	FLUSH RAMCHUNK t;
+	SELECT id FROM t WHERE MATCH('abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"~2') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"/2') ORDER BY id ASC;
+</sphinxql>
+
+<!-- index_exact_words=1, RAM segment -->
+<sphinxql>
+	DROP TABLE IF EXISTS t;
+	CREATE TABLE t(f text) min_infix_len='2' expand_keywords='1' index_exact_words='1';
+	INSERT INTO t VALUES (1,'abc marker'), (2,'abcd marker'), (3,'abcdx marker'), (4,'xabc marker'), (5,'xxabc marker'), (6,'xabcdx marker'), (7,'abxcd marker'), (8,'xabxcdx marker'), (9,'abcd other'), (10,'abxcdx marker'), (11,'abc markerx'), (12,'abcd markerx'), (13,'abdc marker'), (14,'abcd marker'), (15,'abxcd markerx');
+	SELECT id FROM t WHERE MATCH('abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"~2') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"/2') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('="abc marker"') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd =marker"') ORDER BY id ASC;
+</sphinxql>
+
+<!-- index_exact_words=1, disk segment -->
+<sphinxql>
+	FLUSH RAMCHUNK t;
+	SELECT id FROM t WHERE MATCH('abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('*abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc*') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab*cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('?abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc?') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab?cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('%abc') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('abc%') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('ab%cd') ORDER BY id ASC OPTION expand_keywords=0;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"~2') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd marker"/2') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('=abc') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('="abc marker"') ORDER BY id ASC;
+	SELECT id FROM t WHERE MATCH('"ab?cd =marker"') ORDER BY id ASC;
+	DROP TABLE t;
+</sphinxql>
+
+</queries>
+
+</test>

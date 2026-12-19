@@ -356,11 +356,11 @@ public:
 	CSphTightVector<CSphRowitem>	m_dRows GUARDED_BY ( m_tLock );				///< row data storage
 	CSphTightVector<BYTE>			m_dBlobs GUARDED_BY ( m_tLock );            ///< storage for blob attrs
 	CSphVector<BYTE>				m_dKeywordCheckpoints;
-	std::atomic<int64_t> *			m_pRAMCounter = nullptr;///< external RAM counter
+	std::shared_ptr<std::atomic<int64_t>> m_pRAMCounter; ///< shared with the table and retained snapshots
 	OpenHashTable_T<DocID_t, RowID_t>	m_tDocIDtoRowID;		///< speeds up docid-rowid lookups
 	OpenHashTable_T<UuidDocidKey_t, DocID_t, UuidDocidKeyHash_fn> m_tUuidDocID { 0 }; ///< speeds up UUID public-id lookups
 	DeadRowMap_Ram_c				m_tDeadRowMap;
-	std::unique_ptr<DocstoreRT_i>	m_pDocstore;
+	std::shared_ptr<DocstoreRT_i>	m_pDocstore;
 	std::unique_ptr<ColumnarRT_i>	m_pColumnar;
 	const ISphSchema&				m_tSchema;
 
@@ -369,6 +369,7 @@ public:
 							RtSegment_t ( DWORD uDocs, const ISphSchema& tSchema );
 
 	int64_t					GetUsedRam() const;				// get cached ram usage counter
+	int64_t					GetAccountedRam() const { return m_iUsedRam.load(std::memory_order_relaxed); }
 	void					UpdateUsedRam() const;			// recalculate ram usage, update index ram counter
 	DWORD					GetMergeFactor() const;
 	int						GetStride() const;
@@ -382,13 +383,20 @@ public:
 	int						KillMulti ( const VecTraits_T<DocID_t> & dKlist ) override;
 
 	void					SetupDocstore ( const CSphSchema * pSchema );
+	void					TrackDocstore ( std::shared_ptr<DeadRowMemory_c> pMemory );
+	void					ReplaceDocstore ( std::shared_ptr<DocstoreRT_i> pDocstore );
 	void					BuildDocID2RowIDMap ( const CSphSchema & tSchema );
 
 	void					MaybeAddPostponedUpdate ( const RowsToUpdate_t& dRows, const UpdateContext_t& tCtx );
 	void					UpdateAttributesOffline ( VecTraits_T<PostponedUpdate_t>& dPostUpdates ) final;
 
 private:
-	mutable int64_t			m_iUsedRam = 0;			///< ram usage counter
+	struct DocstoreOwner_t;
+	std::shared_ptr<DocstoreOwner_t> m_pDocstoreOwner;
+	std::shared_ptr<DeadRowMemory_c> m_pRetiredDocstoreMemory;
+	void WrapDocstore();
+
+	mutable std::atomic<int64_t>	m_iUsedRam {0};			///< ram usage counter
 
 							~RtSegment_t () final;
 

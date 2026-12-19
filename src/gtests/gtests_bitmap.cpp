@@ -10,6 +10,10 @@
 
 #include <gtest/gtest.h>
 #include "std/bitmap/bitmap.h"
+#include "deadrow_snapshot.h"
+#include "cow_snapshot_budget.h"
+#include <future>
+#include <thread>
 #include <algorithm>
 #include <random>
 #include <vector>
@@ -166,3 +170,196 @@ TEST ( BitmapDispatch, SelectionAndWrappers )
 	bitmap::AndNot ( d, a, b, 2 ); EXPECT_EQ ( d[0], 0x55555555u ); EXPECT_EQ ( d[1], 0u );
 }
 } // namespace
+
+// COW visibility can advance while a reader holds an old version.
+TEST ( DeadRowSnapshot, PinnedReader )
+{
+	using Map = DeadRowMapVersion_c;
+	constexpr uint32_t uPage = Map::PAGE_WORDS*32;
+	constexpr uint32_t uDir = uPage*Map::DIR_PAGES;
+	constexpr uint32_t uRows = uDir+uPage+3;
+
+	auto pInitial = std::make_shared<Map>(uRows);
+	ASSERT_TRUE(pInitial->Set(31));
+	DeadRowVersionPtr_t pPublished = pInitial;
+	pInitial.reset();
+
+	std::promise<void> tPinned;
+	std::promise<void> tCommitted;
+	auto tWait = tCommitted.get_future();
+	auto tReader = std::async ( std::launch::async, [&] {
+		auto pOld = std::atomic_load(&pPublished);
+		tPinned.set_value();
+		tWait.wait();
+		EXPECT_TRUE(pOld->IsSet(31));
+		EXPECT_FALSE(pOld->IsSet(uPage));
+		EXPECT_FALSE(pOld->IsSet(uDir));
+		EXPECT_EQ(pOld->GetNumDeads(),1U);
+	});
+	tPinned.get_future().wait();
+
+	auto pNew = std::make_shared<Map>(*std::atomic_load(&pPublished));
+	const uint32_t dRows[] = { 32, uPage-1, uPage, uDir-1, uDir, uRows-1 };
+	for ( auto uRow : dRows )
+		EXPECT_TRUE(pNew->Set(uRow));
+	EXPECT_FALSE(pNew->Set(uRows));
+	EXPECT_FALSE(pNew->Set(31));
+	std::atomic_store ( &pPublished, DeadRowVersionPtr_t(pNew) );
+	tCommitted.set_value();
+	tReader.get();
+
+	EXPECT_EQ(pPublished->GetNumDeads(),7U);
+	EXPECT_EQ(pPublished->GetNumAlive(),uRows-7);
+	for ( auto uRow : dRows )
+		EXPECT_TRUE(pPublished->IsSet(uRow));
+}
+
+TEST ( DeadRowSnapshot, CacheVersionChangesOnlyOnMutation )
+{
+	auto pOld = DeadRowMapVersion_c::Create ( 32, nullptr, {} );
+	pOld->PublishCacheVersion();
+	const auto uOld = pOld->CacheVersion();
+	pOld->PublishCacheVersion();
+	ASSERT_EQ ( uOld, pOld->CacheVersion() );
+
+	auto pNew = pOld->Clone();
+	pNew->PublishCacheVersion();
+	ASSERT_EQ ( uOld, pNew->CacheVersion() );
+	ASSERT_TRUE ( pNew->Set(7) );
+	pNew->PublishCacheVersion();
+	const auto uNew = pNew->CacheVersion();
+	ASSERT_NE ( uOld, uNew );
+	ASSERT_EQ ( uOld, pOld->CacheVersion() );
+	ASSERT_FALSE ( pOld->IsSet(7) );
+	ASSERT_FALSE ( pNew->Set(7) );
+	pNew->PublishCacheVersion();
+	ASSERT_EQ ( uNew, pNew->CacheVersion() );
+
+	auto pOther = DeadRowMapVersion_c::Create ( 32, nullptr, {} );
+	pOther->PublishCacheVersion();
+	ASSERT_NE ( uOld, pOther->CacheVersion() );
+	ASSERT_NE ( uNew, pOther->CacheVersion() );
+}
+
+TEST ( DeadRowSnapshot, ExistingWordsAndTail )
+{
+	DWORD dWords[] = { 0x80000001U, 0xffffffffU };
+	DeadRowMapVersion_c tMap ( 35, dWords );
+	EXPECT_EQ(tMap.GetNumDeads(),5U);
+	EXPECT_FALSE(tMap.IsSet(35));
+	for ( uint32_t uRow : { 0U, 31U, 32U, 33U, 34U } )
+		EXPECT_TRUE(tMap.IsSet(uRow));
+	size_t iAvailable = 0;
+	const auto * pWords = tMap.WordsAt ( 1, iAvailable );
+	EXPECT_EQ(*pWords,7U);
+	EXPECT_EQ(iAvailable,DeadRowMapVersion_c::PAGE_WORDS-1);
+}
+
+TEST ( DeadRowSnapshot, TrackedAllocations )
+{
+	using Map = DeadRowMapVersion_c;
+	auto pBytes = std::make_shared<DeadRowMemory_c>();
+	auto pOld = Map::Create ( 4194304, nullptr, pBytes );
+	ASSERT_TRUE(pOld->Set(10));
+	const auto iBefore = pBytes->Bytes();
+	ASSERT_GT(iBefore,0);
+
+	// References themselves do not allocate bitmap memory.
+	auto pReader = pOld;
+	EXPECT_EQ(pBytes->Bytes(),iBefore);
+	auto pNew = pOld->Clone();
+	ASSERT_TRUE(pNew->Set(11));
+	ASSERT_TRUE(pNew->Set(Map::PAGE_WORDS*32*Map::DIR_PAGES));
+	const auto iWithReader = pBytes->Bytes();
+	EXPECT_GT(iWithReader,iBefore);
+	EXPECT_FALSE(pReader->IsSet(11));
+
+	pOld.reset();
+	EXPECT_EQ(pBytes->Bytes(),iWithReader);
+	pReader.reset();
+	EXPECT_LT(pBytes->Bytes(),iWithReader);
+	EXPECT_TRUE(pNew->IsSet(11));
+	pNew.reset();
+	EXPECT_EQ(pBytes->Bytes(),0);
+}
+
+
+TEST ( DeadRowSnapshot, RetainedAllocations )
+{
+	using Map = DeadRowMapVersion_c;
+	auto pTotal = std::make_shared<DeadRowMemory_c>();
+	auto pBytes = DeadRowAllocateShared<DeadRowMemory_c>(pTotal,pTotal);
+	const auto iTracker = DeadRowSharedBytes<DeadRowMemory_c>();
+	auto pCurrent = Map::Create(4194304,nullptr,pBytes);
+	EXPECT_EQ(pCurrent->LiveBytes(),pBytes->Bytes());
+	EXPECT_EQ(pTotal->Bytes(),pBytes->Bytes()+iTracker);
+	for ( uint32_t uRow : { 1U, 8193U, 524289U, 4194303U } )
+	{
+		ASSERT_TRUE(pCurrent->Set(uRow));
+		EXPECT_EQ(pCurrent->LiveBytes(),pBytes->Bytes());
+	}
+	auto pOld = pCurrent;
+	pCurrent = pOld->Clone();
+	ASSERT_TRUE(pCurrent->Set(2));
+	ASSERT_TRUE(pCurrent->Set(1048577));
+	EXPECT_GT(pBytes->Bytes(),pCurrent->LiveBytes());
+	EXPECT_FALSE(pOld->IsSet(2));
+	pOld.reset();
+	EXPECT_EQ(pBytes->Bytes(),pCurrent->LiveBytes());
+	pCurrent.reset();
+	EXPECT_EQ(pBytes->Bytes(),0);
+	pBytes.reset();
+	EXPECT_EQ(pTotal->Bytes(),0);
+}
+
+TEST ( CowSnapshotBudget, ReservationLifetimeAndRollback )
+{
+	auto pA = std::make_shared<CowSnapshotQuota_c>(100);
+	auto pB = std::make_shared<CowSnapshotQuota_c>(100);
+	auto pGlobal = std::make_shared<CowSnapshotQuota_c>(150);
+	auto pFirst = CowSnapshotReservation_c::TryAcquire(pA,pGlobal,90);
+	ASSERT_TRUE(pFirst);
+	auto pAlias = pFirst;
+	EXPECT_EQ(pA->Bytes(),90);
+	EXPECT_EQ(pGlobal->Bytes(),90);
+	EXPECT_FALSE(CowSnapshotReservation_c::TryAcquire(pA,pGlobal,11));
+	EXPECT_FALSE(CowSnapshotReservation_c::TryAcquire(pB,pGlobal,61));
+	EXPECT_EQ(pB->Bytes(),0); // failed global charge rolled back
+	auto pSecond = CowSnapshotReservation_c::TryAcquire(pB,pGlobal,60);
+	ASSERT_TRUE(pSecond);
+	EXPECT_EQ(pGlobal->Bytes(),150);
+	pFirst.reset();
+	EXPECT_EQ(pGlobal->Bytes(),150); // aliases retain the same lease
+	pAlias.reset();
+	EXPECT_EQ(pA->Bytes(),0);
+	EXPECT_EQ(pGlobal->Bytes(),60);
+	pB.reset(); // the lease owns the table accounting lifetime
+	pSecond.reset();
+	EXPECT_EQ(pGlobal->Bytes(),0);
+}
+
+TEST ( CowSnapshotBudget, ConcurrentReservations )
+{
+	auto pA = std::make_shared<CowSnapshotQuota_c>(4096);
+	auto pB = std::make_shared<CowSnapshotQuota_c>(4096);
+	auto pGlobal = std::make_shared<CowSnapshotQuota_c>(6144);
+	std::vector<std::future<bool>> dWorkers;
+	for ( int i=0; i<16; ++i )
+		dWorkers.push_back(std::async(std::launch::async,[=] {
+			auto pLocal = i%2 ? pA : pB;
+			for ( int j=0; j<2000; ++j )
+			{
+				auto pLease = CowSnapshotReservation_c::TryAcquire(pLocal,pGlobal,1024);
+				if ( pLocal->Bytes()>4096 || pGlobal->Bytes()>6144 )
+					return false;
+				if ( pLease )
+					std::this_thread::yield();
+			}
+			return true;
+		}));
+	for ( auto & tWorker : dWorkers )
+		EXPECT_TRUE(tWorker.get());
+	EXPECT_EQ(pA->Bytes(),0);
+	EXPECT_EQ(pB->Bytes(),0);
+	EXPECT_EQ(pGlobal->Bytes(),0);
+}

@@ -1204,11 +1204,13 @@ struct DocstoreAndTag_t
 	};
 	int							m_iTag = 0;		// real tag, but high bit is never set.
 	bool						m_bTag = false;	// boolean tag for remotes
+	std::shared_ptr<const DocstoreReader_i> m_pDocstoreOwner;
 
 	inline void Assign ( const DocstoreAndTag_t& rhs )
 	{
 		m_iTag = rhs.m_iTag;
 		m_bTag = rhs.m_bTag;
+		m_pDocstoreOwner = rhs.m_pDocstoreOwner;
 		if ( m_bTag )
 			m_pAgent = rhs.m_pAgent;
 		else
@@ -1246,6 +1248,7 @@ inline void Swap ( OneResultset_t & a, OneResultset_t & b )
 	a.m_dMatches.SwapData ( b.m_dMatches );
 	Swap ( a.m_bTagsAssigned, b.m_bTagsAssigned );
 	Swap ( a.m_pDocstore, b.m_pDocstore );
+	a.m_pDocstoreOwner.swap ( b.m_pDocstoreOwner );
 	Swap ( a.m_iTag, b.m_iTag );
 	Swap ( a.m_bTag, b.m_bTag );
 }
@@ -1268,8 +1271,8 @@ struct AggrResult_t final: CSphQueryResultMeta
 
 	int				GetLength() const;
 	bool			IsEmpty() const { return GetLength()==0; }
-	bool			AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff );
-	void			AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema );
+	bool			AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff, std::shared_ptr<const DocstoreReader_i> pOwner={} );
+	void			AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema, std::shared_ptr<const DocstoreReader_i> pOwner={} );
 	void			ClampMatches ( int iLimit );
 	void			ClampAllMatches();
 };

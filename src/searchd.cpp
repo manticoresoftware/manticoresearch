@@ -1086,7 +1086,7 @@ int AggrResult_t::GetLength () const
 	return iCount;
 }
 
-bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff )
+bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff, std::shared_ptr<const DocstoreReader_i> pOwner )
 {
 	assert ( pQueue );
 
@@ -1099,6 +1099,7 @@ bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader
 	// extract matches from sorter
 	auto & tOneRes = m_dResults.Add ();
 	tOneRes.m_pDocstore = pDocstore;
+	tOneRes.m_pDocstoreOwner = std::move(pOwner);
 	tOneRes.m_iTag = iTag;
 	tOneRes.FillFromSorter ( pQueue );
 
@@ -1112,10 +1113,11 @@ bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader
 	return true;
 }
 
-void AggrResult_t::AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema )
+void AggrResult_t::AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema, std::shared_ptr<const DocstoreReader_i> pOwner )
 {
 	auto & tOneRes = m_dResults.Add();
 	tOneRes.m_pDocstore = pDocstore;
+	tOneRes.m_pDocstoreOwner = std::move(pOwner);
 	tOneRes.m_iTag = iTag;
 	tOneRes.m_tSchema = tSchema;
 }
@@ -11503,6 +11505,25 @@ static void AddDiskIndexStatus ( VectorLike & dStatus, const CSphIndex * pIndex,
 		dStatus.MatchTupletf ( "mem_limit", "%l", tStatus.m_iMemLimit );
 		dStatus.MatchTupletf ( "mem_limit_rate", "%0.2F%%", PercentOf ( tStatus.m_fSaveRateLimit, 1.0, 2 ) );
 		dStatus.MatchTupletf ( "ram_bytes_retired", "%l", tStatus.m_iRamRetired );
+		if ( tStatus.m_iVisibilityRetentionLimit )
+		{
+			dStatus.MatchTupletf ( "visibility_bytes", "%l", tStatus.m_iVisibilityBytes );
+			dStatus.MatchTupletf ( "visibility_retained_bytes", "%l", tStatus.m_iVisibilityRetainedBytes );
+			dStatus.MatchTupletf ( "visibility_retired_docstore_bytes", "%l", tStatus.m_iVisibilityRetiredDocstoreBytes );
+			dStatus.MatchTupletf ( "visibility_retention_limit", "%l", tStatus.m_iVisibilityRetentionLimit );
+			dStatus.MatchTupletf ( "visibility_rejected_snapshots", "%l", tStatus.m_iVisibilityRejectedSnapshots );
+			dStatus.MatchTupletf ( "visibility_waited_snapshots", "%l", tStatus.m_iVisibilityWaitedSnapshots );
+			dStatus.MatchTupletf ( "visibility_admitted_after_wait", "%l", tStatus.m_iVisibilityAdmittedAfterWait );
+			dStatus.MatchTupletf ( "visibility_admission_timeouts", "%l", tStatus.m_iVisibilityAdmissionTimeouts );
+			dStatus.MatchTupletf ( "visibility_admission_waiters", "%l", tStatus.m_iVisibilityAdmissionWaiters );
+			dStatus.MatchTupletf ( "visibility_reserved_bytes", "%l", tStatus.m_iVisibilityReservedBytes );
+			dStatus.MatchTupletf ( "visibility_reservation_limit", "%l", tStatus.m_iVisibilityReservationLimit );
+			dStatus.MatchTupletf ( "visibility_global_reserved_bytes", "%l", tStatus.m_iVisibilityGlobalReservedBytes );
+			dStatus.MatchTupletf ( "visibility_global_reservation_limit", "%l", tStatus.m_iVisibilityGlobalReservationLimit );
+			dStatus.MatchTupletf ( "visibility_reservation_rejects", "%l", tStatus.m_iVisibilityReservationRejects );
+			dStatus.MatchTupletf ( "visibility_writer_waits", "%l", tStatus.m_iVisibilityWriterWaits );
+			dStatus.MatchTupletf ( "visibility_writer_rejects", "%l", tStatus.m_iVisibilityWriterRejects );
+		}
 		dStatus.MatchTupletf ( "optimizing", "%l", tStatus.m_iOptimizesCount );
 		dStatus.MatchTupletf ( "locked", "%d", tStatus.m_iLockCount );
 	}

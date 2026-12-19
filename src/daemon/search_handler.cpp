@@ -24,6 +24,7 @@
 #include "searchdsql.h"
 
 #include "std/string.h"
+#include "std/env.h"
 
 #include "auth/auth.h"
 #include "auth/auth_common.h"
@@ -328,16 +329,16 @@ static StrVec_t GetDefaultSchema ( const CSphIndex* pIndex )
 	return dRes;
 }
 
-static int GetMaxMatches ( int iQueryMaxMatches, const CSphIndex * pIndex )
+static int GetMaxMatches ( int iQueryMaxMatches, const CSphIndex * pIndex, const DocstoreReader_i * pReadSnapshot )
 {
 	if ( iQueryMaxMatches<=DEFAULT_MAX_MATCHES )
 		return iQueryMaxMatches;
 
-	int64_t iDocs = Min ( (int)INT_MAX, pIndex->GetStats().m_iTotalDocuments ); // clamp to int max
+	int64_t iDocs = Min ( (int)INT_MAX, pReadSnapshot ? pReadSnapshot->GetSnapshotCount() : pIndex->GetStats().m_iTotalDocuments ); // clamp to int max
 	return Min ( iQueryMaxMatches, Max ( iDocs, DEFAULT_MAX_MATCHES ) ); // do not want 0 sorter and sorter longer than query.max_matches
 }
 
-SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex, const CSphIndex * pJoinedIndex, const char * szJoinedParent, int iMaxMatches, bool bForceSingleThread, ISphExprHook * pHook ) const
+SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex, const CSphIndex * pJoinedIndex, const char * szJoinedParent, int iMaxMatches, bool bForceSingleThread, ISphExprHook * pHook, const std::shared_ptr<const DocstoreReader_i> & pReadSnapshot, bool bChunkFilter ) const
 {
 	auto& tSess = session::Info();
 
@@ -345,11 +346,19 @@ SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex
 	tQS.m_bComputeItems = true;
 	tQS.m_pCollection = m_pCollectedDocs;
 	tQS.m_pHook = pHook;
-	tQS.m_iMaxMatches = GetMaxMatches ( iMaxMatches, pIndex );
+	tQS.m_iMaxMatches = GetMaxMatches ( iMaxMatches, pIndex, pReadSnapshot.get() );
 	tQS.m_bNeedDocids = m_bNeedDocIDs;	// need docids to merge results from indexes
-	tQS.m_fnGetCountDistinct	= [pIndex]( const CSphString & sAttr, CSphString & sModifiedAttr ){ return pIndex->GetCountDistinct ( sAttr, sModifiedAttr ); };
-	tQS.m_fnGetCountFilter		= [pIndex]( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ){ return pIndex->GetCountFilter ( tFilter, sModifiedAttr ); };
-	tQS.m_fnGetCount			= [pIndex](){ return pIndex->GetCount(); };
+	tQS.m_fnGetCountDistinct = [pIndex,pReadSnapshot,bChunkFilter]( const CSphString & sAttr, CSphString & sModifiedAttr ) {
+		return pReadSnapshot ? ( bChunkFilter ? int64_t(-1) : pReadSnapshot->GetSnapshotCountDistinct ( sAttr, sModifiedAttr ) ) : pIndex->GetCountDistinct ( sAttr, sModifiedAttr );
+	};
+	tQS.m_fnGetCountFilter = [pIndex,pReadSnapshot,bChunkFilter]( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) {
+		return pReadSnapshot ? ( bChunkFilter ? int64_t(-1) : pReadSnapshot->GetSnapshotCountFilter ( tFilter, sModifiedAttr ) ) : pIndex->GetCountFilter ( tFilter, sModifiedAttr );
+	};
+	// Fast-count sorters are built before MultiQuery. Use the exact same RT
+	// publication as the subsequent query and its facets.
+	tQS.m_fnGetCount = [pIndex,pReadSnapshot,bChunkFilter]() {
+		return pReadSnapshot ? ( bChunkFilter ? int64_t(-1) : pReadSnapshot->GetSnapshotCount() ) : pIndex->GetCount();
+	};
 	tQS.m_bEnableFastDistinct = m_dLocal.GetLength()<=1;
 	tQS.m_bForceSingleThread = bForceSingleThread;
 	tQS.m_dCreateSchema = GetDefaultSchema ( pIndex );
@@ -361,12 +370,12 @@ SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex
 }
 
 
-int SearchHandler_c::CreateMultiQueryOrFacetSorters ( const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, VecTraits_T<ISphMatchSorter *> & dSorters, VecTraits_T<CSphString> & dErrors, StrVec_t * pExtra, SphQueueRes_t & tQueueRes, ISphExprHook * pHook, const char * szParent ) const
+int SearchHandler_c::CreateMultiQueryOrFacetSorters ( const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, VecTraits_T<ISphMatchSorter *> & dSorters, VecTraits_T<CSphString> & dErrors, StrVec_t * pExtra, SphQueueRes_t & tQueueRes, ISphExprHook * pHook, const char * szParent, const std::shared_ptr<const DocstoreReader_i> & pReadSnapshot ) const
 {
 	int iValidSorters = 0;
 
 	const CSphIndex * pJoinedIndex = dJoinedIndexes[0].m_dIndexes.GetLength() ? dJoinedIndexes[0].m_dIndexes[0] : nullptr;
-	auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, m_dNQueries.First ().m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook );
+	auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, m_dNQueries.First ().m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook, pReadSnapshot, !m_dNQueries.First().m_dIntSubkeys.IsEmpty() );
 	sphCreateMultiQueue ( tQueueSettings, m_dNQueries, dSorters, dErrors, tQueueRes, pExtra, m_pProfile, szParent );
 
 	m_dNQueries.First().m_bZSlist = tQueueRes.m_bZonespanlist;
@@ -391,7 +400,7 @@ int SearchHandler_c::CreateMultiQueryOrFacetSorters ( const CSphIndex * pIndex, 
 }
 
 
-int SearchHandler_c::CreateSingleSorters ( const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, VecTraits_T<ISphMatchSorter *> & dSorters, VecTraits_T<CSphString> & dErrors, StrVec_t * pExtra, SphQueueRes_t & tQueueRes, ISphExprHook * pHook, const char * szParent ) const
+int SearchHandler_c::CreateSingleSorters ( const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, VecTraits_T<ISphMatchSorter *> & dSorters, VecTraits_T<CSphString> & dErrors, StrVec_t * pExtra, SphQueueRes_t & tQueueRes, ISphExprHook * pHook, const char * szParent, const std::shared_ptr<const DocstoreReader_i> & pReadSnapshot ) const
 {
 	int iValidSorters = 0;
 	tQueueRes.m_bAlowMulti = false;
@@ -407,7 +416,7 @@ int SearchHandler_c::CreateSingleSorters ( const CSphIndex * pIndex, CSphVector<
 		const CSphQuery & tSorterQuery = bHybridFacet ? m_dNHybridFacetQueries[iQuery] : tQuery;
 
 		// create queue
-		auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, tQuery.m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook );
+		auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, tQuery.m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook, pReadSnapshot, !tQuery.m_dIntSubkeys.IsEmpty() );
 		ISphMatchSorter * pSorter = sphCreateQueue ( tQueueSettings, tSorterQuery, dErrors[iQuery], tQueueRes, pExtra, m_pProfile, szParent );
 		if ( !pSorter )
 			continue;
@@ -438,12 +447,12 @@ int SearchHandler_c::CreateSingleSorters ( const CSphIndex * pIndex, CSphVector<
 }
 
 
-int SearchHandler_c::CreateSorters ( const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, VecTraits_T<ISphMatchSorter *> & dSorters, VecTraits_T<CSphString> & dErrors, StrVec_t* pExtra, SphQueueRes_t & tQueueRes, ISphExprHook * pHook, const char * szParent ) const
+int SearchHandler_c::CreateSorters ( const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, VecTraits_T<ISphMatchSorter *> & dSorters, VecTraits_T<CSphString> & dErrors, StrVec_t* pExtra, SphQueueRes_t & tQueueRes, ISphExprHook * pHook, const char * szParent, const std::shared_ptr<const DocstoreReader_i> & pReadSnapshot ) const
 {
 	if ( m_bMultiQueue || m_bFacetQueue )
-		return CreateMultiQueryOrFacetSorters ( pIndex, dJoinedIndexes, dSorters, dErrors, pExtra, tQueueRes, pHook, szParent );
+		return CreateMultiQueryOrFacetSorters ( pIndex, dJoinedIndexes, dSorters, dErrors, pExtra, tQueueRes, pHook, szParent, pReadSnapshot );
 
-	return CreateSingleSorters ( pIndex, dJoinedIndexes, dSorters, dErrors, pExtra, tQueueRes, pHook, szParent );
+	return CreateSingleSorters ( pIndex, dJoinedIndexes, dSorters, dErrors, pExtra, tQueueRes, pHook, szParent, pReadSnapshot );
 }
 
 struct LocalSearchRef_t
@@ -633,7 +642,7 @@ bool SearchHandler_c::PopulateJoinedIndexes ( CSphVector<CSphVector<JoinedServed
 }
 
 
-bool SearchHandler_c::CreateValidSorters ( VecTraits_T<ISphMatchSorter *> & dSrt, SphQueueRes_t * pQueueRes, VecTraits_T<SearchFailuresLog_c> & dFlr, StrVec_t * pExtra, const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, const CSphString & sLocal, const char * szParent, ISphExprHook * pHook )
+bool SearchHandler_c::CreateValidSorters ( VecTraits_T<ISphMatchSorter *> & dSrt, SphQueueRes_t * pQueueRes, VecTraits_T<SearchFailuresLog_c> & dFlr, StrVec_t * pExtra, const CSphIndex * pIndex, CSphVector<JoinedIndexes_t> & dJoinedIndexes, const CSphString & sLocal, const char * szParent, ISphExprHook * pHook, const std::shared_ptr<const DocstoreReader_i> & pReadSnapshot )
 {
 	auto iQueries = dSrt.GetLength();
 	#if PARANOID
@@ -642,7 +651,7 @@ bool SearchHandler_c::CreateValidSorters ( VecTraits_T<ISphMatchSorter *> & dSrt
 	#endif
 
 	CSphFixedVector<CSphString> dErrors ( iQueries );
-	int iValidSorters = CreateSorters ( pIndex, dJoinedIndexes, dSrt, dErrors, pExtra, *pQueueRes, pHook, szParent );
+	int iValidSorters = CreateSorters ( pIndex, dJoinedIndexes, dSrt, dErrors, pExtra, *pQueueRes, pHook, szParent, pReadSnapshot );
 	if ( iValidSorters<dSrt.GetLength() )
 	{
 		ARRAY_FOREACH ( i, dErrors )
@@ -823,7 +832,7 @@ public:
 				SafeDelete ( j.m_pSorter );
 	}
 
-	bool StoreSorter ( int iQuery, int iIndex, ISphMatchSorter * & pSorter, const DocstoreReader_i * pDocstore, int iTag ) const
+	bool StoreSorter ( int iQuery, int iIndex, ISphMatchSorter * & pSorter, const DocstoreReader_i * pDocstore, int iTag, const std::shared_ptr<const DocstoreReader_i> & pOwner ) const
 	{
 		// FACET head is the plain query wo group sorter and can not move all result set into single sorter
 		// could be replaced with !pSorter->IspSorter->IsGroupby()
@@ -831,7 +840,7 @@ public:
 			return false;
 
 		// take ownership of the sorter
-		m_dSorters[iQuery][iIndex] = { pSorter, pDocstore, iTag };
+		m_dSorters[iQuery][iIndex] = { pSorter, pDocstore, iTag, pOwner };
 		pSorter = nullptr;
 
 		return true;
@@ -875,7 +884,7 @@ public:
 			dResults[iQuery].m_iTotalMatches = tLastSorter.m_pSorter->GetTotalCount();
 
 			// we already assigned index/docstore tags to all matches; no need to do it again
-			if ( dResults[iQuery].AddResultset ( tLastSorter.m_pSorter, tLastSorter.m_pDocstore, tLastSorter.m_iTag, m_dQueries[iQuery].m_iCutoff ) )
+			if ( dResults[iQuery].AddResultset ( tLastSorter.m_pSorter, tLastSorter.m_pDocstore, tLastSorter.m_iTag, m_dQueries[iQuery].m_iCutoff, tLastSorter.m_pDocstoreOwner ) )
 				dResults[iQuery].m_dResults.Last().m_bTagsAssigned = true;
 
 			// add fake empty result sets for the other sources (for tag->docstore and tag->post-limit expressions lookup).
@@ -883,7 +892,7 @@ public:
 			for ( int iIndex = 0; iIndex<iNumIndexes-1; iIndex++ )
 			{
 				const SorterData_t & tSorter = *dValidSorters[iIndex];
-				dResults[iQuery].AddEmptyResultset ( tSorter.m_pDocstore, tSorter.m_iTag, *tSorter.m_pSorter->GetSchema() );
+				dResults[iQuery].AddEmptyResultset ( tSorter.m_pDocstore, tSorter.m_iTag, *tSorter.m_pSorter->GetSchema(), tSorter.m_pDocstoreOwner );
 			}
 		}
 	}
@@ -894,6 +903,7 @@ private:
 		ISphMatchSorter *			m_pSorter = nullptr;
 		const DocstoreReader_i *	m_pDocstore = nullptr;
 		int							m_iTag = 0;
+		std::shared_ptr<const DocstoreReader_i> m_pDocstoreOwner;
 	};
 
 	const VecTraits_T<CSphQuery> &			m_dQueries;
@@ -952,7 +962,9 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 
 	AggrResult_t & tNRes = dNAggrResults[iQuery];
 	int64_t tmQTimeForStatsUs = tNRes.GetQueryTimeUs();
-	auto pDocstore = bLocalMultiQueue ? tMqRes.m_pDocstore : dNResults[iQuery].m_pDocstore;
+	const auto & tLocalRes = bLocalMultiQueue ? tMqRes : dNResults[iQuery];
+	auto pDocstore = tLocalRes.m_pDocstore;
+	const auto & pDocstoreOwner = tLocalRes.m_pDocstoreOwner;
 
 	// multi-queue only returned one result set meta, so we need to replicate it
 	if ( bLocalMultiQueue )
@@ -989,8 +1001,27 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 	m_dQueryIndexStats[iLocal].m_dStats[iQuery].m_uFoundRows = pSorter->GetTotalCount();
 
 	// extract matches from sorter
-	if ( !tGlobalSorters.StoreSorter ( iQuery, iLocal, dSorters[iQuery], pDocstore, iOrderTag ) )
-		tNRes.AddResultset ( pSorter, pDocstore, iOrderTag, m_dNQueries[iQuery].m_iCutoff );
+	if ( !tGlobalSorters.StoreSorter ( iQuery, iLocal, dSorters[iQuery], pDocstore, iOrderTag, pDocstoreOwner ) )
+	{
+		// Single-source results without any post-limit expressions cannot
+		// need a docstore after flattening. Do not transfer the full RT
+		// snapshot into such a result (e.g. COUNT(*) on a stored table).
+		// Mixed-source/facet results stay conservative.
+		bool bKeepSnapshot = true;
+		if ( pDocstoreOwner && iNumQueries==1 && m_dLocal.GetLength()==1 && m_dQueries.GetLength()==1 )
+		{
+			bKeepSnapshot = false;
+			const auto * pSchema = pSorter->GetSchema();
+			for ( int i=0; i<pSchema->GetAttrsCount(); ++i )
+				if ( pSchema->GetAttr(i).m_eStage==SPH_EVAL_POSTLIMIT )
+				{
+					bKeepSnapshot = true;
+					break;
+				}
+		}
+		tNRes.AddResultset ( pSorter, bKeepSnapshot ? pDocstore : nullptr, iOrderTag, m_dNQueries[iQuery].m_iCutoff,
+			bKeepSnapshot ? pDocstoreOwner : nullptr );
+	}
 
 	if ( !tNRes.m_sWarning.IsEmpty() )
 		dNFailuresSet[iQuery].Submit ( sLocal, szParent, tNRes.m_sWarning.cstr() );
@@ -1105,6 +1136,11 @@ void SearchHandler_c::RunLocalSearches()
 			auto& dNFailuresSet = tCtx.m_dFailuresSet;
 			auto& dNAggrResults = tCtx.m_dAggrResults;
 			auto& dNResults = tCtx.m_dResults;
+			for ( auto & tResult : dNResults )
+			{
+				tResult.m_pDocstore = nullptr;
+				tResult.m_pDocstoreOwner.reset();
+			}
 			auto* pExtra = tCtx.m_pExtra;
 
 			// publish crash query index
@@ -1135,14 +1171,37 @@ void SearchHandler_c::RunLocalSearches()
 				std::vector<RIdx_c> dRLockedJoined;
 				CSphVector<JoinedIndexes_t> dJoinedIndexes = GetRlockedJoinedIndexes ( dJoinedServed, dRLockedJoined );
 
+				// Pin RT visibility before any fast-count or facet sorter is built.
+				CSphString sSnapshotError;
+				// Do not wait while another local result or JOIN may already
+				// own the memory needed for admission. The served-index read
+				// lock protects the schema; the publication lock is never
+				// held across the coroutine wait.
+				static const int iCowWaitMs = (int)std::max<int64_t>(0,std::min<int64_t>(1000,env_long("MANTICORE_RT_COW_WAIT_MS").value_or(250)));
+				int iWaitMs = 0;
+				if ( m_dQueries.GetLength()==1 && iQueries==1 && m_dLocal.GetLength()==1 && dRLockedJoined.empty() && !m_pCollectedDocs )
+				{
+					iWaitMs = iCowWaitMs;
+					if ( m_dNQueries.First().m_uMaxQueryMsec )
+						iWaitMs = (int)std::min<int64_t>(iWaitMs,m_dNQueries.First().m_uMaxQueryMsec);
+				}
+				auto pReadSnapshot = pIndex->CreateReadSnapshot(&sSnapshotError,iWaitMs);
+				if ( !sSnapshotError.IsEmpty() )
+				{
+					for ( int i=0; i<iQueries; ++i )
+						dNFailuresSet[i].Submit ( sLocal, szParent, sSnapshotError.cstr() );
+					continue;
+				}
+
 				// create sorters
 				SphQueueRes_t tQueueRes;
-				if ( !CreateValidSorters ( dSorters, &tQueueRes, dNFailuresSet, pExtra, pIndex, dJoinedIndexes, sLocal, szParent, &tCtx.m_tHook ) )
+				if ( !CreateValidSorters ( dSorters, &tQueueRes, dNFailuresSet, pExtra, pIndex, dJoinedIndexes, sLocal, szParent, &tCtx.m_tHook, pReadSnapshot ) )
 					continue;
 				bLocalMultiQueue = tQueueRes.m_bAlowMulti;
 
 				// do the query
 				CSphMultiQueryArgs tMultiArgs ( iIndexWeight );
+				tMultiArgs.m_pReadSnapshot = pReadSnapshot;
 				tMultiArgs.m_uPackedFactorFlags = tQueueRes.m_uPackedFactorFlags;
 				if ( m_bGotLocalDF )
 				{
@@ -1178,7 +1237,7 @@ void SearchHandler_c::RunLocalSearches()
 				if ( m_dNQueries.First().m_bHybridSearch )
 				{
 					const CSphIndex * pJoinedIndex = dJoinedIndexes[0].m_dIndexes.GetLength() ? dJoinedIndexes[0].m_dIndexes[0] : nullptr;
-					auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, m_dNQueries.First().m_iMaxMatches, m_dPSInfo[iLocal].m_bForceSingleThread, &tCtx.m_tHook );
+					auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, m_dNQueries.First().m_iMaxMatches, m_dPSInfo[iLocal].m_bForceSingleThread, &tCtx.m_tHook, pReadSnapshot, !m_dNQueries.First().m_dIntSubkeys.IsEmpty() );
 					bResult = ExecuteHybridSearch ( pIndex, m_dNQueries, m_dNHybridFacetQueries, tQueueSettings, dNResults, dSorters, tMultiArgs );
 				}
 				else if ( bLocalMultiQueue )
@@ -1216,6 +1275,16 @@ void SearchHandler_c::RunLocalSearches()
 			// cleanup sorters
 			for ( auto &pSorter : dSorters )
 				SafeDelete ( pSorter );
+
+			// The aggregator/global sorters now own any snapshot needed for
+			// post-limit evaluation; the scratch query results no longer do.
+			for ( auto & tResult : dNResults )
+			{
+				tResult.m_pDocstore = nullptr;
+				tResult.m_pDocstoreOwner.reset();
+			}
+			tMqRes.m_pDocstore = nullptr;
+			tMqRes.m_pDocstoreOwner.reset();
 
 			LOCSEARCHINFO << "RunLocalSearches result " << bResult << " index " << sLocal;
 
@@ -2527,6 +2596,18 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 	CalcTimeStats ( tmCpu, tmSubset, dDistrServedByAgent );
 	CalcPerIndexStats ( dDistrServedByAgent );
 	CalcGlobalStats ( tmCpu, tmSubset, tmLocal, tIO, dRemotes );
+
+	// All local post-limit expressions and table functions have run. The
+	// final match data is self-contained; response serialization need not
+	// keep retired RAM segments alive for a slow client.
+	for ( auto & tRes : m_dNAggrResults )
+		for ( auto & tResult : tRes.m_dResults )
+			if ( tResult.m_pDocstoreOwner )
+			{
+				assert ( !tResult.m_bTag );
+				tResult.m_pDocstore = nullptr;
+				tResult.m_pDocstoreOwner.reset();
+			}
 }
 
 static ESphAggrFunc GetAggr ( Aggr_e eAggrFunc )

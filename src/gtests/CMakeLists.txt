@@ -54,6 +54,12 @@ set ( CMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE PRE_TEST )
 
 include ( GoogleTest )
 GTEST_DISCOVER_TESTS ( gmanticoretest PROPERTIES LABELS GOOGLE ENVIRONMENT "GTEST_DICT=${CMAKE_CURRENT_SOURCE_DIR}")
+# Keep the explicit COW tests even when the legacy mode is selected.
+# Do not use the test_ prefix: Windows plain CI selects ubertests by that
+# prefix and does not install the GoogleTest executable in that job.
+add_test ( NAME COW.rt_visibility COMMAND gmanticoretest --gtest_filter=RT.Cow*:DeadRowSnapshot.* )
+set_tests_properties ( COW.rt_visibility PROPERTIES LABELS GOOGLE
+	ENVIRONMENT "GTEST_DICT=${CMAKE_CURRENT_SOURCE_DIR};MANTICORE_RT_COW_VISIBILITY=1" )
 message ( STATUS "Discovered and added individual google-tests" )
 
 if (WIN32)

@@ -1133,21 +1133,36 @@ std::unique_ptr<QueryParser_i> sphCreateJsonQueryParser()
 }
 
 
+// the values are int64 in JSON, but int in CSphQuery; don't let them wrap around
+static bool GetIntLimit ( const JsonObj_c & tItem, int & iValue, CSphString & sError )
+{
+	int64_t iVal = tItem.IntVal();
+	if ( iVal<INT_MIN || iVal>INT_MAX )
+	{
+		sError.SetSprintf ( "%s out of bounds (%s=" INT64_FMT ")", tItem.Name(), tItem.Name(), iVal );
+		return false;
+	}
+
+	iValue = (int)iVal;
+	return true;
+}
+
+
 static bool ParseLimits ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphString & sError )
 {
 	JsonObj_c tLimit = tRoot.GetIntItem ( "limit", "size", sError );
 	if ( !sError.IsEmpty() )
 		return false;
 
-	if ( tLimit )
-		tQuery.m_iLimit = (int)tLimit.IntVal();
+	if ( tLimit && !GetIntLimit ( tLimit, tQuery.m_iLimit, sError ) )
+		return false;
 
 	JsonObj_c tOffset = tRoot.GetIntItem ( "offset", "from", sError );
 	if ( !sError.IsEmpty() )
 		return false;
 
-	if ( tOffset )
-		tQuery.m_iOffset = (int)tOffset.IntVal();
+	if ( tOffset && !GetIntLimit ( tOffset, tQuery.m_iOffset, sError ) )
+		return false;
 
 	JsonObj_c tCutoff = tRoot.GetIntItem ( "cutoff", sError, true );
 	if ( !sError.IsEmpty() )
@@ -1162,7 +1177,9 @@ static bool ParseLimits ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphStrin
 
 	if ( tMaxMatches )
 	{
-		tQuery.m_iMaxMatches = (int)tMaxMatches.IntVal();
+		if ( !GetIntLimit ( tMaxMatches, tQuery.m_iMaxMatches, sError ) )
+			return false;
+
 		tQuery.m_bExplicitMaxMatches = true;
 	}
 

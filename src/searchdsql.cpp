@@ -487,7 +487,8 @@ public:
 	const char *	GetLastError() const { return m_pParseError ? m_pParseError->cstr() : "syntax error"; }
 	void			UpdateStringAttr ( const SqlNode_t & tCol, const SqlNode_t & tStr );
 	void			SetGroupbyLimit ( int iLimit );
-	void			SetLimit ( int iOffset, int iLimit );
+	bool			SetLimit ( int64_t iOffset, int64_t iLimit );
+	bool			SetOuterLimit ( int64_t iOffset, int64_t iLimit );
 
 	int64_t			DotGetInt ( const SqlNode_t & tNode ) const;
 
@@ -893,6 +894,8 @@ AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphS
 	switch ( eOpt )
 	{
 	case Option_e::MAX_MATCHES: // else if ( sOpt=="max_matches" )
+		if ( iValue<INT_MIN || iValue>INT_MAX )
+			return FAILED ( "max_matches out of bounds (max_matches=" INT64_FMT ")", iValue );
 		tQuery.m_iMaxMatches = (int)iValue;
 		tQuery.m_bExplicitMaxMatches = true;
 		break;
@@ -2681,10 +2684,40 @@ int SqlParser_c::AllocNamedVec ()
 	return 0;
 }
 
-void SqlParser_c::SetLimit ( int iOffset, int iLimit )
+// limit and offset are int in CSphQuery, but come from the parser as int64; don't let them wrap around
+static bool CheckLimit ( SqlParserTraits_c * pParser, int64_t iOffset, int64_t iLimit )
 {
-	m_pQuery->m_iOffset = iOffset;
-	m_pQuery->m_iLimit = iLimit;
+	CSphString sError;
+	if ( iOffset<INT_MIN || iOffset>INT_MAX )
+		sError.SetSprintf ( "offset out of bounds (offset=" INT64_FMT ")", iOffset );
+	else if ( iLimit<INT_MIN || iLimit>INT_MAX )
+		sError.SetSprintf ( "limit out of bounds (limit=" INT64_FMT ")", iLimit );
+	else
+		return true;
+
+	yyerror ( pParser, sError.cstr() );
+	return false;
+}
+
+bool SqlParser_c::SetLimit ( int64_t iOffset, int64_t iLimit )
+{
+	if ( !CheckLimit ( this, iOffset, iLimit ) )
+		return false;
+
+	m_pQuery->m_iOffset = (int)iOffset;
+	m_pQuery->m_iLimit = (int)iLimit;
+	return true;
+}
+
+bool SqlParser_c::SetOuterLimit ( int64_t iOffset, int64_t iLimit )
+{
+	if ( !CheckLimit ( this, iOffset, iLimit ) )
+		return false;
+
+	m_pQuery->m_iOuterOffset = (int)iOffset;
+	m_pQuery->m_iOuterLimit = (int)iLimit;
+	m_pQuery->m_bHasOuter = true;
+	return true;
 }
 
 CSphVector<CSphNamedVariant> & SqlParser_c::GetNamedVec ( [[maybe_unused]] int iIndex )

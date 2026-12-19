@@ -54,6 +54,8 @@
 #include "attr_embedding.h"
 #include "embeddingutils.h"
 #include "std/sys.h"
+#include "std/env.h"
+#include "cow_snapshot_budget.h"
 #include "dict/infix/infix_builder.h"
 
 #include <sys/stat.h>
@@ -1207,7 +1209,29 @@ struct RtVisibility_t
 	{}
 };
 
+// Experimental opt-in bounds; zero disables that scope. Deliberately not
+// enabled by default until the read rejection/retention tradeoff is measured.
+static int64_t CowTableBudgetBytes()
+{
+	static const int64_t iBytes = std::max<int64_t>(0,env_long("MANTICORE_RT_COW_TABLE_BUDGET_BYTES").value_or(0));
+	return iBytes;
+}
+
+static int64_t CowGlobalBudgetBytes()
+{
+	static const int64_t iBytes = std::max<int64_t>(0,env_long("MANTICORE_RT_COW_GLOBAL_BUDGET_BYTES").value_or(0));
+	return iBytes;
+}
+
+static const std::shared_ptr<CowSnapshotQuota_c> & CowGlobalQuota()
+{
+	static const auto pQuota = std::make_shared<CowSnapshotQuota_c>(CowGlobalBudgetBytes());
+	return pQuota;
+}
+
 struct ConstRtData {
+	// Destroy the lease after the publication/segment references.
+	std::shared_ptr<const CowSnapshotReservation_c> m_pReservation;
 	ConstDiskChunkVecRefPtr_t m_pChunks;
 	ConstRtSegVecRefPtr_t m_pSegs;
 	std::shared_ptr<const RtVisibility_t> m_pVisibility;
@@ -1267,6 +1291,11 @@ class RtData_c
 	mutable std::atomic<int64_t> m_iAdmittedAfterWait {0};
 	mutable std::atomic<int64_t> m_iAdmissionTimeouts {0};
 	mutable std::atomic<int64_t> m_iAdmissionWaiters {0};
+	std::shared_ptr<CowSnapshotQuota_c> m_pSnapshotQuota;
+	mutable std::atomic<int64_t> m_iReservationRejects {0};
+	mutable std::atomic<int64_t> m_iWriterWaiters {0};
+	mutable std::atomic<int64_t> m_iWriterWaits {0};
+	mutable std::atomic<int64_t> m_iWriterRejects {0};
 
 	friend class RtWriter_c;
 
@@ -1282,6 +1311,8 @@ public:
 			m_pStateVisibilityMemory = std::make_shared<DeadRowMemory_c>();
 			m_pRetiredDocstoreMemory = std::make_shared<DeadRowMemory_c>();
 			m_pVisibility = NewVisibility();
+			if ( CowTableBudgetBytes() || CowGlobalBudgetBytes() )
+				m_pSnapshotQuota = std::make_shared<CowSnapshotQuota_c>(CowTableBudgetBytes());
 		}
 	}
 
@@ -1337,7 +1368,7 @@ public:
 	ConstRtData RtData () const EXCLUDES ( m_tLock )
 	{
 		ScRL_t rLock ( m_tLock );
-		return { m_pChunks, m_pSegments, m_pVisibility };
+		return { {}, m_pChunks, m_pSegments, m_pVisibility };
 	}
 
 	// The soft limit excludes the current state, regardless of its size.
@@ -1365,19 +1396,45 @@ public:
 	int64_t AdmittedAfterWait() const { return m_iAdmittedAfterWait.load(std::memory_order_relaxed); }
 	int64_t AdmissionTimeouts() const { return m_iAdmissionTimeouts.load(std::memory_order_relaxed); }
 	int64_t AdmissionWaiters() const { return m_iAdmissionWaiters.load(std::memory_order_relaxed); }
+	int64_t ReservedBytes() const { return m_pSnapshotQuota ? m_pSnapshotQuota->Bytes() : 0; }
+	int64_t ReservationRejects() const { return m_iReservationRejects.load(std::memory_order_relaxed); }
+	int64_t WriterWaits() const { return m_iWriterWaits.load(std::memory_order_relaxed); }
+	int64_t WriterRejects() const { return m_iWriterRejects.load(std::memory_order_relaxed); }
 
 private:
 	// Neither the current publication nor its lock is retained on refusal.
-	bool ProbeReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, int64_t & iRetained ) const EXCLUDES ( m_tLock )
+	bool ProbeReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, int64_t & iRetained, bool & bQuotaDenied ) const EXCLUDES ( m_tLock )
 	{
 		ScRL_t rLock ( m_tLock );
+		bQuotaDenied = false;
 		if ( m_pVisibility && VisibilityBytes()+RetiredDocstoreBytes()+tRam.load(std::memory_order_relaxed)>iLimit )
 		{
 			iRetained = RetainedBytesLocked(tRam);
 			if ( iRetained>iLimit )
 				return false;
 		}
-		tData = { m_pChunks, m_pSegments, m_pVisibility };
+		std::shared_ptr<const CowSnapshotReservation_c> pReservation;
+		if ( m_pSnapshotQuota )
+		{
+			// Reserve the measured current footprint before exposing a new
+			// owner. Immutable visibility bytes are conservative (shared
+			// pages counted per version). RAM sizes are estimates at capture:
+			// UPDATE/ALTER may subsequently grow a segment. This does not
+			// reserve writer work buffers or disk mappings.
+			int64_t iCharge = m_pVisibility->LiveBytes();
+			for ( const auto & pSeg : *m_pSegments )
+			{
+				const auto iRam = pSeg->GetAccountedRam();
+				iCharge += std::min(iRam,std::numeric_limits<int64_t>::max()-iCharge);
+			}
+			pReservation = CowSnapshotReservation_c::TryAcquire(m_pSnapshotQuota,CowGlobalQuota(),iCharge);
+			if ( !pReservation )
+			{
+				bQuotaDenied = true;
+				return false;
+			}
+		}
+		tData = { std::move(pReservation), m_pChunks, m_pSegments, m_pVisibility };
 		return true;
 	}
 
@@ -1394,8 +1451,9 @@ public:
 	bool TryReadData ( ConstRtData & tData, const std::atomic<int64_t> & tRam, int64_t iLimit, CSphString & sError, int iWaitMs=0 ) const EXCLUDES ( m_tLock )
 	{
 		int64_t iRetained = 0;
+		bool bQuotaDenied = false;
 		sError = "";
-		if ( ProbeReadData(tData,tRam,iLimit,iRetained) )
+		if ( ProbeReadData(tData,tRam,iLimit,iRetained,bQuotaDenied) )
 			return true;
 
 		// Only explicitly opted-in query entry points may wait. In particular
@@ -1422,7 +1480,7 @@ public:
 					Coro::SleepMsec((int)std::min<int64_t>(iDelay,iLeftMs));
 					if ( sphInterrupted() || session::GetKilled() || sphMicroTimer()>=tmDeadline )
 						break;
-					if ( ProbeReadData(tData,tRam,iLimit,iRetained) )
+					if ( ProbeReadData(tData,tRam,iLimit,iRetained,bQuotaDenied) )
 					{
 						m_iAdmittedAfterWait.fetch_add(1,std::memory_order_relaxed);
 						return true;
@@ -1436,8 +1494,49 @@ public:
 			}
 		}
 		m_iRejectedSnapshots.fetch_add(1,std::memory_order_relaxed);
+		if ( bQuotaDenied )
+		{
+			m_iReservationRejects.fetch_add(1,std::memory_order_relaxed);
+			if ( sError.IsEmpty() )
+				sError = "RT snapshot retention limit exceeded (snapshot reservation budget); retry the query";
+		}
 		if ( sError.IsEmpty() )
 			sError.SetSprintf ( "RT snapshot retention limit exceeded (" INT64_FMT " bytes retained, limit " INT64_FMT "); retry the query", iRetained, iLimit );
+		return false;
+	}
+
+	// Called only before a user transaction enters replication / binlog.
+	// Never wait or refuse inside the irreversible publication path.
+	bool WaitForWriterBudget ( const std::atomic<int64_t> & tRam, CSphString & sError ) const EXCLUDES ( m_tLock )
+	{
+		const auto iLimit = CowTableBudgetBytes();
+		if ( !m_pSnapshotQuota || !iLimit || RetainedBytes(tRam)<=iLimit )
+			return true;
+		static const int iWaitMs = (int)std::max<int64_t>(0,std::min<int64_t>(1000,env_long("MANTICORE_RT_COW_WRITER_WAIT_MS").value_or(250)));
+		static std::atomic<int64_t> iGlobalWaiters {0};
+		if ( iWaitMs>0 && Threads::IsInsideCoroutine() && TryAddWaiter(m_iWriterWaiters,32) )
+		{
+			auto tLocal = AtScopeExit([this] { m_iWriterWaiters.fetch_sub(1,std::memory_order_relaxed); });
+			if ( TryAddWaiter(iGlobalWaiters,256) )
+			{
+				auto tGlobal = AtScopeExit([] { iGlobalWaiters.fetch_sub(1,std::memory_order_relaxed); });
+				m_iWriterWaits.fetch_add(1,std::memory_order_relaxed);
+				const auto tmDeadline = sphMicroTimer()+int64_t(iWaitMs)*1000;
+				while ( !sphInterrupted() && !session::GetKilled() )
+				{
+					const auto iLeftMs = (tmDeadline-sphMicroTimer())/1000;
+					if ( iLeftMs<=0 )
+						break;
+					Coro::SleepMsec((int)std::min<int64_t>(10,iLeftMs));
+					if ( sphInterrupted() || session::GetKilled() || sphMicroTimer()>=tmDeadline )
+						break;
+					if ( RetainedBytes(tRam)<=iLimit )
+						return true;
+				}
+			}
+		}
+		m_iWriterRejects.fetch_add(1,std::memory_order_relaxed);
+		sError = "RT snapshot writer pressure limit exceeded before commit; retry the transaction";
 		return false;
 	}
 
@@ -4303,6 +4402,12 @@ bool RtIndex_c::PreCommit ( RtAccum_t * pAccExt, CSphString & sError )
 		pAccExt->Cleanup();
 		return false;
 	}
+
+	// PreCommit is the caller-side, still reversible path (including
+	// replication originators). Replication apply and binlog replay must
+	// never independently veto a committed transaction.
+	if ( !m_tRtChunks.WaitForWriterBudget(*m_pRamChunksAllocatedRAM,sError) )
+		return false;
 
 	PreCommitAcc ( *pAccExt, m_tSchema.GetRowSize() );
 
@@ -9593,7 +9698,7 @@ ConstRtData FilterReaderChunks ( ConstRtData tOrigin, const VecTraits_T<int64_t>
 	ConstRtSegVecRefPtr_t pConstSegments;
 	pConstChunks = pChunks;
 	pConstSegments = pSegments;
-	return { pConstChunks, pConstSegments, tOrigin.m_pVisibility };
+	return { tOrigin.m_pReservation, pConstChunks, pConstSegments, tOrigin.m_pVisibility };
 }
 
 
@@ -12551,6 +12656,13 @@ void RtIndex_c::GetStatus ( CSphIndexStatus * pRes ) const
 		pRes->m_iVisibilityAdmittedAfterWait = m_tRtChunks.AdmittedAfterWait();
 		pRes->m_iVisibilityAdmissionTimeouts = m_tRtChunks.AdmissionTimeouts();
 		pRes->m_iVisibilityAdmissionWaiters = m_tRtChunks.AdmissionWaiters();
+		pRes->m_iVisibilityReservedBytes = m_tRtChunks.ReservedBytes();
+		pRes->m_iVisibilityReservationLimit = CowTableBudgetBytes();
+		pRes->m_iVisibilityGlobalReservedBytes = CowGlobalBudgetBytes() ? CowGlobalQuota()->Bytes() : 0;
+		pRes->m_iVisibilityGlobalReservationLimit = CowGlobalBudgetBytes();
+		pRes->m_iVisibilityReservationRejects = m_tRtChunks.ReservationRejects();
+		pRes->m_iVisibilityWriterWaits = m_tRtChunks.WriterWaits();
+		pRes->m_iVisibilityWriterRejects = m_tRtChunks.WriterRejects();
 	}
 	pRes->m_iRamUse = sizeof( RtIndex_c ) + pRes->m_iRamChunkSize + pRes->m_iVisibilityBytes + ( m_pUuidRegistry ? m_pUuidRegistry->AllocatedBytes() : 0 );
 	pRes->m_iRamRetired = m_pRamChunksAllocatedRAM->load(std::memory_order_relaxed) - iUsedRam;

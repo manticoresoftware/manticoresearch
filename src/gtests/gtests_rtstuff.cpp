@@ -1040,3 +1040,61 @@ TEST_F ( RT, CowRetentionLimit )
 	});
 	DeleteAttachTestFiles(COW_PATH);
 }
+
+TEST_F ( RT, CowReservationAdmission )
+{
+	if ( !RtCowVisibilityEnabled() )
+		GTEST_SKIP() << "run with MANTICORE_RT_COW_VISIBILITY=1";
+
+	static constexpr const char * COW_PATH = "test_cow_reservation_admission";
+	DeleteAttachTestFiles(COW_PATH);
+	Threads::CallCoroutine ( [&] {
+		CSphSchema tSchema;
+		CSphColumnInfo tField ( "body" );
+		tField.m_uFieldFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED;
+		tSchema.AddField(tField);
+		CSphColumnInfo tId ( "id", SPH_ATTR_BIGINT );
+		tSchema.AddAttr(tId,false);
+
+		auto pDict = sphCreateDictionaryCRC(tDictSettings,nullptr,pTok,"cow",false,32,nullptr,sError);
+		ASSERT_TRUE(pDict);
+		auto pIndex = sphCreateIndexRT("cow_reservation_admission",COW_PATH,tSchema,128*1024);
+		pIndex->SetTokenizer(pTok->Clone(SPH_CLONE_INDEX));
+		pIndex->SetDictionary(pDict->Clone());
+		pIndex->PostSetup();
+		StrVec_t dWarnings;
+		ASSERT_TRUE(pIndex->Prealloc(false,nullptr,dWarnings));
+
+		CSphIndexStatus tStatus;
+		pIndex->GetStatus(&tStatus);
+		// Separate opt-in integration test. A small fixed budget makes it
+		// possible to exercise refusal without large data fixtures.
+		if ( tStatus.m_iVisibilityReservationLimit!=32768 )
+			GTEST_SKIP() << "run with MANTICORE_RT_COW_TABLE_BUDGET_BYTES=32768";
+		std::vector<std::shared_ptr<const DocstoreReader_i>> dPinned;
+		CSphString sReadError;
+		for ( int i=0; i<4096; ++i )
+		{
+			auto pReader = pIndex->CreateReadSnapshot(&sReadError);
+			if ( !pReader )
+				break;
+			dPinned.push_back(std::move(pReader));
+		}
+		ASSERT_FALSE(dPinned.empty());
+		EXPECT_FALSE(sReadError.IsEmpty());
+		pIndex->GetStatus(&tStatus);
+		EXPECT_GT(tStatus.m_iVisibilityReservedBytes,0);
+		EXPECT_LE(tStatus.m_iVisibilityReservedBytes,tStatus.m_iVisibilityReservationLimit);
+		EXPECT_EQ(tStatus.m_iVisibilityRetainedBytes,0); // same publication, no retired bytes
+		EXPECT_EQ(tStatus.m_iVisibilityReservationRejects,1);
+		dPinned.pop_back();
+		auto pReader = pIndex->CreateReadSnapshot(&sReadError);
+		ASSERT_TRUE(pReader) << sReadError.cstr();
+		EXPECT_EQ(pReader->GetSnapshotCount(),0);
+		dPinned.clear();
+		pReader.reset();
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityReservedBytes,0);
+	});
+	DeleteAttachTestFiles(COW_PATH);
+}

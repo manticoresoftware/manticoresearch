@@ -1111,6 +1111,13 @@ struct CSphIndexStatus
 	int64_t			m_iVisibilityAdmittedAfterWait = 0;
 	int64_t			m_iVisibilityAdmissionTimeouts = 0;
 	int64_t			m_iVisibilityAdmissionWaiters = 0;
+	int64_t			m_iVisibilityReservedBytes = 0;
+	int64_t			m_iVisibilityReservationLimit = 0;
+	int64_t			m_iVisibilityGlobalReservedBytes = 0;
+	int64_t			m_iVisibilityGlobalReservationLimit = 0;
+	int64_t			m_iVisibilityReservationRejects = 0;
+	int64_t			m_iVisibilityWriterWaits = 0;
+	int64_t			m_iVisibilityWriterRejects = 0;
 	int64_t			m_iMapped = 0; // total size of mmapped files
 	union {
 		int64_t			m_iMappedResident = 0;	// size of mmaped which are in core

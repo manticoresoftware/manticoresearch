@@ -11516,6 +11516,13 @@ static void AddDiskIndexStatus ( VectorLike & dStatus, const CSphIndex * pIndex,
 			dStatus.MatchTupletf ( "visibility_admitted_after_wait", "%l", tStatus.m_iVisibilityAdmittedAfterWait );
 			dStatus.MatchTupletf ( "visibility_admission_timeouts", "%l", tStatus.m_iVisibilityAdmissionTimeouts );
 			dStatus.MatchTupletf ( "visibility_admission_waiters", "%l", tStatus.m_iVisibilityAdmissionWaiters );
+			dStatus.MatchTupletf ( "visibility_reserved_bytes", "%l", tStatus.m_iVisibilityReservedBytes );
+			dStatus.MatchTupletf ( "visibility_reservation_limit", "%l", tStatus.m_iVisibilityReservationLimit );
+			dStatus.MatchTupletf ( "visibility_global_reserved_bytes", "%l", tStatus.m_iVisibilityGlobalReservedBytes );
+			dStatus.MatchTupletf ( "visibility_global_reservation_limit", "%l", tStatus.m_iVisibilityGlobalReservationLimit );
+			dStatus.MatchTupletf ( "visibility_reservation_rejects", "%l", tStatus.m_iVisibilityReservationRejects );
+			dStatus.MatchTupletf ( "visibility_writer_waits", "%l", tStatus.m_iVisibilityWriterWaits );
+			dStatus.MatchTupletf ( "visibility_writer_rejects", "%l", tStatus.m_iVisibilityWriterRejects );
 		}
 		dStatus.MatchTupletf ( "optimizing", "%l", tStatus.m_iOptimizesCount );
 		dStatus.MatchTupletf ( "locked", "%d", tStatus.m_iLockCount );

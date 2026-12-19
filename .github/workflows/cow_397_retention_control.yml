@@ -1,0 +1,75 @@
+name: COW 397 retention admission controls
+run-name: COW - bounded read admission retry under retention pressure
+on:
+  push:
+    branches: [wip/397-cow-retention-control]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  control:
+    name: retry-${{ matrix.retry }}ms
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        retry: [0, 50, 250, 1000]
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download green Release test artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: 50339724661
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: release-artifact
+      - name: Extract and identify executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifact/extracted
+          tar -xf release-artifact/artifact.tar -C release-artifact/extracted build/src/searchd
+          {
+            release-artifact/extracted/build/src/searchd --version
+            sha256sum release-artifact/extracted/build/src/searchd
+            uname -a
+            nproc
+            free -h
+          } | tee environment.txt
+      - name: Run same workload with only admission retry changed
+        shell: bash
+        env:
+          RETRY: ${{ matrix.retry }}
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-retention-retry.py --binary release-artifact/extracted/build/src/searchd \
+            --label "retry-${RETRY}ms" --cow 1 --duration 180 --buckets 100 --bucket-size 5000 \
+            --slow-buckets 40 --mem-limit 8M --optimize-every 30 --sample-interval 1 \
+            --read-retry-ms "$RETRY" --query-cache --restart-check > experiment.log 2>&1
+      - name: Summarize logical requests, real admission failures and sampled memory
+        if: always()
+        shell: bash
+        env:
+          RETRY: ${{ matrix.retry }}
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-retention-summary.py "retry-${RETRY}ms" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs and samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retention-retry-${{ matrix.retry }}ms
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            environment.txt
+            experiment.log
+            retry-${{ matrix.retry }}ms/events.jsonl
+            retry-${{ matrix.retry }}ms/searchd.log
+            retry-${{ matrix.retry }}ms/stdout.log
+            retry-${{ matrix.retry }}ms/restart-stdout.log

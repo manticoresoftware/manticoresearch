@@ -9,26 +9,54 @@ mysql -h0 -P9306 -e "CREATE TABLE t (title text, n int); INSERT INTO t (id, titl
 ––– output –––
 0
 ––– input –––
-for q in "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297" "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 2 OFFSET 4294967296" "SELECT id FROM t ORDER BY id ASC LIMIT 2147483648" "SELECT id FROM t ORDER BY id ASC LIMIT -4294967297" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 4294967297" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION max_matches=4294967297"; do curl -s "http://localhost:9308/sql?mode=raw" --data-urlencode "query=$q" | jq -c 'if type=="array" then [.[0].data[].id] else . end'; done
+for q in "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297" "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 2 OFFSET 4294967296" "SELECT id FROM t ORDER BY id ASC LIMIT 2147483648" "SELECT id FROM t ORDER BY id ASC LIMIT -4294967297" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 4294967297" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION max_matches=4294967297"; do mysql -h0 -P9306 -e "$q" 2>&1; done
 ––– output –––
-{"error":"P01: limit out of bounds (limit=4294967297) near '4294967297'"}
-{"error":"P01: offset out of bounds (offset=4294967297) near '2'"}
-{"error":"P01: offset out of bounds (offset=4294967296) near '4294967296'"}
-{"error":"P01: limit out of bounds (limit=2147483648) near '2147483648'"}
-{"error":"P01: limit out of bounds (limit=-4294967297) near '4294967297'"}
-{"error":"P01: limit out of bounds (limit=4294967297) near '4294967297'"}
-{"error":"P01: offset out of bounds (offset=4294967297) near '2'"}
-{"error":"max_matches out of bounds (max_matches=4294967297)"}
+ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=4294967297) near '4294967297'
+ERROR 1064 (42000) at line 1: P01: offset out of bounds (offset=4294967297) near '2'
+ERROR 1064 (42000) at line 1: P01: offset out of bounds (offset=4294967296) near '4294967296'
+ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=2147483648) near '2147483648'
+ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=-4294967297) near '4294967297'
+ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=4294967297) near '4294967297'
+ERROR 1064 (42000) at line 1: P01: offset out of bounds (offset=4294967297) near '2'
+ERROR 1064 (42000) at line 1: max_matches out of bounds (max_matches=4294967297)
 ––– input –––
-for q in "SELECT id FROM t ORDER BY id ASC LIMIT 2147483647" "SELECT id FROM t ORDER BY id ASC LIMIT 1, 2 OPTION max_matches=2147483647" "SELECT id FROM t ORDER BY id ASC LIMIT 2 OFFSET 1" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 1, 2" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 2"; do curl -s "http://localhost:9308/sql?mode=raw" --data-urlencode "query=$q" | jq -c 'if type=="array" then [.[0].data[].id] else . end'; done
+for q in "SELECT id FROM t ORDER BY id ASC LIMIT 2147483647" "SELECT id FROM t ORDER BY id ASC LIMIT 1, 2 OPTION max_matches=2147483647" "SELECT id FROM t ORDER BY id ASC LIMIT 2 OFFSET 1" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 1, 2" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 2"; do mysql -h0 -P9306 -e "$q"; done
 ––– output –––
-[1,2,3,4,5]
-[2,3]
-[2,3]
-[4,3]
-[5,4]
++------+
+| id   |
++------+
+|    1 |
+|    2 |
+|    3 |
+|    4 |
+|    5 |
++------+
++------+
+| id   |
++------+
+|    2 |
+|    3 |
++------+
++------+
+| id   |
++------+
+|    2 |
+|    3 |
++------+
++------+
+| id   |
++------+
+|    4 |
+|    3 |
++------+
++------+
+| id   |
++------+
+|    5 |
+|    4 |
++------+
 ––– input –––
-for q in '"limit":2147483648' '"limit":-2147483649' '"size":4294967297' '"offset":4294967296,"limit":1' '"from":4294967297,"size":2' '"max_matches":4294967297' '"options":{"max_matches":4294967297}'; do curl -s http://localhost:9308/search -d "{\"table\":\"t\",$q,\"sort\":[{\"id\":\"asc\"}]}" | jq -c 'if .error then . else [.hits.hits[]._id] end'; done
+for q in '"limit":2147483648' '"limit":-2147483649' '"size":4294967297' '"offset":4294967296,"limit":1' '"from":4294967297,"size":2' '"max_matches":4294967297' '"options":{"max_matches":4294967297}'; do curl -s http://localhost:9308/search -d "{\"table\":\"t\",$q,\"sort\":[{\"id\":\"asc\"}],\"_source\":\"id\"}"; echo; done
 ––– output –––
 {"error":"limit out of bounds (limit=2147483648)"}
 {"error":"limit out of bounds (limit=-2147483649)"}
@@ -38,8 +66,8 @@ for q in '"limit":2147483648' '"limit":-2147483649' '"size":4294967297' '"offset
 {"error":"max_matches out of bounds (max_matches=4294967297)"}
 {"error":"max_matches out of bounds (max_matches=4294967297)"}
 ––– input –––
-for q in '"limit":2147483647,"max_matches":3' '"size":2,"from":1' '"limit":2,"offset":1,"options":{"max_matches":2147483647}'; do curl -s http://localhost:9308/search -d "{\"table\":\"t\",$q,\"sort\":[{\"id\":\"asc\"}]}" | jq -c 'if .error then . else [.hits.hits[]._id] end'; done
+for q in '"limit":2147483647,"max_matches":3' '"size":2,"from":1' '"limit":2,"offset":1,"options":{"max_matches":2147483647}'; do curl -s http://localhost:9308/search -d "{\"table\":\"t\",$q,\"sort\":[{\"id\":\"asc\"}],\"_source\":\"id\"}" | grep -o '"_id":[0-9]*' | paste -sd' '; done
 ––– output –––
-[1,2,3]
-[2,3]
-[2,3]
+"_id":1 "_id":2 "_id":3
+"_id":2 "_id":3
+"_id":2 "_id":3

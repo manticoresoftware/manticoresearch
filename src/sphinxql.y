@@ -1319,7 +1319,8 @@ opt_int:
 	// empty
 	| TOK_CONST_INT
 		{
-			pParser->SetGroupbyLimit ( $1.GetValueInt() );
+			if ( !pParser->SetGroupbyLimit ( $1.GetValueInt() ) )
+				YYERROR;
 		}
 	;
 

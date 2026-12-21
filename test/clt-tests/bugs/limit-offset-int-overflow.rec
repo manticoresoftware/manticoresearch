@@ -140,3 +140,36 @@ for q in "SELECT id FROM t ORDER BY id ASC LIMIT 3, 2147483647" "SELECT id FROM 
 |    6 | f     |
 |    7 | g     |
 +------+-------+
+––– input –––
+for q in "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION cutoff=4294967297" "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION max_query_time=4294967297" "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION threads=4294967297" "SELECT n, count(*) FROM t GROUP 4294967297 BY n" "SELECT id FROM t WHERE knn(vec, 4294967297, (1,2))" "SELECT id FROM t WHERE knn(vec, 5, (1,2), {ef=4294967297})" "SELECT id FROM t WHERE knn(vec, 5, (1,2), {k=4294967297})"; do mysql -h0 -P9306 -e "$q" 2>&1; done
+––– output –––
+ERROR 1064 (42000) at line 1: cutoff out of bounds (cutoff=4294967297)
+ERROR 1064 (42000) at line 1: max_query_time out of bounds (max_query_time=4294967297)
+ERROR 1064 (42000) at line 1: threads out of bounds (threads=4294967297)
+ERROR 1064 (42000) at line 1: P01: group by limit out of bounds (limit=4294967297) near '4294967297 BY n'
+ERROR 1064 (42000) at line 1: P01: k out of bounds (k=4294967297) near ')'
+ERROR 1064 (42000) at line 1: P01: Unable to parse KNN option 'ef' near ')'
+ERROR 1064 (42000) at line 1: P01: Unable to parse KNN option 'k' near ')'
+––– input –––
+mysql -h0 -P9306 -e "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION cutoff=2147483647, max_query_time=2147483647"
+––– output –––
++------+
+| id   |
++------+
+|    1 |
+|    2 |
+|    3 |
++------+
+––– input –––
+for q in '"cutoff":4294967297' '"options":{"cutoff":4294967297}' '"knn":{"field":"vec","query":[1,2],"k":4294967297}' '"aggs":{"g":{"terms":{"field":"n","size":4294967297}}}' '"aggs":{"g":{"terms":{"field":"n","shard_size":4294967297}}}' '"aggs":{"g":{"composite":{"size":4294967297,"sources":[{"n":{"terms":{"field":"n"}}}]}}}'; do curl -s http://localhost:9308/search -d "{\"table\":\"t\",$q}"; echo; done
+––– output –––
+{"error":"cutoff out of bounds (cutoff=4294967297)"}
+{"error":"cutoff out of bounds (cutoff=4294967297)"}
+{"error":"k out of bounds (k=4294967297)"}
+{"error":"size out of bounds (size=4294967297)"}
+{"error":"shard_size out of bounds (shard_size=4294967297)"}
+{"error":"size out of bounds (size=4294967297)"}
+––– input –––
+curl -s http://localhost:9308/search -d '{"table":"t","limit":0,"cutoff":2147483647,"aggs":{"g":{"terms":{"field":"n","size":2147483647}}}}' | grep -o '"doc_count":1' | wc -l
+––– output –––
+5

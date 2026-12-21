@@ -486,7 +486,7 @@ public:
 	bool			UpdateVecArrayAttr ( const SqlNode_t & tName, const SqlNode_t & dValues );
 	const char *	GetLastError() const { return m_pParseError ? m_pParseError->cstr() : "syntax error"; }
 	void			UpdateStringAttr ( const SqlNode_t & tCol, const SqlNode_t & tStr );
-	void			SetGroupbyLimit ( int iLimit );
+	bool			SetGroupbyLimit ( int64_t iLimit );
 	bool			SetLimit ( int64_t iOffset, int64_t iLimit );
 	bool			SetOuterLimit ( int64_t iOffset, int64_t iLimit );
 
@@ -891,11 +891,21 @@ AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphS
 	if ( sValue.cstr() && !CheckInteger ( sOpt, sValue, sError ) )
 		return AddOption_e::FAILED;
 
+	// these are int in CSphQuery, but come as int64; don't let them wrap around
+	const Option_e dIntRangeOptions[] =
+	{
+		Option_e::MAX_MATCHES, Option_e::CUTOFF, Option_e::MAX_QUERY_TIME, Option_e::RETRY_COUNT, Option_e::RETRY_DELAY,
+		Option_e::AGENT_QUERY_TIMEOUT, Option_e::THREADS, Option_e::MAXMATCH_THRESH, Option_e::DISTINCT_THRESH,
+		Option_e::EXPANSION_LIMIT, Option_e::JOIN_BATCH_SIZE, Option_e::EMBEDDINGS_THREADS, Option_e::RANK_CONSTANT,
+		Option_e::WINDOW_SIZE
+	};
+
+	if ( ( iValue<INT_MIN || iValue>INT_MAX ) && ::any_of ( dIntRangeOptions, [eOpt] ( auto i ) { return i==eOpt; } ) )
+		return FAILED ( "%s out of bounds (%s=" INT64_FMT ")", sOpt.cstr(), sOpt.cstr(), iValue );
+
 	switch ( eOpt )
 	{
 	case Option_e::MAX_MATCHES: // else if ( sOpt=="max_matches" )
-		if ( iValue<INT_MIN || iValue>INT_MAX )
-			return FAILED ( "max_matches out of bounds (max_matches=" INT64_FMT ")", iValue );
 		tQuery.m_iMaxMatches = (int)iValue;
 		tQuery.m_bExplicitMaxMatches = true;
 		break;
@@ -1773,9 +1783,18 @@ void SqlParser_c::AddGroupBy ( const SqlNode_t & tGroupBy )
 }
 
 
-void SqlParser_c::SetGroupbyLimit ( int iLimit )
+bool SqlParser_c::SetGroupbyLimit ( int64_t iLimit )
 {
-	m_pQuery->m_iGroupbyLimit = iLimit;
+	if ( iLimit>INT_MAX )
+	{
+		CSphString sError;
+		sError.SetSprintf ( "group by limit out of bounds (limit=" INT64_FMT ")", iLimit );
+		yyerror ( this, sError.cstr() );
+		return false;
+	}
+
+	m_pQuery->m_iGroupbyLimit = (int)iLimit;
+	return true;
 }
 
 bool SqlParser_c::AddDistinct ( SqlNode_t * pNewExpr, SqlNode_t * pStart, SqlNode_t * pEnd )
@@ -1985,7 +2004,7 @@ static bool ParseKNNOption ( const CSphNamedVariant & tOpt, KnnSearchSettings_t 
 		if ( tOpt.m_eType!=VariantType_e::BIGINT )
 			return false;
 
-		if ( tOpt.m_iValue < 0 )
+		if ( tOpt.m_iValue < 0 || tOpt.m_iValue > INT_MAX )
 			return false;
 
 		tKNN.m_iEf = (int)tOpt.m_iValue;
@@ -2036,10 +2055,10 @@ static bool ParseKNNOption ( const CSphNamedVariant & tOpt, KnnSearchSettings_t 
 	}
 	else if ( sName=="k" )
 	{
-		if ( tOpt.m_eType!=VariantType_e::BIGINT )
+		if ( tOpt.m_eType!=VariantType_e::BIGINT || tOpt.m_iValue<INT_MIN || tOpt.m_iValue>INT_MAX )
 			return false;
 
-		tKNN.m_iK = tOpt.m_iValue;
+		tKNN.m_iK = (int)tOpt.m_iValue;
 		return true;
 	}
 
@@ -2049,14 +2068,22 @@ static bool ParseKNNOption ( const CSphNamedVariant & tOpt, KnnSearchSettings_t 
 
 bool SqlParser_c::SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb )
 {
-	int iK = tK.GetValueInt();
+	int64_t iK = tK.GetValueInt();
 	if ( iK <= 0 )
 	{
 		yyerror ( this, "k parameter must be positive" );
 		return false;
 	}
 
-	return SetKNN ( tAttr, iK, tValues, pOpts, bAutoEmb );
+	if ( iK > INT_MAX )
+	{
+		CSphString sError;
+		sError.SetSprintf ( "k out of bounds (k=" INT64_FMT ")", iK );
+		yyerror ( this, sError.cstr() );
+		return false;
+	}
+
+	return SetKNN ( tAttr, (int)iK, tValues, pOpts, bAutoEmb );
 }
 
 

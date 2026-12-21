@@ -1738,6 +1738,7 @@ public:
 	bool				Reconfigure ( CSphReconfigureSetup & tSetup ) final;
 	RtActionResult_e ReconfigureResult ( CSphReconfigureSetup & tSetup ) final;
 	int64_t				GetLastFlushTimestamp() const final;
+	void				EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept final;
 	void				ProhibitSave() final;
 	void				EnableSave() final;
 	bool				IsSaveEnabled() const final;
@@ -1796,6 +1797,7 @@ private:
 	Coro::Waitable_T<int>		m_tNSavesNow { 0 };			// N of merge segment routines running right now
 	CSphVector<int>				m_dSavingTickets GUARDED_BY ( m_tWorkers.SerialChunkAccess() );			// segments which are currently in saving to disk chunk(s)
 	mutable GuardedTimer_c		m_dSavingTimer;
+	GuardedTimer_c				m_tPeriodicFlush { szPeriodicFlush };
 
 	Coro::Waitable_T<int>		m_tBackgroundRoutines { 0 };
 
@@ -2405,6 +2407,13 @@ void RtIndex_c::ForceRamFlush ( const char* szReason )
 int64_t RtIndex_c::GetLastFlushTimestamp() const
 {
 	return m_tmSaved;
+}
+
+
+void RtIndex_c::EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept
+{
+	m_tPeriodicFlush.SetHandler ( std::move ( fnOnTimer ) );
+	m_tPeriodicFlush.EngageAt ( iTimeStampUS );
 }
 
 

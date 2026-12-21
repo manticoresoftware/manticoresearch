@@ -3,6 +3,7 @@ LIMIT, OFFSET and max_matches are parsed as 64-bit integers but stored as int. V
 to 32 bits without an error, so LIMIT 4294967297 returned 1 row, OFFSET 4294967296 returned the first page, JSON
 "limit":2147483648 returned no hits and "max_matches":4294967297 became 1. They must fail with an "out of bounds" error,
 in SQL (also the outer LIMIT of a subselect and OPTION max_matches) and in JSON (limit/size, offset/from, max_matches).
+Offset + limit must not overflow int either: LIMIT 3, 2147483647 used to return no rows.
 ––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE t (title text, n int); INSERT INTO t (id, title, n) VALUES (1,'a',1),(2,'b',2),(3,'c',3),(4,'d',4),(5,'e',5)"; echo $?
@@ -71,3 +72,29 @@ for q in '"limit":2147483647,"max_matches":3' '"size":2,"from":1' '"limit":2,"of
 "_id":1 "_id":2 "_id":3
 "_id":2 "_id":3
 "_id":2 "_id":3
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t2 (title text, n int); INSERT INTO t2 (id, title, n) VALUES (6,'f',6),(7,'g',7); CREATE TABLE d type='distributed' local='t' local='t2'"; echo $?
+––– output –––
+0
+––– input –––
+for q in "SELECT id FROM t ORDER BY id ASC LIMIT 3, 2147483647" "SELECT id FROM t LIMIT 3, 2147483647" "SELECT id, title FROM d ORDER BY id ASC LIMIT 4, 2147483647"; do mysql -h0 -P9306 -e "$q"; done
+––– output –––
++------+
+| id   |
++------+
+|    4 |
+|    5 |
++------+
++------+
+| id   |
++------+
+|    4 |
+|    5 |
++------+
++------+-------+
+| id   | title |
++------+-------+
+|    5 | e     |
+|    6 | f     |
+|    7 | g     |
++------+-------+

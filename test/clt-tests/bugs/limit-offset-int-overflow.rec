@@ -3,6 +3,8 @@ LIMIT, OFFSET and max_matches are parsed as 64-bit integers but stored as int. V
 to 32 bits without an error, so LIMIT 4294967297 returned 1 row, OFFSET 4294967296 returned the first page, JSON
 "limit":2147483648 returned no hits and "max_matches":4294967297 became 1. They must fail with an "out of bounds" error,
 in SQL (also the outer LIMIT of a subselect and OPTION max_matches) and in JSON (limit/size, offset/from, max_matches).
+The SQL LIMIT row count is the exception: as in MySQL, a value above the int range (LIMIT 18446744073709551615 is how
+MySQL clients ask for "all rows") is capped and returns all rows.
 Offset + limit must not overflow int either: LIMIT 3, 2147483647 used to return no rows.
 ––– block: ../base/start-searchd –––
 ––– input –––
@@ -10,16 +12,56 @@ mysql -h0 -P9306 -e "CREATE TABLE t (title text, n int); INSERT INTO t (id, titl
 ––– output –––
 0
 ––– input –––
-for q in "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297" "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 2 OFFSET 4294967296" "SELECT id FROM t ORDER BY id ASC LIMIT 2147483648" "SELECT id FROM t ORDER BY id ASC LIMIT -4294967297" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 4294967297" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION max_matches=4294967297"; do mysql -h0 -P9306 -e "$q" 2>&1; done
+for q in "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 2 OFFSET 4294967296" "SELECT id FROM t ORDER BY id ASC LIMIT -4294967297" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 4294967297, 2" "SELECT id FROM t ORDER BY id ASC LIMIT 3 OPTION max_matches=4294967297"; do mysql -h0 -P9306 -e "$q" 2>&1; done
 ––– output –––
-ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=4294967297) near '4294967297'
 ERROR 1064 (42000) at line 1: P01: offset out of bounds (offset=4294967297) near '2'
 ERROR 1064 (42000) at line 1: P01: offset out of bounds (offset=4294967296) near '4294967296'
-ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=2147483648) near '2147483648'
 ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=-4294967297) near '4294967297'
-ERROR 1064 (42000) at line 1: P01: limit out of bounds (limit=4294967297) near '4294967297'
 ERROR 1064 (42000) at line 1: P01: offset out of bounds (offset=4294967297) near '2'
 ERROR 1064 (42000) at line 1: max_matches out of bounds (max_matches=4294967297)
+––– input –––
+for q in "SELECT id FROM t ORDER BY id ASC LIMIT 4294967297" "SELECT id FROM t ORDER BY id ASC LIMIT 2147483648" "SELECT id FROM t ORDER BY id ASC LIMIT 2, 18446744073709551615" "SELECT id FROM t ORDER BY id ASC LIMIT 18446744073709551615 OFFSET 2" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 18446744073709551615) ORDER BY id DESC LIMIT 1, 18446744073709551615"; do mysql -h0 -P9306 -e "$q" 2>&1; done
+––– output –––
++------+
+| id   |
++------+
+|    1 |
+|    2 |
+|    3 |
+|    4 |
+|    5 |
++------+
++------+
+| id   |
++------+
+|    1 |
+|    2 |
+|    3 |
+|    4 |
+|    5 |
++------+
++------+
+| id   |
++------+
+|    3 |
+|    4 |
+|    5 |
++------+
++------+
+| id   |
++------+
+|    3 |
+|    4 |
+|    5 |
++------+
++------+
+| id   |
++------+
+|    4 |
+|    3 |
+|    2 |
+|    1 |
++------+
 ––– input –––
 for q in "SELECT id FROM t ORDER BY id ASC LIMIT 2147483647" "SELECT id FROM t ORDER BY id ASC LIMIT 1, 2 OPTION max_matches=2147483647" "SELECT id FROM t ORDER BY id ASC LIMIT 2 OFFSET 1" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 1, 2" "SELECT * FROM (SELECT id FROM t ORDER BY id ASC LIMIT 5) ORDER BY id DESC LIMIT 2"; do mysql -h0 -P9306 -e "$q"; done
 ––– output –––

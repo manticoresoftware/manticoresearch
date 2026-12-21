@@ -2684,13 +2684,16 @@ int SqlParser_c::AllocNamedVec ()
 	return 0;
 }
 
-// limit and offset are int in CSphQuery, but come from the parser as int64; don't let them wrap around
-static bool CheckLimit ( SqlParserTraits_c * pParser, int64_t iOffset, int64_t iLimit )
+// limit and offset are int in CSphQuery, but come from the parser as int64; don't let them wrap around.
+// A row count above INT_MAX is capped, as in MySQL: clients send LIMIT 18446744073709551615 for "all rows"
+static bool CheckLimit ( SqlParserTraits_c * pParser, int64_t iOffset, int64_t & iLimit )
 {
+	iLimit = Min ( iLimit, (int64_t)INT_MAX );
+
 	CSphString sError;
 	if ( iOffset<INT_MIN || iOffset>INT_MAX )
 		sError.SetSprintf ( "offset out of bounds (offset=" INT64_FMT ")", iOffset );
-	else if ( iLimit<INT_MIN || iLimit>INT_MAX )
+	else if ( iLimit<INT_MIN )
 		sError.SetSprintf ( "limit out of bounds (limit=" INT64_FMT ")", iLimit );
 	else
 		return true;

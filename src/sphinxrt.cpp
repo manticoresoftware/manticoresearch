@@ -1795,7 +1795,7 @@ private:
 	int							m_iSavedGeneration = 0;		// SaveDiskChunk() increases generation on finish
 	Coro::Waitable_T<int>		m_tNSavesNow { 0 };			// N of merge segment routines running right now
 	CSphVector<int>				m_dSavingTickets GUARDED_BY ( m_tWorkers.SerialChunkAccess() );			// segments which are currently in saving to disk chunk(s)
-	mutable MiniTimer_c			m_dSavingTimer;
+	mutable GuardedTimer_c		m_dSavingTimer;
 
 	Coro::Waitable_T<int>		m_tBackgroundRoutines { 0 };
 
@@ -2022,13 +2022,14 @@ public:
 
 RtIndex_c::~RtIndex_c ()
 {
+	// before the serial worker: a due autoflush callback must not post work to it after this point
+	m_dSavingTimer.Cancel();
+
 	if ( Threads::IsInsideCoroutine())
 	{
 		// From serial worker resuming on Wait() will happen after whole merger coroutine finished.
 		ScopedScheduler_c tSerialFiber { m_tWorkers.SerialChunkAccess() };
 		TRACE_SCHED ( "rt", "~RtIndex_c" );
-
-		m_dSavingTimer.UnEngage();
 
 		m_tSaving.SetShutdownFlag();
 		StopMergeSegmentsWorker();

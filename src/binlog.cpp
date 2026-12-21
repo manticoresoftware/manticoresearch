@@ -183,7 +183,7 @@ public:
 	bool NotifyIndexFlush ( int64_t iFlushedTID, const char * szIndexName, Shutdown_e eShutdown, ForceSave_e eForceSave ) EXCLUDES ( m_tWriteAccess );
 	void AdoptIndex ( int iExt, const BinlogIndexInfo_t & tIdx ) REQUIRES ( m_tLogFilesAccess );
 	void AdoptFile ( int iExt ) REQUIRES ( m_tLogFilesAccess );
-	void OpenNewLog ( BinlogFileState_e eState = BinlogFileState_e::OK ) REQUIRES ( m_tWriteAccess );
+	bool OpenNewLog ( BinlogFileState_e eState = BinlogFileState_e::OK ) REQUIRES ( m_tWriteAccess );
 	int64_t LastTidFor ( const CSphString & sIndex ) const noexcept EXCLUDES ( m_tLogFilesAccess );
 
 	void LockWriter () ACQUIRE ( m_tWriteAccess );
@@ -195,8 +195,8 @@ private:
 	void DoCacheWrite () EXCLUDES ( m_tLogFilesAccess ) REQUIRES ( m_tWriteAccess );
 	void CheckDoRestart () REQUIRES ( m_tWriteAccess );
 	bool CheckDoFlush () REQUIRES ( m_tWriteAccess );
-	void SaveMeta () EXCLUDES ( m_tLogFilesAccess ) ;
-	void FixNofFiles ( int iFiles ) const;
+	bool SaveMeta () EXCLUDES ( m_tLogFilesAccess ) ;
+	void UnlinkRemovedFiles ( const IntVec_t & dExts, bool bMetaSaved ) const;
 };
 
 using SingleBinlogPtr = CSphRefcountedPtr<SingleBinlog_c>;
@@ -235,6 +235,11 @@ private:
 	mutable Threads::Coro::RWLock_c m_tHashAccess;
 	SmallStringHash_T<SingleBinlogPtr> m_hBinlogs GUARDED_BY ( m_tHashAccess );
 
+	// same binlogs as m_hBinlogs, under a lock that is never held while waiting for m_tHashAccess or a binlog writer;
+	// lets SaveMeta and the flush task walk the binlogs while a writer holds m_tHashAccess or a binlog writer lock
+	mutable Threads::Coro::RWLock_c m_tBinlogsListAccess;
+	CSphVector<SingleBinlogPtr> m_dBinlogsList GUARDED_BY ( m_tBinlogsListAccess );
+
 	int						m_iLockFD = -1;
 
 	CSphString				m_sLogPath;
@@ -255,7 +260,6 @@ private:
 	CSphString				m_sBinlogFileNameTemplate;
 
 	std::atomic<int>		m_iNextBinlog { 0 };
-	std::atomic<int>		m_iNumFiles { 0 };
 
 private:
 
@@ -267,12 +271,12 @@ private:
 	DWORD					LoadMeta ();
 	void					PreflightReplayVersion ( DWORD uMetaVersion );
 	enum SaveMeta_e : bool { eNoForce, eForce };
-	bool					DoSaveMeta ( IntVec_t dFiles, SaveMeta_e eForce ) EXCLUDES ( m_tCurrentFilesAccess );
-	void					SaveMeta () EXCLUDES ( m_tHashAccess ) EXCLUDES ( m_tCurrentFilesAccess );
-	void					SaveMetaUnlock ( SaveMeta_e eForce = eNoForce ) REQUIRES_SHARED ( m_tHashAccess ) EXCLUDES ( m_tCurrentFilesAccess );
-	IntVec_t				CollectBinlogFiles() EXCLUDES ( m_tHashAccess );
-	IntVec_t				CollectBinlogFilesUnlock() REQUIRES_SHARED ( m_tHashAccess );
-	bool					CompareCurrentFiles ( const IntVec_t & dFiles ) EXCLUDES ( m_tCurrentFilesAccess );
+	bool					WriteMetaFile ( const IntVec_t & dFiles ) REQUIRES ( m_tCurrentFilesAccess );
+	bool					SaveMeta ( SaveMeta_e eForceSave = eNoForce ) EXCLUDES ( m_tCurrentFilesAccess, m_tBinlogsListAccess );
+	IntVec_t				CollectBinlogFiles() REQUIRES ( m_tCurrentFilesAccess ) EXCLUDES ( m_tBinlogsListAccess );
+
+	void					RegisterBinlog ( const SingleBinlogPtr & pBinlog ) EXCLUDES ( m_tBinlogsListAccess );
+	SingleBinlogPtr			UnregisterBinlog ( const SingleBinlog_c * pBinlog ) EXCLUDES ( m_tBinlogsListAccess );
 
 	void					LockBinlog ();
 	void					UnlockBinlog ();
@@ -292,7 +296,6 @@ private:
 	void MakeBinlogFilenameTemplate () noexcept;
 
 	int NextBinlogExt();
-	void FixNofFiles ( int iFiles );
 };
 
 std::unique_ptr<Binlog_c>		g_pRtBinlog;
@@ -652,14 +655,12 @@ bool SingleBinlog_c::NotifyIndexFlush ( int64_t iFlushedTID, const char * szFlus
 	ScopedBinlogMutex_t tLock ( m_tWriteAccess );
 
 	bool bCurrentLogAbandoned = false;
-	int iPreflushFiles = 0;
 	int iFinalFiles = 0;
+	IntVec_t dRemoved;
 
 	{
 		Threads::SccWL_t tLogLock ( m_tLogFilesAccess );
 		assert ( eShutdown || m_dLogFiles.GetLength () );
-
-		iPreflushFiles = m_dLogFiles.GetLength ();
 
 		// loop through all log files, and check if we can unlink any
 		ARRAY_FOREACH ( iLog, m_dLogFiles )
@@ -694,10 +695,8 @@ bool SingleBinlog_c::NotifyIndexFlush ( int64_t iFlushedTID, const char * szFlus
 				bCurrentLogAbandoned = true;
 			}
 
-			// do unlink
-			CSphString sLog = m_pOwner->MakeBinlogName ( tLog.m_iExt );
-			if ( ::unlink ( sLog.cstr () ) )
-				sphWarning ( "binlog: failed to unlink %s: %s", sLog.cstr (), strerrorm ( errno ) );
+			// unlink it only after meta stops listing it
+			dRemoved.Add ( tLog.m_iExt );
 
 			// we need to reset it, otherwise there might be leftover data after last Remove()
 			m_dLogFiles[iLog] = {};
@@ -707,21 +706,30 @@ bool SingleBinlog_c::NotifyIndexFlush ( int64_t iFlushedTID, const char * szFlus
 		iFinalFiles = m_dLogFiles.GetLength();
 	} // release m_tLogFilesAccess
 
-	if ( bCurrentLogAbandoned && !eShutdown )
-	{
-		// if all logs were closed, we can rewind binlog file ext back to 0
-		if ( !iFinalFiles )
-			FixNofFiles ( iPreflushFiles );
+	// meta first, unlink then: a stop between the two leaves an unlisted file, never a listed missing one
+	bool bMetaSaved = true;
+	if ( bCurrentLogAbandoned && !eShutdown && eAction!=DropTable )
+		bMetaSaved = OpenNewLog (); // one save: lists the new log, drops the removed ones
+	else if ( !dRemoved.IsEmpty() || eAction!=NoSave )
+		bMetaSaved = SaveMeta();
+	UnlinkRemovedFiles ( dRemoved, bMetaSaved );
 
-		// if current log was closed, we need a new one (it will automatically save meta, too)
-		if ( eAction!=DropTable )
-			OpenNewLog ();
-	} else if ( iPreflushFiles!=iFinalFiles || eAction!=NoSave )
-	{
-		// if we unlinked any logs, we need to save meta, too
-		SaveMeta();
-	}
 	return iFinalFiles==0;
+}
+
+
+void SingleBinlog_c::UnlinkRemovedFiles ( const IntVec_t & dExts, bool bMetaSaved ) const
+{
+	// meta not saved: the old meta on disk still lists the files, so keep them for replay
+	if ( !bMetaSaved )
+		return;
+
+	for ( int iExt : dExts )
+	{
+		CSphString sLog = m_pOwner->MakeBinlogName ( iExt );
+		if ( ::unlink ( sLog.cstr () ) )
+			sphWarning ( "binlog: failed to unlink %s: %s", sLog.cstr (), strerrorm ( errno ) );
+	}
 }
 
 
@@ -759,35 +767,25 @@ void SingleBinlog_c::AdoptFile ( int iExt )
 }
 
 
-void SingleBinlog_c::OpenNewLog ( BinlogFileState_e eState )
+bool SingleBinlog_c::OpenNewLog ( BinlogFileState_e eState )
 {
 	MEMORY ( MEM_BINLOG );
 
-	// calc new ext
-	int iExt = 0;
+	// calc new ext; m_dLogFiles changes only under m_tWriteAccess (held here) or in single-threaded replay/shutdown
+	int iExt = -1;
 	{
-		Threads::SccWL_t tLogLock ( m_tLogFilesAccess );
+		Threads::SccRL_t tLogLock ( m_tLogFilesAccess );
 		if ( !m_dLogFiles.IsEmpty () )
 			iExt = m_dLogFiles.Last ().m_iExt;
-
-		if ( eState==BinlogFileState_e::OK || iExt<0 )
-		{
-			iExt = m_pOwner->NextBinlogExt ();
-			BinlogFileDesc_t tLog;
-			tLog.m_iExt = iExt;
-			m_dLogFiles.Add ( std::move ( tLog ) );
-		}
 	}
 
-	// update meta first then only remove binlog file
-	SaveMeta ();
+	// reusing the last (empty or useless) binlog of a replay: it is listed already and gets truncated below
+	bool bNewExt = ( eState==BinlogFileState_e::OK || iExt<0 );
+	if ( bNewExt )
+		iExt = m_pOwner->NextBinlogExt ();
 
-	// create file
+	// create the file before any meta can list it: a stop in between leaves an unlisted file, never a listed missing one
 	CSphString sLog = m_pOwner->MakeBinlogName ( iExt );
-
-	if ( eState!=BinlogFileState_e::OK && eState!=BinlogFileState_e::ERROR_NON_READABLE ) // reuse the last binlog since it is empty or useless.
-		::unlink ( sLog.cstr () );
-
 	CSphString sError;
 	if ( !m_tWriter.OpenFile ( sLog, sError ) )
 		sphDie ( "failed to create %s: %s errno=%d, error=%s", sLog.cstr (), sError.cstr (), errno, strerrorm ( errno ) );
@@ -795,6 +793,16 @@ void SingleBinlog_c::OpenNewLog ( BinlogFileState_e eState )
 	// emit header
 	m_tWriter.PutDword ( BINLOG_HEADER_MAGIC_SPBL );
 	m_tWriter.PutDword ( BINLOG_VERSION );
+
+	if ( bNewExt )
+	{
+		Threads::SccWL_t tLogLock ( m_tLogFilesAccess );
+		BinlogFileDesc_t tLog;
+		tLog.m_iExt = iExt;
+		m_dLogFiles.Add ( std::move ( tLog ) );
+	}
+
+	return SaveMeta ();
 }
 
 
@@ -830,20 +838,18 @@ void SingleBinlog_c::UnlockWriter ()
 
 void SingleBinlog_c::RemoveLastEmptyLog ()
 {
+	IntVec_t dRemoved;
 	{
 		Threads::SccWL_t tLock { m_tLogFilesAccess };
 		assert ( !m_dLogFiles.IsEmpty () && m_dLogFiles.Last ().m_dIndexInfos.IsEmpty () );
-		// do unlink
-		CSphString sLog = m_pOwner->MakeBinlogName ( m_dLogFiles.Last ().m_iExt );
-		if ( ::unlink ( sLog.cstr () ) )
-			sphWarning ( "binlog: failed to unlink abandoned %s: %s", sLog.cstr (), strerrorm ( errno ) );
+		dRemoved.Add ( m_dLogFiles.Last ().m_iExt );
 
 		// quit tracking it
 		m_dLogFiles.Pop ();
 	}
 
-	// if we unlinked any logs, we need to save meta, too
-	SaveMeta ();
+	// meta first, unlink then
+	UnlinkRemovedFiles ( dRemoved, SaveMeta () );
 }
 
 
@@ -965,15 +971,9 @@ bool SingleBinlog_c::CheckDoFlush ()
 }
 
 
-void SingleBinlog_c::SaveMeta ()
+bool SingleBinlog_c::SaveMeta ()
 {
-	m_pOwner->SaveMeta ();
-}
-
-
-void SingleBinlog_c::FixNofFiles ( int iFiles ) const
-{
-	m_pOwner->FixNofFiles (iFiles);
+	return m_pOwner->SaveMeta ();
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1000,6 +1000,7 @@ SingleBinlog_c* Binlog_c::GetWriteIndexBinlog ( const char* szIndexName, bool bO
 
 		m_hBinlogs.Add ( SingleBinlogPtr { new SingleBinlog_c (this) }, szIndexName );
 		pVal = m_hBinlogs ( szIndexName );
+		RegisterBinlog ( *pVal );
 		if ( bOpenNewLog )
 		{
 			pVal->Ptr ()->LockWriter ();
@@ -1007,7 +1008,7 @@ SingleBinlog_c* Binlog_c::GetWriteIndexBinlog ( const char* szIndexName, bool bO
 		}
 	}
 	assert ( pVal );
-	// OpenNewLog invokes SaveMeta, which excludes m_tHashAccess
+	// OpenNewLog invokes SaveMeta; it does not need m_tHashAccess, but no reason to hold the w-lock that long
 	if ( bOpenNewLog )
 		pVal->Ptr ()->OpenNewLog ();
 
@@ -1044,6 +1045,7 @@ SingleBinlog_c * Binlog_c::GetSingleWriteIndexBinlog ( bool bOpenNewLog ) NO_THR
 
 		m_hBinlogs.Add ( SingleBinlogPtr{new SingleBinlog_c ( this )}, "common" );
 		pVal = &m_hBinlogs.begin ()->second;
+		RegisterBinlog ( *pVal );
 		if ( bOpenNewLog )
 		{
 			pVal->Ptr()->LockWriter();
@@ -1051,7 +1053,7 @@ SingleBinlog_c * Binlog_c::GetSingleWriteIndexBinlog ( bool bOpenNewLog ) NO_THR
 		}
 	}
 	assert ( pVal );
-	// OpenNewLog invokes SaveMeta, which excludes m_tHashAccess
+	// OpenNewLog invokes SaveMeta; it does not need m_tHashAccess, but no reason to hold the w-lock that long
 	if ( bOpenNewLog )
 		pVal->Ptr ()->OpenNewLog ();
 
@@ -1109,12 +1111,16 @@ bool Binlog_c::FinalizeForShutdown ( CSphString & sError )
 	for ( auto & pBinlog : dBinlogs )
 		pBinlog->Deinit();
 
-	IntVec_t dFiles = CollectBinlogFiles();
-	int iRecoveryFiles = dFiles.GetLength();
-	if ( !DoSaveMeta ( std::move ( dFiles ), eForce ) )
+	if ( !SaveMeta ( eForce ) )
 	{
 		sError.SetSprintf ( "shutdown incomplete: failed to commit binlog metadata in '%s'", m_sLogPath.cstr() );
 		return false;
+	}
+
+	int iRecoveryFiles = 0;
+	{
+		Threads::SccRL_t tLock { m_tCurrentFilesAccess };
+		iRecoveryFiles = m_dCurrentFiles.GetLength();
 	}
 
 	if ( iRecoveryFiles )
@@ -1162,31 +1168,26 @@ void Binlog_c::NotifyIndexFlush ( int64_t iFlushedTID, const char* szFlushedInde
 		return;
 	}
 
-	Threads::SccWL_t tLock ( m_tHashAccess );
-	auto pSingleBinlog = GetFlushIndexBinlog ( szFlushedIndexName );
-	if ( !pSingleBinlog )
-		return;
+	SingleBinlogPtr pDropped; // released at return, out of m_tHashAccess: the binlog may be destroyed there
+	{
+		Threads::SccWL_t tLock ( m_tHashAccess );
+		auto pSingleBinlog = GetFlushIndexBinlog ( szFlushedIndexName );
+		if ( !pSingleBinlog )
+			return;
 
-	bool bAbandoned = pSingleBinlog->NotifyIndexFlush ( iFlushedTID, szFlushedIndexName, eShutdown, eAction );
-	if ( !bAbandoned )
-		return;
+		bool bAbandoned = pSingleBinlog->NotifyIndexFlush ( iFlushedTID, szFlushedIndexName, eShutdown, eAction );
+		if ( !bAbandoned )
+			return;
 
-	m_hBinlogs.Delete ( szFlushedIndexName );
-	SaveMetaUnlock();
+		pDropped = UnregisterBinlog ( pSingleBinlog );
+		m_hBinlogs.Delete ( szFlushedIndexName );
+	}
 }
 
 
 int Binlog_c::NextBinlogExt ()
 {
 	return m_iNextBinlog.fetch_add ( 1, std::memory_order_relaxed );
-}
-
-
-void Binlog_c::FixNofFiles ( int iFiles )
-{
-	m_iNumFiles.fetch_sub ( iFiles );
-	if ( !m_iNumFiles )
-		m_iNextBinlog.store ( 0, std::memory_order_release );
 }
 
 
@@ -1259,12 +1260,17 @@ void Binlog_c::DoFlush ()
 
 	m_iLastFlushed.store ( sphMicroTimer (), std::memory_order_relaxed );
 
-	CSphVector<std::pair<int, SingleBinlogPtr>> dToFsync;
+	// take a snapshot and flush out of the list lock: each DoFlush waits for a binlog writer lock,
+	// and holding a list or hash lock across that wait builds a lock-order cycle with writers (#5196)
+	CSphVector<SingleBinlogPtr> dBinlogs;
 	{
-		Threads::SccRL_t tLock ( m_tHashAccess );
-		for ( auto& tBinlog : m_hBinlogs )
-			dToFsync.Add ( tBinlog.second->DoFlush ( m_eFlushFlavour ) );
+		Threads::SccRL_t tLock ( m_tBinlogsListAccess );
+		dBinlogs.Append ( m_dBinlogsList );
 	}
+
+	CSphVector<std::pair<int, SingleBinlogPtr>> dToFsync;
+	for ( auto& pBinlog : dBinlogs )
+		dToFsync.Add ( pBinlog->DoFlush ( m_eFlushFlavour ) );
 	for ( auto& tSync : dToFsync)
 	{
 		if ( sphInterrupted () )
@@ -1294,11 +1300,8 @@ int64_t Binlog_c::LastTidFor ( const CSphString & sIndex ) const noexcept
 static constexpr int SAVE_TRIES = 4;
 static constexpr int SAVE_TRIE_DELAY = 50;
 
-bool Binlog_c::DoSaveMeta ( IntVec_t dFiles, SaveMeta_e eForce )
+bool Binlog_c::WriteMetaFile ( const IntVec_t & dFiles )
 {
-	if ( eForce==eNoForce && CompareCurrentFiles ( dFiles ) )
-		return true; // files are same as stored; no need to rewrite meta
-
 	CSphVector<BYTE> dMeta;
 	MemoryWriter2_c wrMeta ( dMeta );
 	wrMeta.PutDword ( BINLOG_META_MAGIC_SPLI );
@@ -1316,10 +1319,6 @@ bool Binlog_c::DoSaveMeta ( IntVec_t dFiles, SaveMeta_e eForce )
 	}
 
 	// sphWarning ( "%s", sMetaLog.cstr() );
-
-	Threads::SccWL_t rLock { m_tCurrentFilesAccess };
-	if ( eForce==eNoForce && m_dCurrentFiles==(const IntVec_t &)dFiles )
-		return true;
 
 	auto sMetaNew = SphSprintf ( "%s/binlog.meta.new", m_sLogPath.cstr () );
 	auto sMeta = SphSprintf ( "%s/binlog.meta", m_sLogPath.cstr () );
@@ -1372,42 +1371,37 @@ bool Binlog_c::DoSaveMeta ( IntVec_t dFiles, SaveMeta_e eForce )
 	if ( !bSaved )
 		return false;
 
-	m_iNumFiles.store ( dFiles.GetLength (), std::memory_order_relaxed );
-	if ( dFiles.IsEmpty() )
-		m_iNextBinlog.store ( 0, std::memory_order_release );
-	m_dCurrentFiles.SwapData ( dFiles );
-
 	sphLogDebug ( "Binlog::SaveMeta: Done (%s)", sMetaNew.cstr() );
 	return true;
 }
 
 
-void Binlog_c::SaveMeta ()
+// collect and write under one m_tCurrentFilesAccess w-lock, so an older list never overwrites a newer one.
+// Does not take m_tHashAccess: it is called with a binlog writer lock held (save, first write, restart),
+// and the flush task, DROP and the first write to a table take them in the opposite order.
+bool Binlog_c::SaveMeta ( SaveMeta_e eForceSave )
 {
 	MEMORY ( MEM_BINLOG );
-	DoSaveMeta ( CollectBinlogFiles (), eNoForce );
-}
-
-
-void Binlog_c::SaveMetaUnlock ( SaveMeta_e eForce )
-{
-	MEMORY ( MEM_BINLOG );
-	DoSaveMeta ( CollectBinlogFilesUnlock (), eForce );
+	Threads::SccWL_t rLock { m_tCurrentFilesAccess };
+	IntVec_t dFiles = CollectBinlogFiles();
+	if ( eForceSave==eForce || !( m_dCurrentFiles==dFiles ) )
+	{
+		if ( !WriteMetaFile ( dFiles ) )
+			return false;
+		m_dCurrentFiles.SwapData ( dFiles );
+	}
+	return true;
 }
 
 
 IntVec_t Binlog_c::CollectBinlogFiles ()
 {
-	Threads::SccRL_t rLock { m_tHashAccess };
-	return CollectBinlogFilesUnlock();
-}
-
-
-IntVec_t Binlog_c::CollectBinlogFilesUnlock ()
-{
 	IntVec_t dFiles;
-	for ( auto & tBinlog: m_hBinlogs )
-		tBinlog.second->CollectBinlogFiles ( dFiles );
+	{
+		Threads::SccRL_t rLock { m_tBinlogsListAccess };
+		for ( auto & pBinlog: m_dBinlogsList )
+			pBinlog->CollectBinlogFiles ( dFiles );
+	}
 
 	// append not yet processed saved files
 	for ( int i = m_dSavedFiles.GetLength ()-1; i>=0; --i )
@@ -1417,10 +1411,26 @@ IntVec_t Binlog_c::CollectBinlogFilesUnlock ()
 }
 
 
-bool Binlog_c::CompareCurrentFiles ( const IntVec_t & dFiles )
+void Binlog_c::RegisterBinlog ( const SingleBinlogPtr & pBinlog )
 {
-	Threads::SccRL_t rLock { m_tCurrentFilesAccess };
-	return m_dCurrentFiles==dFiles;
+	Threads::SccWL_t rLock { m_tBinlogsListAccess };
+	m_dBinlogsList.Add ( pBinlog );
+}
+
+
+// returns the list's reference, so the caller releases it out of the list lock
+SingleBinlogPtr Binlog_c::UnregisterBinlog ( const SingleBinlog_c * pBinlog )
+{
+	SingleBinlogPtr pRes;
+	Threads::SccWL_t rLock { m_tBinlogsListAccess };
+	ARRAY_FOREACH ( i, m_dBinlogsList )
+		if ( m_dBinlogsList[i].Ptr()==pBinlog )
+		{
+			pRes = std::move ( m_dBinlogsList[i] );
+			m_dBinlogsList.Remove ( i );
+			break;
+		}
+	return pRes;
 }
 
 void Binlog_c::LockBinlog ()
@@ -1632,7 +1642,7 @@ void Binlog_c::Replay ( const SmallStringHash_T<CSphIndex *> & hIndexes, Progres
 	}
 
 	if ( !pInfo && !pPrevInfo )
-		SaveMetaUnlock ( eForce );
+		SaveMeta ( eForce );
 
 	if ( pPrevInfo )
 		pPrevInfo->OpenNewLog ( eLastLogState );

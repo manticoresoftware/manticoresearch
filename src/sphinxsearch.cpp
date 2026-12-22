@@ -253,7 +253,7 @@ protected:
 		{
 		case EXTRA_SET_ITERATOR:
 			assert ( !m_pOriginalRoot );
-			if ( m_pRoot->GetCountWindows() )
+			if ( !m_pRoot->GetDocsNode() && m_pRoot->GetCountWindows() )
 			{
 				auto pAdapter = CreateWindowDocsAdapter ( std::move(m_pRoot) );
 				m_pWindowAdapter = pAdapter.get();

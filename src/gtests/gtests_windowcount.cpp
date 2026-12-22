@@ -311,7 +311,7 @@ public:
 				++m_iPos;
 	}
 
-	void Reset ( const ISphQwordSetup & ) override
+	void ResetNode ( const ISphQwordSetup & ) override
 	{
 		++m_iResets;
 		m_iPos = m_iReads = m_iHints = 0;
@@ -358,12 +358,15 @@ public:
 		m_tWord.m_iDocs = int(dDocs.size());
 	}
 
-	std::unique_ptr<MatchWindow_c> CreateWindowCursor ( const PostingWindowContext_t & tContext ) override
+	~NativeTestNode_c() override { ReleaseWindow(); }
+
+	WindowTestQword_c m_tWord;
+
+private:
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_t & tContext ) override
 	{
 		return CreateBufferedPostingWindow ( m_tWord, 1, tContext );
 	}
-
-	WindowTestQword_c m_tWord;
 };
 
 
@@ -500,56 +503,53 @@ TEST ( DocsWindow, RetainedBatchHintsAndReset )
 
 	WindowTestSetup_c tSetup;
 	DocsTestNode_c tNode ( dDocs, 4 );
-	auto p = tNode.CreateWindowCursor({});
-	ASSERT_TRUE(p);
+	ASSERT_TRUE ( tNode.BindWindow({}) );
 	EXPECT_EQ ( tNode.m_iReads, 0 );
 
 	DWORD dBits[MatchWindow_t::WORDS] = {};
-	auto tFill = p->FillOr ( { 0, 0, 4096 }, dBits );
+	auto tFill = tNode.FillOr ( { 0, 0, 4096 }, dBits );
 	EXPECT_EQ ( tFill.m_iRows, 2 );
 	EXPECT_EQ ( tFill.m_tNext, 4096u );
 	EXPECT_EQ ( dBits[MatchWindow_t::WORDS-1], 0xc0000000u );
-	EXPECT_TRUE ( p->Probe(4096).m_bMatch );
-	EXPECT_TRUE ( p->Probe(4096).m_bMatch );
-	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 4096u );
+	EXPECT_TRUE ( tNode.Probe(4096).m_bMatch );
+	EXPECT_TRUE ( tNode.Probe(4096).m_bMatch );
+	EXPECT_EQ ( tNode.AdvanceTo(0).m_tNext, 4096u );
 
 	RowID_t dRows[MAX_BLOCK_DOCS];
-	EXPECT_EQ ( p->ReadRows ( { 4096, 4096, 8192 }, dRows, 1 ).m_tNext, 4100u );
+	EXPECT_EQ ( tNode.ReadRows ( { 4096, 4096, 8192 }, dRows, 1 ).m_tNext, 4100u );
 	EXPECT_EQ ( dRows[0], 4096u );
-	EXPECT_EQ ( p->FillOr ( { 4096, 4097, 4100 }, dBits ).m_iRows, 0 );
-	EXPECT_EQ ( p->AdvanceTo(4100).m_tNext, 4100u );
+	EXPECT_EQ ( tNode.FillOr ( { 4096, 4097, 4100 }, dBits ).m_iRows, 0 );
+	EXPECT_EQ ( tNode.AdvanceTo(4100).m_tNext, 4100u );
 	EXPECT_EQ ( tNode.m_iReads, 1 );
 	EXPECT_EQ ( tNode.m_iHints, 0 );
 
 	tNode.m_bIgnoreHints = true;
-	auto tMiss = p->Probe(4500);
+	auto tMiss = tNode.Probe(4500);
 	EXPECT_FALSE ( tMiss.m_bMatch );
 	EXPECT_EQ ( tMiss.m_tState.m_tNext, 4600u );
-	EXPECT_TRUE ( p->Probe(4600).m_bMatch );
+	EXPECT_TRUE ( tNode.Probe(4600).m_bMatch );
 	EXPECT_EQ ( tNode.m_iHints, 1 );
 	EXPECT_EQ ( tNode.m_iReads, 3 );
 
-	p.reset();
 	tNode.Reset(tSetup);
 	tNode.SetRowidBoundaries ( { 4095, 4300 } );
 	tNode.m_bIgnoreHints = false;
-	p = tNode.CreateWindowCursor({});
-	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 4095u );
-	EXPECT_EQ ( p->AdvanceTo(4200).m_tNext, 4200u );
+	ASSERT_TRUE ( tNode.BindWindow({}) );
+	EXPECT_EQ ( tNode.AdvanceTo(0).m_tNext, 4095u );
+	EXPECT_EQ ( tNode.AdvanceTo(4200).m_tNext, 4200u );
 	EXPECT_EQ ( tNode.m_iHints, 1 );
-	auto tRows = p->ReadRows ( { 4096, 4200, 8192 }, dRows, MAX_BLOCK_DOCS-1 );
+	auto tRows = tNode.ReadRows ( { 4096, 4200, 8192 }, dRows, MAX_BLOCK_DOCS-1 );
 	ASSERT_EQ ( tRows.m_iRows, 2 );
 	EXPECT_EQ ( dRows[1], 4300u );
 	EXPECT_EQ ( tRows.m_tNext, INVALID_ROWID );
 
 	int iReads = tNode.m_iReads;
-	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, INVALID_ROWID );
-	EXPECT_FALSE ( p->Probe(INVALID_ROWID).m_bMatch );
+	EXPECT_EQ ( tNode.AdvanceTo(0).m_tNext, INVALID_ROWID );
+	EXPECT_FALSE ( tNode.Probe(INVALID_ROWID).m_bMatch );
 	EXPECT_EQ ( tNode.m_iReads, iReads );
-	p.reset();
 	tNode.Reset(tSetup);
-	p = tNode.CreateWindowCursor({});
-	EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 4095u );
+	ASSERT_TRUE ( tNode.BindWindow({}) );
+	EXPECT_EQ ( tNode.AdvanceTo(0).m_tNext, 4095u );
 	EXPECT_EQ ( tNode.m_iResets, 2 );
 }
 
@@ -568,27 +568,26 @@ TEST ( DocsWindow, BitmapAndRowOracle )
 
 	DocsTestNode_c tDocs(dDocs);
 	NativeTestNode_c tNative(dDocs);
-	QueryNode_i * dNodes[] = { &tDocs, &tNative };
+	ExtNode_i * dNodes[] = { &tDocs, &tNative };
 	for ( auto * pNode : dNodes )
 	{
-		auto p = pNode->CreateWindowCursor({});
-		ASSERT_TRUE(p);
-		EXPECT_EQ ( p->AdvanceTo(0).m_tNext, 0u );
+		ASSERT_TRUE ( pNode->BindWindow({}) );
+		EXPECT_EQ ( pNode->AdvanceTo(0).m_tNext, 0u );
 
 		RowID_t dRows[MAX_BLOCK_DOCS];
-		auto tRows = p->ReadRows ( { 0, 0, 4096 }, dRows, MAX_BLOCK_DOCS-1 );
+		auto tRows = pNode->ReadRows ( { 0, 0, 4096 }, dRows, MAX_BLOCK_DOCS-1 );
 		ASSERT_EQ ( tRows.m_iRows, MAX_BLOCK_DOCS-1 );
 		auto it = dExpected.begin();
 		for ( int i=0; i<tRows.m_iRows; ++i )
 			EXPECT_EQ ( dRows[i], *it++ );
 		EXPECT_EQ ( tRows.m_tNext, *it );
-		EXPECT_TRUE ( p->Probe(*it).m_bMatch );
+		EXPECT_TRUE ( pNode->Probe(*it).m_bMatch );
 
 		auto Check = [&] ( MatchWindow_t tWindow, auto fnFill ) {
 			DWORD dBits[MatchWindow_t::WORDS+1];
 			std::fill_n ( dBits, MatchWindow_t::WORDS+1, 0x55555555u );
 
-			auto tResult = ((*p).*fnFill) ( tWindow, dBits );
+			auto tResult = (pNode->*fnFill) ( tWindow, dBits );
 			EXPECT_FALSE ( tResult.m_bStopped );
 
 			int iWords = int((tWindow.m_uEnd-tWindow.m_tBase+31)/32);
@@ -631,30 +630,21 @@ TEST ( DocsWindow, BitmapAndRowOracle )
 }
 
 
-TEST ( DocsWindow, DeclinedBindingAndReplacement )
+TEST ( DocsWindow, ExclusiveBindingUntilReset )
 {
+	WindowTestSetup_c tSetup;
 	Docs_t dDocs { { 1, 1, 1, 0 }, { 2, 1, 1, 0 } };
-	NativeTestNode_c tFirst(dDocs);
-	bool bContinue = true;
-	int iDestroyed = 0;
-	AdapterTestWindow_c tUnsupported ( bContinue, iDestroyed );
-	{
-		auto pFirst = tFirst.CreateWindowCursor({});
-		ASSERT_TRUE(pFirst);
-		EXPECT_FALSE ( tUnsupported.CreateWindowCursor({}) );
-	}
+	NativeTestNode_c tNode(dDocs);
+	ASSERT_TRUE ( tNode.BindWindow({}) );
+	EXPECT_FALSE ( tNode.BindWindow({}) );
+	EXPECT_EQ ( tNode.m_tWord.m_iBatchCalls, 0 );
+	EXPECT_EQ ( tNode.m_iReads, 0 );
 
-	// Declining the second child leaves the first available for a different plan.
-	EXPECT_EQ ( tFirst.m_tWord.m_iBatchCalls, 0 );
-	EXPECT_EQ ( tFirst.m_iReads, 0 );
-	auto p = tFirst.CreateWindowCursor({});
-	EXPECT_TRUE ( p->Probe(1).m_bMatch );
-	p.reset();
-
-	Docs_t dOther { { 42, 1, 1, 0 } };
-	DocsTestNode_c tReplacement(dOther);
-	auto pOther = tReplacement.CreateWindowCursor({});
-	EXPECT_EQ ( pOther->AdvanceTo(0).m_tNext, 42u );
+	tNode.Reset(tSetup);
+	ASSERT_TRUE ( tNode.BindWindow({}) );
+	EXPECT_TRUE ( tNode.Probe(1).m_bMatch );
+	EXPECT_FALSE ( tNode.BindWindow({}) );
+	EXPECT_TRUE ( tNode.Probe(2).m_bMatch );
 }
 
 
@@ -673,49 +663,47 @@ TEST ( DocsWindow, Interruption )
 	for ( auto fnFill : { &MatchWindow_c::FillOr, &MatchWindow_c::FillAnd, &MatchWindow_c::FillAndNot } )
 	{
 		tNode.Reset(tSetup);
-		auto p = tNode.CreateWindowCursor(tContext);
+		ASSERT_TRUE ( tNode.BindWindow(tContext) );
 		DWORD dBits[] = { fnFill==&MatchWindow_c::FillOr ? 0u : UINT32_MAX, 42 };
-		auto tResult = ((*p).*fnFill) ( tWindow, dBits );
+		auto tResult = (tNode.*fnFill) ( tWindow, dBits );
 		EXPECT_TRUE ( tResult.m_bStopped );
 		EXPECT_EQ ( tResult.m_iRows, fnFill==&MatchWindow_c::FillAndNot ? 0 : 6 );
 		EXPECT_EQ ( dBits[0], fnFill==&MatchWindow_c::FillAndNot ? 0u : 63u );
 		EXPECT_EQ ( dBits[1], 42u );
-		EXPECT_TRUE ( p->AdvanceTo(0).m_bStopped );
+		EXPECT_TRUE ( tNode.AdvanceTo(0).m_bStopped );
 		EXPECT_EQ ( tNode.m_iReads, 2 );
 	}
 
 	// Cancel on entry with unread rows. Resuming the callback cannot restart the cursor.
 	tNode.Reset(tSetup);
 	bool bContinue = true;
-	auto p = tNode.CreateWindowCursor ( { &bContinue, [] ( void * p ) { return *static_cast<bool*>(p); } } );
-	EXPECT_TRUE ( p->Probe(0).m_bMatch );
+	ASSERT_TRUE ( tNode.BindWindow ( { &bContinue, [] ( void * p ) { return *static_cast<bool*>(p); } } ) );
+	EXPECT_TRUE ( tNode.Probe(0).m_bMatch );
 	bContinue = false;
-	EXPECT_TRUE ( p->Probe(0).m_tState.m_bStopped );
+	EXPECT_TRUE ( tNode.Probe(0).m_tState.m_bStopped );
 	bContinue = true;
-	EXPECT_FALSE ( p->Probe(0).m_bMatch );
+	EXPECT_FALSE ( tNode.Probe(0).m_bMatch );
 	EXPECT_EQ ( tNode.m_iReads, 1 );
-	p.reset();
 
 	// The second fetch reaches EOF just as the caller cancels.
 	tNode.Reset(tSetup);
 	tNode.SetRowidBoundaries ( { 0, 2 } );
-	p = tNode.CreateWindowCursor(tContext);
+	ASSERT_TRUE ( tNode.BindWindow(tContext) );
 	RowID_t dRows[MAX_BLOCK_DOCS];
-	auto tRows = p->ReadRows ( tWindow, dRows, MAX_BLOCK_DOCS-1 );
+	auto tRows = tNode.ReadRows ( tWindow, dRows, MAX_BLOCK_DOCS-1 );
 	EXPECT_TRUE ( tRows.m_bStopped );
 	EXPECT_EQ ( tRows.m_iRows, 3 );
 	EXPECT_EQ ( tStats.m_iFetchedDocs, 0 );
 	EXPECT_EQ ( tStats.m_iSkips, 0 );
-	p.reset();
 
 	// A child-local failure must propagate even with no parent callback.
 	tNode.Reset(tSetup);
 	tNode.m_iStopAt = 2;
-	p = tNode.CreateWindowCursor({});
-	tRows = p->ReadRows ( tWindow, dRows, MAX_BLOCK_DOCS-1 );
+	ASSERT_TRUE ( tNode.BindWindow({}) );
+	tRows = tNode.ReadRows ( tWindow, dRows, MAX_BLOCK_DOCS-1 );
 	EXPECT_TRUE ( tRows.m_bStopped );
 	EXPECT_EQ ( tRows.m_iRows, 3 );
-	EXPECT_TRUE ( p->AdvanceTo(0).m_bStopped );
+	EXPECT_TRUE ( tNode.AdvanceTo(0).m_bStopped );
 	EXPECT_EQ ( tNode.m_iReads, 2 );
 }
 
@@ -760,34 +748,32 @@ TEST ( DocsWindow, VerifiedDocumentNodes )
 			std::unique_ptr<ExtNode_i> pChild ( ExtNode_i::Create ( &tRoot, tSetup, false, nullptr ) );
 			ASSERT_TRUE(pChild);
 
-			auto p = pChild->CreateWindowCursor({});
-			ASSERT_TRUE(p);
-			EXPECT_TRUE ( p->AdvanceTo(0).m_bStopped );
+			ASSERT_TRUE ( pChild->BindWindow({}) );
+			EXPECT_TRUE ( pChild->AdvanceTo(0).m_bStopped );
 			EXPECT_TRUE ( pChild->WasStopped() );
 			EXPECT_STREQ ( sError.cstr(), "query time exceeded max_query_time" );
-			p.reset();
 
 			tSetup.m_iMaxTimer = 0;
 			sError = "";
 			pChild->Reset(tSetup);
 			EXPECT_FALSE ( pChild->WasStopped() );
-			p = pChild->CreateWindowCursor({});
-			EXPECT_EQ ( p->AdvanceTo(0).m_tNext, dExpected.empty() ? INVALID_ROWID : dExpected.front() );
+			ASSERT_TRUE ( pChild->BindWindow({}) );
+			EXPECT_EQ ( pChild->AdvanceTo(0).m_tNext, dExpected.empty() ? INVALID_ROWID : dExpected.front() );
 
 			std::vector<RowID_t> dActual;
 			for ( RowID_t i=0; i<PositionTestQword_c::ROWS; i+=32 )
 			{
-				EXPECT_EQ ( p->Probe(i).m_bMatch, std::binary_search ( dExpected.begin(), dExpected.end(), i ) );
+				EXPECT_EQ ( pChild->Probe(i).m_bMatch, std::binary_search ( dExpected.begin(), dExpected.end(), i ) );
 
 				MatchWindow_t tWindow { i, i, i+32 };
 				RowID_t tRow;
-				auto tRows = p->ReadRows ( tWindow, &tRow, 1 );
+				auto tRows = pChild->ReadRows ( tWindow, &tRow, 1 );
 				ASSERT_FALSE ( tRows.m_bStopped );
 				if ( tRows.m_iRows )
 					dActual.push_back(tRow);
 
 				DWORD uBits = 0;
-				ASSERT_FALSE ( p->FillOr ( tWindow, &uBits ).m_bStopped );
+				ASSERT_FALSE ( pChild->FillOr ( tWindow, &uBits ).m_bStopped );
 				for ( int j=0; j<32; ++j )
 					if ( uBits & (1U<<j) )
 						dActual.push_back(i+j);
@@ -1498,7 +1484,7 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		tXQ.m_pRoot->SetOp ( SPH_QUERY_OR, pPhrase, pTerm );
 
 		auto Create = [&] ( const RowIdBoundaries_t * pBounds=nullptr ) {
-			return std::unique_ptr<WindowNode_i> ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+			return std::unique_ptr<ExtNode_i> ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds ) );
 		};
 
 		std::unique_ptr<ExtNode_i> pReference ( ExtNode_i::Create ( tXQ.m_pRoot, tSetup, false, nullptr ) );
@@ -1513,17 +1499,40 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		auto pNode = Create();
 		ASSERT_TRUE(pNode);
 		ASSERT_EQ ( tSetup.m_pCharge->m_iWindowCalls, 1 );
+		ASSERT_EQ ( pNode->GetDocsNode(), pNode.get() );
+		ASSERT_TRUE ( pNode->GetCountWindows() );
+		EXPECT_FALSE ( pNode->BindWindow({}) );
 		EXPECT_EQ ( ReadWindows(*pNode), dExpected );
 		EXPECT_TRUE ( ReadWindows(*pNode).empty() );
 
 		pNode->Reset(tSetup);
 		ASSERT_EQ ( tSetup.m_pCharge->m_iWindowCalls, 2 );
-		ASSERT_TRUE ( pNode->NextWindow() );
-		auto * pRows = pNode->NextWindow();
+		ASSERT_TRUE ( pNode->GetCountWindows()->NextWindow() );
+		EXPECT_FALSE ( pNode->GetDocsChunk() );
+
+		auto * pRows = pNode->GetCountWindows()->NextWindow();
 		ASSERT_TRUE(pRows);
 		ASSERT_TRUE ( pRows->m_pRows );
 		pNode->HintRowID(4400);
 		EXPECT_EQ ( ReadWindows(*pNode), std::vector<RowID_t> ( std::lower_bound ( dExpected.begin(), dExpected.end(), 4400 ), dExpected.end() ) );
+
+		// A document chunk leaves part of the bitmap unread. A hint inside that
+		// window must retain its remaining matches and skip earlier rows.
+		pNode->Reset(tSetup);
+		ASSERT_TRUE ( pNode->GetDocsChunk() );
+		EXPECT_FALSE ( pNode->GetCountWindows()->NextWindow() );
+		pNode->HintRowID(150);
+		EXPECT_EQ ( ReadChunks(*pNode), std::vector<RowID_t> ( std::lower_bound ( dExpected.begin(), dExpected.end(), 150 ), dExpected.end() ) );
+
+		// A failed rebind must not expose stale rows or fall back to a partial union.
+		tSetup.m_pCharge->m_bDecline = true;
+		pNode->Reset(tSetup);
+		EXPECT_FALSE ( pNode->GetDocsChunk() );
+		EXPECT_STREQ ( sWarning.cstr(), "failed to reset OR window cursors" );
+		tSetup.m_pCharge->m_bDecline = false;
+		sWarning = "";
+		pNode->Reset(tSetup);
+		EXPECT_EQ ( ReadWindows(*pNode), dExpected );
 
 		RowIdBoundaries_t tBounds { 31, 4096 };
 		auto pBounded = Create(&tBounds);
@@ -1531,6 +1540,8 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 
 		std::vector<RowID_t> dBounded ( std::lower_bound ( dExpected.begin(), dExpected.end(), 31 ), std::upper_bound ( dExpected.begin(), dExpected.end(), 4096 ) );
 		EXPECT_EQ ( ReadWindows(*pBounded), dBounded );
+		pBounded->Reset(tSetup);
+		EXPECT_EQ ( ReadChunks(*pBounded), dBounded );
 		pBounded->Reset(tSetup);
 		EXPECT_EQ ( ReadWindows(*pBounded), dBounded );
 
@@ -1573,7 +1584,7 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 			EXPECT_EQ ( pRanker->UsedCountWindows(), bMixed );
 			if ( bDocs )
 			{
-				// Reset with unread matches in the adapter, then attach an SI to the same ranker.
+				// Reset with unread matches in the window, then attach an SI to the same ranker.
 				ASSERT_GT ( pRanker->GetMatches(), 0 );
 				pRanker->Reset(tSetup);
 				EXPECT_EQ ( ReadRankerMatches(*pRanker), dExpected );
@@ -1603,6 +1614,106 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 			ASSERT_TRUE ( pRanker->ExtraData ( EXTRA_SET_BOUNDARIES, (void**)&tBounds ) );
 			EXPECT_EQ ( pRanker->CountDocs(nullptr), int(dBounded.size()) );
 		}
+
+		// Different fields select disjoint phrase rows. Repeating the same phrase
+		// in either field must never duplicate a document in the union.
+		auto MakePhrase = [&] ( int iField ) {
+			auto * pNode = new XQNode_t(pPhrase->m_dSpec);
+			pNode->m_dSpec.m_dFieldMask.Assign32 ( 1U<<iField );
+			pNode->SetOp(SPH_QUERY_PHRASE);
+			pNode->m_iAtomPos = 1;
+			for ( const auto & tWord : pPhrase->dWords() )
+				pNode->AddDirtyWord(tWord);
+
+			return pNode;
+		};
+
+		XQQuery_t tOr;
+		tOr.m_pRoot = new XQNode_t(tSpec);
+		tOr.m_pRoot->SetOp ( SPH_QUERY_OR, MakePhrase(0), MakePhrase(1) );
+		for ( int iChildren : { 2, 4, 8 } )
+		{
+			while ( tOr.m_pRoot->dChildren().GetLength()<iChildren )
+			{
+				tOr.m_pRoot->AddNewChild ( MakePhrase(0) );
+
+				auto * pCharge = new XQNode_t(tSpec);
+				pCharge->AddDirtyWord ( { "charge", 5 } );
+				tOr.m_pRoot->AddNewChild(pCharge);
+			}
+
+			std::unique_ptr<ExtNode_i> pDocs ( ExtNode_i::Create ( tOr.m_pRoot, tSetup, false, nullptr ) );
+			ASSERT_TRUE(pDocs);
+
+			auto dUnion = ReadChunks(*pDocs);
+			ASSERT_EQ ( dUnion.size(), iChildren==2 ? size_t(PositionTestQword_c::ROWS/2) : dExpected.size()+PositionTestQword_c::ROWS/4-2 );
+
+			std::unique_ptr<ExtNode_i> pRoot ( CreateMixedOrNode ( tOr.m_pRoot, tSetup, nullptr ) );
+			ASSERT_TRUE(pRoot);
+			ASSERT_TRUE ( pRoot->GetCountWindows() );
+			EXPECT_EQ ( ReadChunks(*pRoot), dUnion );
+
+			pRoot->Reset(tSetup);
+			EXPECT_EQ ( ReadWindows(*pRoot), dUnion );
+
+			pRoot->Reset(tSetup);
+			pRoot->HintRowID(31);
+			pRoot->HintRowID(1);
+			EXPECT_EQ ( ReadWindows(*pRoot), std::vector<RowID_t> ( std::lower_bound ( dUnion.begin(), dUnion.end(), 31 ), dUnion.end() ) );
+
+			pRoot->Reset(tSetup);
+			pRoot->SetRowidBoundaries(tBounds);
+			pRoot->Reset(tSetup);
+			EXPECT_EQ ( ReadWindows(*pRoot), std::vector<RowID_t> ( std::lower_bound ( dUnion.begin(), dUnion.end(), 31 ), std::upper_bound ( dUnion.begin(), dUnion.end(), 4096 ) ) );
+
+			pDocs->Reset(tSetup);
+			ASSERT_TRUE ( pDocs->BindWindow({}) );
+
+			DWORD dBits[2] = { 3, 0 };
+			const auto tFill = pDocs->FillOr ( { 0, 0, 33 }, dBits );
+			EXPECT_EQ ( tFill.m_iRows, std::lower_bound ( dUnion.begin(), dUnion.end(), 33 )-dUnion.begin() );
+			EXPECT_EQ ( dBits[0]&3, 3U );
+			EXPECT_FALSE ( pDocs->Probe(33).m_bMatch );
+			EXPECT_TRUE ( pDocs->Probe(35).m_bMatch );
+			EXPECT_TRUE ( pDocs->Probe(35).m_bMatch );
+
+			RowID_t dOut[2];
+			const auto tRows = pDocs->ReadRows ( { 0, 35, 40 }, dOut, 2 );
+			ASSERT_EQ ( tRows.m_iRows, 2 );
+			EXPECT_EQ ( dOut[0], 35U );
+			EXPECT_EQ ( dOut[1], 36U );
+			EXPECT_EQ ( tRows.m_tNext, 39U );
+
+			// A parent can intersect candidates directly with the OR and reuse it after reset.
+			for ( bool bExclude : { false, true } )
+			{
+				pDocs->Reset(tSetup);
+				ASSERT_TRUE ( pDocs->BindWindow({}) );
+
+				MatchWindow_t tRange { 32, 35, 60 };
+				DWORD uBits = 0x55555555;
+				const auto tResult = bExclude ? pDocs->FillAndNot ( tRange, &uBits ) : pDocs->FillAnd ( tRange, &uBits );
+				ASSERT_FALSE ( tResult.m_bStopped );
+
+				int iExpected = 0;
+				for ( RowID_t tRow=32; tRow<64; ++tRow )
+				{
+					const bool bMatch = std::binary_search ( dUnion.begin(), dUnion.end(), tRow );
+					const bool bKeep = tRow>=35 && tRow<60 && !(tRow&1) && bMatch!=bExclude;
+					EXPECT_EQ ( !!(uBits & (1U<<(tRow-32))), bKeep );
+					iExpected += bKeep;
+				}
+
+				EXPECT_EQ ( tResult.m_iRows, iExpected );
+			}
+
+			pDocs->Reset(tSetup);
+			EXPECT_EQ ( ReadChunks(*pDocs), dUnion );
+		}
+
+		tSetup.m_bDecline = true;
+		EXPECT_FALSE ( CreateMixedOrNode ( tOr.m_pRoot, tSetup, nullptr ) );
+		tSetup.m_bDecline = false;
 
 		// Infix-enabled indexes split a phrase into one child per word.
 		CSphVector<XQNode_t *> dWords;
@@ -1677,9 +1788,11 @@ TEST ( WindowCount, MixedDocumentAdmission )
 	CSphVector<ISphMatchSorter *> dSorters;
 	dSorters.Add ( pSorter.get() );
 
+	XQLimitSpec_t tSpec;
+	XQNode_t tRoot(tSpec);
 	CreateFilterContext_t tFilters;
 	auto CanUseMixedDocs = [&] ( DWORD uFormat, int iCutoff=-1, bool bSortBound=false ) {
-		auto tWindows = PlanRankerWindows ( tQuery, dSorters, tArgs, tFilters, iCutoff, bSortBound, false, uFormat );
+		auto tWindows = PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, iCutoff, bSortBound, false, uFormat );
 		EXPECT_EQ ( tWindows.m_bMixedAnd, tWindows.m_bMixedOr );
 		return tWindows.m_bMixedAnd;
 	};
@@ -1689,8 +1802,24 @@ TEST ( WindowCount, MixedDocumentAdmission )
 	EXPECT_FALSE ( CanUseMixedDocs ( 1, 10 ) );
 	EXPECT_FALSE ( CanUseMixedDocs ( 1, -1, true ) );
 
+	auto * pLeft = new XQNode_t(tSpec);
+	auto * pRight = new XQNode_t(tSpec);
+	pLeft->SetOp(SPH_QUERY_PHRASE);
+	pRight->SetOp(SPH_QUERY_PHRASE);
+	tRoot.SetOp ( SPH_QUERY_OR, pLeft, pRight );
+	EXPECT_FALSE ( PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, false, 1 ).m_bMixedOr );
+	EXPECT_TRUE ( PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, true, 1 ).m_bMixedOr );
+
+	auto * pThird = new XQNode_t(tSpec);
+	pThird->SetOp(SPH_QUERY_PHRASE);
+	tRoot.AddNewChild(pThird);
+	EXPECT_FALSE ( PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, false, 1 ).m_bMixedOr );
+
+	pRight->SetOp(SPH_QUERY_AND);
+	EXPECT_TRUE ( CanUseMixedDocs(1) );
+
 	// Legacy postings also support mixed counts.
-	auto tCount = PlanRankerWindows ( tQuery, dSorters, tArgs, tFilters, -1, false, true, 0 );
+	auto tCount = PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, true, 0 );
 	EXPECT_TRUE ( tCount.m_bMixedAnd );
 	EXPECT_TRUE ( tCount.m_bMixedOr );
 
@@ -2100,10 +2229,9 @@ TEST ( WindowCount, GenericAdapterRetainedRowsAndOwnership )
 	auto pSource = std::make_unique<AdapterTestWindow_c> ( bContinue, iDestroyed );
 	auto * pIdentity = pSource.get();
 	EXPECT_EQ ( pSource->GetDocsNode(), nullptr );
-	EXPECT_FALSE ( pSource->CreateWindowCursor({}) );
 	auto pAdapter = CreateWindowDocsAdapter ( std::move(pSource) );
 	EXPECT_EQ ( pAdapter->GetDocsNode(), pAdapter.get() );
-	EXPECT_FALSE ( pAdapter->CreateWindowCursor({}) );
+	EXPECT_FALSE ( pAdapter->BindWindow({}) );
 	EXPECT_EQ ( pAdapter->GetCountWindows(), nullptr );
 	pAdapter->SetAtomPos(7);
 	EXPECT_EQ ( pIdentity->GetAtomPos(), 7 );

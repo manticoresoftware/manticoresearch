@@ -1,0 +1,298 @@
+//
+// Copyright (c) 2026, Manticore Software LTD (https://manticoresearch.com)
+// All rights reserved
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License. You should have
+// received a copy of the GPL license along with this program; if you
+// did not, you can find it at http://www.gnu.org/
+//
+
+#include "windowtraversal.h"
+
+#include "sphinxint.h"
+#include "sphinxsearch.h"
+#include "mini_timer.h"
+#include "coroutine.h"
+#include "client_task_info.h"
+
+
+namespace
+{
+
+// Expose the verified matches of a document node as a forward-only membership cursor.
+class DocsToWindow_c final : public MatchWindow_c
+{
+public:
+	DocsToWindow_c ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )
+		: m_tNode(tNode), m_tContext(tContext) {}
+
+	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) override;
+	MatchProbeResult_t		Probe ( RowID_t tRow ) override;
+	MatchWindowResult_t		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) override;
+	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
+
+private:
+	ExtNode_i &				m_tNode;
+	PostingWindowContext_t	m_tContext;
+	const ExtDoc_t *		m_pDoc = nullptr;	// first unread document in the child's current batch
+	bool					m_bEOF = false;
+	bool					m_bStopped = false;
+
+	bool					HasDoc() const { return m_pDoc && m_pDoc->m_tRowID!=INVALID_ROWID; }
+	bool					CheckContinue();
+	bool					Refill ( RowID_t tHint );
+	bool					PositionAt ( RowID_t tMin );
+	MatchWindowResult_t		Result ( int iRows=0 ) const;
+
+	template<typename WRITE>
+	MatchWindowResult_t		Consume ( const MatchWindow_t & tWindow, int iCapacity, WRITE fnWrite );
+};
+
+
+bool DocsToWindow_c::CheckContinue()
+{
+	if ( !m_bStopped && m_tContext.m_fnContinue && !m_tContext.m_fnContinue(m_tContext.m_pContext) )
+		m_bStopped = true;
+
+	return !m_bStopped;
+}
+
+
+bool DocsToWindow_c::Refill ( RowID_t tHint )
+{
+	assert ( !HasDoc() );
+	m_pDoc = nullptr;
+	if ( m_bEOF || !CheckContinue() )
+		return false;
+
+	// Both calls can invalidate the previous batch. Only hint after draining it.
+	if ( tHint )
+		m_tNode.HintRowID(tHint);
+
+	m_pDoc = m_tNode.GetDocsChunk();
+	m_bStopped = m_tNode.WasStopped();
+	if ( !HasDoc() )
+	{
+		// A failed fetch can also mean cancellation during the child's work.
+		m_bStopped |= m_tNode.TimeExceeded();
+		CheckContinue();
+		m_bEOF = !m_bStopped;
+		return false;
+	}
+
+	return !m_bStopped;
+}
+
+
+bool DocsToWindow_c::PositionAt ( RowID_t tMin )
+{
+	if ( !CheckContinue() )
+		return false;
+
+	// A hint is advisory. Even after seeking, skip any rows below the target.
+	RowID_t tHint = tMin;
+	while ( true )
+	{
+		while ( HasDoc() && m_pDoc->m_tRowID<tMin )
+			++m_pDoc;
+
+		if ( HasDoc() )
+			return true;
+
+		if ( !Refill(tHint) )
+			return false;
+
+		tHint = 0;
+	}
+}
+
+
+MatchWindowResult_t DocsToWindow_c::Result ( int iRows ) const
+{
+	return { HasDoc() ? m_pDoc->m_tRowID : INVALID_ROWID, iRows, m_bStopped };
+}
+
+
+MatchWindowResult_t DocsToWindow_c::AdvanceTo ( RowID_t tMin )
+{
+	PositionAt(tMin);
+	return Result();
+}
+
+
+MatchProbeResult_t DocsToWindow_c::Probe ( RowID_t tRow )
+{
+	bool bMatch = PositionAt(tRow) && m_pDoc->m_tRowID==tRow;
+	return { Result(), bMatch };
+}
+
+
+template<typename WRITE>
+MatchWindowResult_t DocsToWindow_c::Consume ( const MatchWindow_t & tWindow, int iCapacity, WRITE fnWrite )
+{
+	assert ( iCapacity>0 && tWindow.m_tBase<=tWindow.m_tMin && tWindow.m_tMin<=tWindow.m_uEnd );
+	assert ( tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+MatchWindow_t::ROWS );
+	if ( !PositionAt(tWindow.m_tMin) )
+		return Result();
+
+	// Refill even when the last output row hit capacity at the end of a batch.
+	// The next unread row provides lookahead for the caller.
+	int iRows = 0;
+	do
+	{
+		while ( HasDoc() )
+		{
+			RowID_t tRow = m_pDoc->m_tRowID;
+			if ( tRow>=tWindow.m_uEnd || iRows==iCapacity )
+				return Result(iRows);
+
+			fnWrite ( tRow, iRows++ );
+			++m_pDoc;
+		}
+	} while ( Refill(0) );
+
+	return Result(iRows);
+}
+
+
+MatchWindowResult_t DocsToWindow_c::ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity )
+{
+	return Consume ( tWindow, iCapacity, [pRows] ( RowID_t tRow, int i ) { pRows[i] = tRow; } );
+}
+
+
+MatchWindowResult_t DocsToWindow_c::FillOr ( const MatchWindow_t & tWindow, DWORD * pBits )
+{
+	return Consume ( tWindow, MatchWindow_t::ROWS, [=] ( RowID_t tRow, int ) {
+		DWORD uOffset = tRow-tWindow.m_tBase;
+		pBits[uOffset>>5] |= DWORD(1)<<(uOffset&31);
+	} );
+}
+
+} // namespace
+
+
+std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )
+{
+	return std::make_unique<DocsToWindow_c> ( tNode, tContext );
+}
+
+
+void WindowToDocs_c::Reset()
+{
+	m_pWindow = nullptr;
+	m_iWord = m_iRow = 0;
+}
+
+
+void WindowToDocs_c::HintRowID ( RowID_t tRow )
+{
+	// Retain partially consumed windows that can still satisfy the hint.
+	if ( m_pWindow && uint64_t(tRow)>=uint64_t(m_pWindow->m_tBase)+CountWindow_t::ROWS )
+		m_pWindow = nullptr;
+}
+
+
+int WindowToDocs_c::ReadRows ( ExtDoc_t * pDocs, int iDocs, const RowIdBoundaries_t & tBounds )
+{
+	while ( m_iRow<m_pWindow->m_iRows && iDocs<MAX_BLOCK_DOCS-1 )
+	{
+		const RowID_t tRow = m_pWindow->m_pRows[m_iRow++];
+		if ( tRow>=tBounds.m_tMinRowID && tRow<=tBounds.m_tMaxRowID )
+			pDocs[iDocs++] = { tRow, 0, 0.0f };
+	}
+
+	if ( m_iRow==m_pWindow->m_iRows )
+		m_pWindow = nullptr;
+
+	return iDocs;
+}
+
+
+int WindowToDocs_c::ReadBitmap ( ExtDoc_t * pDocs, int iDocs, const RowIdBoundaries_t & tBounds )
+{
+	while ( m_iWord<CountWindow_t::WORDS && iDocs<MAX_BLOCK_DOCS-1 )
+	{
+		DWORD uBits = m_pWindow->m_dBits[m_iWord];
+		const RowID_t tBase = m_pWindow->m_tBase+m_iWord*32;
+		while ( uBits && iDocs<MAX_BLOCK_DOCS-1 )
+		{
+			const int iBit = sphLog2 ( uBits & ( DWORD(0)-uBits ) )-1;
+			uBits &= uBits-1;
+			const RowID_t tRow = tBase+iBit;
+			if ( tRow>=tBounds.m_tMinRowID && tRow<=tBounds.m_tMaxRowID )
+				pDocs[iDocs++] = { tRow, 0, 0.0f };
+		}
+
+		m_pWindow->m_dBits[m_iWord] = uBits;
+		if ( !uBits )
+			++m_iWord;
+	}
+
+	if ( m_iWord==CountWindow_t::WORDS )
+		m_pWindow = nullptr;
+
+	return iDocs;
+}
+
+
+WindowTraversal_c::WindowTraversal_c()
+	: m_iCheckTimePoint ( Threads::Coro::GetNextTimePointUS() )
+{}
+
+
+WindowTraversal_c::WindowTraversal_c ( const ISphQwordSetup & tSetup )
+	: WindowTraversal_c()
+{
+	ResetWindow(tSetup);
+}
+
+
+void WindowTraversal_c::ResetWindow ( const ISphQwordSetup & tSetup )
+{
+	m_iMaxTimer = tSetup.m_iMaxTimer;
+	m_pWarning = tSetup.m_pWarning;
+	m_pStats = tSetup.m_pStats;
+	m_bStopped = false;
+	m_iSingleChild = -1;
+	m_bOrPositioned = false;
+	m_tWindow.m_pRows = nullptr;
+	m_tWindow.m_iRows = 0;
+	m_tBounds = m_tInitialBounds;
+}
+
+
+bool WindowTraversal_c::CheckInterrupted()
+{
+	if ( m_bStopped )
+		return false;
+
+	const char * sWarning = nullptr;
+	if ( sph::TimeExceeded(m_iMaxTimer) )
+		sWarning = "query time exceeded max_query_time";
+
+	else if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
+	{
+		if ( sphInterrupted() )
+			sWarning = "Server shutdown in progress";
+		else if ( session::GetKilled() )
+			sWarning = "query was killed";
+		else
+			Threads::Coro::RescheduleAndKeepCrashQuery();
+	}
+	if ( !sWarning )
+		return true;
+
+	if ( m_pWarning )
+		*m_pWarning = sWarning;
+
+	m_bStopped = true;
+	return false;
+}
+
+
+PostingWindowContext_t WindowTraversal_c::CursorContext()
+{
+	return { this, [] ( void * pContext ) { return static_cast<WindowTraversal_c *>(pContext)->CheckInterrupted(); }, m_pStats };
+}

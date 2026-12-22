@@ -13,6 +13,7 @@
 #include "std/vectraits.h"
 
 struct CSphQuery;
+struct XQNode_t;
 struct CreateFilterContext_t;
 struct CSphMultiQueryArgs;
 class ISphMatchSorter;
@@ -25,4 +26,4 @@ struct RankerWindowSettings_t
 };
 
 /// Select the window strategies available to a disk query before constructing its ranker.
-RankerWindowSettings_t PlanRankerWindows ( const CSphQuery & tQuery, const VecTraits_T<ISphMatchSorter *> & dSorters, const CSphMultiQueryArgs & tArgs, const CreateFilterContext_t & tFilters, int iCutoff, bool bSortBound, bool bRanklessCount, DWORD uPostingsFormat );
+RankerWindowSettings_t PlanRankerWindows ( const CSphQuery & tQuery, const XQNode_t & tRoot, const VecTraits_T<ISphMatchSorter *> & dSorters, const CSphMultiQueryArgs & tArgs, const CreateFilterContext_t & tFilters, int iCutoff, bool bSortBound, bool bRanklessCount, DWORD uPostingsFormat );

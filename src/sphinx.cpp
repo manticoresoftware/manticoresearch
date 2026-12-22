@@ -12784,7 +12784,7 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 		tCtx.m_bSkipQCache = true;
 
 	const int iCutoff = ApplyImplicitCutoff ( tQuery, dSorters, true );
-	const auto tWindows = PlanRankerWindows ( tQuery, dSorters, tArgs, tFlx, iCutoff, bSortBound, bRanklessCount, m_tSettings.m_uPostingsFormat );
+	const auto tWindows = PlanRankerWindows ( tQuery, *tXQ.m_pRoot, dSorters, tArgs, tFlx, iCutoff, bSortBound, bRanklessCount, m_tSettings.m_uPostingsFormat );
 
 	// setup query
 	// must happen before index-level reject, in order to build proper keyword stats

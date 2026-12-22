@@ -247,6 +247,7 @@ public:
 	// The native window borrows m_pQword, which is destroyed before the base class.
 						~ExtTerm_T() override { ReleaseWindow(); }
 
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_t & tContext ) const override;
 	bool				WasStopped() const override { return m_bStopped; }
 	void				Init ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted );
 	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
@@ -682,8 +683,9 @@ class ExtOr_c : public ExtTwofer_c
 public:
 						ExtOr_c ( ExtNode_i * pLeft, ExtNode_i * pRight );
 	void				SetFlatTerms ( const std::vector<ExtNode_i *> & dTerms );
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_t & tContext ) const override;
 	CountWindowIterator_i * GetCountWindows() override;
-	static ExtOr_c *	CreateWindowed ( const XQNode_t & tRoot, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
+	static ExtOr_c *	CreateMixed ( const XQNode_t & tRoot, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly );
 	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override;
 	void				HintRowID ( RowID_t tRow ) override;
 	void				SetCollectHits() override;
@@ -731,6 +733,7 @@ public:
 
 private:
 	// MAYBE only emits rows from the left operand.
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_t & ) const override { return {}; }
 	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_t & tContext ) override { return CreateDocsToWindowAdapter ( *this, tContext ); }
 };
 
@@ -2123,7 +2126,7 @@ public:
 
 	void				Add ( ExtNode_i & tNode, bool bPhrase = false );
 	bool				Bind ( const PostingWindowContext_t & tContext );
-	bool				Bind() { return Bind ( CursorContext() ); }
+	using WindowTraversal_c::CursorContext;
 
 	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) override;
 	MatchProbeResult_t		Probe ( RowID_t tRow ) override;
@@ -2174,6 +2177,20 @@ bool ExtOr_c::Matcher_c::Bind ( const PostingWindowContext_t & tContext )
 	}
 
 	return true;
+}
+
+
+MatchCapabilities_t ExtOr_c::GetMatchCapabilities ( const PostingWindowContext_t & tContext ) const
+{
+	if ( m_pMatcher )
+		return {};
+
+	const auto tLeft = m_pLeft->GetMatchCapabilities(tContext);
+	const auto tRight = m_pRight->GetMatchCapabilities(tContext);
+
+	// Any direct fill avoids materializing that branch. A probe must check both
+	// branches, and ReadRows still enumerates the union one match at a time.
+	return { tLeft.m_bNativeFill || tRight.m_bNativeFill, tLeft.m_bNativeProbe && tRight.m_bNativeProbe, false };
 }
 
 
@@ -2286,7 +2303,7 @@ void ExtOr_c::Matcher_c::Reset ( const ISphQwordSetup & tSetup )
 	m_tDocs.Reset();
 	m_eOutput = Output_e::NONE;
 	SetRowidBoundaries(m_tInitialBounds);
-	if ( !Bind() )
+	if ( !Bind ( CursorContext() ) )
 	{
 		m_bStopped = true;
 		if ( m_pWarning )
@@ -2546,7 +2563,7 @@ static std::unique_ptr<ExtOr_c> BuildWindowOrTree ( std::unique_ptr<ExtNode_i> *
 }
 
 
-ExtNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+ExtNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly )
 {
 	if ( !CanUseMixedRoot ( pNode, SPH_QUERY_OR, tSetup ) )
 		return nullptr;
@@ -2560,11 +2577,11 @@ ExtNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & t
 		bPhrase |= pChild->GetOp()==SPH_QUERY_PHRASE;
 	}
 
-	return bPhrase ? ExtOr_c::CreateWindowed ( *pNode, tSetup, pBounds ) : nullptr;
+	return bPhrase ? ExtOr_c::CreateMixed ( *pNode, tSetup, pBounds, bCountOnly ) : nullptr;
 }
 
 
-ExtOr_c * ExtOr_c::CreateWindowed ( const XQNode_t & tRoot, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+ExtOr_c * ExtOr_c::CreateMixed ( const XQNode_t & tRoot, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly )
 {
 	const auto & dChildren = tRoot.dChildren();
 	CSphFixedVector<std::unique_ptr<ExtNode_i>> dNodes ( dChildren.GetLength() );
@@ -2583,13 +2600,25 @@ ExtOr_c * ExtOr_c::CreateWindowed ( const XQNode_t & tRoot, const ISphQwordSetup
 		pMatcher->Add ( *dNodes[i], bPhrase );
 	}
 
+	auto pOr = BuildWindowOrTree ( dNodes.Begin(), dNodes.GetLength() );
+	const auto tContext = pMatcher->CursorContext();
+
+	// For document output, merge existing batches directly when every child
+	// would convert documents to bits only to convert them back again.
+	if ( !bCountOnly && !pOr->GetMatchCapabilities(tContext).m_bNativeFill )
+	{
+		if ( pBounds )
+			pOr->SetRowidBoundaries(*pBounds);
+
+		return pOr.release();
+	}
+
 	if ( pBounds )
 		pMatcher->SetRowidBoundaries(*pBounds);
 
-	if ( !pMatcher->Bind() )
+	if ( !pMatcher->Bind(tContext) )
 		return nullptr;
 
-	auto pOr = BuildWindowOrTree ( dNodes.Begin(), dNodes.GetLength() );
 	pOr->m_pMatcher = std::move(pMatcher);
 	return pOr.release();
 }
@@ -3775,14 +3804,24 @@ bool ExtTerm_T<USE_BM25,STATS>::CheckContinue()
 
 
 template<bool USE_BM25, bool STATS>
+MatchCapabilities_t ExtTerm_T<USE_BM25,STATS>::GetMatchCapabilities ( const PostingWindowContext_t & tContext ) const
+{
+	// Without a parent continuation check, keep the term node in charge of cancellation.
+	if ( !m_pQword || m_bStopped || m_pProducer || !tContext.m_fnContinue || USE_BM25 || m_bCollectHits || m_bHasWideFields
+		|| m_pQword->m_bExpanded || !m_pQword->m_bHasHitlist || m_pQword->m_iTermPos!=TERM_POS_NONE || m_tProducerHint || m_tBoundaries.m_tMaxRowID!=INVALID_ROWID )
+		return {};
+
+	return { true, true, true };
+}
+
+
+template<bool USE_BM25, bool STATS>
 std::unique_ptr<MatchWindow_c> ExtTerm_T<USE_BM25,STATS>::CreateMembershipCursor ( const PostingWindowContext_t & tContext )
 {
 	if ( !m_pQword || m_bStopped || m_pProducer )
 		return nullptr;
 
-	// Without a parent continuation check, keep the term node in charge of cancellation.
-	if ( !tContext.m_fnContinue || USE_BM25 || m_bCollectHits || m_bHasWideFields || m_pQword->m_bExpanded || !m_pQword->m_bHasHitlist
-		|| m_pQword->m_iTermPos!=TERM_POS_NONE || m_tProducerHint || m_tBoundaries.m_tMaxRowID!=INVALID_ROWID )
+	if ( !GetMatchCapabilities(tContext).m_bNativeFill )
 		return CreateDocsToWindowAdapter ( *this, tContext );
 
 	return m_pQword->CreatePostingWindow ( m_dQueriedFields.GetMask32(), tContext );

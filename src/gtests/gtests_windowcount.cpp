@@ -438,6 +438,7 @@ class PositionTestSetup_c final : public ISphQwordSetup
 public:
 	bool m_bCancel = false;
 	bool m_bDecline = false;
+	bool m_bExpandedCharge = false;
 	Docs_t m_dCharge;
 	std::vector<RowID_t> m_dPhraseRows;
 	mutable WindowTestQword_c * m_pCharge = nullptr;
@@ -461,6 +462,9 @@ public:
 
 	bool QwordSetup ( ISphQword * pWord ) const override
 	{
+		if ( m_bExpandedCharge && pWord->m_sWord=="charge" )
+			pWord->m_bExpanded = true;
+
 		int iPhraseDocs = m_dPhraseRows.empty() ? PositionTestQword_c::ROWS : int(m_dPhraseRows.size());
 		pWord->m_iHits = pWord->m_iDocs = pWord->m_sWord=="charge" ? int(m_dCharge.size()) : iPhraseDocs;
 		return pWord->m_iDocs!=0;
@@ -1484,11 +1488,21 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		tXQ.m_pRoot->SetOp ( SPH_QUERY_OR, pPhrase, pTerm );
 
 		auto Create = [&] ( const RowIdBoundaries_t * pBounds=nullptr ) {
-			return std::unique_ptr<ExtNode_i> ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+			return std::unique_ptr<ExtNode_i> ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds, true ) );
 		};
 
 		std::unique_ptr<ExtNode_i> pReference ( ExtNode_i::Create ( tXQ.m_pRoot, tSetup, false, nullptr ) );
 		ASSERT_TRUE(pReference);
+
+		// Planning uses the same continuation context as binding and must not consume postings.
+		PostingWindowContext_t tWindowCtx { nullptr, [] ( void * ) { return true; } };
+		EXPECT_FALSE ( pReference->GetMatchCapabilities({}).m_bNativeFill );
+		const auto tCaps = pReference->GetMatchCapabilities(tWindowCtx);
+		EXPECT_TRUE ( tCaps.m_bNativeFill );
+		EXPECT_FALSE ( tCaps.m_bNativeProbe );
+		EXPECT_FALSE ( tCaps.m_bNativeRows );
+		EXPECT_EQ ( tSetup.m_pCharge->m_iWindowCalls, 0 );
+		EXPECT_EQ ( tSetup.m_pCharge->m_iBatchCalls, 0 );
 
 		auto dExpected = ReadChunks(*pReference);
 		ASSERT_FALSE ( dExpected.empty() );
@@ -1566,6 +1580,23 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		auto CreateRanker = [&] ( const RankerWindowSettings_t & tWindows ) {
 			return sphCreateRanker ( tXQ, tQuery, tExec, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), tWindows );
 		};
+
+		// The same query tree can produce a term that needs the document adapter.
+		// Document output should then reuse the existing streams, while counts still use windows.
+		tSetup.m_bExpandedCharge = true;
+		{
+			auto pDocs = CreateRanker ( { true, true } );
+			ASSERT_TRUE(pDocs);
+			EXPECT_FALSE ( pDocs->UsedCountWindows() );
+			EXPECT_EQ ( tSetup.m_pCharge->m_iWindowCalls, 0 );
+			EXPECT_EQ ( ReadRankerMatches(*pDocs), dExpected );
+
+			auto pCount = CreateRanker ( { true, true, false, true } );
+			ASSERT_TRUE(pCount);
+			EXPECT_EQ ( pCount->UsedCountWindows(), env_bool ( "MANTICORE_WINDOW_OR" ).value_or(true) );
+			EXPECT_EQ ( pCount->CountDocs(nullptr), int(dExpected.size()) );
+		}
+		tSetup.m_bExpandedCharge = false;
 
 		// Mixed OR requires both general window support and permission for this query shape.
 		const RankerWindowSettings_t dDisabled[] = { {}, { true, false }, { false, true } };
@@ -1648,7 +1679,15 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 			auto dUnion = ReadChunks(*pDocs);
 			ASSERT_EQ ( dUnion.size(), iChildren==2 ? size_t(PositionTestQword_c::ROWS/2) : dExpected.size()+PositionTestQword_c::ROWS/4-2 );
 
-			std::unique_ptr<ExtNode_i> pRoot ( CreateMixedOrNode ( tOr.m_pRoot, tSetup, nullptr ) );
+			std::unique_ptr<ExtNode_i> pOutput ( CreateMixedOrNode ( tOr.m_pRoot, tSetup, nullptr, false ) );
+			ASSERT_TRUE(pOutput);
+			EXPECT_EQ ( pOutput->GetCountWindows()!=nullptr, iChildren>2 );
+			EXPECT_EQ ( ReadChunks(*pOutput), dUnion );
+			pOutput->Reset(tSetup);
+			pOutput->SetRowidBoundaries(tBounds);
+			EXPECT_EQ ( ReadChunks(*pOutput), std::vector<RowID_t> ( std::lower_bound ( dUnion.begin(), dUnion.end(), 31 ), std::upper_bound ( dUnion.begin(), dUnion.end(), 4096 ) ) );
+
+			std::unique_ptr<ExtNode_i> pRoot ( CreateMixedOrNode ( tOr.m_pRoot, tSetup, nullptr, true ) );
 			ASSERT_TRUE(pRoot);
 			ASSERT_TRUE ( pRoot->GetCountWindows() );
 			EXPECT_EQ ( ReadChunks(*pRoot), dUnion );
@@ -1712,7 +1751,7 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		}
 
 		tSetup.m_bDecline = true;
-		EXPECT_FALSE ( CreateMixedOrNode ( tOr.m_pRoot, tSetup, nullptr ) );
+		EXPECT_FALSE ( CreateMixedOrNode ( tOr.m_pRoot, tSetup, nullptr, true ) );
 		tSetup.m_bDecline = false;
 
 		// Infix-enabled indexes split a phrase into one child per word.
@@ -1788,11 +1827,10 @@ TEST ( WindowCount, MixedDocumentAdmission )
 	CSphVector<ISphMatchSorter *> dSorters;
 	dSorters.Add ( pSorter.get() );
 
-	XQLimitSpec_t tSpec;
-	XQNode_t tRoot(tSpec);
 	CreateFilterContext_t tFilters;
 	auto CanUseMixedDocs = [&] ( DWORD uFormat, int iCutoff=-1, bool bSortBound=false ) {
-		auto tWindows = PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, iCutoff, bSortBound, false, uFormat );
+		auto tWindows = PlanRankerWindows ( tQuery, dSorters, tArgs, tFilters, iCutoff, bSortBound, false, uFormat );
+		EXPECT_FALSE ( tWindows.m_bCountOnly );
 		EXPECT_EQ ( tWindows.m_bMixedAnd, tWindows.m_bMixedOr );
 		return tWindows.m_bMixedAnd;
 	};
@@ -1802,24 +1840,9 @@ TEST ( WindowCount, MixedDocumentAdmission )
 	EXPECT_FALSE ( CanUseMixedDocs ( 1, 10 ) );
 	EXPECT_FALSE ( CanUseMixedDocs ( 1, -1, true ) );
 
-	auto * pLeft = new XQNode_t(tSpec);
-	auto * pRight = new XQNode_t(tSpec);
-	pLeft->SetOp(SPH_QUERY_PHRASE);
-	pRight->SetOp(SPH_QUERY_PHRASE);
-	tRoot.SetOp ( SPH_QUERY_OR, pLeft, pRight );
-	EXPECT_FALSE ( PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, false, 1 ).m_bMixedOr );
-	EXPECT_TRUE ( PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, true, 1 ).m_bMixedOr );
-
-	auto * pThird = new XQNode_t(tSpec);
-	pThird->SetOp(SPH_QUERY_PHRASE);
-	tRoot.AddNewChild(pThird);
-	EXPECT_FALSE ( PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, false, 1 ).m_bMixedOr );
-
-	pRight->SetOp(SPH_QUERY_AND);
-	EXPECT_TRUE ( CanUseMixedDocs(1) );
-
 	// Legacy postings also support mixed counts.
-	auto tCount = PlanRankerWindows ( tQuery, tRoot, dSorters, tArgs, tFilters, -1, false, true, 0 );
+	auto tCount = PlanRankerWindows ( tQuery, dSorters, tArgs, tFilters, -1, false, true, 0 );
+	EXPECT_TRUE ( tCount.m_bCountOnly );
 	EXPECT_TRUE ( tCount.m_bMixedAnd );
 	EXPECT_TRUE ( tCount.m_bMixedOr );
 

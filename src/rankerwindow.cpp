@@ -11,7 +11,6 @@
 #include "rankerwindow.h"
 
 #include "sphinx.h"
-#include "sphinxquery/sphinxquery.h"
 #include "sphinxexpr.h"
 #include "sphinxsort.h"
 #include "secondaryindex.h"
@@ -60,22 +59,14 @@ static bool HasSparseIndexFilter ( const CSphQuery & tQuery, const CreateFilterC
 }
 
 
-// Phrases already emit verified document batches. Without a native term
-// cursor, a document query pays for converting those batches to bits and back.
-static bool IsPhraseOnlyOr ( const XQNode_t & tRoot )
-{
-	return tRoot.GetOp()==SPH_QUERY_OR && !tRoot.dChildren().IsEmpty()
-		&& tRoot.dChildren().all_of ( [] ( const XQNode_t * pChild ) { return pChild->GetOp()==SPH_QUERY_PHRASE; } );
-}
-
-
-RankerWindowSettings_t PlanRankerWindows ( const CSphQuery & tQuery, const XQNode_t & tRoot, const VecTraits_T<ISphMatchSorter *> & dSorters, const CSphMultiQueryArgs & tArgs, const CreateFilterContext_t & tFilters, int iCutoff, bool bSortBound, bool bRanklessCount, DWORD uPostingsFormat )
+RankerWindowSettings_t PlanRankerWindows ( const CSphQuery & tQuery, const VecTraits_T<ISphMatchSorter *> & dSorters, const CSphMultiQueryArgs & tArgs, const CreateFilterContext_t & tFilters, int iCutoff, bool bSortBound, bool bRanklessCount, DWORD uPostingsFormat )
 {
 	const bool bMixedDocs = !bRanklessCount && uPostingsFormat && CanUseMixedDocs ( tQuery, dSorters, tArgs, iCutoff, bSortBound );
 
 	RankerWindowSettings_t tWindows;
 	tWindows.m_bWindows = true;
-	tWindows.m_bMixedOr = bRanklessCount || ( bMixedDocs && !IsPhraseOnlyOr(tRoot) );
+	tWindows.m_bCountOnly = bRanklessCount;
+	tWindows.m_bMixedOr = bRanklessCount || bMixedDocs;
 	tWindows.m_bMixedAnd = bRanklessCount || ( bMixedDocs && !HasSparseIndexFilter ( tQuery, tFilters ) );
 	return tWindows;
 }

@@ -161,6 +161,7 @@ struct RankerSettings_t
 	bool	m_bTermWindows = false;
 	bool	m_bMixedOrWindows = false;
 	bool	m_bMixedAndWindows = false;
+	bool	m_bCountOnly = false;
 
 	RankerSettings_t WithoutHits() const
 	{
@@ -727,7 +728,7 @@ ExtRanker_c::ExtRanker_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup,
 	if ( !m_pRoot && tSettings.m_bQuorumWindows )
 		m_pRoot.reset ( CreateWindowQuorumCountNode ( tXQ.m_pRoot, tSetup, pBounds ) );
 	if ( !m_pRoot && tSettings.m_bMixedOrWindows )
-		m_pRoot.reset ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+		m_pRoot.reset ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds, tSettings.m_bCountOnly ) );
 	if ( !m_pRoot && tSettings.m_bMixedAndWindows )
 		m_pRoot.reset ( CreateMixedAndNode ( tXQ.m_pRoot, tSetup, pBounds ) );
 	if ( !m_pRoot )
@@ -4834,6 +4835,7 @@ std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQ
 	// Cached once per process; applies to eligible unranked disk queries.
 	static const bool bWindowOr = env_bool ( "MANTICORE_WINDOW_OR" ).value_or(true);
 	const bool bWindows = tWindows.m_bWindows && tQuerySettings.m_eRanker==SPH_RANK_NONE && tXQ.m_dZones.IsEmpty() && !tXQ.m_bNeedSZlist;
+	tRankerSettings.m_bCountOnly = tWindows.m_bCountOnly;
 	tRankerSettings.m_bOrWindows = bWindows && bWindowOr;
 	tRankerSettings.m_bMixedOrWindows = tRankerSettings.m_bOrWindows && tWindows.m_bMixedOr;
 	tRankerSettings.m_bAndWindows = bWindows;

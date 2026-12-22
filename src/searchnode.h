@@ -126,6 +126,14 @@ public:
 	virtual int64_t				GetMaxTimeout() const = 0;
 };
 
+// Operations a node can perform directly, without adapting its own document batches.
+struct MatchCapabilities_t
+{
+	bool	m_bNativeFill = false;	// populate a membership bitmap
+	bool	m_bNativeProbe = false;	// test an individual row
+	bool	m_bNativeRows = false;	// read a batch of matching row IDs
+};
+
 // Search nodes supply documents and hits or answer membership requests from their parent.
 class ExtNode_i : public QueryNode_i, public MatchWindow_c
 {
@@ -138,6 +146,9 @@ public:
 	ExtNode_i *					GetDocsNode() final { return this; }
 
 	void						Reset ( const ISphQwordSetup & tSetup ) final;
+
+	// Inspect the intended traversal before binding, without opening a cursor or reading postings.
+	virtual MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_t & ) const { return {}; }
 
 	// Bind once before using the membership operations below. Reset before switching to documents.
 	// If a child declines, discard or reset the whole plan before trying another traversal.
@@ -185,7 +196,7 @@ private:
 // Caller must guarantee disk qwords and a membership-only consumer (ranker=none).
 WindowNode_i * CreateWindowTermCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 WindowNode_i * CreateWindowOrCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
-ExtNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
+ExtNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly );
 WindowNode_i * CreateMixedAndNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 WindowNode_i * CreateWindowAndCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 WindowNode_i * CreateWindowQuorumCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );

@@ -1738,6 +1738,7 @@ public:
 	bool				Reconfigure ( CSphReconfigureSetup & tSetup ) final;
 	RtActionResult_e ReconfigureResult ( CSphReconfigureSetup & tSetup ) final;
 	int64_t				GetLastFlushTimestamp() const final;
+	void				EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept final;
 	void				ProhibitSave() final;
 	void				EnableSave() final;
 	bool				IsSaveEnabled() const final;
@@ -1795,7 +1796,8 @@ private:
 	int							m_iSavedGeneration = 0;		// SaveDiskChunk() increases generation on finish
 	Coro::Waitable_T<int>		m_tNSavesNow { 0 };			// N of merge segment routines running right now
 	CSphVector<int>				m_dSavingTickets GUARDED_BY ( m_tWorkers.SerialChunkAccess() );			// segments which are currently in saving to disk chunk(s)
-	mutable MiniTimer_c			m_dSavingTimer;
+	mutable GuardedTimer_c		m_dSavingTimer;
+	GuardedTimer_c				m_tPeriodicFlush { szPeriodicFlush };
 
 	Coro::Waitable_T<int>		m_tBackgroundRoutines { 0 };
 
@@ -2022,13 +2024,14 @@ public:
 
 RtIndex_c::~RtIndex_c ()
 {
+	// before the serial worker: a due autoflush callback must not post work to it after this point
+	m_dSavingTimer.Cancel();
+
 	if ( Threads::IsInsideCoroutine())
 	{
 		// From serial worker resuming on Wait() will happen after whole merger coroutine finished.
 		ScopedScheduler_c tSerialFiber { m_tWorkers.SerialChunkAccess() };
 		TRACE_SCHED ( "rt", "~RtIndex_c" );
-
-		m_dSavingTimer.UnEngage();
 
 		m_tSaving.SetShutdownFlag();
 		StopMergeSegmentsWorker();
@@ -2404,6 +2407,13 @@ void RtIndex_c::ForceRamFlush ( const char* szReason )
 int64_t RtIndex_c::GetLastFlushTimestamp() const
 {
 	return m_tmSaved;
+}
+
+
+void RtIndex_c::EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept
+{
+	m_tPeriodicFlush.SetHandler ( std::move ( fnOnTimer ) );
+	m_tPeriodicFlush.EngageAt ( iTimeStampUS );
 }
 
 

@@ -1738,6 +1738,7 @@ public:
 	bool				Reconfigure ( CSphReconfigureSetup & tSetup ) final;
 	RtActionResult_e ReconfigureResult ( CSphReconfigureSetup & tSetup ) final;
 	int64_t				GetLastFlushTimestamp() const final;
+	void				EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept final;
 	void				ProhibitSave() final;
 	void				EnableSave() final;
 	bool				IsSaveEnabled() const final;
@@ -1795,7 +1796,8 @@ private:
 	int							m_iSavedGeneration = 0;		// SaveDiskChunk() increases generation on finish
 	Coro::Waitable_T<int>		m_tNSavesNow { 0 };			// N of merge segment routines running right now
 	CSphVector<int>				m_dSavingTickets GUARDED_BY ( m_tWorkers.SerialChunkAccess() );			// segments which are currently in saving to disk chunk(s)
-	mutable MiniTimer_c			m_dSavingTimer;
+	mutable GuardedTimer_c		m_dSavingTimer;
+	GuardedTimer_c				m_tPeriodicFlush { szPeriodicFlush };
 
 	Coro::Waitable_T<int>		m_tBackgroundRoutines { 0 };
 
@@ -1804,6 +1806,7 @@ private:
 	mutable DWORD				m_uDiskAttrStatus = 0;
 	std::atomic<int64_t>		m_tmDataWriten { 0 };
 	std::atomic<int64_t>		m_tmDataSearched { 0 };
+	std::atomic<bool>			m_bFlushCheckQueued { false };	// an auto-flush check is queued to the serial worker
 
 	int							m_iWordsCheckpoint = RTDICT_CHECKPOINT_V5;
 	int							m_iMaxCodepointLength = 0;
@@ -2022,13 +2025,14 @@ public:
 
 RtIndex_c::~RtIndex_c ()
 {
+	// before the serial worker: a due autoflush callback must not post work to it after this point
+	m_dSavingTimer.Cancel();
+
 	if ( Threads::IsInsideCoroutine())
 	{
 		// From serial worker resuming on Wait() will happen after whole merger coroutine finished.
 		ScopedScheduler_c tSerialFiber { m_tWorkers.SerialChunkAccess() };
 		TRACE_SCHED ( "rt", "~RtIndex_c" );
-
-		m_dSavingTimer.UnEngage();
 
 		m_tSaving.SetShutdownFlag();
 		StopMergeSegmentsWorker();
@@ -2404,6 +2408,13 @@ void RtIndex_c::ForceRamFlush ( const char* szReason )
 int64_t RtIndex_c::GetLastFlushTimestamp() const
 {
 	return m_tmSaved;
+}
+
+
+void RtIndex_c::EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept
+{
+	m_tPeriodicFlush.SetHandler ( std::move ( fnOnTimer ) );
+	m_tPeriodicFlush.EngageAt ( iTimeStampUS );
 }
 
 
@@ -4446,8 +4457,19 @@ void RtIndex_c::ConditionalDiskChunk ( )
 		}
 	}
 
+	// every search gets here; one queued check is enough, since it reads the state only when it runs
+	if ( m_bFlushCheckQueued.exchange ( true ) )
+	{
+		RTSAVELOG << "not flush because a check is already queued";
+		return;
+	}
+
 	Coro::Go ( [this]() REQUIRES ( m_tWorkers.SerialChunkAccess() )
 	{
+		// clear before reading the state, so a check requested from now on is queued again
+		m_bFlushCheckQueued.store ( false );
+		const int64_t tmWritenAtCheck = m_tmDataWriten.load ( std::memory_order_relaxed );
+
 		StartRoutine();
 		auto tResetSegMergeWorking = AtScopeExit ( [this] { StopRoutine(); } );
 		auto pDesc = PublishSystemInfo ( "SAVE DISK CHUNK" );
@@ -4463,6 +4485,9 @@ void RtIndex_c::ConditionalDiskChunk ( )
 		if (iAliveNonSavingDocs < SMALL_INDEX_THRESH)
 		{
 			RTSAVELOG << "not flush because not enough docs " << iAliveNonSavingDocs;
+			// nothing to flush until the next write; a write that came after the read above keeps its mark
+			int64_t tmExpected = tmWritenAtCheck;
+			m_tmDataWriten.compare_exchange_strong ( tmExpected, 0, std::memory_order_relaxed );
 			return;
 		}
 

@@ -10957,8 +10957,6 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	int iRemoteTargets = 0;
 	for ( AgentConn_t * pAgent : dAgents )
 	{
-		pAgent->m_iMyConnectTimeoutMs = pRouted->GetAgentConnectTimeoutMs ();
-		pAgent->m_iMyQueryTimeoutMs = iQueryTimeoutMs;
 		pAgent->EnableRemoteReplyHeartbeats ();
 		if ( pAgent->IsBlackhole () )
 			continue;

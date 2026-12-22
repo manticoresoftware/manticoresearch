@@ -41,8 +41,8 @@ public:
 
 					DiskIndexQwordTraits_c ( bool bUseMini, bool bExcluded );
 
-	void			SetDocReader ( DataReaderFactory_c * pReader );
-	void			SetHitReader ( DataReaderFactory_c * pReader );
+	void			SetDocReader ( DataReaderFactory_c * pReader, QueryProfile_c * pProfile = nullptr );
+	void			SetHitReader ( DataReaderFactory_c * pReader, QueryProfile_c * pProfile = nullptr );
 	void			ResetDecoderState();
 	virtual bool	Setup ( const DiskIndexQwordSetup_c * pSetup ) = 0;
 

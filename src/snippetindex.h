@@ -30,15 +30,15 @@ public:
 	virtual void	ParseQuery ( const DictRefPtr_c& pDict, DWORD eExtQuerySPZ ) = 0;
 	virtual int		GetTermWeight ( int iQueryPos ) const = 0;
 	virtual int		GetNumTerms () const = 0;
-	virtual DWORD	GetLastPos() const = 0;
-	virtual void	SetLastPos ( DWORD uLastPos ) = 0;
+	virtual bool	IsLastPos ( DWORD uHitpos ) const = 0;	///< the hit is the last one of its field
+	virtual void	SetLastPos ( DWORD uHitpos ) = 0;		///< hit position with the field bits
 
 	virtual const XQQuery_t	& GetQuery() const = 0;
 	virtual const CSphVector<CSphVector<DWORD>> & GetDocHits() const = 0;
 	virtual const CSphVector<DWORD> * GetHitlist ( const XQKeyword_t & tWord, const DictRefPtr_c & pDict ) const = 0;
 };
 
-SnippetsDocIndex_i * CreateSnippetsDocIndex ( const XQQuery_t & tQuery );
+SnippetsDocIndex_i * CreateSnippetsDocIndex ( const XQQuery_t & tQuery, int iFields );
 
 
 #endif // _snippetindex_

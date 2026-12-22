@@ -24,7 +24,7 @@ class SnippetsDocIndex_c : public SnippetsDocIndex_i
 	friend struct TermCmp_t;
 
 public:
-	explicit SnippetsDocIndex_c ( const XQQuery_t & tQuery );
+	SnippetsDocIndex_c ( const XQQuery_t & tQuery, int iFields );
 	~SnippetsDocIndex_c() override = default;
 
 	void		SetupHits() override;
@@ -34,8 +34,8 @@ public:
 	void		ParseQuery ( const DictRefPtr_c& pDict, DWORD eExtQuerySPZ ) override;
 	int			GetTermWeight ( int iQueryPos ) const override;
 	int			GetNumTerms () const override;
-	DWORD		GetLastPos() const override { return m_uLastPos; }
-	void		SetLastPos ( DWORD uLastPos ) override { m_uLastPos=uLastPos; }
+	bool		IsLastPos ( DWORD uHitpos ) const override	{ return m_dLastPos[HITMAN::GetField(uHitpos)]==uHitpos; }
+	void		SetLastPos ( DWORD uHitpos ) override		{ m_dLastPos[HITMAN::GetField(uHitpos)] = uHitpos; }
 
 	const XQQuery_t	& GetQuery() const override { return m_tQuery; }
 	const CSphVector<CSphVector<DWORD>> & GetDocHits() const override { return m_dDocHits; }
@@ -60,7 +60,7 @@ private:
 		int			m_iQueryPos;
 	};
 
-	DWORD							m_uLastPos;
+	CSphFixedVector<DWORD>			m_dLastPos;	///< last hit position of every field, with the field bits
 	CSphVector<CSphVector<DWORD>>	m_dDocHits;
 	const XQQuery_t	&				m_tQuery;
 
@@ -130,16 +130,17 @@ struct TermCmp_t
 
 
 //////////////////////////////////////////////////////////////////////////
-SnippetsDocIndex_c::SnippetsDocIndex_c ( const XQQuery_t & tQuery )
-	: m_uLastPos ( 0 )
+SnippetsDocIndex_c::SnippetsDocIndex_c ( const XQQuery_t & tQuery, int iFields )
+	: m_dLastPos ( iFields )
 	, m_tQuery ( tQuery )
-{}
+{
+	m_dLastPos.ZeroVec();
+}
 
 
 void SnippetsDocIndex_c::SetupHits ()
 {
 	m_dDocHits.Resize ( m_dTerms.GetLength() + m_dStars.GetLength() );
-	m_uLastPos = 0;
 }
 
 
@@ -525,7 +526,7 @@ const CSphVector<DWORD> * SnippetsDocIndex_c::GetHitlist ( const XQKeyword_t & t
 }
 
 
-SnippetsDocIndex_i * CreateSnippetsDocIndex ( const XQQuery_t & tQuery )
+SnippetsDocIndex_i * CreateSnippetsDocIndex ( const XQQuery_t & tQuery, int iFields )
 {
-	return new SnippetsDocIndex_c ( tQuery );
+	return new SnippetsDocIndex_c ( tQuery, iFields );
 }

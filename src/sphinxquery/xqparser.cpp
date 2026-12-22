@@ -161,7 +161,12 @@ public:
 	CSphVector < CSphVector<int> >	m_dZoneVecs;
 	CSphVector<XQLimitSpec_t *>		m_dStateSpec;
 	CSphVector<XQLimitSpec_t *>		m_dSpecPool;
-	IntVec_t						m_dPhraseStar;
+	struct PhraseStar_t
+	{
+		int		m_iAtomPos;
+		bool	m_bToken;	// the star came as a query token and took its own position
+	};
+	CSphVector<PhraseStar_t>		m_dPhraseStar;
 
 protected:
 	bool			HandleFieldBlockStart ( const char * & pPtr ) override;
@@ -600,7 +605,7 @@ int XQParser_t::GetToken ( YYSTYPE * lvalp )
 		{
 			if ( sToken[0]=='*' && sToken[1]=='\0' ) // phrase star should be separate token
 			{
-				m_dPhraseStar.Add ( m_iAtomPos );
+				m_dPhraseStar.Add ( { m_iAtomPos, true } );
 			} else
 			{
 				int iSpace = 0;
@@ -617,7 +622,7 @@ int XQParser_t::GetToken ( YYSTYPE * lvalp )
 						break;
 					case ' ':
 						if ( iSpace+2==iCur && iStar+1==iCur ) // match only [ * ] (separate single star) as valid shift operator
-							m_dPhraseStar.Add ( m_iAtomPos );
+							m_dPhraseStar.Add ( { m_iAtomPos, false } );
 						iSpace = iCur;
 						break;
 					}
@@ -1002,30 +1007,33 @@ void XQParser_t::PhraseShiftQpos ( XQNode_t * pNode )
 
 	pNode->WithWords ( [this] ( auto& dWords ) {
 
-	const int * pLast = m_dPhraseStar.Begin();
-	const int * pEnd = m_dPhraseStar.Begin() + m_dPhraseStar.GetLength();
-	int iQposShiftStart = *pLast;
+	const PhraseStar_t * pLast = m_dPhraseStar.Begin();
+	const PhraseStar_t * pEnd = m_dPhraseStar.Begin() + m_dPhraseStar.GetLength();
+	int iQposShiftStart = pLast->m_iAtomPos;
 	int iQposShift = 0;
-	int iLastStarPos = *pLast;
+	int iLastStarPos = pLast->m_iAtomPos;
+	bool bStarEmpty = false; // the star token at iLastStarPos was suppressed by the dictionary and left an empty word
 
 	ARRAY_FOREACH ( iWord, dWords )
 	{
 		XQKeyword_t & tWord = dWords[iWord];
 
 		// fold stars in phrase till current term position
-		while ( pLast<pEnd && *(pLast)<=tWord.m_iAtomPos )
+		while ( pLast<pEnd && pLast->m_iAtomPos<=tWord.m_iAtomPos )
 		{
-			iLastStarPos = *pLast;
+			iLastStarPos = pLast->m_iAtomPos;
+			bStarEmpty = pLast->m_bToken && !dWords.any_of ( [iLastStarPos] ( const XQKeyword_t & tStarWord ) { return tStarWord.m_iAtomPos==iLastStarPos && tStarWord.m_sWord=="*"; } );
 			pLast++;
 			iQposShift++;
 		}
 
 		// star dictionary passes raw star however regular dictionary suppress it
-		// raw star also might be suppressed by min_word_len option
 		// so remove qpos shift from duplicated raw star term
-		// however not stopwords that is also term with empty word
-		if ( tWord.m_sWord=="*" || ( tWord.m_sWord.IsEmpty() && tWord.m_iAtomPos==iLastStarPos ) )
+		// one empty word only: stopwords and overshort words also leave empty words at that position
+		if ( tWord.m_sWord=="*" || ( bStarEmpty && tWord.m_sWord.IsEmpty() && tWord.m_iAtomPos==iLastStarPos ) )
 		{
+			if ( tWord.m_sWord.IsEmpty() )
+				bStarEmpty = false;
 			dWords.Remove ( iWord-- );
 			iQposShift--;
 			continue;

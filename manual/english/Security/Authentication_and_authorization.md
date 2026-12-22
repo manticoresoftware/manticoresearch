@@ -138,6 +138,8 @@ The supported actions are:
 
 Commands that only inspect table schemas or table lists, such as `DESCRIBE`, `SHOW TABLES`, `SHOW CREATE TABLE`, `SHOW TABLE STATUS`, and `SHOW TABLE SETTINGS`, require `read`, not `schema`.
 
+Server-wide diagnostics that show other users' connections and queries, `SHOW THREADS` and `SELECT ... FROM @@system.sessions` or `@@system.threads`, require unrestricted `schema` on `*`: any `schema` deny rule prevents them, and `read` does not authorize them.
+
 No permission means default deny. The `admin` and `backup` actions must target `*`. The `admin` action does not imply `read`, `write`, `schema`, `backup`, or `replication`; grant those actions explicitly when needed.
 
 `BACKUP` is a server-side operational action. `BACKUP TABLE <tables>` requires `backup` on `*` and `read` on every requested table. `BACKUP` without an explicit table list requires `backup` on `*` and unrestricted `read` on `*`; any `read` deny rule prevents the full backup. Backup-tool support commands `FREEZE` and `UNFREEZE` require `backup` on `*` and `read` on the requested table; `FLUSH ATTRIBUTES`, `SHOW TABLES`, `SHOW STATUS`, and `SHOW SETTINGS` are authorized by either their regular permission or `backup` on `*`. `admin`, `schema`, or `read` alone do not authorize `BACKUP`.

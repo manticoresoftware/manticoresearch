@@ -617,6 +617,7 @@ bool HybridExecutor_c::RunSubQuery ( const CSphQuery & tQuery, const CSphMultiQu
 	tSubArgs.m_bLocalDF = tArgs.m_bLocalDF;
 	tSubArgs.m_pLocalDocs = tArgs.m_pLocalDocs;
 	tSubArgs.m_iTotalDocs = tArgs.m_iTotalDocs;
+	tSubArgs.m_pFieldLens = tArgs.m_pFieldLens;
 	tSubArgs.m_iThreads = tArgs.m_iThreads;
 	tSubArgs.m_iTotalThreads = tArgs.m_iTotalThreads;
 

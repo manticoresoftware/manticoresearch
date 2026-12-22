@@ -39,6 +39,7 @@ timeout 420 bash -c 'TOKEN=$(curl -fsSL --retry 3 --retry-all-errors --max-time 
 9.3
 9.4
 9.5
+9.6
 Preparation done
 >>> Checking Filebeat 7.17 ...
 >>> Downloading Filebeat 7.17 ...
@@ -121,6 +122,9 @@ Preparation done
 >>> Checking Filebeat 9.5 ...
 >>> Downloading Filebeat 9.5 ...
 ✓ Archive for 9.5 is OK
+>>> Checking Filebeat 9.6 ...
+>>> Downloading Filebeat 9.6 ...
+✓ Archive for 9.6 is OK
 ––– input –––
 set +H && mkdir -p /tmp/filebeat_cache && echo "Preparation done"
 ––– output –––
@@ -182,9 +186,9 @@ rm -rf /tmp/fb-data-${version}/*
 skip_standard_test=0
 
 
-# For all 9.x versions, use filestream with fingerprint disabled
+# Filebeat 9.5+ can fingerprint files smaller than 1024 bytes.
 if [[ "$version" =~ ^9\. ]]; then
-  echo ">>> Testing Filebeat $version with filestream input and fingerprint disabled..."
+  echo ">>> Testing Filebeat $version with filestream input..."
 
   cat > "${FB_DIR}/filebeat.yml" <<YML
 filebeat.inputs:
@@ -193,7 +197,7 @@ filebeat.inputs:
   enabled: true
   paths: ["/var/log/dpkg.log"]
   prospector.scanner.check_interval: 1s
-  prospector.scanner.fingerprint.enabled: false
+$(if [[ "$version" =~ ^9\.[0-4]$ ]]; then echo "  prospector.scanner.fingerprint.enabled: false"; fi)
 
 output.elasticsearch:
   hosts: ["http://localhost:9308"]
@@ -633,7 +637,7 @@ timeout 60 bash /tmp/filebeat-single-test.sh 9.0
 >>> Testing Filebeat version: 9.0
 ✓ Log file has 5 lines
 ✓ Manticore Search available
->>> Testing Filebeat 9.0 with filestream input and fingerprint disabled...
+>>> Testing Filebeat 9.0 with filestream input...
 >>> Starting Filebeat...
 >>> Waiting for Filebeat to publish events...
 ✓ Filebeat 9.0 processed logs
@@ -646,7 +650,7 @@ timeout 60 bash /tmp/filebeat-single-test.sh 9.1
 >>> Testing Filebeat version: 9.1
 ✓ Log file has 5 lines
 ✓ Manticore Search available
->>> Testing Filebeat 9.1 with filestream input and fingerprint disabled...
+>>> Testing Filebeat 9.1 with filestream input...
 >>> Starting Filebeat...
 >>> Waiting for Filebeat to publish events...
 ✓ Filebeat 9.1 processed logs
@@ -659,7 +663,7 @@ timeout 60 bash /tmp/filebeat-single-test.sh 9.2
 >>> Testing Filebeat version: 9.2
 ✓ Log file has 5 lines
 ✓ Manticore Search available
->>> Testing Filebeat 9.2 with filestream input and fingerprint disabled...
+>>> Testing Filebeat 9.2 with filestream input...
 >>> Starting Filebeat...
 >>> Waiting for Filebeat to publish events...
 ✓ Filebeat 9.2 processed logs
@@ -672,7 +676,7 @@ timeout 60 bash /tmp/filebeat-single-test.sh 9.3
 >>> Testing Filebeat version: 9.3
 ✓ Log file has 5 lines
 ✓ Manticore Search available
->>> Testing Filebeat 9.3 with filestream input and fingerprint disabled...
+>>> Testing Filebeat 9.3 with filestream input...
 >>> Starting Filebeat...
 >>> Waiting for Filebeat to publish events...
 ✓ Filebeat 9.3 processed logs
@@ -685,7 +689,7 @@ timeout 60 bash /tmp/filebeat-single-test.sh 9.4
 >>> Testing Filebeat version: 9.4
 ✓ Log file has 5 lines
 ✓ Manticore Search available
->>> Testing Filebeat 9.4 with filestream input and fingerprint disabled...
+>>> Testing Filebeat 9.4 with filestream input...
 >>> Starting Filebeat...
 >>> Waiting for Filebeat to publish events...
 ✓ Filebeat 9.4 processed logs
@@ -698,13 +702,26 @@ timeout 60 bash /tmp/filebeat-single-test.sh 9.5
 >>> Testing Filebeat version: 9.5
 ✓ Log file has 5 lines
 ✓ Manticore Search available
->>> Testing Filebeat 9.5 with filestream input and fingerprint disabled...
+>>> Testing Filebeat 9.5 with filestream input...
 >>> Starting Filebeat...
 >>> Waiting for Filebeat to publish events...
 ✓ Filebeat 9.5 processed logs
 ✓ Row count check for 9.5: 5 rows
 ✓ Structure check for 9.5: passed
 ✓ Filebeat version 9.5 tested successfully
+––– input –––
+timeout 60 bash /tmp/filebeat-single-test.sh 9.6
+––– output –––
+>>> Testing Filebeat version: 9.6
+✓ Log file has 5 lines
+✓ Manticore Search available
+>>> Testing Filebeat 9.6 with filestream input...
+>>> Starting Filebeat...
+>>> Waiting for Filebeat to publish events...
+✓ Filebeat 9.6 processed logs
+✓ Row count check for 9.6: 5 rows
+✓ Structure check for 9.6: passed
+✓ Filebeat version 9.6 tested successfully
 ––– input –––
 rm -rf /tmp/fb-data-* /tmp/fb-log-*.txt /tmp/page.json /tmp/filebeat_tags.json
 ––– output –––

@@ -21,6 +21,8 @@ After a successful `ATTACH` the data originally stored in the source plain table
 
 Note that when a table is attached to an empty RT table, the fields, attributes, and text processing settings (tokenizer, wordforms, etc.) from the *source* table are copied over and take effect. The respective parts of the RT table definition from the configuration file will be ignored.
 
+`ATTACH` counts as a change of the target table definition, as `ALTER` does: a transaction or a `bulk_import` load opened on the target RT table before `ATTACH` fails at `COMMIT` with a "table was altered" error and has to be repeated.
+
 When the `TRUNCATE` option is used, the RT table gets truncated prior to attaching the source plain table. This allows the operation to be atomic or ensures that the attached source plain table will be the only data in the target RT table.
 
 `ATTACH TABLE` comes with a number of restrictions. Most notably, the target RT table is currently required to be either empty or have the same settings as the source table. In case the source table gets attached to a non-empty RT table, the RT table data collected so far gets stored as a regular disk chunk, and the table being attached becomes the newest disk chunk, with documents having the same IDs getting killed. The complete list of restrictions is as follows:

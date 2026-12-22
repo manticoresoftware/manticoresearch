@@ -9,18 +9,9 @@ set ( XXH_BUNDLE "${LIBS_BUNDLE}/xxHash-${XXH_REV}.zip" )
 
 include ( update_bundle )
 
-# determine destination folder where we expect pre-built xxhash
-find_package ( xxHash QUIET CONFIG )
-return_if_target_found ( xxHash::xxhash "found ready (no need to build)" )
-
-# not found. Populate and prepare sources
+# src/std/hash.h uses XXH_INLINE_ALL, so only the pinned header is needed.
 select_nearest_url ( XXH_PLACE xxhash ${XXH_BUNDLE} ${XXH_GITHUB} )
 fetch_and_check ( xxhash ${XXH_PLACE} ${XXH_SRC_MD5} XXH_SRC )
 
-# build external project
-get_build ( XXH_BUILD xxhash )
-external_build ( xxhash XXH_SRC XXH_BUILD BUILD_SHARED_LIBS=0 XXHASH_BUILD_XXHSUM=0 )
-
-# now it should find
-find_package ( xxHash REQUIRED CONFIG )
-return_if_target_found ( xxHash::xxhash "was built and saved" )
+add_library ( xxHash::xxhash INTERFACE IMPORTED )
+target_include_directories ( xxHash::xxhash INTERFACE "${XXH_SRC}" )

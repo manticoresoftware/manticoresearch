@@ -197,6 +197,13 @@ public:
 	/// get time of last flush happened
 	virtual int64_t GetLastFlushTimestamp() const = 0;
 
+	/// name of the periodic flush timer and of its job (DEBUG SCHED, SHOW THREADS)
+	static constexpr const char* szPeriodicFlush = "Flush mutable table";
+
+	/// periodic RAM chunk flush (searchd.rt_flush_period). The daemon engages it for served tables; the timer belongs
+	/// to the table, so a dropped table takes it away
+	virtual void EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept = 0;
+
 	/// forcibly save RAM chunk as a new disk chunk
 	virtual bool ForceDiskChunk () = 0;
 	virtual RtActionResult_e ForceDiskChunkResult ()

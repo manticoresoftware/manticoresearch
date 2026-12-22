@@ -1,0 +1,25 @@
+––– comment –––
+DROP TABLE must take the table's periodic RAM chunk flush timer (rt_flush_period) with it. Timers of dropped
+tables must not pile up until the flush period ends: only live RT and percolate tables keep one engaged
+"Flush mutable table" timer each.
+––– block: ../base/start-searchd –––
+––– input –––
+for i in $(seq 1 20); do echo "CREATE TABLE t_$i (title text); DROP TABLE t_$i;"; done | mysql -h0 -P9306; echo "rc=$?"
+––– output –––
+rc=0
+––– input –––
+mysql -h0 -P9306 -NBe "SHOW TABLES" | wc -l
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -NBe "DEBUG SCHED" | grep -c "Flush mutable table"
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE live (title text); CREATE TABLE pq (title text) type='percolate'"; mysql -h0 -P9306 -NBe "DEBUG SCHED" | grep -c "Flush mutable table"
+––– output –––
+2
+––– input –––
+mysql -h0 -P9306 -e "DROP TABLE live; DROP TABLE pq"; mysql -h0 -P9306 -NBe "DEBUG SCHED" | grep -c "Flush mutable table"
+––– output –––
+0

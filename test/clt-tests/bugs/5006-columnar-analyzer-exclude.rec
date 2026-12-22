@@ -95,3 +95,41 @@ index x:SecondaryIndex (100%)
 ––– input –––
 sql "DROP TABLE t4;"
 ––– output –––
+––– comment –––
+Issue #5192: a string block with generic packing (values of different lengths, 256+ distinct) kept the cached
+subblock of the previous block. A read in the same subblock number of the next block (blocks of 65536 rows,
+subblocks of 1024) returned the value at the same position of the previous block, or garbage when the position was
+the previous one plus one. f=1 marks rowids 5130 and 70676 (subblock 5 of blocks 0 and 1), one INSERT keeps
+rowid = id-1: id 70677 got s of id 5141, through the secondary index, the columnar scan or a read by id list.
+c holds unique strings of one length (const-length blocks), whose LENGTH() was the file offset of the values.
+––– input –––
+{ echo "CREATE TABLE t5 (s STRING, f INT, c STRING) engine='columnar';"; echo "INSERT INTO t5 (id,s,f,c) VALUES $(awk 'BEGIN{for(i=1;i<=131072;i++) printf "%s(%d,\047v%d%s\047,%d,\047%06d\047)", (i>1?",":""), i, i, substr("xxxxxx",1,i%7), (i==5131||i==70677), i}');"; echo "FLUSH RAMCHUNK t5;"; } | mysql -h0 -P9306 && echo ready
+––– output –––
+ready
+––– input –––
+sql "SELECT id, s FROM t5 WHERE f=1 OPTION threads=1; SHOW META LIKE 'index';" | tr '\t' ' '
+––– output –––
+5131 v5131
+70677 v70677xxxxx
+index f:SecondaryIndex (100%)
+––– input –––
+sql "SELECT id, s FROM t5 WHERE f=1 OPTION threads=1 /*+ NO_SecondaryIndex(f) */; SHOW META LIKE 'index';" | tr '\t' ' '
+––– output –––
+5131 v5131
+70677 v70677xxxxx
+index f:ColumnarScan (100%)
+––– input –––
+sql "SELECT id, s FROM t5 WHERE id IN (5131,70677,5141); SELECT id, s FROM t5 WHERE id IN (5131,70668);" | tr '\t' ' '
+––– output –––
+5131 v5131
+5141 v5141xxx
+70677 v70677xxxxx
+5131 v5131
+70668 v70668xxx
+––– input –––
+sql "SELECT LENGTH(c) l, COUNT(*) FROM t5 GROUP BY l;" | tr '\t' ' '
+––– output –––
+6 131072
+––– input –––
+sql "DROP TABLE t5;"
+––– output –––

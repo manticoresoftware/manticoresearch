@@ -7330,7 +7330,12 @@ bool CSphIndex_VLN::DoMerge ( const CSphIndex_VLN * pDstIndex, const CSphIndex_V
 	tWriteHeader.m_pTokenizer = pSettings->m_pTokenizer;
 	tWriteHeader.m_pDict = pSettings->m_pDict;
 	tWriteHeader.m_pFieldFilter = pSettings->m_pFieldFilter.get();
-	tWriteHeader.m_pFieldLens = pSettings->m_dFieldLens.Begin();
+
+	// the merged table holds the documents of both sources
+	CSphFixedVector<int64_t> dFieldLens { pSettings->m_tSchema.GetFieldsCount() };
+	ARRAY_FOREACH ( i, dFieldLens )
+		dFieldLens[i] = pDstIndex->m_dFieldLens[i] + ( bCompress ? 0 : pSrcIndex->m_dFieldLens[i] );
+	tWriteHeader.m_pFieldLens = dFieldLens.Begin();
 
 	IndexBuildDone ( tBuildHeader, tWriteHeader, pDstIndex->GetTmpFilename ( SPH_EXT_SPH ), sError );
 
@@ -7501,7 +7506,14 @@ bool CSphIndex_VLN::DoMergeN ( VecTraits_T<const CSphIndex_VLN *> dIndexes, CSph
 	tWriteHeader.m_pTokenizer = pSettings->m_pTokenizer;
 	tWriteHeader.m_pDict = pSettings->m_pDict;
 	tWriteHeader.m_pFieldFilter = pSettings->m_pFieldFilter.get();
-	tWriteHeader.m_pFieldLens = pSettings->m_dFieldLens.Begin();
+
+	// the merged chunk holds the documents of all sources
+	CSphFixedVector<int64_t> dFieldLens { pSettings->m_tSchema.GetFieldsCount() };
+	dFieldLens.ZeroVec();
+	for ( const auto * pIndex : dIndexes )
+		ARRAY_FOREACH ( i, dFieldLens )
+			dFieldLens[i] += pIndex->m_dFieldLens[i];
+	tWriteHeader.m_pFieldLens = dFieldLens.Begin();
 
 	IndexBuildDone ( tBuildHeader, tWriteHeader, pDstIndex->GetTmpFilename ( SPH_EXT_SPH ), sError );
 	if ( pTimings )
@@ -9099,6 +9111,7 @@ bool CSphIndex_VLN::SetupFiltersAndContext ( CSphQueryContext & tCtx, CreateFilt
 	tCtx.m_pProfile = tMeta.m_pProfile;
 	tCtx.m_pLocalDocs = tArgs.m_pLocalDocs;
 	tCtx.m_iTotalDocs = ( tArgs.m_iTotalDocs ? tArgs.m_iTotalDocs : m_tStats.m_iTotalDocuments );
+	tCtx.m_pFieldLens = tArgs.m_pFieldLens;
 	tCtx.m_iIndexTotalDocs = m_iDocinfo;
 
 	return tCtx.CreateFilters ( tFlx, tMeta.m_sError, tMeta.m_sWarning );
@@ -9347,6 +9360,9 @@ bool DiskIndexQwordSetup_c::SetupWithWrd ( const DiskIndexQwordTraits_c& tWord, 
 			return false;
 	}
 
+	if ( !iWordLen )
+		return false;
+
 	const CSphWordlistCheckpoint * pCheckpoint = pIndex->m_tWordlist.FindCheckpointWrd ( sWord, iWordLen, false );
 	if ( !pCheckpoint )
 		return false;
@@ -9431,7 +9447,7 @@ bool DiskIndexQwordSetup_c::Setup ( ISphQword * pWord ) const
 	if ( m_bSetupReaders )
 	{
 		PrefetchDoclist ( tRes.m_iDoclistOffset, tRes.m_iDoclistHint );
-		tWord.SetDocReader ( m_pDoclist );
+		tWord.SetDocReader ( m_pDoclist, m_pProfile );
 
 		// read in skiplist
 		// OPTIMIZE? maybe add an option to decompress on preload instead?
@@ -9453,7 +9469,7 @@ bool DiskIndexQwordSetup_c::Setup ( ISphQword * pWord ) const
 		}
 
 		tWord.SeekDocReader ( tRes.m_iDoclistOffset, tRes.m_iDoclistHint );
-		tWord.SetHitReader ( m_pHitlist );
+		tWord.SetHitReader ( m_pHitlist, m_pProfile );
 	}
 
 	return true;
@@ -11127,6 +11143,7 @@ static void BuildExpandedTree ( const XQKeyword_t & tRootWord, const ISphWordlis
 			dWords.Add ( tRootWord );
 			dWords.Last().m_sWord = dWordSrc.GetWordExpanded ( iMid );
 			dWords.Last().m_bExpanded = true;
+			dWords.Last().m_sQwordKey.SetSprintf ( "%s\x01%s", dWords.Last().m_sWord.cstr(), tRootWord.m_sWord.cstr() );
 		} );
 		pChild->m_bNotWeighted = pRoot->m_bNotWeighted;
 
@@ -11622,7 +11639,7 @@ bool sphTransformExtendedQuery ( XQNode_t ** ppNode, const CSphIndexSettings & t
 	( *ppNode )->Check ( true );
 	TransformNear ( ppNode );
 	( *ppNode )->Check ( true );
-	if ( tSettings.m_eBigramIndex!=SPH_BIGRAM_NONE && tSettings.m_eBigramDelimiter!=BigramDelimiter_e::BOTH )
+	if ( tArgs.m_bTransformBigrams && tSettings.m_eBigramIndex!=SPH_BIGRAM_NONE && tSettings.m_eBigramDelimiter!=BigramDelimiter_e::BOTH )
 		TransformBigrams ( *ppNode, tSettings );
 	TagExcluded ( *ppNode, false );
 	( *ppNode )->Check ( true );
@@ -11712,6 +11729,7 @@ static bool RunSplitQuery ( RUN && tRun, const CSphQuery & tQuery, CSphQueryResu
 			tMultiArgs.m_uPackedFactorFlags = tArgs.m_uPackedFactorFlags;
 			tMultiArgs.m_pLocalDocs = pLocalDocs;
 			tMultiArgs.m_iTotalDocs = iTotalDocs;
+			tMultiArgs.m_pFieldLens = tArgs.m_pFieldLens;
 			tMultiArgs.m_bModifySorterSchemas = false;
 			tMultiArgs.m_iTotalThreads = iConcurrency;
 
@@ -12324,13 +12342,10 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 			return false;
 	}
 
-	pDoclist->SetProfile ( pProfile );
-	pHitlist->SetProfile ( pProfile );
-
 	SwitchProfile ( pProfile, SPH_QSTATE_INIT );
 
 	// setup search terms
-	DiskIndexQwordSetup_c tTermSetup ( pDoclist, pHitlist, m_tSkiplists.GetReadPtr(), m_tSettings.m_iSkiplistBlockSize, true, RowID_t(m_iDocinfo) );
+	DiskIndexQwordSetup_c tTermSetup ( pDoclist, pHitlist, m_tSkiplists.GetReadPtr(), m_tSettings.m_iSkiplistBlockSize, true, RowID_t(m_iDocinfo), pProfile );
 
 	tTermSetup.SetDict ( std::move ( pDict ) );
 	tTermSetup.m_pIndex = this;
@@ -14138,6 +14153,9 @@ void IteratorStats_t::Merge ( const IteratorStats_t & tSrc )
 
 void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 {
+	if ( sWord.IsEmpty() )
+		return;
+
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{
 		*const_cast<char *>( sWord.cstr() ) = '*';
@@ -14156,6 +14174,12 @@ void RemoveDictSpecials ( CSphString & sWord, bool bBigram )
 
 const CSphString & RemoveDictSpecials ( const CSphString & sWord, CSphString & sFixed, bool bBigram )
 {
+	if ( !sWord.cstr() )
+	{
+		sFixed = "";
+		return sFixed;
+	}
+
 	const CSphString * pFixed = &sWord;
 	if ( sWord.cstr()[0]==MAGIC_WORD_HEAD )
 	{

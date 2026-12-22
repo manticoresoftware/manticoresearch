@@ -107,11 +107,34 @@ const char * QueryTreeBuilder_c::FilterText ( const char * szText, FieldFilterMo
 }
 
 
+// standalone stars [ * ] between two phrase words; each one stands for any one word, as in the SQL phrase
+static int CountPhraseStars ( const char * pStart, const char * pEnd )
+{
+	int iStars = 0;
+	int iSpace = 0;
+	int iStar = 0;
+	for ( const char * sCur = pStart; sCur<pEnd; sCur++ )
+	{
+		int iCur = int ( sCur - pStart );
+		if ( *sCur=='*' )
+			iStar = iCur;
+		else if ( *sCur==' ' )
+		{
+			if ( iSpace+2==iCur && iStar+1==iCur )
+				iStars++;
+			iSpace = iCur;
+		}
+	}
+	return iStars;
+}
+
+
 void QueryTreeBuilder_c::CollectKeywords ( const char * szStr, XQNode_t * pNode, const XQLimitSpec_t & tLimitSpec, float fBoost )
 {
 	szStr = FilterText ( szStr, FieldFilterMode_e::KEYWORDS ); // match values have no query syntax, '@' is not a field selector here
 	m_pTokenizer->SetBuffer ( (const BYTE*)szStr, (int) strlen ( szStr ) );
 
+	const char * pLastTokenEnd = nullptr;
 	while (true)
 	{
 		int iSkippedPosBeforeToken = 0;
@@ -138,13 +161,17 @@ void QueryTreeBuilder_c::CollectKeywords ( const char * szStr, XQNode_t * pNode,
 		if ( m_pPlugin && m_pPlugin->m_fnPushToken )
 			sToken = m_pPlugin->m_fnPushToken ( m_pPluginData, const_cast<char*>(sToken), &iPrevDeltaPos, m_pTokenizer->GetTokenStart(), int ( m_pTokenizer->GetTokenEnd() - m_pTokenizer->GetTokenStart() ) );
 
-		m_iAtomPos += 1 + iPrevDeltaPos;
+		// overshort words before the token keep their positions, as in SQL
+		m_iAtomPos += 1 + iPrevDeltaPos + m_pTokenizer->GetOvershortCount() * m_tSettings.m_iOvershortStep;
+		if ( pNode->GetOp()==SPH_QUERY_PHRASE && pLastTokenEnd )
+			m_iAtomPos += CountPhraseStars ( pLastTokenEnd, m_pTokenizer->GetTokenStart() );
+		pLastTokenEnd = m_pTokenizer->GetTokenEnd();
 
 		bool bMultiDestHead = false;
 		bool bMultiDest = false;
 		int iDestCount = 0;
 		// do nothing inside phrase
-		if ( !m_pTokenizer->IsPhraseMode() )
+		if ( pNode->GetOp()!=SPH_QUERY_PHRASE )
 			bMultiDest = m_pTokenizer->WasTokenMultiformDestination ( bMultiDestHead, iDestCount );
 
 		// check for stopword, and create that node
@@ -1106,28 +1133,43 @@ std::unique_ptr<QueryParser_i> sphCreateJsonQueryParser()
 }
 
 
+// the values are int64 in JSON, but int in CSphQuery; don't let them wrap around
+static bool GetIntLimit ( const JsonObj_c & tItem, int & iValue, CSphString & sError )
+{
+	int64_t iVal = tItem.IntVal();
+	if ( iVal<INT_MIN || iVal>INT_MAX )
+	{
+		sError.SetSprintf ( "%s out of bounds (%s=" INT64_FMT ")", tItem.Name(), tItem.Name(), iVal );
+		return false;
+	}
+
+	iValue = (int)iVal;
+	return true;
+}
+
+
 static bool ParseLimits ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphString & sError )
 {
 	JsonObj_c tLimit = tRoot.GetIntItem ( "limit", "size", sError );
 	if ( !sError.IsEmpty() )
 		return false;
 
-	if ( tLimit )
-		tQuery.m_iLimit = (int)tLimit.IntVal();
+	if ( tLimit && !GetIntLimit ( tLimit, tQuery.m_iLimit, sError ) )
+		return false;
 
 	JsonObj_c tOffset = tRoot.GetIntItem ( "offset", "from", sError );
 	if ( !sError.IsEmpty() )
 		return false;
 
-	if ( tOffset )
-		tQuery.m_iOffset = (int)tOffset.IntVal();
+	if ( tOffset && !GetIntLimit ( tOffset, tQuery.m_iOffset, sError ) )
+		return false;
 
 	JsonObj_c tCutoff = tRoot.GetIntItem ( "cutoff", sError, true );
 	if ( !sError.IsEmpty() )
 		return false;
 
-	if ( tCutoff )
-		tQuery.m_iCutoff = (int)tCutoff.IntVal();
+	if ( tCutoff && !GetIntLimit ( tCutoff, tQuery.m_iCutoff, sError ) )
+		return false;
 
 	JsonObj_c tMaxMatches = tRoot.GetIntItem ( "max_matches", sError, true );
 	if ( !sError.IsEmpty() )
@@ -1135,7 +1177,9 @@ static bool ParseLimits ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphStrin
 
 	if ( tMaxMatches )
 	{
-		tQuery.m_iMaxMatches = (int)tMaxMatches.IntVal();
+		if ( !GetIntLimit ( tMaxMatches, tQuery.m_iMaxMatches, sError ) )
+			return false;
+
 		tQuery.m_bExplicitMaxMatches = true;
 	}
 
@@ -1286,7 +1330,9 @@ static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN
 
 	if ( tK )
 	{
-		tKNN.m_iK = (int)tK.IntVal();
+		if ( !GetIntLimit ( tK, tKNN.m_iK, sError ) )
+			return false;
+
 		if ( tKNN.m_iK <= 0 )
 		{
 			sError = "k parameter must be positive";
@@ -4885,7 +4931,8 @@ static bool ParseAggrComposite ( const JsonObj_c & tBucket, JsonAggr_t & tAggr, 
 		tAggr.m_dCompositeAfterKey = std::move ( tTmpQuery.m_dFilters );
 	}
 	tAggr.m_iSize = DEFAULT_MAX_MATCHES;
-	tComposite.FetchIntItem ( tAggr.m_iSize, "size", sError, true );
+	if ( !tComposite.FetchIntItem ( tAggr.m_iSize, "size", sError, true ) )
+		return false;
 
 	StringBuilder_c sColName ( "," );
 	tAggr.m_dComposite.Reserve ( hColumns.GetLength() );
@@ -5062,9 +5109,12 @@ static bool ParseAggsNode ( const JsonObj_c & tBucket, const JsonObj_c & tJsonIt
 	if ( !StrEq ( tBucket.Name(), "composite" ) && !tBucket.FetchStrItem ( tItem.m_sCol, "field", sError, false ) )
 		return false;
 
-	tBucket.FetchIntItem ( tItem.m_iSize, "size", sError, true );
+	if ( !tBucket.FetchIntItem ( tItem.m_iSize, "size", sError, true ) )
+		return false;
+
 	int iShardSize = 0;
-	tBucket.FetchIntItem ( iShardSize, "shard_size", sError, true );
+	if ( !tBucket.FetchIntItem ( iShardSize, "shard_size", sError, true ) )
+		return false;
 	tItem.m_iSize = Max ( tItem.m_iSize, iShardSize ); // FIXME!!! use (size * 1.5 + 10) for shard size
 	tItem.m_eAggrFunc = GetAggrFunc ( tBucket, !bRoot );
 	switch ( tItem.m_eAggrFunc )

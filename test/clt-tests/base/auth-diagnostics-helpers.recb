@@ -1,0 +1,41 @@
+––– comment –––
+Helper for auth diagnostics cases (searchd with auth on 9306/9308, user 'diagnostics' with password 'diagpass123'): bash /tmp/check-diagnostics-permissions.sh denied|allowed runs every server-wide diagnostics query over MySQL, /sql?mode=raw and /sql (SELECT forms only), checks that all are denied or all are allowed, and prints "<mode>: OK"
+––– input –––
+cat > /tmp/check-diagnostics-permissions.sh <<'EOF'
+set -eu
+for query in \
+    'SELECT * FROM @@system.sessions' \
+    'SELECT * FROM @@system.threads' \
+    'SELECT * FROM @@SYSTEM.SESSIONS' \
+    'SELECT * FROM @@system.ThReAdS' \
+    'SHOW THREADS'; do
+    if [ "$1" = denied ]; then
+        if out=$(MYSQL_PWD=diagpass123 mysql -udiagnostics -h0 -P9306 -e "$query" 2>&1); then
+            echo "Unexpected success: $query"
+            exit 1
+        fi
+        printf '%s\n' "$out" | grep -q "Permission denied for user 'diagnostics'"
+        code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql?mode=raw')
+        test "$code" = 403
+        grep -q 'Permission denied' /tmp/diagnostics-response
+        case "$query" in SELECT*)
+            code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql')
+            test "$code" = 403
+            grep -q 'Permission denied' /tmp/diagnostics-response;;
+        esac
+    else
+        out=$(MYSQL_PWD=diagpass123 mysql -udiagnostics -h0 -P9306 -e "$query" 2>&1)
+        test -n "$out"
+        code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql?mode=raw')
+        test "$code" = 200
+        grep -q '"data"' /tmp/diagnostics-response
+        case "$query" in SELECT*)
+            code=$(curl -sS -u diagnostics:diagpass123 -o /tmp/diagnostics-response -w '%{http_code}' --data-urlencode "query=$query" 'http://127.0.0.1:9308/sql')
+            test "$code" = 200
+            grep -q '"hits"' /tmp/diagnostics-response;;
+        esac
+    fi
+done
+echo "$1: OK"
+EOF
+––– output –––

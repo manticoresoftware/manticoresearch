@@ -101,6 +101,8 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "WITH"				{ STORE_BOUNDS; return TOK_WITH; }
 "WRITE"				{ STORE_BOUNDS; return TOK_WRITE; }
 
+"@SAVED_CS_CLIENT"			{ STORE_BOUNDS; return TOK_SAVED_CS_CLIENT; }
+"@@CHARACTER_SET_CLIENT"	{ STORE_BOUNDS; return TOK_SYS_CHARACTER_SET_CLIENT; }
 
 {FLOAT_CONSTANT}	{  lvalp->m_fValue = (float)strtod ( yytext, NULL ); return TOK_CONST_FLOAT; }
 {INT}   			{  lvalp->SetValueInt ( strtoull ( yytext, NULL, 10 ), false); return TOK_CONST_INT; }
@@ -116,9 +118,6 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 .					{  return yytext[0]; }
 
 %%
-
-// @{ID}				{ STORE_BOUNDS; return TOK_USERVAR; }
-// @@{ID}				{ STORE_BOUNDS; return TOK_SYSVAR; }
 
 static void yy6lex_unhold ( yyscan_t yyscanner )
 {

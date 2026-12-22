@@ -21,6 +21,7 @@
 %token	TOK_IDENT "identifier"
 %token	TOK_OFF
 %token	TOK_ON
+%token	TOK_ONLY
 %token	TOK_QUOTED_STRING "string"
 %token	TOK_DOT_NUMBER ".number"
 
@@ -68,6 +69,7 @@
 %token	TOK_USERVAR "@uservar"
 %token	TOK_WAIT
 %token	TOK_WITH
+%token	TOK_WRITE
 %token  TOK_FROM
 %token  TOK_PLUGINS
 %token  TOK_PURGE
@@ -120,9 +122,9 @@ statement:
 ident_no_option:
 	TOK_ATTACH | TOK_ATTRIBUTES | TOK_BACKUP | TOK_CLUSTER | TOK_COMMITTED | TOK_COMPRESS | TOK_FLUSH | TOK_FREEZE | TOK_GLOBAL
 	| TOK_HOSTNAMES | TOK_INDEX | TOK_INDEXES | TOK_ISOLATION | TOK_KILL | TOK_LEVEL | TOK_LIKE | TOK_LOGS | TOK_OFF
-	| TOK_ON | TOK_QUERY | TOK_RAMCHUNK | TOK_READ | TOK_RECONFIGURE | TOK_REPEATABLE | TOK_DELETE | TOK_EXIT
+	| TOK_ON | TOK_ONLY | TOK_QUERY | TOK_RAMCHUNK | TOK_READ | TOK_RECONFIGURE | TOK_REPEATABLE | TOK_DELETE | TOK_EXIT
 	| TOK_RTINDEX | TOK_SERIALIZABLE | TOK_SESSION | TOK_SET | TOK_TABLE | TOK_TABLES | TOK_TO
-	| TOK_UNCOMMITTED | TOK_UNFREEZE | TOK_WAIT | TOK_WITH | TOK_FROM | TOK_PLUGINS | TOK_RELOAD | TOK_SONAME
+	| TOK_UNCOMMITTED | TOK_UNFREEZE | TOK_WAIT | TOK_WITH | TOK_WRITE | TOK_FROM | TOK_PLUGINS | TOK_RELOAD | TOK_SONAME
 	| TOK_TRUNCATE | TOK_PURGE | TOK_IDENT
 	;
 
@@ -295,23 +297,41 @@ const_float_unsigned:
 	| TOK_DOT_NUMBER		{ $$.m_fValue = pParser->ToFloat ($1); }
 	;
 
-global_or_session:
-	// empty
-	| TOK_GLOBAL
+transaction_scope:
+	TOK_TRANSACTION
+	| TOK_GLOBAL TOK_TRANSACTION
 		{
 			pParser->m_pStmt->m_iIntParam = 0;
 		}
-	| TOK_SESSION
+	| session_transaction
+	;
+
+session_transaction:
+	TOK_SESSION TOK_TRANSACTION
 		{
-    		pParser->m_pStmt->m_iIntParam = 1;
-    	}
+			pParser->m_pStmt->m_iIntParam = 1;
+		}
 	;
 
 set_transaction:
-	TOK_SET global_or_session TOK_TRANSACTION TOK_ISOLATION TOK_LEVEL isolation_level
+	TOK_SET transaction_scope TOK_ISOLATION TOK_LEVEL isolation_level
 		{
 			pParser->m_pStmt->m_eStmt = STMT_DUMMY;
 		}
+	| TOK_SET session_transaction transaction_access_mode opt_semicolon
+		{
+			pParser->m_pStmt->m_eStmt = STMT_DUMMY;
+		}
+	;
+
+transaction_access_mode:
+	TOK_READ TOK_ONLY
+	| TOK_READ TOK_WRITE
+	;
+
+opt_semicolon:
+	// empty
+	| ';'
 	;
 
 isolation_level:

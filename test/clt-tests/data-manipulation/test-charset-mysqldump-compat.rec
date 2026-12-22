@@ -1,0 +1,9 @@
+––– block: ../expected-errors/start-searchd –––
+––– input –––
+mysql -E -h0 -P9306 -e 'SET @saved_cs_client = @@character_set_client;'; echo $?
+––– output –––
+0
+––– input –––
+mysql -E -h0 -P9306 -e 'SET character_set_client = utf8mb4;'; echo $?
+––– output –––
+0

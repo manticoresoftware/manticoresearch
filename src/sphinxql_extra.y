@@ -35,10 +35,12 @@
 %token	TOK_LOCK
 %token	TOK_READ
 %token	TOK_RELOAD
+%token	TOK_SAVED_CS_CLIENT
 %token	TOK_SAVEPOINT
 %token	TOK_SESSION
 %token	TOK_SET
 %token	TOK_SHOW
+%token	TOK_SYS_CHARACTER_SET_CLIENT
 %token	TOK_TABLE
 %token	TOK_TABLES
 %token	TOK_TRIGGERS
@@ -159,6 +161,10 @@ set_global_stmt:
 		{
 			pParser->SetStatement ();
 		}
+	| TOK_SET TOK_SAVED_CS_CLIENT '=' TOK_SYS_CHARACTER_SET_CLIENT opt_semicolon
+		{
+			pParser->DefaultOk();
+		}
 	;
 
 //////////////////////////////////////////////////////////////////////////
@@ -225,6 +231,11 @@ opt_comment:
 	| comment
 	;
 
+opt_semicolon:
+	// empty
+	| ';'
+	;
+
 //////////////////////////////////////////////////////////////////////////
 
 use_database:
@@ -273,11 +284,11 @@ like_filter:
 
 
 create_database:
-	TOK_CREATE TOK_DATABASE database_ident
+	TOK_CREATE TOK_DATABASE opt_comment database_ident opt_semicolon
 		{
-    		pParser->DefaultOk();
-    	}
-    ;
+			pParser->DefaultOk();
+		}
+	;
 
 comment:
 	TOK_COMMENT

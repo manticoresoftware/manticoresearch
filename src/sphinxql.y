@@ -737,13 +737,8 @@ opt_where_clause:
 	| where_clause
 	;
 
-
-where_tok:
-	TOK_WHERE		{ pParser->SetJoinParse(false); }
-	;
-
 where_clause:
-	where_tok where_expr
+	TOK_WHERE where_expr
 	;
 
 where_expr:
@@ -874,6 +869,7 @@ join_tok:
 join_clause:
 	join_type join_tok single_tablename TOK_ON on_clause
 		{
+			pParser->SetJoinParse(false);
 			if ( !pParser->SetJoin($3) )
 				YYERROR;
 		}

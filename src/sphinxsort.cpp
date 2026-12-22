@@ -1294,7 +1294,7 @@ int ApplyImplicitCutoff ( const CSphQuery & tQuery, const VecTraits_T<ISphMatchS
 
 	// implicit cutoff when there's no sorting and no grouping
 	if ( ( !bFT || CanCutOffUnrankedFulltext ( tQuery, dSorters ) ) && ( tQuery.m_sSortBy=="@weight desc" || tQuery.m_sSortBy.IsEmpty() ) && tQuery.m_sGroupBy.IsEmpty() && !tQuery.m_bFacet && !tQuery.m_bFacetHead )
-		return tQuery.m_iLimit+tQuery.m_iOffset;
+		return (int)Min ( int64_t(tQuery.m_iLimit) + tQuery.m_iOffset, (int64_t)INT_MAX );
 
 	return -1;
 }

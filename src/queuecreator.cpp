@@ -2851,7 +2851,7 @@ int QueueCreator_c::ReduceOrIncreaseMaxMatches() const
 	if ( m_tQuery.m_bExplicitMaxMatches || m_tQuery.m_bHasOuter || !m_tSettings.m_bComputeItems )
 		return Max ( m_tSettings.m_iMaxMatches, 1 );
 
-	return Max ( Min ( m_tSettings.m_iMaxMatches, m_tQuery.m_iLimit+m_tQuery.m_iOffset ), 1 );
+	return (int)Max ( Min ( (int64_t)m_tSettings.m_iMaxMatches, int64_t(m_tQuery.m_iLimit) + m_tQuery.m_iOffset ), 1 );
 }
 
 

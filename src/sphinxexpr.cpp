@@ -2244,7 +2244,7 @@ public:
 	{
 		EXPR_CLASS_NAME("Expr_SubstringIndex_c");
 		CALC_CHILD_HASH(m_pArg);
-		CALC_POD_HASH(m_sDelim);
+		CALC_STR_HASH(m_sDelim, m_iLenDelim);
 		CALC_POD_HASH(m_iCount);
 		return CALC_DEP_HASHES();
 	}
@@ -6393,6 +6393,7 @@ public:
 	uint64_t GetHash ( const ISphSchema & tSorterSchema, uint64_t uPrevHash, bool & bDisable ) final
 	{
 		EXPR_CLASS_NAME("Expr_ContainsStrattr_c");
+		CALC_POD_HASH(m_bGeo);
 		CALC_CHILD_HASH(m_pStr);
 		return CALC_PARENT_HASH();
 	}
@@ -6809,6 +6810,16 @@ public:
 	ISphExpr * Clone () const final
 	{
 		return new Expr_Levenshtein_c ( *this );
+	}
+
+	uint64_t GetHash ( const ISphSchema & tSorterSchema, uint64_t uPrevHash, bool & bDisable ) final
+	{
+		EXPR_CLASS_NAME("Expr_Levenshtein_c");
+		CALC_POD_HASH(m_tOpts.m_bNormalize);
+		CALC_POD_HASH(m_tOpts.m_iLengthDelta);
+		CALC_CHILD_HASH(m_pFirst);
+		CALC_CHILD_HASH(m_pSecond);
+		return CALC_DEP_HASHES();
 	}
 
 private:
@@ -8109,6 +8120,7 @@ public:
 	uint64_t GetHash ( const ISphSchema & tSorterSchema, uint64_t uPrevHash, bool & bDisable ) final
 	{
 		EXPR_CLASS_NAME("Expr_JsonFieldIn_c");
+		CALC_POD_HASHES(m_dHashes);
 		return CALC_PARENT_HASH_EX(m_uValueHash);
 	}
 
@@ -8276,6 +8288,8 @@ public:
 	{
 		EXPR_CLASS_NAME("Expr_StrIn_c");
 		CALC_POD_HASH(m_fnStrCmp);
+		for ( const auto & sVal : m_dStringValues )
+			CALC_STR_HASH ( sVal, sVal.Length() );
 		return CALC_PARENT_HASH_EX(m_uValueHash);
 	}
 
@@ -8709,6 +8723,7 @@ public:
 	{
 		EXPR_CLASS_NAME("Expr_Regex_c");
 		uHash ^= m_uFilterHash;
+		CALC_CHILD_HASH(m_pArg);
 		return CALC_DEP_HASHES();
 	}
 

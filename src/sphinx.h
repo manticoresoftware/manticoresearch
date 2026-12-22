@@ -1117,6 +1117,7 @@ struct CSphMultiQueryArgs : public ISphNoncopyable
 	bool									m_bLocalDF = false;
 	const SmallStringHash_T<int64_t> *		m_pLocalDocs = nullptr;
 	int64_t									m_iTotalDocs = 0;
+	const int64_t *							m_pFieldLens = nullptr;	///< field length totals over the same documents as m_iTotalDocs
 	bool									m_bModifySorterSchemas = true;
 	bool									m_bFinalizeSorters = true;
 	int										m_iThreads = 1;

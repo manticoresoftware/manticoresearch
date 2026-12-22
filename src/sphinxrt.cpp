@@ -1740,6 +1740,7 @@ public:
 	bool				Reconfigure ( CSphReconfigureSetup & tSetup ) final;
 	RtActionResult_e ReconfigureResult ( CSphReconfigureSetup & tSetup ) final;
 	int64_t				GetLastFlushTimestamp() const final;
+	void				EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept final;
 	void				ProhibitSave() final;
 	void				EnableSave() final;
 	bool				IsSaveEnabled() const final;
@@ -1797,7 +1798,8 @@ private:
 	int							m_iSavedGeneration = 0;		// SaveDiskChunk() increases generation on finish
 	Coro::Waitable_T<int>		m_tNSavesNow { 0 };			// N of merge segment routines running right now
 	CSphVector<int>				m_dSavingTickets GUARDED_BY ( m_tWorkers.SerialChunkAccess() );			// segments which are currently in saving to disk chunk(s)
-	mutable MiniTimer_c			m_dSavingTimer;
+	mutable GuardedTimer_c		m_dSavingTimer;
+	GuardedTimer_c				m_tPeriodicFlush { szPeriodicFlush };
 
 	Coro::Waitable_T<int>		m_tBackgroundRoutines { 0 };
 
@@ -1806,6 +1808,7 @@ private:
 	mutable DWORD				m_uDiskAttrStatus = 0;
 	std::atomic<int64_t>		m_tmDataWriten { 0 };
 	std::atomic<int64_t>		m_tmDataSearched { 0 };
+	std::atomic<bool>			m_bFlushCheckQueued { false };	// an auto-flush check is queued to the serial worker
 
 	int							m_iWordsCheckpoint = RTDICT_CHECKPOINT_V5;
 	int							m_iMaxCodepointLength = 0;
@@ -1856,7 +1859,7 @@ private:
 	bool						SaveMeta ( int64_t iTID, VecTraits_T<int> dChunkNames );
 	bool						SaveMeta ();
 	bool						SaveDiskHeader ( SaveDiskDataContext_t & tCtx, const ChunkStats_t & tStats, CSphString & sError ) const;
-	bool						SaveDiskData ( const char * szFilename, const ConstRtSegmentSlice_t & tSegs, const ChunkStats_t & tStats, CSphString & sError, SaveDiskDataTimings_t * pTimings = nullptr ) const;
+	bool						SaveDiskData ( const char * szFilename, const ConstRtSegmentSlice_t & tSegs, ChunkStats_t & tStats, CSphString & sError, SaveDiskDataTimings_t * pTimings = nullptr ) const;
 	RtActionResult_e		SaveDiskChunk ( bool bForced, bool bEmergent=false ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 	void						ConditionalDiskChunk ();
 
@@ -1936,6 +1939,7 @@ private:
 
 	void						DebugCheckRamSegment ( const RtSegment_t & tSegment, int iSegment, DebugCheckError_i & tReporter ) const;
 	void						SaveRamFieldLengths ( CSphWriter& wrChunk ) const;
+	void						RecalcFieldLens() REQUIRES ( m_tWorkers.SerialChunkAccess() );
 	void						SaveRamSegment ( const RtSegment_t* pSeg, CSphWriter& wrChunk ) const REQUIRES_SHARED ( pSeg->m_tLock );
 	void						WriteMeta ( int64_t iTID, const VecTraits_T<int>& dChunkNames, CSphWriter& wrMeta ) const;
 
@@ -2023,13 +2027,14 @@ public:
 
 RtIndex_c::~RtIndex_c ()
 {
+	// before the serial worker: a due autoflush callback must not post work to it after this point
+	m_dSavingTimer.Cancel();
+
 	if ( Threads::IsInsideCoroutine())
 	{
 		// From serial worker resuming on Wait() will happen after whole merger coroutine finished.
 		ScopedScheduler_c tSerialFiber { m_tWorkers.SerialChunkAccess() };
 		TRACE_SCHED ( "rt", "~RtIndex_c" );
-
-		m_dSavingTimer.UnEngage();
 
 		m_tSaving.SetShutdownFlag();
 		StopMergeSegmentsWorker();
@@ -2405,6 +2410,13 @@ void RtIndex_c::ForceRamFlush ( const char* szReason )
 int64_t RtIndex_c::GetLastFlushTimestamp() const
 {
 	return m_tmSaved;
+}
+
+
+void RtIndex_c::EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept
+{
+	m_tPeriodicFlush.SetHandler ( std::move ( fnOnTimer ) );
+	m_tPeriodicFlush.EngageAt ( iTimeStampUS );
 }
 
 
@@ -4447,8 +4459,19 @@ void RtIndex_c::ConditionalDiskChunk ( )
 		}
 	}
 
+	// every search gets here; one queued check is enough, since it reads the state only when it runs
+	if ( m_bFlushCheckQueued.exchange ( true ) )
+	{
+		RTSAVELOG << "not flush because a check is already queued";
+		return;
+	}
+
 	Coro::Go ( [this]() REQUIRES ( m_tWorkers.SerialChunkAccess() )
 	{
+		// clear before reading the state, so a check requested from now on is queued again
+		m_bFlushCheckQueued.store ( false );
+		const int64_t tmWritenAtCheck = m_tmDataWriten.load ( std::memory_order_relaxed );
+
 		StartRoutine();
 		auto tResetSegMergeWorking = AtScopeExit ( [this] { StopRoutine(); } );
 		auto pDesc = PublishSystemInfo ( "SAVE DISK CHUNK" );
@@ -4464,6 +4487,9 @@ void RtIndex_c::ConditionalDiskChunk ( )
 		if (iAliveNonSavingDocs < SMALL_INDEX_THRESH)
 		{
 			RTSAVELOG << "not flush because not enough docs " << iAliveNonSavingDocs;
+			// nothing to flush until the next write; a write that came after the read above keeps its mark
+			int64_t tmExpected = tmWritenAtCheck;
+			m_tmDataWriten.compare_exchange_strong ( tmExpected, 0, std::memory_order_relaxed );
 			return;
 		}
 
@@ -5301,13 +5327,26 @@ struct FilesCleanup_t
 };
 
 // SaveDiskChunk -> SaveDiskData
-// RO save RAM chunks from tSegs into new disk chunk (nothing added/released, just disk files created)
-bool RtIndex_c::SaveDiskData ( const char * szFilename, const ConstRtSegmentSlice_t & tSegs, const ChunkStats_t & tStats, CSphString & sError, SaveDiskDataTimings_t * pTimings ) const
+// RO save RAM chunks from tSegs into new disk chunk (nothing added/released, just disk files created); tStats gets the field lengths of tSegs
+bool RtIndex_c::SaveDiskData ( const char * szFilename, const ConstRtSegmentSlice_t & tSegs, ChunkStats_t & tStats, CSphString & sError, SaveDiskDataTimings_t * pTimings ) const
 {
 	RTSAVELOG << "SaveDiskData to " << szFilename << ", " << tSegs.GetLength() << " segments";
 
 	FilesCleanup_t tFiles ( szFilename );
 	sError = "";
+
+	// field lengths of the saved segments only, as another save may hold the other segments
+	if ( m_tSchema.GetAttrId_FirstFieldLen()>=0 )
+	{
+		tStats.m_dFieldLens.Fill ( 0 );
+		CSphVector<int64_t> dLengths;
+		for ( const auto & pSeg : tSegs )
+		{
+			CalcFieldLengths ( pSeg, m_tSchema, dLengths );
+			ARRAY_FOREACH ( i, dLengths )
+				tStats.m_dFieldLens[i] += dLengths[i];
+		}
+	}
 
 	SaveDiskDataContext_t tCtx ( szFilename, tSegs ); // only RAM segments here in game.
 	if ( m_tSettings.m_iMinInfixLen && m_pDict->GetSettings().IsWordDict() )
@@ -5395,7 +5434,7 @@ bool RtIndex_c::SaveDiskHeader ( SaveDiskDataContext_t & tCtx, const ChunkStats_
 	tWriteHeader.m_pTokenizer = m_pTokenizer;
 	tWriteHeader.m_pDict = m_pDict;
 	tWriteHeader.m_pFieldFilter = m_pFieldFilter.get();
-	tWriteHeader.m_pFieldLens = m_dFieldLens.Begin();
+	tWriteHeader.m_pFieldLens = tStats.m_dFieldLens.Begin(); // the chunk own lengths, the table total is their sum
 
 	CSphString sName;
 	JsonEscapedBuilder sJson;
@@ -8654,7 +8693,7 @@ static bool CalcDiskChunkSplits ( IntVec_t & dThreads, int iJobs, const CSphQuer
 }
 
 
-static bool QueryDiskChunks ( const CSphQuery & tQuery, CSphQueryResultMeta & tResult, const CSphMultiQueryArgs & tArgs, const RtGuard_t & tGuard, VecTraits_T<ISphMatchSorter *> & dSorters, QueryProfile_c * pProfiler, bool bGotLocalDF, const SmallStringHash_T<int64_t> * pLocalDocs, int64_t iTotalDocs, const char * szIndexName, SorterSchemaTransform_c & tSSTransform, int64_t tmMaxTimer )
+static bool QueryDiskChunks ( const CSphQuery & tQuery, CSphQueryResultMeta & tResult, const CSphMultiQueryArgs & tArgs, const RtGuard_t & tGuard, VecTraits_T<ISphMatchSorter *> & dSorters, QueryProfile_c * pProfiler, bool bGotLocalDF, const SmallStringHash_T<int64_t> * pLocalDocs, int64_t iTotalDocs, const int64_t * pFieldLens, const char * szIndexName, SorterSchemaTransform_c & tSSTransform, int64_t tmMaxTimer )
 {
 	// counter of tasks we will issue now
 	int iJobs = tGuard.m_dDiskChunks.GetLength();
@@ -8733,6 +8772,7 @@ static bool QueryDiskChunks ( const CSphQuery & tQuery, CSphQueryResultMeta & tR
 			tMultiArgs.m_bLocalDF = bGotLocalDF;
 			tMultiArgs.m_pLocalDocs = pLocalDocs;
 			tMultiArgs.m_iTotalDocs = iTotalDocs;
+			tMultiArgs.m_pFieldLens = pFieldLens;
 			tMultiArgs.m_iThreads = dSplits[iChunk];
 			tMultiArgs.m_iTotalThreads = iThreads;
 			tMultiArgs.m_bUseSICache = tArgs.m_bUseSICache;
@@ -9404,6 +9444,9 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 		bGotLocalDF = true;
 	}
 
+	// field length totals over the same documents as iTotalDocs: given by the caller or the whole table, never a disk chunk own
+	const int64_t * pFieldLens = tArgs.m_pFieldLens ? tArgs.m_pFieldLens : GetFieldLens();
+
 	SwitchProfile ( pProfiler, SPH_QSTATE_INIT );
 
 	// select the sorter with max schema
@@ -9447,7 +9490,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 
 	if ( !dDiskChunks.IsEmpty() )
 	{
-		if ( !QueryDiskChunks ( tQueryToRun, tMeta, tArgs, tGuard, dSorters, pProfiler, bGotLocalDF, pLocalDocs, iTotalDocs, GetName(), tSSTransform, tmMaxTimer ) )
+		if ( !QueryDiskChunks ( tQueryToRun, tMeta, tArgs, tGuard, dSorters, pProfiler, bGotLocalDF, pLocalDocs, iTotalDocs, pFieldLens, GetName(), tSSTransform, tmMaxTimer ) )
 			return false;
 	}
 
@@ -9462,6 +9505,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 	tCtx.m_pProfile = pProfiler;
 	tCtx.m_pLocalDocs = pLocalDocs;
 	tCtx.m_iTotalDocs = iTotalDocs;
+	tCtx.m_pFieldLens = pFieldLens;
 	tCtx.SetPackedFactor ( tArgs.m_uPackedFactorFlags );
 
 	// setup search terms
@@ -10439,6 +10483,7 @@ DiskAttachRes_e RtIndex_c::AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTrunc
 		AttachSetSettings ( pIndex );
 		PostSetup();
 	}
+	RecalcFieldLens();
 
 	// resave header file
 	const bool bMetaSaved = SaveMeta();
@@ -10621,6 +10666,7 @@ bool RtIndex_c::AttachRtIndex ( AttachArgs_t & tArgs, CSphString & sError )
 	}
 
 	PostSetup();
+	RecalcFieldLens();
 
 	// FIXME? what about copying m_TID etc?
 	// resave header file
@@ -10635,6 +10681,22 @@ bool RtIndex_c::AttachRtIndex ( AttachArgs_t & tArgs, CSphString & sError )
 	QcacheClearByIndexId ( GetIndexId() );
 	QcacheClearByIndexId ( pSrcIndex->GetIndexId() );
 	return true;
+}
+
+// the table total is the sum of the disk chunk headers and the RAM chunk, as the load computes it
+void RtIndex_c::RecalcFieldLens()
+{
+	m_dFieldLensDisk.ZeroVec();
+	if ( m_tSchema.GetAttrId_FirstFieldLen()>=0 )
+		for ( const auto & pChunk : *m_tRtChunks.DiskChunks() )
+		{
+			const int64_t * pLens = pChunk->Cidx().GetFieldLens();
+			for ( int i = 0; pLens && i<m_tSchema.GetFieldsCount(); ++i )
+				m_dFieldLensDisk[i] += pLens[i];
+		}
+
+	ARRAY_FOREACH ( i, m_dFieldLens )
+		m_dFieldLens[i] = m_dFieldLensDisk[i] + m_dFieldLensRam[i];
 }
 
 bool RtIndex_c::AttachSaveDiskChunk()
@@ -10661,6 +10723,13 @@ ConstDiskChunkRefPtr_t RtIndex_c::PopDiskChunk()
 	assert ( pHeadChunk );
 	const auto iCount = pHeadChunk->Cidx().GetCount();
 	m_tStats.m_iTotalDocuments -= iCount;
+
+	const int64_t * pLens = pHeadChunk->Cidx().GetFieldLens();
+	for ( int i = 0; pLens && m_tSchema.GetAttrId_FirstFieldLen()>=0 && i<m_tSchema.GetFieldsCount(); ++i )
+	{
+		m_dFieldLensDisk[i] -= pLens[i];
+		m_dFieldLens[i] = m_dFieldLensDisk[i] + m_dFieldLensRam[i];
+	}
 	return pHeadChunk;
 }
 
@@ -10717,6 +10786,8 @@ bool RtIndex_c::Truncate ( CSphString & sError, Truncate_e eAction )
 		tChangeset.InitRamSegs ( RtWriter_c::empty );
 		tChangeset.InitDiskChunks ( RtWriter_c::empty );
 	}
+	m_dFieldLensRam.ZeroVec();
+	RecalcFieldLens();
 
 	if ( eAction==TRUNCATE )
 		RemoveOutdatedOwnedExternalFiles ( dOldExternalFiles );
@@ -11054,6 +11125,7 @@ void RtIndex_c::DropDiskChunk ( int iChunkID, int* pAffected )
 			else
 				tChangeset.m_pNewDiskChunks->Add ( pChunk );
 	}
+	RecalcFieldLens();
 	SaveMeta();
 	RemoveOutdatedOwnedExternalFiles ( dOldExternalFiles );
 	if ( pAffected )
@@ -11082,6 +11154,7 @@ void RtIndex_c::DropDiskChunks ( IntVec_t& dChunks, int* pAffected ) REQUIRES ( 
 			else
 				tChangeset.m_pNewDiskChunks->Add ( pChunk );
 	}
+	RecalcFieldLens();
 	SaveMeta();
 	RemoveOutdatedOwnedExternalFiles ( dOldExternalFiles );
 	if ( pAffected )
@@ -11920,7 +11993,9 @@ bool RtIndex_c::StartOptimize ( OptimizeTask_t tTask )
 		auto pDesc = PublishSystemInfo ( "OPTIMIZE" );
 		pDesc->m_dCrashIndex = FromSz ( GetName() );
 		Optimize ( std::move ( tTask ) );
-		StopRoutine();
+		// ~RtIndex_c waits for the routines on the serial worker: notified from another thread, it could free the table
+		// before NotifyAll() returns
+		Coro::Go ( [this] { StopRoutine(); }, m_tWorkers.SerialChunkAccess() );
 	} );
 	return true;
 }
@@ -12981,6 +13056,9 @@ void RtIndex_c::RecalculateRateLimit ( int64_t iSaved, int64_t iInserted, bool b
 
 bool RtIndex_c::AlterRebuild ( AlterOp_fn && fnOp, CSphString & sError, const char * sTrace )
 {
+	// a merge writes its result to the same temp files of the destination chunk
+	OptimizeGuard_c tStopOptimize ( *this );
+
 	// strength single-fiber access (don't rely upon to upstream w-lock)
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", perfetto::StaticString{sTrace} );

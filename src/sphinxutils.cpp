@@ -4002,7 +4002,7 @@ enum class DateMathOp_e
 
 typedef CSphOrderedHash<DateUnit_e, CSphString, CSphStrHashFunc, 32> DateMathUnitNames_t;
 
-static void DoDateMath ( DateMathOp_e eOp, DateUnit_e eUnit, int iVal, time_t & tDateTime );
+static void DoDateMath ( DateMathOp_e eOp, DateUnit_e eUnit, int iVal, time_t & tDateTime, int & iMs );
 
 static DateMathUnitNames_t InitMathUnits()
 {
@@ -4023,6 +4023,7 @@ static DateMathUnitNames_t g_hDateMathUnits = InitMathUnits();
 
 static bool ParseDateMath ( const Str_t & sMathExpr, time_t & tDateTime )
 {
+	int iMs = 0;	// sub-second part of the result, 0..999 (time_t holds whole seconds)
 	const char * sCur = sMathExpr.first;
 	const char * sEnd = sCur + sMathExpr.second;
 
@@ -4062,8 +4063,10 @@ static bool ParseDateMath ( const Str_t & sMathExpr, time_t & tDateTime )
 		if ( !pUnit )
 			return false;
 
-		DoDateMath ( eOp, *pUnit, iNum, tDateTime );
+		DoDateMath ( eOp, *pUnit, iNum, tDateTime, iMs );
 	}
+	if ( iMs )
+		tDateTime++;	// bounds are compared with whole seconds: v >= T+0.5s is v >= T+1
 	return tDateTime;
 }
 
@@ -4282,10 +4285,11 @@ void RoundDate ( DateUnit_e eUnit, int iMulti, time_t & tDateTime )
 	}
 }
 
-void DoDateMath ( DateMathOp_e eOp, DateUnit_e eUnit, int iVal, time_t & tDateTime )
+void DoDateMath ( DateMathOp_e eOp, DateUnit_e eUnit, int iVal, time_t & tDateTime, int & iMs )
 {
 	if ( eOp==DateMathOp_e::Mod )
 	{
+		iMs = 0;	// rounding to s/m/h/d/... lands on a whole second
 		RoundDate ( eUnit, tDateTime );
 		return;
 	}
@@ -4298,10 +4302,15 @@ void DoDateMath ( DateMathOp_e eOp, DateUnit_e eUnit, int iVal, time_t & tDateTi
 	{
 	case DateUnit_e::ms:
 	{
-		int iMsLeft = iVal % 1000;
-		int iSec = iVal / 1000;
+		int64_t iTotal = iMs + (int64_t)iVal;
+		int64_t iSec = iTotal / 1000;
+		iMs = int ( iTotal % 1000 );
+		if ( iMs<0 )
+		{
+			iMs += 1000;
+			iSec--;
+		}
 		tDateTime = ConvertTime ( cctz::civil_second ( tSrcTime.year(), tSrcTime.month(), tSrcTime.day(), tSrcTime.hour(), tSrcTime.minute(), tSrcTime.second() + iSec ) );
-		tDateTime += iMsLeft;
 	}
 	break;
 
@@ -4326,11 +4335,11 @@ void DoDateMath ( DateMathOp_e eOp, DateUnit_e eUnit, int iVal, time_t & tDateTi
 	break;
 
 	case DateUnit_e::month:
-		tDateTime = ConvertTime ( cctz::civil_second ( tSrcTime.year(), tSrcTime.month() + iVal, tSrcTime.day(), tSrcTime.hour(), tSrcTime.minute(), tSrcTime.second() ) );
+		tDateTime = ConvertTime ( AddMonths ( tSrcTime, iVal ) );
 	break;
 
 	case DateUnit_e::year:
-		tDateTime = ConvertTime ( cctz::civil_second ( tSrcTime.year() + iVal, tSrcTime.month(), tSrcTime.day(), tSrcTime.hour(), tSrcTime.minute(), tSrcTime.second() ) );
+		tDateTime = ConvertTime ( AddMonths ( tSrcTime, int64_t(iVal)*12 ) );
 	break;
 
 	default:

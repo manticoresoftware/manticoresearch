@@ -1,0 +1,72 @@
+––– comment –––
+Field length totals of an RT table (field_tokens_*, the avgdl of bm25a and bm25f) stay the sum over its documents after a restart, OPTIMIZE, ATTACH, bulk_import, TRUNCATE and a dropped chunk.
+Each table has 4 documents per chunk: 'one', 'one two', 'one two', '' (5 tokens, avgdl 1.25). c1 holds 8 documents in one chunk and gives the reference weights;
+tables with several chunks, and a distributed table with local_df=1, must give the same weights for id 1 (first chunk) and id 5 (second chunk).
+––– input –––
+cat > /tmp/fl.sh <<'EOF'
+q() { mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "$1"; }
+rows() { echo "($1,'one'),($(($1+1)),'one two'),($(($1+2)),'one two'),($(($1+3)),'')"; }
+mk() { q "CREATE TABLE $1 (title text) index_field_lengths='1' optimize_cutoff='100'"; }
+w() { q "SELECT id, WEIGHT() FROM $1 WHERE MATCH('one') AND id IN (1,5) ORDER BY id ASC OPTION ranker=expr('100000*$2(1.2,0.75)')$3" | tr '\t\n' ':,'; }
+st() { for t in "$@"; do echo "$t chunks=$(q "SHOW TABLE $t STATUS LIKE 'disk_chunks'" | cut -f2) tokens=$(q "SHOW TABLE $t STATUS LIKE 'field_tokens_title'" | cut -f2) bm25a=$(w $t bm25a) bm25f=$(w $t bm25f)"; done; }
+EOF
+––– output –––
+––– block: ../base/start-searchd –––
+––– input –––
+source /tmp/fl.sh; q "SET GLOBAL auto_optimize=0"; mk c1; q "INSERT INTO c1 (id,title) VALUES $(rows 1),$(rows 5); FLUSH RAMCHUNK c1"; for t in c2 c_a c_b; do mk $t; done; q "INSERT INTO c2 (id,title) VALUES $(rows 1); FLUSH RAMCHUNK c2; INSERT INTO c2 (id,title) VALUES $(rows 5); FLUSH RAMCHUNK c2"; q "INSERT INTO c_a (id,title) VALUES $(rows 1); FLUSH RAMCHUNK c_a; INSERT INTO c_b (id,title) VALUES $(rows 5); FLUSH RAMCHUNK c_b"; q "CREATE TABLE d type='distributed' local='c_a' local='c_b'"; st c1 c2
+––– output –––
+c1 chunks=1 tokens=10 bm25a=1:%{NUMBER},5:%{NUMBER}, bm25f=1:%{NUMBER},5:%{NUMBER},
+c2 chunks=2 tokens=10 bm25a=1:%{NUMBER},5:%{NUMBER}, bm25f=1:%{NUMBER},5:%{NUMBER},
+––– comment –––
+Every chunk of c2, and both tables of d with local_df=1, rank as c1.
+––– input –––
+source /tmp/fl.sh; R=$(w c1 bm25a)$(w c1 bm25f); for t in c2; do [ "$(w $t bm25a)$(w $t bm25f)" = "$R" ] && echo "$t same as c1" || st $t; done; [ "$(w d bm25a ', local_df=1')$(w d bm25f ', local_df=1')" = "$R" ] && echo "d local_df=1 same as c1" || echo "d local_df=1: $(w d bm25a ', local_df=1') $(w d bm25f ', local_df=1')"
+––– output –––
+c2 same as c1
+d local_df=1 same as c1
+––– comment –––
+bulk_import adds its chunks to the total; ATTACH moves the chunks with their lengths; TRUNCATE clears the total.
+––– input –––
+source /tmp/fl.sh; mk b2; for s in 1 5; do q "SET bulk_import=b2; INSERT INTO b2 (id,title) VALUES $(rows $s); COMMIT; SET bulk_import=0"; done; mk src; mk dst; q "INSERT INTO dst (id,title) VALUES $(rows 1); FLUSH RAMCHUNK dst; INSERT INTO src (id,title) VALUES $(rows 5); FLUSH RAMCHUNK src; ATTACH TABLE src TO TABLE dst"; mk tr; q "INSERT INTO tr (id,title) VALUES $(rows 1),$(rows 5); FLUSH RAMCHUNK tr; TRUNCATE TABLE tr; INSERT INTO tr (id,title) VALUES (1,'one')"; st b2 dst src; echo "tr tokens=$(q "SHOW TABLE tr STATUS LIKE 'field_tokens_title'" | cut -f2)"
+––– output –––
+b2 chunks=2 tokens=10 bm25a=1:%{NUMBER},5:%{NUMBER}, bm25f=1:%{NUMBER},5:%{NUMBER},
+dst chunks=2 tokens=10 bm25a=1:%{NUMBER},5:%{NUMBER}, bm25f=1:%{NUMBER},5:%{NUMBER},
+src chunks=0 tokens=0 bm25a= bm25f=
+tr tokens=1
+––– comment –––
+OPTIMIZE drops a chunk whose documents are all deleted: the total keeps only the remaining chunk.
+––– input –––
+source /tmp/fl.sh; mk dr; q "INSERT INTO dr (id,title) VALUES (11,'a b'),(12,'a b'); FLUSH RAMCHUNK dr; INSERT INTO dr (id,title) VALUES $(rows 1); FLUSH RAMCHUNK dr; DELETE FROM dr WHERE id IN (11,12); OPTIMIZE TABLE dr OPTION cutoff=1, sync=1"; st dr
+––– output –––
+dr chunks=1 tokens=5 bm25a=1:%{NUMBER}, bm25f=1:%{NUMBER},
+––– comment –––
+OPTIMIZE of one chunk with deleted documents rewrites the chunk with its own lengths, not doubled.
+––– input –––
+source /tmp/fl.sh; mk cp; q "INSERT INTO cp (id,title) VALUES $(rows 1),$(rows 5); FLUSH RAMCHUNK cp; DELETE FROM cp WHERE id=8; OPTIMIZE TABLE cp OPTION cutoff=1, sync=1"; echo "cp chunks=$(q "SHOW TABLE cp STATUS LIKE 'disk_chunks'" | cut -f2) tokens=$(q "SHOW TABLE cp STATUS LIKE 'field_tokens_title'" | cut -f2) header=$(grep -ho '"index_fields_lens":\[[^]]*\]' /var/lib/manticore/cp/cp.*.sph)"
+––– output –––
+cp chunks=1 tokens=10 header="index_fields_lens":[10]
+––– comment –––
+A restart reads the totals from the chunk headers: nothing changes.
+––– input –––
+source /tmp/fl.sh; st c1 c2 b2 dst src dr cp > /tmp/fl_before.txt; q "FLUSH RAMCHUNK tr"; echo "tr tokens=$(q "SHOW TABLE tr STATUS LIKE 'field_tokens_title'" | cut -f2)" >> /tmp/fl_before.txt; echo saved
+––– output –––
+saved
+––– block: ../base/start-searchd –––
+––– input –––
+source /tmp/fl.sh; q "SET GLOBAL auto_optimize=0"; { st c1 c2 b2 dst src dr cp; echo "tr tokens=$(q "SHOW TABLE tr STATUS LIKE 'field_tokens_title'" | cut -f2)"; } | diff /tmp/fl_before.txt - && echo "same after restart"
+––– output –––
+same after restart
+––– comment –––
+OPTIMIZE to one chunk keeps the total and the weights.
+––– input –––
+source /tmp/fl.sh; R=$(w c1 bm25a)$(w c1 bm25f); for t in c2 b2 dst; do q "OPTIMIZE TABLE $t OPTION cutoff=1, sync=1"; [ "$(w $t bm25a)$(w $t bm25f)" = "$R" ] && echo "$t chunks=$(q "SHOW TABLE $t STATUS LIKE 'disk_chunks'" | cut -f2) tokens=$(q "SHOW TABLE $t STATUS LIKE 'field_tokens_title'" | cut -f2) same as c1" || st $t; done
+––– output –––
+c2 chunks=1 tokens=10 same as c1
+b2 chunks=1 tokens=10 same as c1
+dst chunks=1 tokens=10 same as c1
+––– comment –––
+indexer --merge of two plain tables writes the sum of their field lengths.
+––– input –––
+root=/tmp/fl-plain; rm -rf "$root"; mkdir -p "$root"; for t in a b; do printf '%s\n' 'source s_'$t' {' '  type = csvpipe' "  csvpipe_command = cat $root/$t.csv" '  csvpipe_field = title' '}' 'index p_'$t' {' '  type = plain' '  source = s_'$t "  path = $root/p_$t" '  index_field_lengths = 1' '}'; done > "$root/m.conf"; printf '1,one\n2,one two\n3,one two\n4,\n' > "$root/a.csv"; printf '5,one\n6,one two\n7,one two\n8,\n' > "$root/b.csv"; indexer --config "$root/m.conf" --all > /dev/null && indexer --config "$root/m.conf" --merge p_a p_b > /dev/null && grep -o '"index_fields_lens":\[[^]]*\]' "$root/p_a.sph"
+––– output –––
+"index_fields_lens":[10]

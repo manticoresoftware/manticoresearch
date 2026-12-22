@@ -7621,7 +7621,12 @@ bool CSphIndex_VLN::DoMerge ( const CSphIndex_VLN * pDstIndex, const CSphIndex_V
 	tWriteHeader.m_pTokenizer = pSettings->m_pTokenizer;
 	tWriteHeader.m_pDict = pSettings->m_pDict;
 	tWriteHeader.m_pFieldFilter = pSettings->m_pFieldFilter.get();
-	tWriteHeader.m_pFieldLens = pSettings->m_dFieldLens.Begin();
+
+	// the merged table holds the documents of both sources
+	CSphFixedVector<int64_t> dFieldLens { pSettings->m_tSchema.GetFieldsCount() };
+	ARRAY_FOREACH ( i, dFieldLens )
+		dFieldLens[i] = pDstIndex->m_dFieldLens[i] + ( bCompress ? 0 : pSrcIndex->m_dFieldLens[i] );
+	tWriteHeader.m_pFieldLens = dFieldLens.Begin();
 
 	IndexBuildDone ( tBuildHeader, tWriteHeader, pDstIndex->GetTmpFilename ( SPH_EXT_SPH ), sError );
 
@@ -7799,7 +7804,14 @@ bool CSphIndex_VLN::DoMergeN ( VecTraits_T<const CSphIndex_VLN *> dIndexes, CSph
 	tWriteHeader.m_pTokenizer = pSettings->m_pTokenizer;
 	tWriteHeader.m_pDict = pSettings->m_pDict;
 	tWriteHeader.m_pFieldFilter = pSettings->m_pFieldFilter.get();
-	tWriteHeader.m_pFieldLens = pSettings->m_dFieldLens.Begin();
+
+	// the merged chunk holds the documents of all sources
+	CSphFixedVector<int64_t> dFieldLens { pSettings->m_tSchema.GetFieldsCount() };
+	dFieldLens.ZeroVec();
+	for ( const auto * pIndex : dIndexes )
+		ARRAY_FOREACH ( i, dFieldLens )
+			dFieldLens[i] += pIndex->m_dFieldLens[i];
+	tWriteHeader.m_pFieldLens = dFieldLens.Begin();
 
 	IndexBuildDone ( tBuildHeader, tWriteHeader, pDstIndex->GetTmpFilename ( SPH_EXT_SPH ), sError );
 	if ( pTimings )
@@ -9407,6 +9419,7 @@ bool CSphIndex_VLN::SetupFiltersAndContext ( CSphQueryContext & tCtx, CreateFilt
 	tCtx.m_pProfile = tMeta.m_pProfile;
 	tCtx.m_pLocalDocs = tArgs.m_pLocalDocs;
 	tCtx.m_iTotalDocs = ( tArgs.m_iTotalDocs ? tArgs.m_iTotalDocs : m_tStats.m_iTotalDocuments );
+	tCtx.m_pFieldLens = tArgs.m_pFieldLens;
 	tCtx.m_iIndexTotalDocs = m_iDocinfo;
 
 	return tCtx.CreateFilters ( tFlx, tMeta.m_sError, tMeta.m_sWarning );
@@ -11487,6 +11500,7 @@ static void BuildExpandedTree ( const XQKeyword_t & tRootWord, const ISphWordlis
 			dWords.Add ( tRootWord );
 			dWords.Last().m_sWord = dWordSrc.GetWordExpanded ( iMid );
 			dWords.Last().m_bExpanded = true;
+			dWords.Last().m_sQwordKey.SetSprintf ( "%s\x01%s", dWords.Last().m_sWord.cstr(), tRootWord.m_sWord.cstr() );
 		} );
 		pChild->m_bNotWeighted = pRoot->m_bNotWeighted;
 
@@ -12072,6 +12086,7 @@ static bool RunSplitQuery ( RUN && tRun, const CSphQuery & tQuery, CSphQueryResu
 			tMultiArgs.m_uPackedFactorFlags = tArgs.m_uPackedFactorFlags;
 			tMultiArgs.m_pLocalDocs = pLocalDocs;
 			tMultiArgs.m_iTotalDocs = iTotalDocs;
+			tMultiArgs.m_pFieldLens = tArgs.m_pFieldLens;
 			tMultiArgs.m_bModifySorterSchemas = false;
 			tMultiArgs.m_iTotalThreads = iConcurrency;
 

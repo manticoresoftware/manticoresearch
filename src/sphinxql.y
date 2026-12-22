@@ -639,20 +639,18 @@ opt_outer_limit:
 	// nothing
 	| TOK_LIMIT TOK_CONST_INT
 		{
-			pParser->m_pQuery->m_iOuterLimit = $2.GetValueInt();
-			pParser->m_pQuery->m_bHasOuter = true;
+			if ( !pParser->SetOuterLimit ( 0, $2.GetValueInt() ) )
+				YYERROR;
 		}
 	| TOK_LIMIT TOK_CONST_INT ',' TOK_CONST_INT
 		{
-			pParser->m_pQuery->m_iOuterOffset = $2.GetValueInt();
-			pParser->m_pQuery->m_iOuterLimit = $4.GetValueInt();
-			pParser->m_pQuery->m_bHasOuter = true;
+			if ( !pParser->SetOuterLimit ( $2.GetValueInt(), $4.GetValueInt() ) )
+				YYERROR;
 		}
 	| TOK_LIMIT TOK_CONST_INT TOK_OFFSET TOK_CONST_INT
 		{
-			pParser->m_pQuery->m_iOuterLimit = $2.GetValueInt();
-			pParser->m_pQuery->m_iOuterOffset = $4.GetValueInt();
-			pParser->m_pQuery->m_bHasOuter = true;
+			if ( !pParser->SetOuterLimit ( $4.GetValueInt(), $2.GetValueInt() ) )
+				YYERROR;
 		}
 	;
 
@@ -1323,7 +1321,8 @@ opt_int:
 	// empty
 	| TOK_CONST_INT
 		{
-			pParser->SetGroupbyLimit ( $1.GetValueInt() );
+			if ( !pParser->SetGroupbyLimit ( $1.GetValueInt() ) )
+				YYERROR;
 		}
 	;
 
@@ -1426,19 +1425,23 @@ opt_limit_clause:
 limit_clause:
 	TOK_LIMIT TOK_CONST_INT
 		{
-			pParser->SetLimit ( 0, $2.GetValueInt() );
+			if ( !pParser->SetLimit ( 0, $2.GetValueInt() ) )
+				YYERROR;
 		}
 	| TOK_LIMIT '-' TOK_CONST_INT
       	{
-      		pParser->SetLimit ( 0, -$3.GetValueInt() );
+			if ( !pParser->SetLimit ( 0, -$3.GetValueInt() ) )
+				YYERROR;
       	}
 	| TOK_LIMIT TOK_CONST_INT ',' TOK_CONST_INT
 		{
-			pParser->SetLimit ( $2.GetValueInt(), $4.GetValueInt() );
+			if ( !pParser->SetLimit ( $2.GetValueInt(), $4.GetValueInt() ) )
+				YYERROR;
 		}
 	| TOK_LIMIT TOK_CONST_INT TOK_OFFSET TOK_CONST_INT
 		{
-			pParser->SetLimit ( $4.GetValueInt(), $2.GetValueInt() );
+			if ( !pParser->SetLimit ( $4.GetValueInt(), $2.GetValueInt() ) )
+				YYERROR;
 		}
 	;
 

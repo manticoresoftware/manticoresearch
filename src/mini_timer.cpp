@@ -315,6 +315,39 @@ MiniTimer_c::~MiniTimer_c()
 	UnEngage();
 }
 
+void GuardedTimer_c::Guard_t::Fire() noexcept
+{
+	ScopedMutex_t tLock { m_tLock };
+	if ( !m_bCancelled && m_fnOnTimer )
+		m_fnOnTimer();
+}
+
+GuardedTimer_c::GuardedTimer_c ( const char* szName )
+	: m_pGuard { std::make_shared<Guard_t>() }
+	, m_tTimer { szName, [pGuard = m_pGuard] { pGuard->Fire(); } }
+{}
+
+GuardedTimer_c::~GuardedTimer_c()
+{
+	Cancel();
+}
+
+void GuardedTimer_c::SetHandler ( Threads::Handler&& fnOnTimer ) noexcept
+{
+	ScopedMutex_t tLock { m_pGuard->m_tLock };
+	m_pGuard->m_fnOnTimer = std::move ( fnOnTimer );
+}
+
+void GuardedTimer_c::Cancel() noexcept
+{
+	{
+		ScopedMutex_t tLock { m_pGuard->m_tLock };
+		m_pGuard->m_bCancelled = true;
+		m_pGuard->m_fnOnTimer = nullptr;
+	}
+	m_tTimer.UnEngage();
+}
+
 /// returns true if provided timestamp is already reached or not
 [[nodiscard]] bool sph::TimeExceeded ( int64_t tmMicroTimestamp ) noexcept
 {

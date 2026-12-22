@@ -1806,6 +1806,7 @@ private:
 	mutable DWORD				m_uDiskAttrStatus = 0;
 	std::atomic<int64_t>		m_tmDataWriten { 0 };
 	std::atomic<int64_t>		m_tmDataSearched { 0 };
+	std::atomic<bool>			m_bFlushCheckQueued { false };	// an auto-flush check is queued to the serial worker
 
 	int							m_iWordsCheckpoint = RTDICT_CHECKPOINT_V5;
 	int							m_iMaxCodepointLength = 0;
@@ -4456,8 +4457,19 @@ void RtIndex_c::ConditionalDiskChunk ( )
 		}
 	}
 
+	// every search gets here; one queued check is enough, since it reads the state only when it runs
+	if ( m_bFlushCheckQueued.exchange ( true ) )
+	{
+		RTSAVELOG << "not flush because a check is already queued";
+		return;
+	}
+
 	Coro::Go ( [this]() REQUIRES ( m_tWorkers.SerialChunkAccess() )
 	{
+		// clear before reading the state, so a check requested from now on is queued again
+		m_bFlushCheckQueued.store ( false );
+		const int64_t tmWritenAtCheck = m_tmDataWriten.load ( std::memory_order_relaxed );
+
 		StartRoutine();
 		auto tResetSegMergeWorking = AtScopeExit ( [this] { StopRoutine(); } );
 		auto pDesc = PublishSystemInfo ( "SAVE DISK CHUNK" );
@@ -4473,6 +4485,9 @@ void RtIndex_c::ConditionalDiskChunk ( )
 		if (iAliveNonSavingDocs < SMALL_INDEX_THRESH)
 		{
 			RTSAVELOG << "not flush because not enough docs " << iAliveNonSavingDocs;
+			// nothing to flush until the next write; a write that came after the read above keeps its mark
+			int64_t tmExpected = tmWritenAtCheck;
+			m_tmDataWriten.compare_exchange_strong ( tmExpected, 0, std::memory_order_relaxed );
 			return;
 		}
 

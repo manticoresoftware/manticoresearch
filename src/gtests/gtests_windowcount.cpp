@@ -1895,7 +1895,7 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 			tSetup.m_dCharge.push_back ( { tBase+1, 2, 1, 0 } );
 		}
 
-		for ( RowID_t tRow : { 70000u, INVALID_ROWID-1 } )
+		for ( RowID_t tRow : { RowID_t(70000), INVALID_ROWID-1 } )
 		{
 			tSetup.m_dPhraseRows.push_back(tRow);
 			tSetup.m_dCharge.push_back ( { tRow, 2, 1, 0 } );

@@ -964,8 +964,8 @@ void DistributedIndex_t::GetAllHosts ( VectorAgentConn_t &dTarget ) const
 		{
 			auto * pAgent = new AgentConn_t;
 			pAgent->m_tDesc.CloneFrom ( dHost );
-			pAgent->m_iMyQueryTimeoutMs = GetAgentConnectTimeoutMs();
-			pAgent->m_iMyConnectTimeoutMs = GetAgentQueryTimeoutMs();
+			pAgent->m_iMyConnectTimeoutMs = GetAgentConnectTimeoutMs();
+			pAgent->m_iMyQueryTimeoutMs = GetAgentQueryTimeoutMs();
 			dTarget.Add ( pAgent );
 		}
 }
@@ -10957,8 +10957,6 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	int iRemoteTargets = 0;
 	for ( AgentConn_t * pAgent : dAgents )
 	{
-		pAgent->m_iMyConnectTimeoutMs = pRouted->GetAgentConnectTimeoutMs ();
-		pAgent->m_iMyQueryTimeoutMs = iQueryTimeoutMs;
 		pAgent->EnableRemoteReplyHeartbeats ();
 		if ( pAgent->IsBlackhole () )
 			continue;

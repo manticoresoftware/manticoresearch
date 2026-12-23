@@ -235,12 +235,16 @@ request:
 	statement					{ pParser->PushQuery(); }
 	| statement ';'				{ pParser->PushQuery(); }
 	| multi_stmt_list
-	| multi_stmt_list ';'
+	| multi_stmt_list ';'				{ pParser->EndStatementText ( $2 ); }
 	;
 
 multi_stmt_list:
-	multi_stmt							{ pParser->PushQuery(); }
-	| multi_stmt_list ';' multi_stmt	{ pParser->PushQuery(); }
+	multi_stmt							{ pParser->BeginStatementText ( 0 ); pParser->PushQuery(); }
+	| multi_stmt_list ';' multi_stmt
+		{
+			pParser->BeginStatementText ( pParser->EndStatementText ( $2 ) );
+			pParser->PushQuery();
+		}
 	| multi_stmt_list facet_stmt		{ pParser->PushQuery(); }
 	;
 
@@ -1465,6 +1469,14 @@ option_clause:
 
 option_clause_item:
 	TOK_OPTION default_option_table_setup option_list
+		{
+			// fuzzy queries explain the most common typo: the next option follows without a comma
+			if ( pParser->m_pQuery->m_tFuzzy.m_bRequested && yychar==TOK_IDENT )
+			{
+				*pParser->m_pParseError = "Invalid options in query string, make sure they are separated by commas";
+				YYERROR;
+			}
+		}
 	| TOK_OPTION '(' single_manticore_tablename ')' option_table_setup option_list
 	;
 
@@ -1486,6 +1498,11 @@ option_list:
 	| option_list ',' option_item
 	;
 
+fraction:
+	TOK_CONST_FLOAT
+	| TOK_DOT_NUMBER
+	;
+
 option_item:
 	option_name '=' identcol
 		{
@@ -1494,6 +1511,17 @@ option_item:
 		}
 	| option_name '=' TOK_CONST_INT
 		{
+			if ( !pParser->AddOption ( $1, $3 ) )
+				YYERROR;
+		}
+	| option_name '=' fraction
+		{
+			// every other option rejects a fraction as a syntax error
+			if ( !pParser->TakesFraction ( $1 ) )
+			{
+				yyerror ( pParser, "syntax error, unexpected float" );
+				YYERROR;
+			}
 			if ( !pParser->AddOption ( $1, $3 ) )
 				YYERROR;
 		}

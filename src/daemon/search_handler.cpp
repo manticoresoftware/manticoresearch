@@ -23,6 +23,7 @@
 #include "minimize_aggr_result.h"
 #include "facetutils.h"
 #include "searchdsql.h"
+#include "fuzzy.h"
 
 #include "std/string.h"
 
@@ -286,6 +287,12 @@ void SearchHandler_c::RunQueries()
 		}
 	}
 	RunSubset ( iStart, m_dQueries.GetLength() );
+
+	// words of an expanded query are not the client's words
+	ARRAY_FOREACH ( i, m_dQueries )
+		if ( m_dQueries[i].m_tFuzzy.m_bEnabled )
+			m_dAggrResults[i].m_hWordStats.Reset();
+
 	if ( !m_bQueryLog )
 		return;
 
@@ -2167,8 +2174,6 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 		if ( !m_dNQueries[iCheck].m_bFacet || facet::ShouldRewriteFilters ( m_dNQueries[0], m_dNQueries[iCheck] ) )
 			m_bFacetQueue = false;
 
-	m_bMultiQueue = m_bFacetQueue || CheckMultiQuery();
-
 	////////////////////////////
 	// build local indexes list
 	////////////////////////////
@@ -2181,6 +2186,17 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 		if ( !m_sError.IsEmpty() )
 			m_dNAggrResults.for_each ( [this] ( auto& r ) { r.m_sError = (CSphString) m_sError; } );
 	});
+
+	// before any table is locked and before agents get the queries
+	CSphString sFuzzyError;
+	if ( !ExpandFuzzyQueries ( m_dNQueries, sFuzzyError ) )
+	{
+		m_sError << sFuzzyError;
+		return;
+	}
+
+	// queries with the same text share the full-text search, so compare the expanded texts
+	m_bMultiQueue = m_bFacetQueue || CheckMultiQuery();
 
 	if ( BuildIndexList ( iDivideLimits, dRemotes, dDistrServedByAgent ) )
 	{

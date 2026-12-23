@@ -1,0 +1,128 @@
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -P9306 -h0 -e "create table t(title text, brand string) min_infix_len='2'; insert into t values(1,'hello world','a'),(2,'hello there','b')"; echo $?
+––– output –––
+0
+––– input –––
+: > /var/log/manticore/query.log; echo $?
+––– output –––
+0
+––– input –––
+mysql -P9306 -h0 -e "select id from t where match('helo') option fuzzy=1;   select id from t where match('wrold')  option fuzzy=1, distance=1, layouts='us,ru'" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+mysql -P9306 -h0 -e "select id from t where match('helo') option fuzzy=1 facet brand" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+curl -s localhost:9308/search -d '{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"distance":1}}' > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+sed -E 's#^/\* [^*]*\*/ *##; s# /\*[^"{]*\*/$##' /var/log/manticore/query.log
+––– output –––
+select id from t where match('helo') option fuzzy=1;
+select id from t where match('wrold')  option fuzzy=1, distance=1, layouts='us,ru';
+select id from t where match('helo') option fuzzy=1 facet brand;
+SELECT brand FROM t WHERE MATCH('helo') GROUP BY brand OPTION fuzzy=1;
+/*{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"distance":1}} */
+––– input –––
+grep -c . /var/log/manticore/query.log; grep -io 'select [^;]*;' /var/log/manticore/query.log | mysql -P9306 -h0 > /dev/null; echo $?
+––– output –––
+5
+0
+––– input –––
+: > /var/log/manticore/query.log; echo $?
+––– output –––
+0
+––– input –––
+mysql -P9306 -h0 -uFEDERATED -e "select * from t where query='select id from t where match(\'helo\') option fuzzy=1'"; echo $?
+––– output –––
++------+-------------+-------+-----------------------------------------------------+
+| id   | title       | brand | query                                               |
++------+-------------+-------+-----------------------------------------------------+
+|    1 | hello world | a     | select id from t where match('helo') option fuzzy=1 |
+|    2 | hello there | b     | select id from t where match('helo') option fuzzy=1 |
++------+-------------+-------+-----------------------------------------------------+
+0
+––– input –––
+sed -E 's#^/\* [^*]*\*/ *##; s# /\*[^"{*]*\*/$##' /var/log/manticore/query.log | grep -v version_comment
+––– output –––
+select id from t where match('helo') option fuzzy=1;
+––– input –––
+: > /var/log/manticore/query.log; echo $?
+––– output –––
+0
+––– input –––
+mysql -P9306 -h0 -e "select brand, group_concat(id order by id asc limit 1) from t where match('helo') group by brand" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+sed -E 's#^/\* [^*]*\*/ *##; s# /\*[^"{*]*\*/$##' /var/log/manticore/query.log
+––– output –––
+SELECT brand, group_concat(id order by id asc limit 1) FROM t WHERE MATCH('helo') GROUP BY brand ORDER BY @groupby desc;
+SELECT brand, group_concat(id order by id asc limit 1) FROM t WHERE MATCH('helo') GROUP BY brand WITHIN GROUP ORDER BY id asc ORDER BY @groupby desc;
+––– input –––
+: > /var/log/manticore/query.log; echo $?
+––– output –––
+0
+––– input –––
+mysql -P9306 -h0 -e "select brand, group_concat(id order by id asc limit 1) from t where match('helo') group by brand option fuzzy=1" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+sed -E 's#^/\* [^*]*\*/ *##; s# /\*[^"{*]*\*/$##' /var/log/manticore/query.log
+––– output –––
+select brand, group_concat(id order by id asc limit 1) from t where match('helo') group by brand option fuzzy=1;
+SELECT brand, group_concat(id order by id asc limit 1) FROM t WHERE MATCH('helo') GROUP BY brand WITHIN GROUP ORDER BY id asc ORDER BY @groupby desc OPTION fuzzy=1;
+––– input –––
+: > /var/log/manticore/query.log; echo $?
+––– output –––
+0
+––– input –––
+curl -s localhost:9308/sql --data-urlencode "query=select id from t where match('helo') option fuzzy=1" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+curl -s "localhost:9308/sql?mode=raw" --data-urlencode "query=select id from t where match('helo') option fuzzy=1" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+curl -s localhost:9308/cli_json -d "select id from t where match('helo') option fuzzy=1" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+mysql --comments -P9306 -h0 -e "select /* a note */ id from t where match('helo') option fuzzy=1" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+php -r '$m = new mysqli("127.0.0.1", "", "", "", 9306); $s = $m->prepare("select id from t where match(?) option fuzzy=1"); $w = "helo"; $s->bind_param("s", $w); $s->execute(); $s->bind_result($id); while ($s->fetch()) echo "$id\n";'
+––– output –––
+1
+2
+––– input –––
+sed -E 's#^/\* [^*]*\*/ *##; s# /\*[^"{*]*\*/$##' /var/log/manticore/query.log
+––– output –––
+select id from t where match('helo') option fuzzy=1;
+select id from t where match('helo') option fuzzy=1;
+select id from t where match('helo') option fuzzy=1;
+select /* a note */ id from t where match('helo') option fuzzy=1;
+select id from t where match('helo') option fuzzy=1;
+––– input –––
+mysql -P9306 -h0 -e "set global query_log_format=plain" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+: > /var/log/manticore/query.log; echo $?
+––– output –––
+0
+––– input –––
+mysql -P9306 -h0 -e "select id from t where match('helo') option fuzzy=1 facet brand" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+sed -E 's#.*\[t\]( \[[^]]*\])? ##' /var/log/manticore/query.log
+––– output –––
+helo
+helo

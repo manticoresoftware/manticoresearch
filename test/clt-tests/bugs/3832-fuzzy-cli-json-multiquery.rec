@@ -8,8 +8,36 @@ mysql -h0 -P9306 -e "INSERT INTO t(f) values('abcdef');"
 ––– input –––
 curl -s localhost:9308/cli_json -d "SELECT f from t where match('abczef') option fuzzy=1; show meta"
 ––– output –––
-[{"total":1,"error":"","warning":"","columns":[{"f":{"type":"string"}}],"data":[{"f":"abcdef"}]}]
+[{
+"columns":[{"f":{"type":"string"}}],
+"data":[
+{"f":"abcdef"}
+],
+"total":1,
+"error":"",
+"warning":""
+},
+{
+"columns":[{"Variable_name":{"type":"string"}},{"Value":{"type":"string"}}],
+"data":[
+{"Variable_name":"total","Value":"1"},
+{"Variable_name":"total_found","Value":"1"},
+{"Variable_name":"total_relation","Value":"eq"},
+{"Variable_name":"time","Value":"%{NUMBER}.%{NUMBER}"}
+],
+"total":4,
+"error":"",
+"warning":""
+}]
 ––– input –––
 curl -s localhost:9308/cli_json -d "SELECT * from t where match('abczef') option fuzzy=1; show tables"
 ––– output –––
-[{"total":1,"error":"","warning":"","columns":[{"id":{"type":"long long"}},{"f":{"type":"string"}}],"data":[{"id":%{NUMBER},"f":"abcdef"}]}]
+[{
+"columns":[{"id":{"type":"long long"}},{"f":{"type":"string"}}],
+"data":[
+{"id":%{NUMBER},"f":"abcdef"}
+],
+"total":1,
+"error":"",
+"warning":""
+}]

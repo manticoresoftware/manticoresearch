@@ -12,6 +12,7 @@
 
 #include "searchdsql.h"
 #include "sphinxint.h"
+#include "sphinxjson.h"
 #include "attribute.h"
 #include "sphinxplugin.h"
 #include "searchdaemon.h"
@@ -401,6 +402,8 @@ public:
 					SqlParser_c ( CSphVector<SqlStmt_t> & dStmt, ESphCollation eCollation, const char* szQuery, CSphString* pError );
 
 	void			PushQuery ();
+	void			BeginStatementText ( int iStart );
+	int				EndStatementText ( const SqlNode_t & tSemicolon );
 
 	void			AddIndexHint ( SecondaryIndexType_e eType, bool bForce, const SqlNode_t & tValue );
 	void			AddItem ( SqlNode_t * pExpr, ESphAggrFunc eFunc=SPH_AGGR_NONE, SqlNode_t * pStart=NULL, SqlNode_t * pEnd=NULL );
@@ -427,6 +430,7 @@ public:
 	bool			AddSchemaItem ( SqlNode_t * pNode );
 	bool			SetPartialReplace ( const SqlNode_t & tSet );
 	bool			SetMatch ( const SqlNode_t & tValue );
+	bool			HasMatchClause() const final { return m_bMatchClause || m_bJoinMatchClause; }
 	bool			AddMatch ( const SqlNode_t & tValue, const SqlNode_t & tIndex );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
@@ -522,6 +526,7 @@ private:
 
 	bool						m_bMatchClause = false;
 	bool						m_bJoinMatchClause = false;
+	int							m_iTextStmt = -1;	///< the statement whose text was begun last
 	BYTE						m_uSyntaxFlags = 0;
 	bool						m_bNamedVecBusy = false;
 	CSphVector<CSphNamedVariant> m_dNamedVec;
@@ -614,6 +619,22 @@ void SqlParser_c::PushQuery ()
 
 	m_bMatchClause = false;
 	m_bCollectOrderBy = false;
+}
+
+
+// each of several statements keeps its own text; its length is known at the ';' which ends it
+void SqlParser_c::BeginStatementText ( int iStart )
+{
+	m_pQuery->m_tFuzzy.m_sStatement = { m_pBuf+iStart, 0 };
+	m_iTextStmt = m_dStmt.GetLength()-1;
+}
+
+
+int SqlParser_c::EndStatementText ( const SqlNode_t & tSemicolon )
+{
+	Str_t & sText = m_dStmt[m_iTextStmt].m_tQuery.m_tFuzzy.m_sStatement;
+	sText.second = int ( m_pBuf+tSemicolon.m_iStart - sText.first );
+	return tSemicolon.m_iEnd;
 }
 
 
@@ -724,6 +745,12 @@ enum class Option_e : BYTE
 	FACET_FILTER_MODE,
 	EMBEDDINGS_THREADS,
 	CLEAR_SESSIONS,
+	FUZZY,
+	DISTANCE,
+	PRESERVE,
+	LAYOUTS,
+	FORCE_BIGRAMS,
+	QUORUM,
 
 	INVALID_OPTION
 };
@@ -740,7 +767,7 @@ void InitParserOption()
 		"not_terms_only_allowed", "store", "accurate_aggregation", "max_matches_increase_threshold", "distinct_precision_threshold",
 		"threads_ex", "switchover", "expansion_limit", "jieba_mode", "scroll", "join_batch_size", "force", "output_words", "expand_blended",
 		"fusion_method", "rank_constant", "window_size", "fusion_weights", "topology", "facet_filter_mode",
-		"embeddings_threads", "clear_sessions" };
+		"embeddings_threads", "clear_sessions", "fuzzy", "distance", "preserve", "layouts", "force_bigrams", "quorum" };
 
 	for ( BYTE i = 0u; i<(BYTE) Option_e::INVALID_OPTION; ++i )
 		g_hParseOption.Add ( (Option_e) i, dOptions[i] );
@@ -776,7 +803,8 @@ static bool CheckOption ( SqlStmt_e eStmt, Option_e eOption )
 			Option_e::MAXMATCH_THRESH, Option_e::DISTINCT_THRESH, Option_e::THREADS_EX, Option_e::EXPANSION_LIMIT,
 			Option_e::JIEBA_MODE, Option_e::SCROLL, Option_e::JOIN_BATCH_SIZE, Option_e::EXPAND_BLENDED,
 			Option_e::FUSION_METHOD, Option_e::RANK_CONSTANT, Option_e::WINDOW_SIZE, Option_e::FUSION_WEIGHTS,
-			Option_e::FACET_FILTER_MODE, Option_e::EMBEDDINGS_THREADS };
+			Option_e::FACET_FILTER_MODE, Option_e::EMBEDDINGS_THREADS, Option_e::FUZZY, Option_e::DISTANCE, Option_e::PRESERVE,
+			Option_e::LAYOUTS, Option_e::FORCE_BIGRAMS, Option_e::QUORUM };
 
 	static Option_e dInsertOptions[] = { Option_e::TOKEN_FILTER_OPTIONS };
 
@@ -1195,6 +1223,144 @@ AddOption_e AddOptionRanker ( CSphQuery & tQuery, const CSphString & sOpt, const
 }
 
 
+static bool IsFuzzyOption ( Option_e eOption )
+{
+	return eOption>=Option_e::FUZZY && eOption<=Option_e::QUORUM;
+}
+
+
+bool ParseKeyboardLayouts ( const CSphString & sValue, StrVec_t & dLayouts, CSphString & sError )
+{
+	dLayouts.Reset();
+	if ( sValue.IsEmpty() )
+		return true;
+
+	sphSplit ( dLayouts, sValue.cstr(), "," );
+	for ( auto & sLayout : dLayouts )
+		sLayout.Trim();
+
+	if ( dLayouts.GetLength()>=2 )
+		return true;
+
+	sError = "At least two languages are required in layouts";
+	return false;
+}
+
+
+bool ParseKeyboardLayouts ( const JsonObj_c & tValue, StrVec_t & dLayouts, CSphString & sError )
+{
+	if ( tValue.IsStr() )
+		return ParseKeyboardLayouts ( tValue.StrVal(), dLayouts, sError );
+
+	dLayouts.Reset();
+	if ( tValue.IsArray() )
+	{
+		for ( const auto & tLayout : tValue )
+		{
+			if ( !tLayout.IsStr() )
+				break;
+			dLayouts.Add ( tLayout.StrVal() );
+		}
+		if ( dLayouts.GetLength()==tValue.Size() )
+			return true;
+	}
+
+	sError = "Invalid value for option 'layouts'";
+	return false;
+}
+
+
+// sVal is the value as written, without quotes
+static bool SetFuzzyOption ( FuzzySettings_t & tFuzzy, Option_e eOption, const CSphString & sOpt, const CSphString & sVal, bool bQuoted, CSphString & sError )
+{
+	const char * szVal = sVal.scstr();
+	char * pEnd = nullptr;
+	const float fValue = strtof ( szVal, &pEnd );
+	const bool bNumber = !bQuoted && *szVal && !*pEnd && std::isfinite ( fValue ) && fValue>=0.0f;
+	const bool bInteger = bNumber && strspn ( szVal, "0123456789" )==strlen ( szVal );
+
+	bool bValid = eOption==Option_e::LAYOUTS ? bQuoted : ( eOption==Option_e::QUORUM ? bNumber : bInteger );
+	if ( !bValid )
+	{
+		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );
+		return false;
+	}
+
+	if ( eOption!=Option_e::FUZZY )
+		tFuzzy.m_sDependentOption = sOpt;
+
+	switch ( eOption )
+	{
+	case Option_e::FUZZY:
+		tFuzzy.m_bRequested = true;
+		tFuzzy.m_bEnabled = fValue!=0.0f;
+		break;
+	case Option_e::DISTANCE:		tFuzzy.m_iDistance = atoi ( szVal ); break;
+	case Option_e::PRESERVE:		tFuzzy.m_bPreserve = fValue!=0.0f; break;
+	case Option_e::FORCE_BIGRAMS:	tFuzzy.m_bForceBigrams = fValue!=0.0f; break;
+	case Option_e::QUORUM:			tFuzzy.m_fQuorum = fValue; break;
+	default:						return ParseKeyboardLayouts ( sVal, tFuzzy.m_dLayouts, sError );
+	}
+	return true;
+}
+
+
+AddOption_e AddFuzzyOption ( CSphQuery & tQuery, const JsonObj_c & tOption, CSphString & sError )
+{
+	const CSphString sOpt = tOption.Name();
+	const Option_e eOption = ParseOption ( sOpt );
+	if ( !IsFuzzyOption ( eOption ) )
+		return AddOption_e::NOT_FOUND;
+
+	// null stands for "not given"
+	if ( tOption.IsNull() )
+		return AddOption_e::ADDED;
+
+	FuzzySettings_t & tFuzzy = tQuery.m_tFuzzy;
+	if ( eOption==Option_e::QUORUM )
+	{
+		sError = "The 'quorum' option is not supported for JSON requests. Please use SQL syntax instead.";
+		return AddOption_e::FAILED;
+	}
+	if ( eOption==Option_e::LAYOUTS )
+		return ParseKeyboardLayouts ( tOption, tFuzzy.m_dLayouts, sError ) ? AddOption_e::ADDED : AddOption_e::FAILED;
+
+	const char * szDigits = tOption.IsStr() ? tOption.SzVal() : "";
+	const bool bDigits = *szDigits && strspn ( szDigits, "0123456789" )==strlen ( szDigits );
+	if ( !tOption.IsInt() && !tOption.IsBool() && !bDigits )
+	{
+		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );
+		return AddOption_e::FAILED;
+	}
+
+	const int iValue = bDigits ? atoi ( szDigits ) : ( tOption.IsBool() ? (int)tOption.BoolVal() : (int)tOption.IntVal() );
+	if ( iValue<0 )
+	{
+		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );
+		return AddOption_e::FAILED;
+	}
+	switch ( eOption )
+	{
+	case Option_e::FUZZY:
+		tFuzzy.m_bRequested = true;
+		tFuzzy.m_bEnabled = iValue!=0;
+		break;
+	case Option_e::DISTANCE:	tFuzzy.m_iDistance = iValue; break;
+	case Option_e::PRESERVE:	tFuzzy.m_bPreserve = iValue!=0; break;
+	default:					tFuzzy.m_bForceBigrams = iValue!=0; break;
+	}
+	return AddOption_e::ADDED;
+}
+
+
+bool SqlParserTraits_c::TakesFraction ( const SqlNode_t & tIdent ) const
+{
+	CSphString sOpt;
+	ToString ( sOpt, tIdent ).ToLower();
+	return ParseOption ( sOpt )==Option_e::QUORUM;
+}
+
+
 bool SqlParserTraits_c::AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue )
 {
 	CSphString sOpt, sVal, sValOrig;
@@ -1210,6 +1376,23 @@ bool SqlParserTraits_c::AddOption ( const SqlNode_t & tIdent, const SqlNode_t & 
 	}
 
 	assert(m_pQueryForOptions);
+
+	if ( IsFuzzyOption ( eOpt ) )
+	{
+		// these expand the only full-text query of the statement, so can not be set for one table of a join
+		if ( m_pQueryForOptions!=m_pQuery )
+		{
+			m_pParseError->SetSprintf ( "unknown option '%s'", sOpt.cstr() );
+			return false;
+		}
+		if ( eOpt==Option_e::FUZZY && !HasMatchClause() )
+		{
+			*m_pParseError = "The 'fuzzy' option requires a full-text query. Use: MATCH('search query') or MATCH('search query', table_name)";
+			return false;
+		}
+		const bool bQuoted = m_pBuf[tValue.m_iStart]=='\'';
+		return SetFuzzyOption ( m_pQueryForOptions->m_tFuzzy, eOpt, sOpt, sValOrig, bQuoted, *m_pParseError );
+	}
 
 	AddOption_e eAddRes;
 	eAddRes = ::AddOption ( *m_pQueryForOptions, sOpt, sVal, sValOrig, [this,tValue]{ return ToStringUnescape(tValue); }, m_pStmt->m_eStmt, *m_pParseError );
@@ -3047,6 +3230,8 @@ static bool SetupFacets ( CSphVector<SqlStmt_t> & dStmt, CSphString & sError )
 			tStmt.m_tQuery.m_sIndexes	= tHeadQuery.m_sIndexes;
 			tStmt.m_tQuery.m_sSelect	= tStmt.m_tQuery.m_sFacetBy;
 			tStmt.m_tQuery.m_sQuery		= tHeadQuery.m_sQuery;
+			tStmt.m_tQuery.m_tFuzzy		= tHeadQuery.m_tFuzzy;
+			tStmt.m_tQuery.m_tFuzzy.m_sStatement = {};	// the text is logged once, for the head
 			tStmt.m_tQuery.m_iMaxMatches = tHeadQuery.m_iMaxMatches;
 			tStmt.m_tQuery.m_dKnnSettings= tHeadQuery.m_dKnnSettings;
 			tStmt.m_tQuery.m_bHybridSearch = tHeadQuery.m_bHybridSearch;
@@ -3377,6 +3562,7 @@ static bool SetupLimitedGroupConcat ( CSphVector<SqlStmt_t> & dStmt, CSphString 
 			CSphQuery & tHelper = dHelpers.Add();
 			tHelper = tHead;
 			tHelper.m_eQueryRole = QueryRole_e::GROUP_CONCAT_HELPER;
+			tHelper.m_tFuzzy.m_sStatement = {};	// the text is logged once, for the head
 			tHelper.m_iGroupbyLimit = tSettings.m_iLimit;
 			tHelper.m_sSortBy = tSettings.m_sOrderBy;
 			tHelper.m_tHaving = CSphFilterSettings();
@@ -3466,6 +3652,18 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 		}
 
 		SetupKNNLimit(tQuery);
+
+		Str_t & sText = tQuery.m_tFuzzy.m_sStatement;
+		if ( sText.first )
+		{
+			// the last statement may end without ';'
+			if ( !sText.second )
+				sText.second = sQuery.second - int ( sText.first - sQuery.first );
+			for ( ; sText.second && sphIsSpace ( *sText.first ); --sText.second )
+				++sText.first;
+			while ( sText.second && sphIsSpace ( sText.first[sText.second-1] ) )
+				--sText.second;
+		}
 
 		// validate tablefuncs
 		// tablefuncs are searchd-level builtins rather than common expression-level functions

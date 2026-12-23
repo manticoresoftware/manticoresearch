@@ -29,6 +29,7 @@
 #include "daemon/logger.h"
 #include "daemon/metrics.h"
 #include "daemon/search_handler.h"
+#include "daemon/autocomplete.h"
 #include "sphinxquery/xqparser.h"
 #include "aggrexpr.h"
 #include "auth/auth.h"
@@ -185,7 +186,8 @@ static Endpoint_t g_dEndpoints[(size_t)EHTTP_ENDPOINT::TOTAL] =
 		{ "cli_json", nullptr },
 		{ "_bulk", "_bulk/" },
 		{ "token", nullptr },
-		{ "metrics", nullptr }
+		{ "metrics", nullptr },
+		{ "autocomplete", nullptr }
 };
 
 EHTTP_ENDPOINT StrToHttpEndpoint ( const CSphString& sEndpoint ) noexcept
@@ -1907,6 +1909,43 @@ private:
 };
 
 
+class HttpHandler_Autocomplete_c final: public HttpHandler_c, public HttpOptionTrait_t
+{
+	Str_t m_sBody;
+
+public:
+	explicit HttpHandler_Autocomplete_c ( Str_t sBody, const OptionsHash_t & tOptions )
+		: HttpOptionTrait_t ( tOptions )
+		, m_sBody ( sBody )
+	{}
+
+	bool Process () final
+	{
+		TRACE_CONN ( "conn", "HttpHandler_Autocomplete_c::Process" );
+		AutocompleteArgs_t tArgs;
+		CSphString sError;
+		if ( !ParseAutocompleteJson ( m_sBody, tArgs, sError ) )
+		{
+			ReportError ( sError.cstr(), EHTTP_STATUS::_400 );
+			return false;
+		}
+
+		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, tArgs.m_sTable, m_eHttpCode, m_sError, m_dData ) )
+			return false;
+
+		StrVec_t dResult;
+		if ( !Autocomplete ( tArgs, dResult, sError ) )
+		{
+			ReportError ( sError.cstr(), EHTTP_STATUS::_500 );
+			return false;
+		}
+
+		BuildReply ( AutocompleteResultToJson ( dResult ), EHTTP_STATUS::_200 );
+		return true;
+	}
+};
+
+
 class HttpHandler_JsonSearch_c : public HttpSearchHandler_c
 {
 	Str_t m_sQuery;
@@ -2955,6 +2994,12 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 		if ( tSource.GetError() )
 			return nullptr;
 		return std::make_unique<HttpHandler_JsonSearch_c> ( sQuery, tOptions ); // json
+
+	case EHTTP_ENDPOINT::AUTOCOMPLETE:
+		SetQuery ( tSource.ReadAll() );
+		if ( tSource.GetError() )
+			return nullptr;
+		return std::make_unique<HttpHandler_Autocomplete_c> ( sQuery, tOptions ); // json
 
 	case EHTTP_ENDPOINT::JSON_INDEX:
 	case EHTTP_ENDPOINT::JSON_CREATE:

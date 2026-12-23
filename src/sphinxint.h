@@ -1062,6 +1062,7 @@ struct SuggestArgs_t
 	bool			m_bNonCharAllowed	{ false };
 	bool			m_bSentence			{ false };
 	bool			m_bForceBigrams		{ false };	// force bigrams even for words >= 6 characters
+	bool			m_bOrderTiesByWord	{ false };	// words equal by distance and documents go in alphabetical order
 
 	enum class SearchMode_e { NONE, PHRASE, WORDS };
 	SearchMode_e	m_eSearch			{ SearchMode_e::NONE };	// optional search mode

@@ -5,6 +5,12 @@ add_library ( daemon OBJECT
 		api_search.h
 		cli_table.cpp
 		cli_table.h
+		autocomplete.cpp
+		autocomplete.h
+		fuzzy.cpp
+		fuzzy.h
+		keyboard_layouts.inl
+		suggest.h
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp

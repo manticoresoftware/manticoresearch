@@ -1197,7 +1197,12 @@ static bool ParseOptions ( const JsonObj_c & tOptions, CSphQuery & tQuery, CSphS
 
 	for ( const auto & i : tOptions )
 	{
-		AddOption_e eAdd = AddOption_e::NOT_FOUND;
+		AddOption_e eAdd = AddFuzzyOption ( tQuery, i, sError );
+		if ( eAdd==AddOption_e::FAILED )
+			return false;
+		if ( eAdd==AddOption_e::ADDED )
+			continue;
+
 		CSphString sOpt = i.Name();
 		if ( i.IsInt() || i.IsBool() )
 			eAdd = AddOption ( tQuery, sOpt, i.StrVal(), i.IntVal(), STMT_SELECT, sError );

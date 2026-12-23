@@ -435,7 +435,9 @@ public:
 	float			ToFloat ( const SqlNode_t & tNode ) const { return (float) strtod ( m_pBuf+tNode.m_iStart, nullptr ); }
 	void			ProcessParsingError ( const char* szMessage );
 	bool 			IsWrongSyntaxError() const noexcept;
+	virtual bool	HasMatchClause() const { return false; }
 
+	bool			TakesFraction ( const SqlNode_t & tIdent ) const;
 	bool			AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue );
 	bool			AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue, const SqlNode_t & sArg );
 	bool			AddOption ( const SqlNode_t & tIdent, CSphVector<CSphNamedVariant> & dNamed );
@@ -484,6 +486,13 @@ enum class AddOption_e
 	ADDED,
 	FAILED
 };
+
+class JsonObj_c;
+
+/// comma separated codes of at least two keyboard layouts, or nothing
+bool ParseKeyboardLayouts ( const CSphString & sValue, StrVec_t & dLayouts, CSphString & sError );
+bool ParseKeyboardLayouts ( const JsonObj_c & tValue, StrVec_t & dLayouts, CSphString & sError );
+AddOption_e AddFuzzyOption ( CSphQuery & tQuery, const JsonObj_c & tOption, CSphString & sError );
 
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sVal, const CSphString & sValOrig, const std::function<CSphString ()> & fnGetUnescaped, SqlStmt_e eStmt, CSphString & sError );
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sValue, int64_t iValue, SqlStmt_e eStmt, CSphString & sError );

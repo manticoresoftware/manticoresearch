@@ -84,6 +84,8 @@
 #include "auth/auth.h"
 #include "auth/auth_common.h"
 #include "auth/auth_proto_mysql.h"
+#include "daemon/autocomplete.h"
+#include "daemon/suggest.h"
 
 #include <csignal>
 #include <clocale>
@@ -2374,8 +2376,6 @@ void HandleCommandExcerpt ( ISphOutputBuffer & tOut, int iVer, InputBuffer_c & t
 /////////////////////////////////////////////////////////////////////////////
 // KEYWORDS HANDLER
 /////////////////////////////////////////////////////////////////////////////
-
-static bool DoGetKeywords ( const CSphString & sIndex, const CSphString & sQuery, const GetKeywordsSettings_t & tSettings, CSphVector <CSphKeywordInfo> & dKeywords, CSphString & sError, SearchFailuresLog_c & tFailureLog );
 
 static void HandleCommandKeywords ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tReq )
 {
@@ -6461,7 +6461,7 @@ static bool SuggestDistIndexGet ( const cDistributedIndexRefPtr_t & pDistributed
 		auto pServed = GetServed ( sLocal );
 		if ( !pServed )
 		{
-			sError.SetSprintf ( sLocal.cstr(), sIndex.cstr(), "missed table %s at %s ", sLocal.cstr(), sIndex.cstr() );
+			sError.SetSprintf ( "missed table %s at %s", sLocal.cstr(), sIndex.cstr() );
 			return false;
 		}
 
@@ -6489,9 +6489,6 @@ static bool SuggestDistIndexGet ( const cDistributedIndexRefPtr_t & pDistributed
 		SuggestReplyParser_c tParser ( tRes, tRes.m_sSentence );
 		iAgentsReply = PerformRemoteTasks ( dAgents, &tReqBuilder, &tParser );
 
-		for ( const AgentConn_t * pAgent : dAgents )
-			if ( !pAgent->m_bSuccess && !pAgent->m_sFailure.IsEmpty() )
-				sError.SetSprintf ( "agent %s: %s", pAgent->m_tDesc.GetMyUrl().cstr(), pAgent->m_sFailure.cstr() );
 	}
 
 	// sort and relimit results sets
@@ -6502,6 +6499,24 @@ static bool SuggestDistIndexGet ( const cDistributedIndexRefPtr_t & pDistributed
 
 	return true;
 }
+
+bool DoSuggest ( const CSphString & sIndex, const SuggestArgs_t & tArgs, const char * sWord, SuggestResult_t & tRes, CSphString & sError )
+{
+	auto pLocal = GetServed ( sIndex );
+	auto pDistributed = GetDistr ( sIndex );
+
+	if ( !pLocal && !pDistributed )
+	{
+		sError.SetSprintf ( "no such table %s", sIndex.cstr() );
+		return false;
+	}
+
+	if ( pLocal )
+		return SuggestLocalIndexGet ( pLocal, tArgs, sWord, tRes, sError, true );
+
+	return SuggestDistIndexGet ( pDistributed, sIndex, tArgs, sWord, tRes, sError );
+}
+
 
 void HandleMysqlCallSuggest ( RowBuffer_i & tOut, SqlStmt_t & tStmt, bool bQueryMode )
 {
@@ -6590,29 +6605,10 @@ void HandleMysqlCallSuggest ( RowBuffer_i & tOut, SqlStmt_t & tStmt, bool bQuery
 		}
 	}
 
-	const CSphString & sIndex = tStmt.m_dInsertValues[1].m_sVal;
-
+	if ( !DoSuggest ( tStmt.m_dInsertValues[1].m_sVal, tArgs, sWord, tRes, sError ) )
 	{
-		auto pLocal = GetServed ( sIndex );
-		auto pDistributed = GetDistr ( sIndex );
-
-		if ( !pLocal && !pDistributed )
-		{
-			sError.SetSprintf ( "no such table %s", sIndex.cstr() );
-			tOut.Error ( sError.cstr () );
-			return;
-		}
-
-		if ( pLocal && !SuggestLocalIndexGet ( pLocal, tArgs, sWord, tRes, sError, true ) )
-		{
-			tOut.Error ( sError.cstr () );
-			return;
-		}
-		if ( pDistributed && !SuggestDistIndexGet ( pDistributed, sIndex, tArgs, sWord, tRes, sError ) )
-		{
-			tOut.Error ( sError.cstr () );
-			return;
-		}
+		tOut.Error ( sError.cstr () );
+		return;
 	}
 
 	SuggestSendResult ( tArgs, tRes, tRes.m_sSentence, tOut );
@@ -13406,6 +13402,8 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 			HandleMysqlCallSuggest ( tOut, *pStmt, false );
 		else if ( pStmt->m_sCallProc=="QSUGGEST" )
 			HandleMysqlCallSuggest ( tOut, *pStmt, true );
+		else if ( pStmt->m_sCallProc=="AUTOCOMPLETE" )
+			HandleMysqlCallAutocomplete ( tOut, *pStmt );
 		else if ( pStmt->m_sCallProc=="PQ" )
 		{
 			HandleMysqlCallPQ ( tOut, *pStmt, m_tAcc, m_tPercolateMeta );
@@ -14112,6 +14110,11 @@ bool FixupFederatedQuery ( ESphCollation eCollation, CSphVector<SqlStmt_t> & dSt
 	tRealQuery.m_dRefItems = tSrcQuery.m_dItems; //select list items
 	tRealQuery.m_sIndexes = tSrcQuery.m_sIndexes; // index name
 	sFederatedQuery = sRealQuery;
+
+	// the parsed statement points into the filter value, which goes away with the source query; the copy lives as long as the session
+	Str_t & sStatement = tRealQuery.m_tFuzzy.m_sStatement;
+	if ( sStatement.first )
+		sStatement.first = sFederatedQuery.cstr() + ( sStatement.first - sRealQuery.cstr() );
 
 	// merge select list items
 	SmallStringHash_T<int> hItems;

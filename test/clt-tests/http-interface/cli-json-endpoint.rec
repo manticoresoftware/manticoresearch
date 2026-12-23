@@ -13,7 +13,15 @@ curl -s "http://localhost:9308/cli_json?show%20buddy%20plugins" | grep -o Packag
 ––– input –––
 curl -s "http://localhost:9308/cli_json?select%20*%20from%20t%20where%20match('exmaple')%20option%20fuzzy=1"
 ––– output –––
-[{"total":1,"error":"","warning":"","columns":[{"id":{"type":"long long"}},{"value":{"type":"string"}},{"value_attr":{"type":"string"}}],"data":[{"id":1,"value":"example","value_attr":"example"}]}]
+[{
+"columns":[{"id":{"type":"long long"}},{"value":{"type":"string"}},{"value_attr":{"type":"string"}}],
+"data":[
+{"id":1,"value":"example","value_attr":"example"}
+],
+"total":1,
+"error":"",
+"warning":""
+}]
 ––– input –––
 curl -s "http://localhost:9308/cli_json?show%20fields%20from%20t"
 ––– output –––

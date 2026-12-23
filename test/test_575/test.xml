@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>suggestions of a distributed table made of plain tables</name>
+
+<requires><non-rt/></requires>
+
+<config>
+indexer
+{
+	mem_limit = 16M
+}
+
+searchd
+{
+	<searchd_settings/>
+}
+
+source first
+{
+	type = mysql
+	<sql_settings/>
+	sql_query = SELECT id, body FROM test_table WHERE id&lt;=2
+	sql_field_string = body
+}
+
+source second : first
+{
+	sql_query = SELECT id, body FROM test_table WHERE id>2
+}
+
+index plain_first
+{
+	source = first
+	path = <data_path/>/plain_first
+	min_infix_len = 2
+}
+
+index plain_second : plain_first
+{
+	source = second
+	path = <data_path/>/plain_second
+}
+
+index dist_plain
+{
+	type = distributed
+	local = plain_first
+	local = plain_second
+}
+
+index dist_agent
+{
+	type = distributed
+	local = plain_first
+	agent = <my_address/>:plain_second
+}
+
+index dist_agent_down
+{
+	type = distributed
+	local = plain_first
+	agent = 127.0.0.1:2:plain_second
+}
+
+index dist_mirror
+{
+	type = distributed
+	local = plain_first
+	agent = <my_address/>:plain_second|127.0.0.1:2:plain_second
+}
+</config>
+
+<db_create>
+CREATE TABLE test_table
+(
+	id integer primary key not null,
+	body varchar(256) not null
+);
+</db_create>
+
+<db_drop>
+DROP TABLE IF EXISTS test_table;
+</db_drop>
+
+<db_insert>
+INSERT INTO test_table VALUES (1, 'planet'), (2, 'plane'), (3, 'planes'), (4, 'planet plank');
+</db_insert>
+
+<queries>
+<sphinxql>
+CALL SUGGEST ( 'plan', 'plain_first' );
+CALL SUGGEST ( 'plan', 'plain_second' );
+CALL SUGGEST ( 'plan', 'dist_plain', 10 AS limit );
+CALL SUGGEST ( 'plan', 'dist_agent', 10 AS limit );
+CALL SUGGEST ( 'plan', 'dist_agent_down' );
+CALL QSUGGEST ( 'a plan', 'dist_plain' );
+SELECT * FROM dist_agent WHERE MATCH('plnk') ORDER BY id ASC OPTION fuzzy=1;
+SELECT * FROM dist_plain WHERE MATCH('planez') ORDER BY id ASC OPTION fuzzy=1;
+CALL AUTOCOMPLETE ( 'plan', 'dist_agent' );
+CALL SUGGEST ( 'plan', 'no_such_table' );
+
+SELECT * FROM dist_agent_down WHERE MATCH('plnk') ORDER BY id ASC OPTION fuzzy=1;
+SELECT * FROM dist_agent_down WHERE MATCH('qqqqqq') ORDER BY id ASC OPTION fuzzy=1;
+
+CALL SUGGEST ( 'plan', 'dist_mirror', 10 AS limit );
+CALL AUTOCOMPLETE ( 'plan', 'dist_mirror' );
+SELECT * FROM dist_mirror WHERE MATCH('plnk') ORDER BY id ASC OPTION fuzzy=1, retry_count=8, retry_delay=1;
+</sphinxql>
+</queries>
+
+</test>

@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>fuzzy search and autocomplete inside the daemon</name>
+
+<requires><http/><force-rt/></requires>
+
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+	binlog_path =
+}
+</config>
+
+<queries>
+<sphinxql>
+CREATE TABLE t (title text, brand string) min_infix_len='2';
+INSERT INTO t VALUES (1,'hello world','a'), (2,'hello there','b'), (3,'yellow word','a'), (4,'linen shirt','b'), (5,'linen shorts','a'), (6,'привет мир','b'), (7,'превед медвед','a'), (8,'planet earth','b'), (9,'george orwell','a');
+CREATE TABLE t2 (title text, brand string) min_infix_len='2';
+INSERT INTO t2 VALUES (11,'hollow hill','a'), (12,'world of hello','b');
+CREATE TABLE noinfix (title text);
+CREATE TABLE d type='distributed' local='t' local='t2';
+
+SELECT id, title, weight() FROM t WHERE MATCH('helo wrold') OPTION fuzzy=1;
+SHOW META LIKE 'total%';
+SHOW META LIKE 'keyword%';
+SELECT id, title FROM t WHERE MATCH('helo wrold') OPTION fuzzy=0;
+SELECT id, title FROM t WHERE MATCH('hello qqqqq') OPTION fuzzy=1;
+SELECT id, title FROM t WHERE MATCH('hello qqqqq') OPTION fuzzy=1, preserve=1;
+SELECT id, title FROM t WHERE MATCH('helo') OPTION fuzzy=1, distance=0;
+SELECT id, title FROM t WHERE MATCH('ghbdtn') OPTION fuzzy=1, layouts='us,ru';
+SELECT id, title FROM t WHERE MATCH('ghbdtn') OPTION fuzzy=1, layouts='';
+SELECT id, title FROM t WHERE MATCH('превед') OPTION fuzzy=1;
+SELECT id, title FROM t WHERE MATCH('"helo wrld"') OPTION fuzzy=1;
+SELECT id, title FROM t WHERE MATCH('helo wrld') OPTION fuzzy=1, quorum=0.5;
+SELECT id, title FROM t WHERE MATCH('hello-wor(d') OPTION fuzzy=1;
+SELECT id, title FROM t WHERE MATCH('') OPTION fuzzy=1;
+SELECT id, title FROM t WHERE MATCH('linan') AND brand='a' OPTION fuzzy=1;
+SELECT id, title FROM t WHERE MATCH('linan') OPTION fuzzy=1 FACET brand;;
+SELECT id, title FROM t, t2 WHERE MATCH('helo') ORDER BY id ASC OPTION fuzzy=1;
+SELECT id, title FROM d WHERE MATCH('helo') ORDER BY id ASC OPTION fuzzy=1;
+
+SELECT id FROM t OPTION fuzzy=1;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy='1';
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=abc;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1 layouts='';
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1 preserve=1;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, layouts='us';
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, layouts='us,xx';
+SELECT id FROM t WHERE MATCH('helo') OPTION distance=1;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, distance='1';
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, fix_overlap=1;
+SELECT id FROM noinfix WHERE MATCH('helo') OPTION fuzzy=1;
+SELECT id FROM no_such_table WHERE MATCH('helo') OPTION fuzzy=1;
+UPDATE t SET brand='c' WHERE MATCH('helo') OPTION fuzzy=1;
+
+CALL AUTOCOMPLETE('hel', 't');
+CALL AUTOCOMPLETE('helo wor', 't');
+CALL AUTOCOMPLETE('linen sh', 't', 0 AS fuzziness, 0 AS prepend);
+CALL AUTOCOMPLETE('hello q wor', 't', 0 AS preserve);
+CALL AUTOCOMPLETE('hello q wor', 't', 1 AS preserve);
+CALL AUTOCOMPLETE('geor', 't', 1 AS force_bigrams);
+CALL AUTOCOMPLETE('lanet', 't');
+CALL AUTOCOMPLETE('ghbd', 't');
+CALL AUTOCOMPLETE('ghbd', 't', 'us,ru' AS layouts);
+CALL AUTOCOMPLETE('приве', 't');
+CALL AUTOCOMPLETE('пр', 't');
+CALL AUTOCOMPLETE('helo wor', 'd');
+CALL AUTOCOMPLETE('he', 't');
+CALL AUTOCOMPLETE('', 't');
+CALL AUTOCOMPLETE('zzzz', 't');
+CALL AUTOCOMPLETE(123, 't');
+CALL AUTOCOMPLETE('hel');
+CALL AUTOCOMPLETE('hel', 't', 1 AS unknown);
+CALL AUTOCOMPLETE('hel', 't', 'us' AS layouts);
+CALL AUTOCOMPLETE('hel', 'noinfix', 'us' AS layouts);
+CALL AUTOCOMPLETE('hel', 'noinfix');
+CALL AUTOCOMPLETE('hel', 'no_such_table');
+
+SELECT id, title FROM t WHERE MATCH('helo') OPTION fuzzy=1; SELECT id, title FROM t WHERE MATCH('helo') OPTION fuzzy=1, distance=0;;
+SELECT id, title FROM t WHERE MATCH('hello qqqqq') OPTION fuzzy=1, preserve=1; SELECT id, title FROM t WHERE MATCH('hello qqqqq') OPTION fuzzy=1;;
+SELECT id, title FROM t WHERE MATCH('ghbdtn') OPTION fuzzy=1, layouts='us,ru'; SELECT id, title FROM t WHERE MATCH('ghbdtn') OPTION fuzzy=1;;
+
+SELECT id FROM t OPTION cutoff=1.5;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, distance=1.5;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=.5;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, quorum=inf;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, quorum=nan;
+SELECT id FROM t WHERE MATCH('helo') OPTION fuzzy=1, distance=-1;
+
+CREATE TABLE j (note text, t_id bigint) min_infix_len='2';
+INSERT INTO j VALUES (21,'green lantern',4), (22,'red lamp',5);
+SELECT t.id, j.id FROM t INNER JOIN j ON t.id=j.t_id WHERE MATCH('lantren', j) OPTION fuzzy=1;
+SELECT t.id, j.id FROM t INNER JOIN j ON t.id=j.t_id WHERE MATCH('lantren', j);
+SELECT t.id, j.id FROM t INNER JOIN j ON t.id=j.t_id WHERE MATCH('linan', t) AND MATCH('lantren', j) OPTION fuzzy=1;
+CREATE TABLE jn (note text, t_id bigint);
+SELECT t.id, jn.id FROM t INNER JOIN jn ON t.id=jn.t_id WHERE MATCH('lantren', jn) OPTION fuzzy=1;
+
+CREATE TABLE w (title text) min_infix_len='2';
+INSERT INTO w VALUES (1,'hello world'), (2,'hello worlds'), (3,'hello worlds');
+CALL AUTOCOMPLETE('hello world', 'w', 0 AS prepend);
+CALL AUTOCOMPLETE('hello worl', 'w', 0 AS prepend);
+CALL AUTOCOMPLETE('helo wor', 't', '-1' AS fuzziness);
+CALL AUTOCOMPLETE('hel', 't', '-1' AS fuzziness);
+</sphinxql>
+
+<query endpoint="autocomplete" method="post">{"table":"t","query":"hel"}</query>
+<query endpoint="autocomplete" method="post">{"table":"t","query":"ghbd","options":{"layouts":["us","ru"],"expansion_len":3}}</query>
+<query endpoint="autocomplete" method="post">{"table":"t"}</query>
+<query endpoint="autocomplete" method="post">{"query":"hel"}</query>
+<query endpoint="autocomplete" method="post">{"table":"t","query":"hel","options":{"fuzziness":3}}</query>
+<query endpoint="autocomplete" method="post">{"table":"t","query":"hel","options":{"expansion_len":21}}</query>
+<query endpoint="autocomplete" method="post">{"table":"noinfix","query":"hel"}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"bool":{"must":[{"match":{"title":"linan"}},{"equals":{"brand":"a"}}]}},"options":{"fuzzy":true,"distance":2}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"query_string":"ghbdtn"},"options":{"fuzzy":true,"layouts":"us,ru"}}</query>
+<query endpoint="search" method="post">{"table":"d","query":{"match_phrase":{"title":"helo"}},"sort":["id"],"options":{"fuzzy":true}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":{"query":"helo"}}},"options":{"fuzzy":false,"layouts":["us"]}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"quorum":0.5}}</query>
+<query endpoint="search" method="post">{"table":"noinfix","query":{"match":{"title":"helo"}},"options":{"fuzzy":true}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":"1","distance":"1","preserve":"0","force_bigrams":"0"}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"distance":null,"preserve":null,"layouts":null,"force_bigrams":null,"quorum":null}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":null}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":"yes"}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"distance":1.5}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"linan"}},"aggs":{"brands":{"terms":{"field":"brand"}}},"options":{"fuzzy":true}}</query>
+<query endpoint="autocomplete" method="post">{"table":"t","query":"linen sh","options":{"fuzziness":null,"prepend":null,"append":null,"expansion_len":null,"layouts":null,"preserve":null,"force_bigrams":null}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"distance":-1}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"preserve":-1}}</query>
+<query endpoint="search" method="post">{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":-1}}</query>
+</queries>
+
+</test>

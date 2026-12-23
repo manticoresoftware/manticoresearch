@@ -13891,14 +13891,19 @@ static void SuggestGetChekpoints ( const ISphWordlistSuggest * pWordlist, int iI
 }
 
 
+// distance, then documents; on request then the word itself, so that equal words are not ordered by where the dictionary stores them
 struct CmpSuggestOrder_fn
 {
+	const char * m_pBuf;
+	CmpSuggestOrder_fn ( const CSphVector<BYTE> & dBuf, bool bByWord ) : m_pBuf ( bByWord ? (const char *)dBuf.Begin() : nullptr ) {}
+
 	bool IsLess ( const SuggestWord_t & a, const SuggestWord_t & b ) const
 	{
-		if ( a.m_iDistance==b.m_iDistance )
+		if ( a.m_iDistance!=b.m_iDistance )
+			return a.m_iDistance<b.m_iDistance;
+		if ( a.m_iDocs!=b.m_iDocs )
 			return a.m_iDocs>b.m_iDocs;
-
-		return a.m_iDistance<b.m_iDistance;
+		return m_pBuf && strcmp ( m_pBuf + a.m_iNameOff, m_pBuf + b.m_iNameOff )<0;
 	}
 };
 
@@ -13958,7 +13963,6 @@ void SuggestMatchWords ( const ISphWordlistSuggest * pWordlist, const CSphVector
 	const bool bNonCharAllowed = tArgs.m_bNonCharAllowed;
 	const int iNGramLen = tRes.m_iNGramLen;
 	tRes.m_dMatched.Reserve ( iQLen * 2 );
-	CmpSuggestOrder_fn fnCmp;
 	CSphVector<int> dLevenshteinTmp;
 
 	ARRAY_FOREACH ( i, dCheckpoints )
@@ -14054,18 +14058,21 @@ void SuggestMatchWords ( const ISphWordlistSuggest * pWordlist, const CSphVector
 			tElem.m_iDistance = iDist;
 			tElem.m_iDocs = tWord.m_iDocs;
 
+			// the order compares words, so the word goes into the buffer before it is judged
+			BYTE * sWord = tRes.m_dBuf.AddN ( iDictWordLen+1 );
+			memcpy ( sWord, sDictWord, iDictWordLen );
+			sWord[iDictWordLen] = '\0';
+
 			// store in k-buffer up to 2*QLen words
-			if ( !iLastBad || fnCmp.IsLess ( tElem, tRes.m_dMatched[iLastBad] ) )
+			if ( !iLastBad || CmpSuggestOrder_fn ( tRes.m_dBuf, tArgs.m_bOrderTiesByWord ).IsLess ( tElem, tRes.m_dMatched[iLastBad] ) )
 			{
-				tElem.m_iNameHash = bMergeWords ? sphCRC32 ( sDictWord, iDictWordLen ) : 0;
+				tElem.m_iNameHash = sphCRC32 ( sDictWord, iDictWordLen ); // distributed tables merge words by it
 				tRes.m_dMatched.Add ( tElem );
-				BYTE * sWord = tRes.m_dBuf.AddN ( iDictWordLen+1 );
-				memcpy ( sWord, sDictWord, iDictWordLen );
-				sWord[iDictWordLen] = '\0';
 				iQueueRejected = 0;
 				bSorted = false;
 			} else
 			{
+				tRes.m_dBuf.Resize ( tElem.m_iNameOff );
 				iQueueRejected++;
 			}
 
@@ -14075,7 +14082,7 @@ void SuggestMatchWords ( const ISphWordlistSuggest * pWordlist, const CSphVector
 				if ( bMergeWords )
 					SuggestMergeDocs ( tRes.m_dMatched );
 				int iTotal = tRes.m_dMatched.GetLength();
-				tRes.m_dMatched.Sort ( CmpSuggestOrder_fn() );
+				tRes.m_dMatched.Sort ( CmpSuggestOrder_fn ( tRes.m_dBuf, tArgs.m_bOrderTiesByWord ) );
 				bSorted = true;
 
 				// there might be less than necessary elements after merge operation
@@ -14101,7 +14108,7 @@ void SuggestMatchWords ( const ISphWordlistSuggest * pWordlist, const CSphVector
 	{
 		if ( bMergeWords )
 			SuggestMergeDocs ( tRes.m_dMatched );
-		tRes.m_dMatched.Sort ( CmpSuggestOrder_fn() );
+		tRes.m_dMatched.Sort ( CmpSuggestOrder_fn ( tRes.m_dBuf, tArgs.m_bOrderTiesByWord ) );
 	}
 }
 

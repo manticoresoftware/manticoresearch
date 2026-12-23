@@ -12248,7 +12248,7 @@ bool CreateReconfigure ( const CSphString & sIndexName, bool bIsStarDict, DictFo
 		tSettings.m_tIndex.m_dBigramWords.Sort();
 	}
 
-	bool bNeedExact = ( tDict->HasMorphology() || tDict->GetWordformsFileInfos().GetLength() );
+	bool bNeedExact = ( tDict->HasMorphology() || tDict->GetWordformsFileInfos().GetLength() || tSettings.m_tMutableSettings.m_iExpandKeywords );
 	if ( tSettings.m_tIndex.m_bIndexExactWords && !bNeedExact )
 		tSettings.m_tIndex.m_bIndexExactWords = false;
 

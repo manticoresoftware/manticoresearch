@@ -529,6 +529,23 @@ drop table test7_good;
 </sphinxql>
 
 
+<sphinxql>
+<!-- regression ALTER TABLE dropped index_exact_words of a table with expand_keywords and no morphology -->
+create table test8 ( title text ) min_infix_len='2' expand_keywords='1' index_exact_words='1';
+alter table test8 rt_mem_limit='256M';
+show create table test8;
+insert into test8 values (1, 'abc'), (2, 'bc');
+select id from test8 where match('=bc') order by id asc;
+drop table test8;
+
+create table test8 ( title text ) min_infix_len='2' expand_keywords='1';
+alter table test8 index_exact_words='1';
+show create table test8;
+insert into test8 values (1, 'abc'), (2, 'bc');
+select id from test8 where match('=bc') order by id asc;
+drop table test8;
+</sphinxql>
+
 </queries>
 
 </test>

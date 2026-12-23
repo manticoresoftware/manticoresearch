@@ -5,13 +5,15 @@ Sources: `src/` of this repo, `../manticoresearch-buddy` at `81fe3065` (version 
 
 Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process, the PHP runtime (`manticore-executor`) and the bridge between them can be removed.
 
+**How to write the code: [rules.md](rules.md).** It collects what the core team accepts and rejects in review, with links, and the maintainers' own rules for porting Buddy plugins. Read it before each change.
+
 ## 1. Rules for this work
 
 1. **The existing tests are the contract.** A test is never edited to match the new code. If a test fails, the code is wrong until proven otherwise. Tests that check Buddy itself, such as switching a Buddy plugin off, cannot pass without Buddy. They are listed in section 7.3 and only you decide what happens to them.
 2. **All behaviour is preserved; the mechanism is not.** This is the main goal. For every feature: what problem was Buddy solving, who relies on it, and which part of the daemon should have solved it. The answer may be a grammar rule, a statement handler, a filter type, an HTTP endpoint, a background task or a new module.
 3. **No plugin layer and no query rewriting in C++.** No matching on error text, no regular expressions over SQL, no building SQL strings to send back to ourselves.
 4. **Hacks and redundant plugins are not moved, but nothing they achieve may be lost.** A plugin is skipped only with proof: either the daemon already gives the same result, or the plugin does nothing today. If a hack produced a result somebody relies on, that result gets a proper implementation.
-5. **Follow the daemon's own patterns, and choose the place first.** Every change starts with the question of where it belongs and how neighbouring code solves the same kind of problem (section 6.2). Use the daemon's parsers, table locks, accumulators, replication commands, coroutines, task manager and permission checks. Section 4 maps each need to the existing part.
+5. **Follow the daemon's own patterns, and choose the place first.** Every change starts with the question of where it belongs and how neighbouring code solves the same kind of problem (section 6.2). Use the daemon's parsers, table locks, accumulators, replication commands, coroutines, task manager and permission checks. Section 4 maps each need to the existing part, and [rules.md](rules.md) says how to write it.
 6. **Use caches and parallel execution wherever they are safe.** Section 5 has the rules. Results must be identical with caches on and off, and with one thread or many.
 7. **Buddy is absent during validation.** Otherwise it silently answers for a missing native feature and the test passes for the wrong reason.
 8. **One change, one commit**, staged by explicit path, on this branch. Edits happen on this machine; builds and tests run on dev2 only (section 8).
@@ -142,9 +144,9 @@ Plugins are moved **one at a time**. The next one starts when the current one is
 
 1. **Behaviour.** List everything the plugin does for a user: statements, options, defaults, limits, results, error texts, side effects. Sources: its code, PHPUnit tests, CLT tests, the manual, and a comparison run with and without Buddy.
 2. **Already there?** Mark each item: the daemon does it already, Buddy does it, or it works nowhere today.
-3. **Place.** Name the file and function where the daemon should do it, and one existing feature built the same way that serves as the pattern. If two places are possible, write down why one is right. If no place fits, the plugin needs a module and a short design that you approve first.
+3. **Place.** Name the file and function where the daemon should do it, and one existing feature built the same way that serves as the pattern. If two places are possible, write down why one is right. If no place fits, the plugin needs a module and a short design that you approve first. Check the place against the kinds in [rules.md, section 2](rules.md#2-porting-buddy-features).
 4. **Reuse.** List the existing functions, caches and parallel helpers to call. Extract shared code only when the existing function cannot be called as it is.
-5. **Tests first**, then the implementation (section 7.2), in commits that each build and pass.
+5. **Tests first**, then the implementation (section 7.2), in commits that each build and pass. Go through the [checklist in rules.md](rules.md#20-checklist) before each commit.
 6. **Close.** Every item from step 1 is covered by a passing test on the image without Buddy, or listed as an open decision. Only then is the plugin marked done or skipped.
 
 Steps 1 to 4 are recorded in this file under the plugin's phase before any code is written.
@@ -153,7 +155,7 @@ Order, from small and independent to large. Later plugins use what earlier ones 
 
 | # | Plugin | Place in the daemon | Existing pattern to follow |
 |---|---|---|---|
-| 1 | `EmptyString` | `sphinxql_extra.y`, `SET` handling | `set_global_stmt`, `create_database` |
+| 1 | `EmptyString` | in progress by Nick-S-2018 in [#5177](https://github.com/manticoresoftware/manticoresearch/pull/5177); not repeated here | the pull request itself is the pattern for small statements |
 | 2 | `AlterColumn`, `Drop` | table name rule in `ddl.y` | `manticore.` prefix in `sphinxql.y` |
 | 3 | `CreateCluster` | `ddl.y`, cluster creation | `CREATE TABLE IF NOT EXISTS` |
 | 4 | `Alias` | column name resolution in the main parser | `SELECT t.id`, which already resolves the alias |
@@ -184,7 +186,8 @@ Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `T
 
 ### Phase 0. Baseline
 
-- [ ] Finish the baseline build on dev2 and confirm that a second, incremental build works. Earlier work saw incremental links fail on `libcrypto`.
+- [x] Baseline build of `d6b1f607f` on dev2: passed on 2026-12-23, 15 minutes with 12 CPUs.
+- [ ] Confirm that a second, incremental build works. Earlier work saw incremental links fail on `libcrypto`.
 - [ ] Build two test images from the same binaries: one with Buddy, one with the `manticore-buddy` directory removed.
 - [ ] Run all CLT tests on both. Record three lists: passes on both, passes only with Buddy (**this is the work list**), fails on both (not ours).
 - [ ] Assign every test in the work list to a phase below. A phase is done when all its tests pass on the image without Buddy.
@@ -194,7 +197,7 @@ Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `T
 
 - [ ] Fix the `PUT /<table>` data loss, with a new test.
 - [ ] DDL: accept `manticore.` like the main grammar does.
-- [ ] `SET` forms, `CREATE CLUSTER IF NOT EXISTS`.
+- [ ] `CREATE CLUSTER IF NOT EXISTS`. The `SET` forms arrive with #5177.
 - [ ] Table alias in `WHERE`, `ORDER BY`, `GROUP BY`.
 - [ ] `ALTER TABLE ... RENAME`: keep external files and cluster rules (`bugs/4176-rename-rt-externals.rec`).
 - [ ] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`.
@@ -343,8 +346,12 @@ To save time: keep the build directory and dependency cache, build once per chan
 | D4 | Accept MySQL type names such as `varchar(20)` in DDL? Buddy has a map, but it does not work today. | Only if you want it as a new feature |
 | D5 | Fixed replies for MySQL statements that mean nothing here (`SHOW ENGINES`, `SHOW EVENTS FROM` and others)? | Keep those that a test or a documented integration uses |
 | D6 | Does the daemon send telemetry itself? | Keep it, same data and same opt-out |
+| D7 | Preserve all of Buddy's behaviour, or only what named clients need? Rule 2 says all. The maintainers decided on 2026-12-09, in the review of [#5177](https://github.com/manticoresoftware/manticoresearch/pull/5177), that ports are not one to one. | Keep everything that a test, the manual or a named client uses. Drop only what Buddy's patterns accepted by accident, and list each case in the pull request |
+| D8 | Name of the directory in `src/` for statements that Buddy emulates with several queries, and its header of daemon services. The maintainers decided that it will exist, not what it is called, and ask that such ports wait. | Settle it with tomatolog before number 5 in the table of section 6.2 |
+| D9 | Who approves the designs of the large parts (Kafka, sharding, Elasticsearch API) and of the tools (backup, metrics, `/cli`)? The maintainers want to confirm each one before it starts. | One design document per part, reviewed by them |
+| D10 | Tests in `expected-errors/buddy-plugin-*.rec` expect an error when Buddy is absent, so a successful port makes them fail. The maintainers replace such a test with one that expects success. Rule 1 forbids editing tests. | Allow this one exception, per plugin, in the commit that ports it |
 
-Phases 0 and 1 depend on none of these except D4 and D5.
+Phases 0 and 1 depend on D4, D5, D7 and D10. The distributed `ALTER`, rename, copy and fan-out items of phase 1 also wait for D8.
 
 ## 10. Main risks
 
@@ -357,7 +364,7 @@ Phases 0 and 1 depend on none of these except D4 and D5.
 ## 11. Not verified
 
 - Which tests really need Buddy: known after phase 0.
-- The baseline build on dev2 was still running when this was written.
+- Incremental builds on dev2.
 - Upgrading existing `system.*` tables created by Buddy.
 - Parts of the Kibana aggregation code and the content of its fixed replies were not read in full.
 - The suggestion problems in phase 5 and the Kafka message loss in phase 8 were found by reading the code, not reproduced.

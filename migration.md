@@ -1,6 +1,6 @@
 # Moving Buddy into the daemon
 
-Status: phase 0 is in progress; no plugin has been moved yet. Branch: `feature/buddy-to-daemon`, based on `d6b1f607f`.
+Status: phase 1 is done; phase 0 (test baseline) and the ports of phases 2 to 8 are in progress. Branch: `feature/buddy-to-daemon`, based on `d6b1f607f`.
 Sources: `src/` of this repo, `../manticoresearch-buddy` at `81fe3065` (version 4.4.16), and test runs on dev2 against `manticoresearch/manticore:dev` 32.2.27.
 
 Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process, the PHP runtime (`manticore-executor`) and the bridge between them can be removed.
@@ -10,7 +10,7 @@ Buddy is a PHP process that `searchd` starts next to itself. When a query fails 
 ## 1. Rules for this work
 
 1. **The existing tests are the contract.** A test is never edited to match the new code. If a test fails, the code is wrong until proven otherwise. Tests that check Buddy itself, such as switching a Buddy plugin off, cannot pass without Buddy. They are listed in section 7.3; section 9 says what happens to them.
-2. **All behaviour is preserved; the mechanism is not.** This is the main goal. For every feature: what problem was Buddy solving, who relies on it, and which part of the daemon should have solved it. The answer may be a grammar rule, a statement handler, a filter type, an HTTP endpoint, a background task or a new module.
+2. **All behaviour is preserved; the mechanism is not.** This is the main goal. For every feature: what problem was Buddy solving, who relies on it, and which part of the daemon should have solved it. The answer may be a grammar rule, a statement handler, a filter type, an HTTP endpoint, a background task or a new module. **Where the daemon can do it better than Buddy could, it does.** Buddy often takes a detour only because it sits outside: helper tables, polling, several statements instead of one operation. The outcome has to be the same or better; the detour is not copied. Sharding is the main example (section 6.4). What the user sees must not get worse anywhere.
 3. **No plugin layer and no query rewriting in C++.** No matching on error text, no regular expressions over SQL, no building SQL strings to send back to ourselves.
 4. **Hacks and redundant plugins are not moved, but nothing they achieve may be lost.** A plugin is skipped only with proof: either the daemon already gives the same result, or the plugin does nothing today. If a hack produced a result somebody relies on, that result gets a proper implementation.
 5. **Follow the daemon's own patterns, and choose the place first.** Every change starts with the question of where it belongs and how neighbouring code solves the same kind of problem (section 6.2). Use the daemon's parsers, table locks, accumulators, replication commands, coroutines, task manager and permission checks. Section 4 maps each need to the existing part, and [rules.md](rules.md) says how to write it.
@@ -261,11 +261,7 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 
 The daemon already has the shard table type, routing of writes and reads, `DESCRIBE` and `SHOW CREATE TABLE` (`src/searchd_shard.cpp`). Missing: creating and dropping with `shards=` and `rf=`, placement, reaction to node loss, and `SHOW SHARDING STATUS/MASTER`.
 
-Buddy keeps a queue of SQL strings in `system.sharding_queue` and checks it every second. Proposed replacement:
-
-- the wanted layout is one versioned record, changed by a new replicated command, so that all nodes see changes in the same order;
-- the master is derived from the cluster's own membership view, without a separate heartbeat;
-- every node compares the wanted layout with what it has and does its own part. This can be repeated safely after a restart.
+Buddy keeps a queue of SQL strings in `system.sharding_queue` and checks it every second. This is replaced by the design in section 6.4: the layout belongs to the sharded table itself, nodes agree on it through ordered replication commands, and there are no helper tables.
 
 - [x] Design (section 6.4), covering node loss, node return, `rf=1`, interrupted moves and clusters where some nodes still run Buddy.
 - [ ] Grammar for `shards`, `rf`, `timeout` and cluster prefixes; create and drop.
@@ -314,19 +310,23 @@ What the user gets: `BACKUP [TABLE|TABLES a, b] TO path [OPTION async=1, compres
 
 #### sharding
 
-What the user gets: the same statements, options, errors, table names and system tables. What changes: no queue of SQL text, no heartbeat table, no master that can be lost.
+What the user gets: the same statements, options, errors, table names and data. What gets better: a sharded table appears on all nodes at once or not at all, a failed step is reported, and nothing has to be polled.
 
-- **State.** `system.sharding_table` and `system.sharding_state` stay readable with their columns, because tests and users read them; `system.sharding_queue` stays as an empty table for the same reason. The layout of a table is one record in `system.sharding_state` with a version number.
-- **Order.** A change of layout is a replicated command (new `ReplCmd_e`) with total order, like `CLUSTER_ALTER_UPDATE`. It carries the version it was computed from. A node that already has a newer version refuses it. So two nodes that react to the same event cannot both win.
-- **Doing the work.** Each node runs one task that compares the wanted layout with its own tables and makes one step at a time: create a shard table, join or leave an internal cluster, replace the distributed definition in one step, drop what is no longer wanted. Every step may be repeated. After a restart the task starts again from the comparison.
-- **Who decides.** The first node of the cluster's current primary view, in sorted order, computes a new layout when the view changes. `SHOW SHARDING MASTER` shows this node. A node without a primary view decides nothing.
-- **Placement.** Buddy's algorithm exactly, with its unit cases ported to `src/gtests`.
-- **Moving data.** With `rf>=2` a new replica joins the shard's internal cluster; the old replica is removed only after the new one is synced and the new definition is active everywhere. With `rf=1` a shard is moved through a temporary cluster, only between living nodes.
-- **CREATE and DROP** answer after every living node reports the version done, or with the timeout error. A failed step is reported as an error; today it can be reported as success.
-- **Locks.** No lock is held while waiting for another node. `g_tCreateTableMutex` covers only local steps.
-- **Upgrade.** On start, tables created by Buddy are read from `system.sharding_table` and get version 1. A node does not control layouts while a node in the cluster is of a version without this command.
+Buddy keeps the layout in three tables, a queue of SQL text, a heartbeat every second and an elected master, because it sits outside the daemon. None of this is moved. The daemon already has what is needed: the table type `shard` (`ShardIndex_c`) with its own meta file, tables owned by a cluster and copied to joining nodes, cluster commands with total order, and the list of living nodes from Galera.
+
+- **The layout belongs to the table.** `ShardIndex_c` and its meta file (`SaveShardMeta`) get the layout: nodes, shards, replica count, a version number, and during a change the target layout. There is no second copy of this state.
+- **The table is a member of the user's cluster,** as a distributed table can be today. A joining node receives its definition on the normal way (`SendClusterIndexes`), which is extended to this type. What is sent is the layout, not the agent list: each node derives its own local and remote parts from it. Writes work with and without the cluster prefix, as today.
+- **A change has two ordered commands.** *Prepare* stores the target layout with the version it was computed from; a node refuses it if its version differs, so of two simultaneous changes one wins on all nodes. *Activate* switches the definition on every node in one step; *cancel* removes the target. Reads and writes use the old definition until the switch.
+- **Doing the work.** After *prepare* each node brings its own shards to the target: create a shard table, or join the shard's cluster. After *activate* it drops what it no longer needs. Each step compares wanted and present state, so it can be repeated after a restart. Shards of one node are prepared in parallel with a fixed bound.
+- **Waiting.** The node that leads the change asks each living node with one cluster API request, answered when that node is done or has failed. No polling, and no lock is held while waiting.
+- **CREATE** is prepare, wait, activate. On an error or timeout it is cancel, and nothing is left behind. **DROP** is one ordered command; nodes then remove their shards and shard clusters nobody uses.
+- **Losing and adding nodes.** The view change of Galera is the trigger. The first node of the primary view in sorted order leads the change, after a short grace period so that a brief disconnect moves no data. If it is lost, the next one continues from the stored target or cancels it. A node without a primary view changes nothing. `SHOW SHARDING MASTER` shows the leading node.
+- **Data safety.** With `rf>=2` an old replica is removed only after the new one is synced and active everywhere. A shard cluster that lost its majority is started again from a living replica only while the user's cluster is primary. With `rf=1` a shard moves only between living nodes, and nothing moves while a node is lost.
+- **Placement.** Buddy's algorithm, with its unit cases in `src/gtests`. Shard tables keep their names `system.<table>_s<N>`, shard clusters theirs.
+- **What replaces the three tables.** `SHOW SHARDING STATUS` is built from the layout and the answers of the nodes. For scripts that read them, `system.sharding_table` and `system.sharding_state` (rows `node:*` and `master`) are read-only views computed on request, like `information_schema`. `system.sharding_queue` disappears.
+- **Upgrade.** Layouts of tables created by Buddy are read once from its tables into the table's own meta. Buddy's tables are removed only after every node of the cluster has stored its layouts. While a node of the cluster does not know the new commands, no layout is changed.
 - **Log lines** that the tests look for keep their text.
-- **Failure cases to test.** Node lost before, during and after a change; the deciding node lost during a change; a node that returns with old tables; two changes at once; a full cluster restart; a cluster without a majority; `rf=1` with a dead node.
+- **Failure cases to test.** Node lost before, during and after a change; the leading node lost between prepare and activate; a node that returns with old tables; two changes at once; a full cluster restart; a cluster without a majority; `rf=1` with a dead node; CREATE that fails on one node leaves nothing.
 
 #### Kafka
 
@@ -419,6 +419,7 @@ Nothing is open.
 - **Chat (was D2).** It is part of the behaviour to preserve, so it moves too, last. Requests to language models go through the curl code the daemon already has, outside search threads.
 - **Tests of Buddy itself (was D3).** They are removed together with Buddy, in phase 9, in a separate commit.
 - **Blocks that start the daemon with Buddy.** They are replaced by a normal start. The content of the tests that use them stays exactly as it is.
+- **Buddy's internal sharding tables are not kept.** Decided by the user: the outcome of sharding must be the same or better, the tables behind it are not needed. Two tests print lists that contain these tables: `SHOW TABLES FROM SYSTEM` in `sharding/replication/test-distributed-inserts-with-replication.rec` and `cluster_c_indexes` in `sharding/replication/test-data-manipulation.rec`. Only these lines change, in the commit that ports sharding. The tests that query the tables keep working through read-only views.
 - **Tests that expect an error because Buddy is absent (was D10).** These are lines in `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`. The commit that ports a statement replaces its line with the working result. Other lines do not change.
 
 ## 10. Main risks

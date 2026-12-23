@@ -57,7 +57,7 @@ jobs:
           cow=cow-artifact/build/src/searchd
           "$main" --version
           "$cow" --version
-          echo "951954b3a1349984edc73c3cc44c4f771449634c183f08e459c6d0362e021e  $main" | sha256sum -c -
+          echo "951954b3a1349984edc73c3cc44c4c4f771449634c183f08e459c6d0362e021e  $main" | sha256sum -c -
           echo "5a911d31800d604f3c16e3b4a4f9bfc2ae6c4fde830176453ccee5f080a3c98b  $cow" | sha256sum -c -
           python3 test/issue397-optimize-matched.py --main "$main" --pr "$cow" \
             --workload cow-workload/test/issue397-cow-repeat-load.py --out results \
@@ -86,6 +86,7 @@ jobs:
           path: blocks
       - name: Report diagnostic results, not an acceptance verdict
         run: |
+          set -euo pipefail
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import glob,json,statistics
           blocks=[json.load(open(p)) for p in sorted(glob.glob('blocks/*/summary.json'))]

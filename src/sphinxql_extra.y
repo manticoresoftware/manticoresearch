@@ -231,6 +231,11 @@ opt_comment:
 	| comment
 	;
 
+opt_comments:
+	// empty
+	| comments
+	;
+
 opt_semicolon:
 	// empty
 	| ';'
@@ -284,7 +289,7 @@ like_filter:
 
 
 create_database:
-	TOK_CREATE TOK_DATABASE opt_comment database_ident opt_semicolon
+	TOK_CREATE TOK_DATABASE opt_comments database_ident opt_comments opt_semicolon
 		{
 			pParser->DefaultOk();
 		}

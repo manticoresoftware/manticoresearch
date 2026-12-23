@@ -314,7 +314,7 @@ session_transaction:
 	;
 
 set_transaction:
-	TOK_SET transaction_scope TOK_ISOLATION TOK_LEVEL isolation_level
+	TOK_SET transaction_scope TOK_ISOLATION TOK_LEVEL isolation_level opt_semicolon
 		{
 			pParser->m_pStmt->m_eStmt = STMT_DUMMY;
 		}

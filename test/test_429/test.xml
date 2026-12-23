@@ -30,6 +30,7 @@ SELECT CAST(@@character_set_client AS BINARY);
 
 <!-- mysqldump database header and client character set save/restore -->
 CREATE DATABASE /*!32312 IF NOT EXISTS*/ `manticore`;
+CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */;
 SET @saved_cs_client     = @@character_set_client;
 SET character_set_client = utf8mb4;
 SELECT @@character_set_client;
@@ -74,8 +75,17 @@ SET character_set_client=utf8mb4; INSERT INTO compat VALUES (3,'batch');
 
 <!-- Unlike the mysql client, HTTP callers can send the terminating semicolon. -->
 <query endpoint="sql?mode=raw" method="post">CREATE DATABASE /*!32312 IF NOT EXISTS*/ `manticore`;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE /* first */ /* second */ `shop` /* third */ /* fourth */;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE /* first */ /* second */;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE `shop` /* comment */ garbage;</query>
 <query endpoint="sql?mode=raw" method="post">SET @saved_cs_client = @@character_set_client;</query>
 <query endpoint="cli_json" method="post">SET SESSION TRANSACTION READ ONLY;</query>
+<query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;</query>
+<query endpoint="sql?mode=raw" method="post">SET GLOBAL TRANSACTION ISOLATION LEVEL REPEATABLE READ;</query>
+<query endpoint="sql?mode=raw" method="post">SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;</query>
+<query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; garbage</query>
+<query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; INSERT INTO compat VALUES (5,'batch')</query>
 <query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION READ WRITE; INSERT INTO compat VALUES (4,'batch')</query>
 
 <sphinxql>

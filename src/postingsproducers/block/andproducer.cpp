@@ -26,6 +26,7 @@ public:
 
 	bool						HasTaggedHitRefs() const final { return true; }
 	PostingCandidateBatch_t		NextCandidates ( int iCapacity ) final;
+	std::optional<RowID_t>		ProbeCandidate ( RowID_t tRow ) final;
 	const QwordDoc_t *			ReadPayloads ( int iTerm, const RowID_t * pRows, int iCount ) final;
 
 private:
@@ -74,6 +75,63 @@ PostingCandidateBatch_t BlockAndProducer_c::NextCandidates ( int iCapacity )
 	assert ( iCapacity>0 && iCapacity<=m_tSetup.m_iCapacity );
 	m_tRows = ReadRows ( m_tHint, m_tSetup.m_uEnd, iCapacity );
 	return m_tRows;
+}
+
+
+std::optional<RowID_t> BlockAndProducer_c::ProbeCandidate ( RowID_t tRow )
+{
+	if ( m_tSetup.m_pFilter || !m_tSetup.m_dExcluded.empty() )
+		return std::nullopt;
+
+	m_tRows = {};
+	if ( m_bDone || tRow>=m_tSetup.m_uEnd || m_tHint>=m_tSetup.m_uEnd )
+		return INVALID_ROWID;
+
+	if ( tRow<m_tHint )
+		return m_tHint;
+
+	// An earlier batch may have intersected more rows than the caller took.
+	// Keep the remaining rows and their posting ordinals ahead of m_tNext.
+	m_iRead = int(std::lower_bound ( m_dRows.begin()+m_iRead, m_dRows.begin()+m_iCount, tRow )-m_dRows.begin());
+	if ( m_iRead<m_iCount )
+	{
+		RowID_t tNext = m_dRows[m_iRead];
+		if ( tNext==tRow )
+		{
+			m_tRows = { &m_dRows[m_iRead], nullptr, 1 };
+			++m_iRead;
+		}
+
+		return tNext;
+	}
+
+	if ( tRow<m_tNext )
+		return m_tNext<m_tSetup.m_uEnd ? m_tNext : INVALID_ROWID;
+
+	m_tNext = tRow+1;
+	for ( auto & pCursor : m_dCursors )
+	{
+		PostingLeaf_t tLeaf;
+		if ( !pCursor->Prepare ( tRow, tLeaf ) )
+		{
+			m_bDone = true;
+			return INVALID_ROWID;
+		}
+
+		if ( tLeaf.m_tFirst>tRow )
+		{
+			m_tNext = tLeaf.m_tFirst;
+			return m_tNext<m_tSetup.m_uEnd ? m_tNext : INVALID_ROWID;
+		}
+
+		if ( !pCursor->FilterRows ( &tRow, 1 ) )
+			return m_tNext<m_tSetup.m_uEnd ? m_tNext : INVALID_ROWID;
+	}
+
+	m_bHaveOrdinals = false;
+	m_dRows[0] = tRow;
+	m_tRows = { m_dRows.data(), nullptr, 1 };
+	return tRow;
 }
 
 

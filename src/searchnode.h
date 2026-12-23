@@ -15,6 +15,8 @@
 #include "sphinxquery/sphinxquery.h"
 #include "postingwindow.h"
 
+#include <optional>
+
 
 enum
 {
@@ -90,8 +92,16 @@ public:
 
 class ExtNode_i;
 
-// Return the next batch of documents satisfying the phrase or proximity constraint.
-using PositionalMatcher_fn = int (*) ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
+// Native positional operations available on a conjunction for the current segment.
+struct PositionalMatcher_t
+{
+	using Next_fn = int (*) ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
+	using Probe_fn = std::optional<MatchProbeResult_t> (*) ( ExtNode_i * pNode, RowID_t tRow );
+
+	Next_fn		m_fnNext = nullptr;		// Produce a batch of verified phrase or proximity matches.
+	Probe_fn	m_fnProbe = nullptr;	// Verify an exact phrase at one candidate row.
+};
+
 
 // Lifecycle and metadata shared by document and window producers.
 class QueryNode_i
@@ -164,7 +174,7 @@ public:
 	virtual bool				WasStopped() const { return false; }	// child-local interruption during document production
 	virtual const ExtHit_t *	GetHits ( const ExtDoc_t * pDocs ) = 0;
 	virtual void				SetCollectHits() {}
-	virtual PositionalMatcher_fn	GetPositionalMatcher ( bool bProximity ) { return nullptr; }
+	virtual PositionalMatcher_t	GetPositionalMatcher ( bool bProximity ) const { return {}; }
 
 protected:
 	void						ReleaseWindow() { m_pMembership.reset(); }

@@ -518,7 +518,7 @@ public:
 
 	bool				SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override;
 
-	PositionalMatcher_fn	GetPositionalMatcher ( bool bProximity ) override;
+	PositionalMatcher_t	GetPositionalMatcher ( bool bProximity ) const override;
 
 private:
 	static constexpr int MAX_LAZY_PHRASE_TERMS = 8;
@@ -546,6 +546,12 @@ private:
 		// don't change to default ctr, centos6 will fail to compile!
 		StoredMultiHit_t () : m_dHitlistOffsets ( 0 ) {}
 	};
+
+	template<bool PROXIMITY>
+	static int			MatchPositionalBatch ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
+	static std::optional<MatchProbeResult_t> ProbePhraseRow ( ExtNode_i * pNode, RowID_t tRow );
+
+	std::optional<MatchProbeResult_t> ProbePhrase ( RowID_t tRow );
 
 	// Fetch candidates until a batch yields a match or the producer is exhausted.
 	template<bool PROXIMITY>
@@ -828,9 +834,11 @@ public:
 	void				SetCollectHits() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
 	void				DebugDump ( int iLevel ) override;
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_t & tContext ) const override;
 
 private:
-	const ExtDoc_t *	GetPositionalDocs ( PositionalMatcher_fn fnMatcher, int iMaxGap );
+	PositionalMatcher_t	SelectPositionalMatcher() const;
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_t & tContext ) override;
 
 	template<bool COLLECT_HITS>
 	const ExtDoc_t *	GetDocsChunkImpl();
@@ -6258,6 +6266,34 @@ ExtNWay_T<FSM>::ExtNWay_T ( ExtNode_i * pAnd, const VecTraits_T<int> & dAtomPos,
 }
 
 
+template <class FSM>
+PositionalMatcher_t ExtNWay_T<FSM>::SelectPositionalMatcher() const
+{
+	if constexpr ( std::is_same_v<FSM,FSMphrase_c> || std::is_same_v<FSM,FSMproximity_c> )
+		if ( !FSM::m_bCollectHits )
+			return m_pNode->GetPositionalMatcher ( std::is_same_v<FSM,FSMproximity_c> );
+
+	return {};
+}
+
+
+template <class FSM>
+MatchCapabilities_t ExtNWay_T<FSM>::GetMatchCapabilities ( const PostingWindowContext_t & ) const
+{
+	return { false, SelectPositionalMatcher().m_fnProbe!=nullptr, false };
+}
+
+
+template <class FSM>
+std::unique_ptr<MatchWindow_c> ExtNWay_T<FSM>::CreateMembershipCursor ( const PostingWindowContext_t & tContext )
+{
+	if ( auto fnProbe = SelectPositionalMatcher().m_fnProbe )
+		return CreatePhraseWindow ( *this, tContext, *m_pNode, fnProbe );
+
+	return CreateDocsToWindowAdapter ( *this, tContext );
+}
+
+
 template < class FSM >
 void ExtNWay_T<FSM>::SetCollectHits()
 {
@@ -6269,40 +6305,29 @@ void ExtNWay_T<FSM>::SetCollectHits()
 template < class FSM >
 const ExtDoc_t * ExtNWay_T<FSM>::GetDocsChunk()
 {
-	if constexpr ( std::is_same_v<FSM,FSMphrase_c> )
-		if ( !FSM::m_bCollectHits )
+	if constexpr ( std::is_same_v<FSM,FSMphrase_c> || std::is_same_v<FSM,FSMproximity_c> )
+	{
+		if ( auto fnNext = SelectPositionalMatcher().m_fnNext )
 		{
-			auto fnMatcher = m_pNode->GetPositionalMatcher(false);
-			if ( fnMatcher )
-				return GetPositionalDocs ( fnMatcher, 0 );
-
-			return GetDocsChunkImpl<false>();
-		}
-
-	if constexpr ( std::is_same_v<FSM,FSMproximity_c> )
-		if ( !FSM::m_bCollectHits )
-		{
-			// Packed fields are separated by more than the largest position in a field.
-			// Leave windows large enough to cross that boundary to the original FSM.
-			const int64_t iMaxGap = int64_t(FSM::m_iMaxDistance) + FSM::m_uQLen - 1;
-			if ( iMaxGap<HITMAN::GetPos(UINT32_MAX) )
+			int iMaxGap = 0;
+			if constexpr ( std::is_same_v<FSM,FSMproximity_c> )
 			{
-				auto fnMatcher = m_pNode->GetPositionalMatcher(true);
-				if ( fnMatcher )
-					return GetPositionalDocs ( fnMatcher, int(iMaxGap) );
+				// Leave proximity windows large enough to cross a packed field boundary to the FSM.
+				const int64_t iGap = int64_t(FSM::m_iMaxDistance) + FSM::m_uQLen - 1;
+				if ( iGap>=HITMAN::GetPos(UINT32_MAX) )
+					return GetDocsChunkImpl<false>();
+
+				iMaxGap = int(iGap);
 			}
 
-			return GetDocsChunkImpl<false>();
+			return ReturnDocsChunk ( fnNext ( m_pNode, m_dDocs, iMaxGap ), FSM::GetName() );
 		}
 
+		if ( !FSM::m_bCollectHits )
+			return GetDocsChunkImpl<false>();
+	}
+
 	return GetDocsChunkImpl<true>();
-}
-
-
-template < class FSM >
-const ExtDoc_t * ExtNWay_T<FSM>::GetPositionalDocs ( PositionalMatcher_fn fnMatcher, int iMaxGap )
-{
-	return ReturnDocsChunk ( fnMatcher ( m_pNode, m_dDocs, iMaxGap ), FSM::GetName() );
 }
 
 
@@ -6471,30 +6496,41 @@ inline void FSMphrase_c::ResetFSM()
 
 
 template <bool USE_BM25,bool TEST_FIELDS>
-PositionalMatcher_fn ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetPositionalMatcher ( bool bProximity )
+PositionalMatcher_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetPositionalMatcher ( bool bProximity ) const
 {
 	if ( !m_bQPosReverse || m_dNodes.GetLength()<2 || m_dNodes.GetLength()>MAX_LAZY_PHRASE_TERMS )
-		return nullptr;
+		return {};
+
+	if ( bProximity && m_dNodes.GetLength()!=2 )
+		return {};
 
 	for ( const auto & tNode : m_dNodes )
 		if ( tNode.m_bHasWideFields )
-			return nullptr;
+			return {};
 
 	if ( bProximity )
-	{
-		if ( m_dNodes.GetLength()!=2 )
-			return nullptr;
+		return { MatchPositionalBatch<true>, nullptr };
 
-		return [] ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap )
-		{
-			return static_cast<ExtMultiAnd_T *>(pNode)->template NextPositionalMatches<true> ( pMatches, iMaxGap );
-		};
-	}
+	PositionalMatcher_t tMatcher { MatchPositionalBatch<false>, nullptr };
+	if ( !USE_BM25 && !m_pProducer && !m_bStopped && m_bCollectHits && m_dExcluded.IsEmpty() )
+		tMatcher.m_fnProbe = ProbePhraseRow;
 
-	return [] ( ExtNode_i * pNode, ExtDoc_t * pMatches, int )
-	{
-		return static_cast<ExtMultiAnd_T *>(pNode)->template NextPositionalMatches<false> ( pMatches, 0 );
-	};
+	return tMatcher;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchPositionalBatch ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap )
+{
+	return static_cast<ExtMultiAnd_T *>(pNode)->template NextPositionalMatches<PROXIMITY> ( pMatches, iMaxGap );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+std::optional<MatchProbeResult_t> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ProbePhraseRow ( ExtNode_i * pNode, RowID_t tRow )
+{
+	return static_cast<ExtMultiAnd_T *>(pNode)->ProbePhrase(tRow);
 }
 
 
@@ -6709,6 +6745,50 @@ DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocPositions ( const SphOffset_t
 		return *uFields;
 
 	return MatchHitlistPositions<PROXIMITY> ( pRefs, iMaxGap, uReads, iHits );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+std::optional<MatchProbeResult_t> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ProbePhrase ( RowID_t tRow )
+{
+	if ( !CheckContinue() )
+		return MatchProbeResult_t { { INVALID_ROWID, 0, true }, false };
+
+	if ( !m_pProducer )
+		m_pProducer = CreateProducer(nullptr);
+
+	if ( !m_pProducer || tRow==INVALID_ROWID )
+		return MatchProbeResult_t {};
+
+	const auto tNext = m_pProducer->ProbeCandidate(tRow);
+	if ( !tNext )
+		return std::nullopt;
+
+	if ( *tNext!=tRow || m_bStopped )
+		return MatchProbeResult_t { { *tNext, 0, m_bStopped }, false };
+
+	// Gather references only after all terms pass at this row. The producer
+	// can reuse the same payload buffer for successive terms.
+	SphOffset_t dRefs[MAX_LAZY_PHRASE_TERMS];
+	ARRAY_FOREACH ( i, m_dNodes )
+	{
+		const auto * pDoc = m_pProducer->ReadPayloads(i);
+		if ( !pDoc )
+		{
+			m_bStopped = true;
+			return MatchProbeResult_t { { INVALID_ROWID, 0, true }, false };
+		}
+
+		dRefs[i] = pDoc->m_iHitlistPos;
+	}
+
+	DWORD uReads = 0;
+	int64_t iHits = 0;
+	bool bMatch = MatchDocPositions<false> ( dRefs, m_pProducer->HasTaggedHitRefs(), 0, uReads, iHits )!=0;
+	if ( m_pStats )
+		m_pStats->m_iFetchedHits += iHits;
+
+	return MatchProbeResult_t { { bMatch ? tRow : tRow+1, 0, m_bStopped }, bMatch && !m_bStopped };
 }
 
 

@@ -28,6 +28,10 @@ std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterato
 std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_t & tContext );
 
 
+// Combine single-row phrase checks with the phrase node's verified document batches.
+std::unique_ptr<MatchWindow_c> CreatePhraseWindow ( ExtNode_i & tPhrase, const PostingWindowContext_t & tContext, ExtNode_i & tAnd, PositionalMatcher_t::Probe_fn fnProbe );
+
+
 // Converts matching row IDs from window bitmaps or row batches into sorted, unranked document chunks.
 class WindowToDocs_c
 {

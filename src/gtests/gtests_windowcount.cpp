@@ -755,8 +755,26 @@ TEST ( DocsWindow, VerifiedDocumentNodes )
 			std::unique_ptr<ExtNode_i> pReference ( ExtNode_i::Create ( &tRoot, tSetup, false, nullptr ) );
 			ASSERT_TRUE(pReference);
 
+			if ( eOp==SPH_QUERY_PROXIMITY )
+				EXPECT_FALSE ( pReference->GetMatchCapabilities({}).m_bNativeProbe );
+
 			auto dExpected = ReadChunks(*pReference);
 			ASSERT_EQ ( int(dExpected.size()), iExpected );
+
+			if ( eOp==SPH_QUERY_PHRASE && !dExpected.empty() )
+			{
+				std::unique_ptr<ExtNode_i> pScored ( ExtNode_i::Create ( &tRoot, tSetup, true, nullptr ) );
+				ASSERT_TRUE(pScored);
+				EXPECT_FALSE ( pScored->GetMatchCapabilities({}).m_bNativeProbe );
+				EXPECT_EQ ( ReadChunks(*pScored), dExpected );
+
+				pReference->Reset(tSetup);
+
+				auto fnDecline = [] ( ExtNode_i *, RowID_t ) -> std::optional<MatchProbeResult_t> { return std::nullopt; };
+				auto pWindow = CreatePhraseWindow ( *pReference, {}, *pReference, fnDecline );
+				EXPECT_TRUE ( pWindow->Probe(dExpected.front()).m_bMatch );
+				EXPECT_TRUE ( pWindow->Probe(dExpected.back()).m_bMatch );
+			}
 
 			// Start with an expired child deadline, then rebind to the same node without a timeout.
 			tSetup.m_iMaxTimer = sph::MicroTimer()-10000;
@@ -802,6 +820,124 @@ TEST ( DocsWindow, VerifiedDocumentNodes )
 		Check ( SPH_QUERY_PROXIMITY, 1, 2, 96 );
 		Check ( SPH_QUERY_PHRASE, 2, 4, 48 );
 		Check ( SPH_QUERY_PHRASE, 4, 4, 0 );
+	} );
+}
+
+
+TEST ( DocsWindow, ExactPhraseProbe )
+{
+	Threads::CallCoroutine ( [] {
+		PositionTestSetup_c tSetup;
+		CSphQueryStats tStats;
+		tSetup.m_pStats = &tStats;
+		CSphString sError;
+		CSphDictSettings tSettings;
+		tSettings.SetDictFormat(DictFormat_e::CRC);
+
+		auto pTok = Tokenizer::Detail::CreateUTF8Tokenizer();
+		auto pDict = sphCreateDictionaryCRC ( tSettings, nullptr, pTok, "probe", false, 32, nullptr, sError );
+		ASSERT_TRUE(pDict) << sError.cstr();
+		tSetup.SetDict(pDict);
+
+		auto pIndex = sphCreateIndexPhrase ( "probe", "unused" );
+		tSetup.m_pIndex = pIndex.get();
+		tSetup.m_pWarning = &sError;
+
+		XQLimitSpec_t tSpec;
+		tSpec.m_bFieldSpec = true;
+		tSpec.m_dFieldMask.Assign32(1);
+
+		XQNode_t tRoot(tSpec);
+		tRoot.SetOp(SPH_QUERY_PHRASE);
+		tRoot.AddDirtyWord ( { "alpha", 1 } );
+		tRoot.AddDirtyWord ( { "beta", 2 } );
+		for ( int iTerms : { 2, 4 } )
+		{
+			if ( iTerms==4 )
+			{
+				tRoot.AddDirtyWord ( { "gamma", 3 } );
+				tRoot.AddDirtyWord ( { "delta", 4 } );
+			}
+
+			std::unique_ptr<ExtNode_i> pNode ( ExtNode_i::Create ( &tRoot, tSetup, false, nullptr ) );
+			ASSERT_TRUE(pNode);
+
+			const auto tCaps = pNode->GetMatchCapabilities({});
+			EXPECT_TRUE ( tCaps.m_bNativeProbe );
+			EXPECT_FALSE ( tCaps.m_bNativeFill );
+			EXPECT_FALSE ( tCaps.m_bNativeRows );
+
+			// A reversed phrase fails at row 1. The adapter verifies later rows too.
+			tStats = {};
+			auto pAdapter = CreateDocsToWindowAdapter ( *pNode, {} );
+			EXPECT_FALSE ( pAdapter->Probe(1).m_bMatch );
+			EXPECT_GT ( tStats.m_iFetchedDocs, 1U );
+			pAdapter.reset();
+			pNode->Reset(tSetup);
+
+			tStats = {};
+			ASSERT_TRUE ( pNode->BindWindow({}) );
+			EXPECT_EQ ( pNode->Probe(1).m_tState.m_tNext, 2U );
+			EXPECT_EQ ( tStats.m_iFetchedDocs, 1U );
+			EXPECT_FALSE ( pNode->Probe(1).m_bMatch );
+			EXPECT_EQ ( tStats.m_iFetchedDocs, 1U );
+
+			// Row 3 is in the wrong field. No positions should be read there.
+			DWORD uHits = tStats.m_iFetchedHits;
+			EXPECT_EQ ( pNode->Probe(3).m_tState.m_tNext, 4U );
+			EXPECT_EQ ( tStats.m_iFetchedHits, uHits );
+			EXPECT_TRUE ( pNode->Probe(4).m_bMatch );
+			EXPECT_TRUE ( pNode->Probe(4).m_bMatch );
+			EXPECT_EQ ( tStats.m_iFetchedHits, uHits+iTerms );
+			EXPECT_EQ ( pNode->AdvanceTo(4).m_tNext, 4U );
+
+			RowID_t tRow;
+			ASSERT_EQ ( pNode->ReadRows ( { 4, 4, 12 }, &tRow, 1 ).m_iRows, 1 );
+			EXPECT_EQ ( tRow, 4U );
+			uHits = tStats.m_iFetchedHits;
+			EXPECT_TRUE ( pNode->Probe(8).m_bMatch );
+			EXPECT_EQ ( tStats.m_iFetchedHits, uHits );
+
+			DWORD uBits = 0;
+			EXPECT_EQ ( pNode->FillOr ( { 8, 8, 16 }, &uBits ).m_iRows, 2 );
+			EXPECT_EQ ( uBits, 17U );
+			EXPECT_TRUE ( pNode->Probe(128).m_bMatch );
+			EXPECT_EQ ( pNode->Probe(192).m_tState.m_tNext, INVALID_ROWID );
+			EXPECT_FALSE ( pNode->Probe(INVALID_ROWID).m_bMatch );
+
+			pNode->Reset(tSetup);
+			pNode->SetRowidBoundaries ( { 8, 12 } );
+			ASSERT_TRUE ( pNode->BindWindow({}) );
+			EXPECT_EQ ( pNode->Probe(0).m_tState.m_tNext, 8U );
+			EXPECT_TRUE ( pNode->Probe(12).m_bMatch );
+			EXPECT_EQ ( pNode->Probe(13).m_tState.m_tNext, INVALID_ROWID );
+
+			tSetup.m_iMaxTimer = sph::MicroTimer()-10000;
+			pNode->Reset(tSetup);
+			ASSERT_TRUE ( pNode->BindWindow({}) );
+			EXPECT_TRUE ( pNode->Probe(12).m_tState.m_bStopped );
+			EXPECT_TRUE ( pNode->Probe(12).m_tState.m_bStopped );
+			tSetup.m_iMaxTimer = 0;
+
+			pNode->Reset(tSetup);
+			pNode->SetCollectHits();
+			EXPECT_FALSE ( pNode->GetMatchCapabilities({}).m_bNativeProbe );
+		}
+
+		// A gap can overshoot several probe targets. Resume batching at the
+		// first possible match even if it is in the next window.
+		tSetup.m_dPhraseRows = { 1, 4096, 4097, INVALID_ROWID-1 };
+		std::unique_ptr<ExtNode_i> pSparse ( ExtNode_i::Create ( &tRoot, tSetup, false, nullptr ) );
+		ASSERT_TRUE(pSparse);
+		ASSERT_TRUE ( pSparse->BindWindow({}) );
+		EXPECT_EQ ( pSparse->Probe(2).m_tState.m_tNext, 4096U );
+		EXPECT_EQ ( pSparse->Probe(4095).m_tState.m_tNext, 4096U );
+
+		DWORD uBits = 0;
+		EXPECT_EQ ( pSparse->FillOr ( { 4096, 4096, 4098 }, &uBits ).m_iRows, 2 );
+		EXPECT_EQ ( uBits, 3U );
+		EXPECT_TRUE ( pSparse->Probe(INVALID_ROWID-1).m_bMatch );
+		EXPECT_FALSE ( pSparse->Probe(INVALID_ROWID).m_bMatch );
 	} );
 }
 
@@ -1510,7 +1646,7 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		EXPECT_FALSE ( pReference->GetMatchCapabilities({}).m_bNativeFill );
 		const auto tCaps = pReference->GetMatchCapabilities(tWindowCtx);
 		EXPECT_TRUE ( tCaps.m_bNativeFill );
-		EXPECT_FALSE ( tCaps.m_bNativeProbe );
+		EXPECT_TRUE ( tCaps.m_bNativeProbe );
 		EXPECT_FALSE ( tCaps.m_bNativeRows );
 		EXPECT_EQ ( tSetup.m_pCharge->m_iWindowCalls, 0 );
 		EXPECT_EQ ( tSetup.m_pCharge->m_iBatchCalls, 0 );

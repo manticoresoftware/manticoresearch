@@ -19,6 +19,9 @@ class AndProducerBase_c : public PostingProducer_i
 public:
 	explicit AndProducerBase_c ( const AndProducerSetup_t & tSetup ) : m_tSetup(tSetup), m_tHint(tSetup.m_tMin) {}
 
+	// Both backends support probes for positive, unfiltered conjunctions.
+	std::optional<RowID_t> ProbeCandidate ( RowID_t tRow ) override = 0;
+
 	void HintRowID ( RowID_t tMin ) final { m_tHint = std::max ( m_tHint, tMin ); }
 
 	void SetPayloadRequirements ( PostingPayloadRequirements_t tRequirements ) final

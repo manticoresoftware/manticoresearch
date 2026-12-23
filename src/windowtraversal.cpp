@@ -23,7 +23,7 @@ namespace
 {
 
 // Expose the verified matches of a document node as a forward-only membership cursor.
-class DocsToWindow_c final : public MatchWindow_c
+class DocsToWindow_c : public MatchWindow_c
 {
 public:
 	DocsToWindow_c ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )
@@ -34,7 +34,7 @@ public:
 	MatchWindowResult_t		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) override;
 	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
 
-private:
+protected:
 	ExtNode_i &				m_tNode;
 	PostingWindowContext_t	m_tContext;
 	const ExtDoc_t *		m_pDoc = nullptr;	// first unread document in the child's current batch
@@ -43,9 +43,12 @@ private:
 
 	bool					HasDoc() const { return m_pDoc && m_pDoc->m_tRowID!=INVALID_ROWID; }
 	bool					CheckContinue();
+	bool					SeekBuffered ( RowID_t tMin );
+	MatchWindowResult_t		Result ( int iRows=0 ) const;
+
+private:
 	bool					Refill ( RowID_t tHint );
 	bool					PositionAt ( RowID_t tMin );
-	MatchWindowResult_t		Result ( int iRows=0 ) const;
 
 	template<typename WRITE>
 	MatchWindowResult_t		Consume ( const MatchWindow_t & tWindow, int iCapacity, WRITE fnWrite );
@@ -87,6 +90,15 @@ bool DocsToWindow_c::Refill ( RowID_t tHint )
 }
 
 
+bool DocsToWindow_c::SeekBuffered ( RowID_t tMin )
+{
+	while ( HasDoc() && m_pDoc->m_tRowID<tMin )
+		++m_pDoc;
+
+	return HasDoc();
+}
+
+
 bool DocsToWindow_c::PositionAt ( RowID_t tMin )
 {
 	if ( !CheckContinue() )
@@ -96,10 +108,7 @@ bool DocsToWindow_c::PositionAt ( RowID_t tMin )
 	RowID_t tHint = tMin;
 	while ( true )
 	{
-		while ( HasDoc() && m_pDoc->m_tRowID<tMin )
-			++m_pDoc;
-
-		if ( HasDoc() )
+		if ( SeekBuffered(tMin) )
 			return true;
 
 		if ( !Refill(tHint) )
@@ -170,6 +179,50 @@ MatchWindowResult_t DocsToWindow_c::FillOr ( const MatchWindow_t & tWindow, DWOR
 		DWORD uOffset = tRow-tWindow.m_tBase;
 		pBits[uOffset>>5] |= DWORD(1)<<(uOffset&31);
 	} );
+}
+
+
+// Probe one phrase candidate without requesting a batch of later phrase matches.
+class PhraseWindow_c final : public DocsToWindow_c
+{
+public:
+	PhraseWindow_c ( ExtNode_i & tPhrase, const PostingWindowContext_t & tContext, ExtNode_i & tAnd, PositionalMatcher_t::Probe_fn fnProbe )
+		: DocsToWindow_c ( tPhrase, tContext ), m_tAnd(tAnd), m_fnProbe(fnProbe) {}
+
+	MatchProbeResult_t	Probe ( RowID_t tRow ) override;
+
+private:
+	ExtNode_i &			m_tAnd;
+	PositionalMatcher_t::Probe_fn m_fnProbe;
+	ExtDoc_t			m_dMatch[2] = { {}, { INVALID_ROWID, 0, 0.0f } };
+};
+
+
+MatchProbeResult_t PhraseWindow_c::Probe ( RowID_t tRow )
+{
+	if ( !CheckContinue() || m_bEOF )
+		return { Result(), false };
+
+	// A fill may have verified rows beyond its range. Never seek past them.
+	if ( SeekBuffered(tRow) )
+		return { Result(), m_pDoc->m_tRowID==tRow };
+
+	const auto tResult = m_fnProbe ( &m_tAnd, tRow );
+	if ( !tResult )
+		return DocsToWindow_c::Probe(tRow);
+
+	const auto & tProbe = *tResult;
+	m_bStopped = tProbe.m_tState.m_bStopped;
+	m_bEOF = !m_bStopped && tProbe.m_tState.m_tNext==INVALID_ROWID;
+	if ( tProbe.m_bMatch )
+	{
+		// The conjunction consumed the candidate. Retain the verified row
+		// for a repeated probe or for the next document-based operation.
+		m_dMatch[0].m_tRowID = tRow;
+		m_pDoc = m_dMatch;
+	}
+
+	return tProbe;
 }
 
 
@@ -436,6 +489,12 @@ std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterato
 std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )
 {
 	return std::make_unique<DocsToWindow_c> ( tNode, tContext );
+}
+
+
+std::unique_ptr<MatchWindow_c> CreatePhraseWindow ( ExtNode_i & tPhrase, const PostingWindowContext_t & tContext, ExtNode_i & tAnd, PositionalMatcher_t::Probe_fn fnProbe )
+{
+	return std::make_unique<PhraseWindow_c> ( tPhrase, tContext, tAnd, fnProbe );
 }
 
 

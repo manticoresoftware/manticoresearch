@@ -444,6 +444,7 @@ static void TestBlockRows ( const DataReaderFactoryPtr_c & pFactory, uint64_t uS
 			tSetup.m_iCapacity = MatchWindow_t::ROWS;
 			pProducer = CreateTermProducer ( tWord, tSetup );
 			Check ( bool(pProducer) );
+			Check ( !pProducer->ProbeCandidate(tMin).has_value() );
 		} else
 		{
 			AndProducerSetup_t tSetup;
@@ -525,7 +526,7 @@ static void TestBlockRows ( const DataReaderFactoryPtr_c & pFactory, uint64_t uS
 }
 
 
-static void TestAndProducerHitRefs ( DataReaderFactoryPtr_c pFactory, const std::array<uint64_t,3> & dStarts, const std::array<std::vector<QwordDoc_t>,3> & dExpected, bool bRestricted, RowID_t tBase )
+static void TestAndProducerHitRefs ( DataReaderFactoryPtr_c pFactory, const std::array<uint64_t,3> & dStarts, const std::array<std::vector<QwordDoc_t>,3> & dExpected, bool bRestricted, RowID_t tBase, bool bProbe )
 {
 	std::array<CountingQword_c,3> dWords;
 	AndProducerSetup_t tSetup;
@@ -549,15 +550,46 @@ static void TestAndProducerHitRefs ( DataReaderFactoryPtr_c pFactory, const std:
 	Check ( bool(pProducer) );
 
 	unsigned iSeen = 0;
+	size_t iTarget = 0;
 	for ( unsigned turn=0; ; ++turn )
 	{
 		Check ( turn<10000 );
 
-		auto tBatch = pProducer->NextCandidates ( turn%2 ? 31 : 1 );
+		// Alternate between probes and partial batches, including rows that
+		// were intersected earlier and still have buffered posting ordinals.
+		PostingCandidateBatch_t tBatch;
+		RowID_t tTarget = 0;
+		if ( bProbe && turn%3!=2 )
+		{
+			while ( iTarget<dExpected[0].size() && dExpected[0][iTarget].m_tRowID<tSetup.m_tMin )
+				++iTarget;
+
+			if ( iTarget==dExpected[0].size() )
+				break;
+
+			tTarget = dExpected[0][iTarget].m_tRowID;
+			bool bExpected = tTarget<tSetup.m_uEnd && iTarget%7 && iTarget%17 && (iTarget<=700 || iTarget>=1250) && (!bRestricted || !(iTarget%2));
+			const auto tNext = pProducer->ProbeCandidate(tTarget);
+			Check ( tNext.has_value() );
+			Check ( (*tNext==tTarget)==bExpected );
+			++iTarget;
+			if ( !bExpected )
+			{
+				Check ( *tNext>tTarget );
+				continue;
+			}
+
+			tBatch = { &tTarget, nullptr, 1 };
+		} else
+			tBatch = pProducer->NextCandidates ( turn%2 ? 31 : 1 );
+
 		if ( !tBatch.m_iCount )
 			break;
 
 		iSeen += tBatch.m_iCount;
+		while ( iTarget<dExpected[0].size() && dExpected[0][iTarget].m_tRowID<=tBatch.GetRowID(tBatch.m_iCount-1) )
+			++iTarget;
+
 		for ( unsigned iTerm=0; iTerm<3; ++iTerm )
 		{
 			const auto * pDocs = pProducer->ReadPayloads(iTerm);
@@ -620,7 +652,8 @@ static void TestBlockPayloads ( const char * sFile, unsigned uShape, FileAccess_
 	DataReaderFactoryPtr_c pFactory ( NewProxyReader ( sFile, sReadError, DataReaderFactory_c::DOCS, 1024, eAccess ) );
 	Check ( bool(pFactory) );
 	TestBlockRows ( pFactory, dStarts[0], dExpected[0], bRestricted ? 1U : UINT32_MAX, !bRestricted && uShape!=2 );
-	TestAndProducerHitRefs ( pFactory, dStarts, dExpected, bRestricted, tBase );
+	for ( bool bProbe : { false, true } )
+		TestAndProducerHitRefs ( pFactory, dStarts, dExpected, bRestricted, tBase, bProbe );
 	for ( unsigned mode=0; mode<4; ++mode )
 	{
 		std::array<CountingQword_c,3> dWords;

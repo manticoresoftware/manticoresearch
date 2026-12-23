@@ -55,11 +55,7 @@ public:
 
 			RowID_t tRow = m_dTerms[0].m_tRowID;
 			m_dRows[iCount] = tRow;
-			for ( const auto & tTerm : m_dTerms )
-			{
-				const auto & tWord = *tTerm.m_pQword;
-				tTerm.m_pPayloads[iCount] = { tRow, tWord.m_dQwordFields.GetMask32(), tWord.m_uMatchHits, tWord.m_iHitlistPos };
-			}
+			StorePayloads ( tRow, iCount );
 
 			++iCount;
 			Next(0);
@@ -71,6 +67,50 @@ public:
 
 		m_iCount = iCount;
 		return { m_dRows.data(), nullptr, iCount };
+	}
+
+
+	std::optional<RowID_t> ProbeCandidate ( RowID_t tRow ) final
+	{
+		m_iCount = 0;
+		if ( m_bEOF || tRow>=m_tSetup.m_uEnd || m_tHint>=m_tSetup.m_uEnd )
+			return INVALID_ROWID;
+
+		if ( tRow<m_tHint )
+			return m_tHint;
+
+		// Stop at the first overshoot. The next batch must resume at least
+		// there, even when the lead is still positioned on the rejected row.
+		m_bFirst = false;
+		for ( int i=0; i<int(m_dTerms.size()); ++i )
+		{
+			auto & tTerm = m_dTerms[i];
+			if ( tTerm.m_tRowID==INVALID_ROWID || tTerm.m_tRowID<tRow )
+				tTerm.m_tRowID = tTerm.m_pQword->AdvanceTo(tRow);
+
+			if ( tTerm.m_tRowID>=m_tSetup.m_uEnd )
+			{
+				m_bEOF = true;
+				return INVALID_ROWID;
+			}
+
+			// A field miss rules out this posting. Leave the search for a
+			// later posting in the requested field to the next operation.
+			bool bPass = PassesFieldCheck(i);
+			if ( !bPass || tTerm.m_tRowID!=tRow )
+			{
+				m_tHint = tTerm.m_tRowID + ( bPass ? 0 : 1 );
+				return m_tHint<m_tSetup.m_uEnd ? m_tHint : INVALID_ROWID;
+			}
+		}
+
+		StorePayloads ( tRow, 0 );
+		m_iCount = 1;
+		m_tHint = tRow+1;
+		if ( m_tSetup.m_tContext.m_pStats )
+			++m_tSetup.m_tContext.m_pStats->m_iFetchedDocs;
+
+		return tRow;
 	}
 
 
@@ -117,6 +157,16 @@ private:
 	bool					m_bFirst = true;
 	bool					m_bEOF = false;
 	unsigned				m_uChecksLeft = 32;
+
+	FORCE_INLINE void StorePayloads ( RowID_t tRow, int i )
+	{
+		for ( const auto & tTerm : m_dTerms )
+		{
+			const auto & tWord = *tTerm.m_pQword;
+			tTerm.m_pPayloads[i] = { tRow, tWord.m_dQwordFields.GetMask32(), tWord.m_uMatchHits, tWord.m_iHitlistPos };
+		}
+	}
+
 
 	FORCE_INLINE bool PassesFieldCheck ( int iTerm )
 	{

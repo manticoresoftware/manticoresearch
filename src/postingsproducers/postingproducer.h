@@ -12,6 +12,8 @@
 
 #include "sphinxsearch.h"
 
+#include <optional>
+
 // Borrowed, sorted, unique, field-checked candidates. A nonempty batch has either
 // row IDs or decoded postings for term 0; the latter also supply its payloads.
 struct PostingCandidateBatch_t
@@ -41,6 +43,11 @@ public:
 
 	// Produce the next batch of matching rows, up to iCapacity entries.
 	virtual PostingCandidateBatch_t NextCandidates ( int iCapacity ) = 0;
+
+	// Test one row. A match consumes it as a one-row payload batch. A miss returns
+	// a lower bound on the next candidate or INVALID_ROWID at EOF.
+	// Unsupported probes leave the producer untouched.
+	virtual std::optional<RowID_t> ProbeCandidate ( RowID_t ) { return std::nullopt; }
 
 	// Read a term's field masks and requested payloads for the last candidate batch
 	// or a selected subset of its rows.

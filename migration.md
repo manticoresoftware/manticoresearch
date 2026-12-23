@@ -1,0 +1,363 @@
+# Moving Buddy into the daemon
+
+Status: plan, nothing implemented yet. Branch: `feature/buddy-to-daemon`, based on `d6b1f607f`.
+Sources: `src/` of this repo, `../manticoresearch-buddy` at `81fe3065` (version 4.4.16), and test runs on dev2 against `manticoresearch/manticore:dev` 32.2.27.
+
+Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process, the PHP runtime (`manticore-executor`) and the bridge between them can be removed.
+
+## 1. Rules for this work
+
+1. **The existing tests are the contract.** A test is never edited to match the new code. If a test fails, the code is wrong until proven otherwise. Tests that check Buddy itself, such as switching a Buddy plugin off, cannot pass without Buddy. They are listed in section 7.3 and only you decide what happens to them.
+2. **All behaviour is preserved; the mechanism is not.** This is the main goal. For every feature: what problem was Buddy solving, who relies on it, and which part of the daemon should have solved it. The answer may be a grammar rule, a statement handler, a filter type, an HTTP endpoint, a background task or a new module.
+3. **No plugin layer and no query rewriting in C++.** No matching on error text, no regular expressions over SQL, no building SQL strings to send back to ourselves.
+4. **Hacks and redundant plugins are not moved, but nothing they achieve may be lost.** A plugin is skipped only with proof: either the daemon already gives the same result, or the plugin does nothing today. If a hack produced a result somebody relies on, that result gets a proper implementation.
+5. **Follow the daemon's own patterns, and choose the place first.** Every change starts with the question of where it belongs and how neighbouring code solves the same kind of problem (section 6.2). Use the daemon's parsers, table locks, accumulators, replication commands, coroutines, task manager and permission checks. Section 4 maps each need to the existing part.
+6. **Use caches and parallel execution wherever they are safe.** Section 5 has the rules. Results must be identical with caches on and off, and with one thread or many.
+7. **Buddy is absent during validation.** Otherwise it silently answers for a missing native feature and the test passes for the wrong reason.
+8. **One change, one commit**, staged by explicit path, on this branch. Edits happen on this machine; builds and tests run on dev2 only (section 8).
+
+## 2. How Buddy works today
+
+1. The daemon runs the statement. For MySQL this is `ExecuteSqlQuery` (`src/netreceive_ql.cpp:1569`), for HTTP `ProcessHttpQuery` (`src/searchdhttp.cpp:2960`).
+2. If the result is an error, and nothing was sent to the client yet, the daemon posts JSON with the query, the error text and the user name to Buddy (`BuddyQuery` in `src/searchdbuddy.cpp`). A 403 reply and `/bulk` never go to Buddy (`src/searchdhttp.cpp:3041`). `/cli` always does (`:3013`).
+3. Buddy asks 31 plugins in a fixed order whether they recognise the query (`src/init.php`, `QueryProcessor::detectPluginPrefixFromRequest`). Most look for fragments of the daemon's error text.
+4. The chosen plugin sends one or more new queries to the daemon over HTTP and returns JSON, which the daemon converts into a MySQL or HTTP reply.
+
+Consequences that matter for the plan:
+
+- **The switch-over can be gradual.** Buddy is only called after an error. Once the daemon handles a statement, Buddy is no longer asked. `/cli` is the exception and switches when its native handler lands.
+- **Changing an error message silently switches off a plugin.** This has already happened; see section 3.
+- Some daemon code behaves differently when Buddy is running: unknown `@@variables` (`src/searchd.cpp:11091`) and `information_schema` (`src/daemon/system_tables.cpp:114`).
+
+## 3. What the daemon does with and without Buddy
+
+I ran the same statements against two containers of the same image, one with Buddy and one with its files removed. Results that change the plan:
+
+| Statement | With Buddy | Without Buddy |
+|---|---|---|
+| `ALTER TABLE manticore.t ADD/DROP COLUMN`, `DROP TABLE manticore.t` | fails | fails: `unexpected db 'manticore', only 'system' allowed` |
+| `RENAME TABLE a TO b` | fails | fails |
+| `CREATE TABLE ... ENGINE=innodb`, quoted or not | fails | fails |
+| `SELECT t.id FROM z1 t WHERE t.price=20` | fails | fails: `unknown column: t` |
+| `WHERE price='20'`, `WHERE s LIKE 'x%'` on a plain table name | fails | fails |
+| `UPDATE` of a full-text field from DBeaver | fails | fails |
+| `OPTIMIZE` of a distributed table without `sync=1` | fails | fails |
+| `CREATE DATABASE`, `SET SESSION character_set_results`, `SHOW TRIGGERS`, `SELECT manticore.t`, `SELECT t.*`, `version()`, `database()` | works | works |
+| `SELECT @@unknown` | error `unknown sysvar` | returns `<empty>` |
+| `CREATE TABLE LIKE ... WITH DATA`, `ALTER TABLE RENAME`, auto-schema, `REPLACE ... SET`, fuzzy, autocomplete, `SHOW QUERIES/VERSION/SCHEMAS`, `TRUNCATE`/`FLUSH RAMCHUNK` on a distributed table | works | fails |
+
+So the `Drop` and `AlterColumn` plugins no longer do anything for the forms tried: the daemon's error text changed and they stopped matching. The intent, accepting `manticore.t` in every statement, is still valid and becomes one fix in the DDL grammar.
+
+**Buddy needs up to 3 seconds to start or it is disabled.** On the busy dev2 host it missed that limit. Every comparison run must set `MANTICORE_BUDDY_TIMEOUT=60` and check for `[BUDDY] started`.
+
+### Data loss found in the daemon
+
+`PUT /<table>` with a `mappings` body, sent for an existing ordinary table, **drops that table and creates an empty one**, then answers `{"acknowledged":true}`. Reproduced on 32.2.27 without Buddy: 2 rows before, 0 after. Cause: `HttpCompatHandler_c::ProcessCreateTable` (`src/searchdhttpcompat.cpp:1925`) refuses only tables it knows as Kibana tables and calls `DropTable` for all others. Elasticsearch returns `resource_already_exists_exception`. This is a separate bug and the first fix proposed in phase 1.
+
+## 4. Where each kind of behaviour belongs
+
+| Need | Part of the daemon | Reference |
+|---|---|---|
+| New or extended SQL statement | Main grammar `sphinxql.y`; table definitions `ddl.y`; administrative statements `sphinxql_second.y` | parser chain at `src/searchdsql.cpp:2937` |
+| Statements from MySQL clients that need no action | `sphinxql_extra.y`, which already does this for `CREATE DATABASE` and `FLUSH TABLES` | `src/sphinxql_extra.y` |
+| Running a statement | `ClientSession_c::Execute` | `src/searchd.cpp:13111` |
+| Virtual tables | `ParseInformationSchema` and dynamic tables | `src/daemon/system_tables.cpp` |
+| Filter behaviour (type conversion, `LIKE`) | `FixupFilterSettings` and the filter tree | `src/sphinxfilter.cpp:1746` |
+| Search options | `ParseOption`/`CheckOption` and `CSphQuery` | `src/searchdsql.cpp:744` |
+| HTTP endpoint | `EHTTP_ENDPOINT` and `CreateHttpHandler` | `src/searchdhttp.cpp:2812` |
+| Elasticsearch-style URL | `HttpCompatHandler_c::ProcessEndpoints` | `src/searchdhttpcompat.cpp:2070` |
+| Fan-out to local and remote tables | `ExecuteN`, `PerformRemoteTasks` and the existing distributed `OPTIMIZE` | `src/coroutine.h:235`, `src/searchdha.h:651`, `src/searchd.cpp:10917` |
+| Background and periodic work | `TaskManager::RegisterGlobal`, `ScheduleJob`, `StartJob` | `src/searchdtask.h` |
+| Change ordered across a cluster | new `ReplCmd_e` sent with `ReplicateTOI` | `src/accumulator.h:43`, `src/searchdreplication.cpp:810` |
+| Permissions | `SqlCheckPerms`, `HttpCheckPerms` | `src/auth/` |
+
+New modules are justified only for autocomplete, fuzzy expansion, backup, shard management, Kafka and chat. Each gets its own `.cpp`/`.h`. Everything else extends an existing file. `searchd.cpp` is large already, so it receives only dispatch code.
+
+## 5. Caches and parallel execution
+
+**Reuse, do not add.** Buddy keeps its own copies of table lists, schemas and a 30-second `min_infix_len` check because it asks over HTTP. The daemon has the live table object, so these caches disappear. Existing caches to use:
+
+- the query cache (`src/sphinxqcache.h:83`), for searches expanded by `fuzzy`. The key must include the expanded words;
+- the document store block cache (`src/docstore.cpp:320`), for partial replace, KNN by document id and `REPLACE ... SELECT`;
+- the query node cache shared by queries in one batch (`src/searchnode.h:166`), so that `FACET` queries share one fuzzy expansion.
+
+A new cache needs a measurement that shows the cost, a size limit and a defined moment of invalidation. The one likely candidate is word suggestions per table, valid until the table changes.
+
+**Parallel by default where the work is independent:**
+
+| Work | How it is split |
+|---|---|
+| Fuzzy and autocomplete | one task per word, keyboard layout and local table; agents in parallel |
+| `TRUNCATE`, `FLUSH RAMCHUNK`, `OPTIMIZE` on many tables | one task per target; every replica, not only the first |
+| `REPLACE ... SELECT` | reading and writing run as a pipeline with a bounded queue |
+| Backup | parallel file copy and compression |
+| `/metrics`, `information_schema` | tables collected in parallel from one snapshot |
+| Kafka | one consumer per partition group |
+
+**Safety checks for each parallel feature:** bounded concurrency; no lock held while waiting for the network; stable result order; first error reported and the rest cancelled; run under ThreadSanitizer; compared with a single-threaded run.
+
+## 6. The work
+
+Size: S is a local change, M touches several functions, L is a new module or cuts across several, XL needs its own design document before code.
+
+### 6.1 Verdict for each plugin
+
+| Plugin | Verdict | What the daemon gets | Size |
+|---|---|---|---|
+| `EmptyString` | migrate | the remaining `SET` forms: `SQL_SELECT_LIMIT=100`, `SET @x = @@y` | S |
+| `CreateCluster` | migrate | `CREATE CLUSTER IF NOT EXISTS`. Buddy hides every error when this is used; only "already exists" may be ignored | S |
+| `AlterColumn`, `Drop` | replace | `manticore.t` accepted in all DDL. MySQL type names: decision D4 | S |
+| `Alias` | replace | table alias resolved in `WHERE`, `ORDER BY` and `GROUP BY` | M |
+| `AlterRenameTable` | migrate | real rename of table files and registration, instead of create, attach and drop | M |
+| `AlterDistributedTable` | migrate | replace the definition in one step, instead of drop and create | S |
+| `CreateTable` (`WITH DATA`) | migrate | copy under the table lock, unlock on every path | M |
+| `CreateTable` (`ENGINE=`) | drop | does not work today. Buddy's version also ignored all columns | - |
+| `Truncate`, `Flush`, `Optimize` | migrate | fan-out for distributed and sharded tables with real error reporting | M |
+| `Show` | migrate | `SHOW QUERIES`, `VERSION`, `SCHEMAS`, `FULL TABLES`, `TABLES FROM`. Fixed replies for other MySQL statements: decision D5 | M |
+| `Select` | migrate the intent | `information_schema`, variables, number/string conversion, `LIKE` | L |
+| `Replace` | migrate | `REPLACE ... SET ... WHERE id=` and `/_update/` | M |
+| `Insert` (auto-schema) | migrate | type inference in the insert path | L |
+| `ReplaceSelect` | migrate | `REPLACE INTO ... SELECT` as a streaming statement | L |
+| `Knn` | migrate | search by document id | M |
+| `CliTable` | migrate | table formatter for `/cli` | M |
+| `Metrics` | migrate | `/metrics` from in-memory counters | M |
+| `Autocomplete` | migrate | `CALL AUTOCOMPLETE` and `/autocomplete` | L |
+| `Fuzzy` | migrate | word expansion in the parsed query tree | XL |
+| `Backup` | migrate | `BACKUP` statement; grammar already exists | L |
+| `PluginsAuthPermissions` | migrate | permission targets for sources, views and chat models | S |
+| `EmulateElastic` | migrate in parts | see phase 6 | XL |
+| `Sharding` | redesign | shard management in the daemon | XL |
+| `Queue` (Kafka, materialized views) | migrate, after D1 | consumers and views in the daemon | XL |
+| `ConversationalSearch` | migrate, after D2 | `CALL CHAT` and chat models | XL |
+| `ModifyTable` | drop | dead: its check returns false for every input (`Payload.php:105`) | - |
+| `Update` | drop | dead for its purpose: it looks for `not found`, the daemon says `can not be updated` | - |
+| `Plugin` | drop, after D3 | installs PHP packages into Buddy | - |
+| `Test` | drop | makes Buddy hang on purpose | - |
+
+Also dropped: `OpenSearchDashboards/` and `FindEntityHandler` inside `EmulateElastic`, and `HealthMonitor` and `CleanupManager` inside `Sharding`. Nothing calls them.
+
+### 6.2 Procedure for each plugin
+
+Plugins are moved **one at a time**. The next one starts when the current one is finished and committed.
+
+1. **Behaviour.** List everything the plugin does for a user: statements, options, defaults, limits, results, error texts, side effects. Sources: its code, PHPUnit tests, CLT tests, the manual, and a comparison run with and without Buddy.
+2. **Already there?** Mark each item: the daemon does it already, Buddy does it, or it works nowhere today.
+3. **Place.** Name the file and function where the daemon should do it, and one existing feature built the same way that serves as the pattern. If two places are possible, write down why one is right. If no place fits, the plugin needs a module and a short design that you approve first.
+4. **Reuse.** List the existing functions, caches and parallel helpers to call. Extract shared code only when the existing function cannot be called as it is.
+5. **Tests first**, then the implementation (section 7.2), in commits that each build and pass.
+6. **Close.** Every item from step 1 is covered by a passing test on the image without Buddy, or listed as an open decision. Only then is the plugin marked done or skipped.
+
+Steps 1 to 4 are recorded in this file under the plugin's phase before any code is written.
+
+Order, from small and independent to large. Later plugins use what earlier ones build:
+
+| # | Plugin | Place in the daemon | Existing pattern to follow |
+|---|---|---|---|
+| 1 | `EmptyString` | `sphinxql_extra.y`, `SET` handling | `set_global_stmt`, `create_database` |
+| 2 | `AlterColumn`, `Drop` | table name rule in `ddl.y` | `manticore.` prefix in `sphinxql.y` |
+| 3 | `CreateCluster` | `ddl.y`, cluster creation | `CREATE TABLE IF NOT EXISTS` |
+| 4 | `Alias` | column name resolution in the main parser | `SELECT t.id`, which already resolves the alias |
+| 5 | `AlterDistributedTable` | `ddl.y`, distributed table registration | `CREATE TABLE type='distributed'` |
+| 6 | `Truncate`, `Flush`, `Optimize` | their handlers in `searchd.cpp` | `HandleMysqlOptimize` with `sync=1` |
+| 7 | `AlterRenameTable` | `ddl.y`, `searchdconfig.cpp` | `ATTACH TABLE`, `IMPORT TABLE` |
+| 8 | `CreateTable` | `ddl.y`, `searchdconfig.cpp` | `CREATE TABLE LIKE`, `IMPORT TABLE` |
+| 9 | `Show` | `show_what` in `sphinxql.y` | `SHOW DATABASES`, `SHOW THREADS` |
+| 10 | `Select` | `system_tables.cpp`, `sphinxfilter.cpp`, variables | `@@system` tables, existing filter types |
+| 11 | `Replace` | `sphinxql.y`, insert path | `UPDATE ... SET`, `REPLACE ... VALUES` |
+| 12 | `Insert` | `sphHandleMysqlInsert` | `CreateNewIndexConfigless` |
+| 13 | `ReplaceSelect` | `sphinxql.y`, insert path | `SELECT` and accumulator commits |
+| 14 | `Knn` | `knn_item` in `sphinxql.y`, JSON parser | KNN by text, which also resolves a vector first |
+| 15 | `CliTable` | `searchdhttp.cpp` | `/cli_json` |
+| 16 | `Metrics` | `searchdhttp.cpp` | `SHOW STATUS` |
+| 17 | `Autocomplete` | new module, `CALL` dispatch | `CALL SUGGEST` |
+| 18 | `Fuzzy` | query tree, before distribution | `expand_keywords` |
+| 19 | `Backup` | new module, `STMT_BACKUP` | `FREEZE`, cluster file transfer |
+| 20 | `EmulateElastic` | `searchdhttpcompat.cpp` | existing Kibana handlers there |
+| 21 | `Sharding` | new module next to `searchd_shard.cpp` | replicated cluster commands |
+| 22 | `Queue` | new module | `TaskManager` tasks |
+| 23 | `ConversationalSearch` | new module, `CALL` dispatch | auto-embeddings library |
+| 24 | `PluginsAuthPermissions` | `src/auth` | existing `GRANT` targets; follows 22 and 23 |
+
+"Pattern to follow" is a starting point from reading the code; step 3 confirms or changes it.
+
+Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `Test`, and `Plugin` (D3).
+
+### Phase 0. Baseline
+
+- [ ] Finish the baseline build on dev2 and confirm that a second, incremental build works. Earlier work saw incremental links fail on `libcrypto`.
+- [ ] Build two test images from the same binaries: one with Buddy, one with the `manticore-buddy` directory removed.
+- [ ] Run all CLT tests on both. Record three lists: passes on both, passes only with Buddy (**this is the work list**), fails on both (not ours).
+- [ ] Assign every test in the work list to a phase below. A phase is done when all its tests pass on the image without Buddy.
+- [ ] Turn the statement comparison from section 3 into a repeatable check.
+
+### Phase 1. Statements and grammar
+
+- [ ] Fix the `PUT /<table>` data loss, with a new test.
+- [ ] DDL: accept `manticore.` like the main grammar does.
+- [ ] `SET` forms, `CREATE CLUSTER IF NOT EXISTS`.
+- [ ] Table alias in `WHERE`, `ORDER BY`, `GROUP BY`.
+- [ ] `ALTER TABLE ... RENAME`: keep external files and cluster rules (`bugs/4176-rename-rt-externals.rec`).
+- [ ] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`.
+- [ ] `TRUNCATE`, `FLUSH RAMCHUNK` and asynchronous shard `OPTIMIZE`, based on `HandleMysqlOptimize`. Buddy ignores errors, reaches only the first replica and loses `WITH RECONFIGURE` and `cutoff`. None of that is copied.
+- [ ] `SHOW` statements. `SHOW QUERIES` reads the same data as `@@system.sessions` (`src/searchd.cpp:7507`).
+
+### Phase 2. Selects from tools and BI clients
+
+- [ ] `information_schema.tables`, `.columns` and `.schemata` as real virtual tables that support normal filters, grouping and `count(*)`. The current `HandleShowInformationTables` puts the name under `table_schema` and has no permission check (`src/searchd.cpp:6949`); fix both.
+- [ ] Variables: add those from Buddy's `mysql_vars.json` that tests or clients use, and make unknown ones an error without depending on Buddy.
+- [ ] Convert `'20'` to a number when the column is numeric, with an error for `'abc'`.
+- [ ] `LIKE` and `NOT LIKE` on string and JSON attributes: `%`, `_`, escaping and collation.
+- [ ] Any other select form that a work-list test needs, implemented in the expression parser.
+
+### Phase 3. Writing and KNN
+
+- [ ] **Partial replace.** `REPLACE INTO t SET a=1 WHERE id=1` in `sphinxql.y:1990` and `/_update/`. Read the stored row and write it under one lock, because Buddy's version can lose a concurrent update. Keep the error for text fields that are not stored.
+- [ ] **Auto-schema.** Hook: the branch in `sphHandleMysqlInsert` that reports `table '%s' absent` (`src/searchd.cpp:5197`). `g_bAutoSchema` is already read from the config but unused. Type rules come from `CheckInsertDataTrait.php` and its unit tests. `_bulk` must look at all documents of the batch before creating the table. Two clients creating the same table at once must both succeed. Creating needs schema permission as well as write permission.
+- [ ] **REPLACE INTO ... SELECT.** Grammar next to `VALUES`, reading from one consistent snapshot. Buddy pages with `LIMIT/OFFSET`, which can skip or repeat rows during writes and slows down with size.
+- [ ] **KNN by document id.** Grammar at `sphinxql.y:793`, `doc_id` in the JSON parser. Resolve the vector before the search; for distributed tables the coordinator fetches it first. Keep `ef`, oversampling and rescore, which Buddy loses over HTTP.
+
+### Phase 4. HTTP output
+
+- [ ] `/cli` table output: borders, multi-line cells, wide characters, `N rows in set` and error lines, as in `TableFormatter.php`.
+- [ ] `/metrics` with the same metric names, types and labels as `metric_definitions.json`, built from `BuildStatus` (`src/searchd.cpp:2801`).
+- [ ] Telemetry: decision D6. If kept: same opt-out settings, same fields, sent by a scheduled task through the existing curl code.
+
+### Phase 5. Suggestions and fuzzy search
+
+- [ ] Split `CALL SUGGEST` and `CALL KEYWORDS` into functions that C++ code can call, without going through a result set.
+- [ ] Check and fix suspected problems in distributed suggestions, found by reading only: words from plain tables may be merged because their hash is 0 (`src/sphinx.cpp:13906`), and failures of agents may be ignored.
+- [ ] Embed the keyboard layout data (17 layouts, 35 KB).
+- [ ] **Autocomplete** as a module, with `CALL AUTOCOMPLETE` and `/autocomplete` as thin front ends. Count characters, not bytes: Buddy's lengths are wrong for Cyrillic.
+- [ ] **Fuzzy search**: options `fuzzy`, `distance`, `preserve`, `layouts`, `force_bigrams` and `quorum`. Replace each word in the parsed query with its variants before the search is distributed. SQL and JSON use the same code.
+- [ ] Design first: does the coordinator send the variants to agents, or does each agent expand on its own? The first gives the same variants everywhere but changes the protocol between daemons.
+
+### Phase 6. Backup and Elasticsearch-compatible API
+
+- [ ] **Backup.** Implement `STMT_BACKUP` (`src/searchd.cpp:13794`). The parser must keep the table list, path and options. The result must be restorable by the existing `manticore-backup` tool. `async` needs a job list visible in `SHOW QUERIES`. Tables are unfrozen on every failure path.
+- [ ] **Mappings and templates.** Extend `CreateKbnTable` with the type map from `CreateTableHandler.php`, including `knn_vector`.
+- [ ] **Saved objects and aliases.** One storage for Kibana objects. Today there are two: tables in the daemon and `system.kibana_*` in Buddy. Values are escaped; Buddy puts ids and aliases into SQL unescaped.
+- [ ] **_field_caps**, **_cat**, **_resolve**, **_mget** from live table data, without the `FLUSH RAMCHUNK` that Buddy runs on a read.
+- [ ] **Fixed replies** (licence, nodes, cluster settings, plugins): only those requested in the Kibana and OpenSearch tests, stored as data.
+- [ ] **Nested aggregations.** Buddy translates them to SQL and merges rows in PHP. The daemon rejects nesting today (`src/sphinxjsonquery.cpp:5326`). Needs its own design; useful beyond Kibana.
+
+### Phase 7. Sharding
+
+The daemon already has the shard table type, routing of writes and reads, `DESCRIBE` and `SHOW CREATE TABLE` (`src/searchd_shard.cpp`). Missing: creating and dropping with `shards=` and `rf=`, placement, reaction to node loss, and `SHOW SHARDING STATUS/MASTER`.
+
+Buddy keeps a queue of SQL strings in `system.sharding_queue` and checks it every second. Proposed replacement:
+
+- the wanted layout is one versioned record, changed by a new replicated command, so that all nodes see changes in the same order;
+- the master is derived from the cluster's own membership view, without a separate heartbeat;
+- every node compares the wanted layout with what it has and does its own part. This can be repeated safely after a restart.
+
+- [ ] Design document, covering node loss, node return, `rf=1`, interrupted moves and clusters where some nodes still run Buddy.
+- [ ] Grammar for `shards`, `rf`, `timeout` and cluster prefixes; create and drop.
+- [ ] Placement: port the cases from `Util*Test.php`.
+- [ ] Rebalance and recovery: port the cases from the outage, rebalance and rollback tests.
+- [ ] `SHOW SHARDING STATUS` and `MASTER`, from real state.
+- [ ] Take over tables created by Buddy.
+
+Known errors that are not copied: `CREATE` can report success after a failed step (`Operator.php:305`); rollback runs on the wrong node (`Queue.php:576`); a failed rebalance is not retried (`Operator.php:143`).
+
+### Phase 8. Kafka and chat
+
+- [ ] **Kafka sources and materialized views**, after D1. Commit the Kafka offset only after the destination table has the rows. Buddy clears the buffer even when the insert failed (`Workers/Kafka/View.php:123`) and forgets a failed batch (`Batch.php:65`), so messages can be lost.
+- [ ] **Chat**, after D2: chat models, history, routing, retrieval through the daemon's own KNN and hybrid search, and the request to the language model.
+- [ ] Permission targets for sources, views and chat models; then remove `CheckAuthTargetForBuddy` (`src/auth/auth.cpp:1529`).
+
+### Phase 9. Remove Buddy
+
+Starts only when the whole work list passes without Buddy.
+
+- [ ] Delete `searchdbuddy.*`, all `HasBuddy` branches, session flags, the `system.buddy` user and token, the extra HTTPS listener (`src/searchd.cpp:17084`) and `--with-buddy`.
+- [ ] Decide with D3 whether `buddy_path` becomes an error or an ignored setting.
+- [ ] Packaging: `deps.txt`, `cmake/builds/CommonRpm.cmake`, `CommonDeb.cmake`, `dist/`, the installer, the Windows installer (no more Docker), CI workflows. Check whether `manticore-executor` is still needed by `manticore-backup` and `manticore-load`.
+- [ ] Documentation: 43 pages in `manual/english` mention Buddy, the changelog aside.
+
+## 7. Tests
+
+### 7.1 What exists
+
+| Suite | Size | Use |
+|---|---|---|
+| CLT, `test/clt-tests` | 434 `.rec` files, 72 of them for sharding, 54 in `buddy-plugins` | main contract |
+| Main functional suite, `test/test_*` | 553 directories | must stay green; protects the parsers |
+| C++ unit tests, `src/gtests` | 22 files | home for ported unit cases |
+| Buddy's PHPUnit tests | 688 test functions | source of edge cases: type inference, placement, fuzzy, column validation |
+
+67 CLT tests start the daemon through `base/start-searchd-with-buddy.recb`. Others use Buddy without naming it, which is why phase 0 measures instead of searching for names.
+
+### 7.2 For each change
+
+1. Find the CLT tests and PHPUnit cases for the feature and write down the intended behaviour.
+2. Settle the place (section 6.2). Port the unit cases to `src/gtests` or a new `.rec` **before** the code, and see them fail.
+3. Implement; build on dev2; run the feature's tests on the image without Buddy.
+4. Run the same tests on the image with Buddy, to be sure that nothing depends on which one answers.
+5. Run the neighbouring groups. Grammar changes run the whole main suite.
+6. Test the limits: empty input, first and last allowed value and one beyond, missing table, missing permission, concurrent execution, distributed and cluster tables.
+
+### 7.3 Tests that check Buddy itself
+
+These cannot pass without Buddy, whatever the daemon does. I will not change them without your decision (D3):
+
+- `base/start-searchd-with-buddy.recb` and the other start blocks that wait for `[BUDDY] started` in the log
+- `buddy-plugins/test-enable-disable-buddy-plugin.rec`, `test-skipping-plugin-loading.rec`
+- `buddy/test-log-level-buddy-sync.rec`, `test-buddy-protocol-validation.rec`, `test-manticore-version-in-telemetry.rec`
+- `expected-errors/test-character-transformation-when-sending-to-buddy.rec`
+- `http-interface/show-version-http.rec` and `show-version-trailing-semicolon.rec`, which expect a `Buddy` row
+- `test-configuration/test-buddy-max-connections-configuration.rec`, `bugs/5134-vip-buddy-client-count.rec`
+
+Phase 0 completes this list.
+
+## 8. Working on dev2
+
+Everything lives in `~/buddy-native` on `dmitrii@dev2.manticoresearch.com`; other directories and containers there are not touched.
+
+| Path | Content |
+|---|---|
+| `src/` | clone of this repo at the branch's base commit, `mcl` at the tracked commit |
+| `bin/build.sh` | builds `searchd`, `indexer` and `indextool` in the toolchain container, limited to 12 CPUs and 14 GB |
+| `bin/probe.sh`, `bin/probe-more.sh`, `bin/probes*.sql` | statement comparison from section 3 |
+| `cache/` | downloaded build dependencies, kept between builds |
+
+For each change:
+
+1. Edit here.
+2. Copy changed files to dev2. Comparing content instead of dates keeps unchanged files untouched, so only what changed is rebuilt:
+   ```bash
+   git ls-files -z | rsync -rlp --checksum --from0 --files-from=- ./ dmitrii@dev2.manticoresearch.com:buddy-native/src/
+   ```
+   New files must be staged first, and deleted files removed on dev2 separately.
+3. Build and test there (section 7.2).
+4. Commit here, naming each file. `git add -A` is not used: `mcl` and several untracked files in this directory do not belong to this work.
+
+To save time: keep the build directory and dependency cache, build once per change and test many times, and run CLT tests in parallel containers. dev2 had 19 GB of free memory when checked, so start with 4 test containers at a time. Cluster and performance tests run alone.
+
+## 9. Decisions needed
+
+| # | Question | Recommendation |
+|---|---|---|
+| D1 | Should Kafka consumers live inside `searchd`? It needs `librdkafka`. | Yes, loaded only when a source exists, the way curl is loaded today |
+| D2 | Should `searchd` call language models for chat? PHP uses an extension for the different providers. | Yes, last, in its own library next to the embeddings one |
+| D3 | What happens to features and tests that are about Buddy itself (7.3)? | Retire them in phase 9, as one separate commit you approve |
+| D4 | Accept MySQL type names such as `varchar(20)` in DDL? Buddy has a map, but it does not work today. | Only if you want it as a new feature |
+| D5 | Fixed replies for MySQL statements that mean nothing here (`SHOW ENGINES`, `SHOW EVENTS FROM` and others)? | Keep those that a test or a documented integration uses |
+| D6 | Does the daemon send telemetry itself? | Keep it, same data and same opt-out |
+
+Phases 0 and 1 depend on none of these except D4 and D5.
+
+## 10. Main risks
+
+- **Grammar conflicts.** The parsers run one after another, so a new rule in one can change errors or results of another. Error texts are part of many tests.
+- **Mixed clusters.** During an upgrade some nodes have Buddy and some do not. Sharding must not be managed by both.
+- **Fuzzy ranking.** Expanding the query tree instead of the query text can change weights. The existing tests decide.
+- **Blocking work in the daemon.** Backup, Kafka and language model calls must not occupy search threads.
+- **Crashes.** An error in Buddy killed a helper process; the same error in the daemon stops the server. New modules get fuzzing and sanitizer runs.
+
+## 11. Not verified
+
+- Which tests really need Buddy: known after phase 0.
+- The baseline build on dev2 was still running when this was written.
+- Upgrading existing `system.*` tables created by Buddy.
+- Parts of the Kibana aggregation code and the content of its fixed replies were not read in full.
+- The suggestion problems in phase 5 and the Kafka message loss in phase 8 were found by reading the code, not reproduced.

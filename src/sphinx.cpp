@@ -10993,7 +10993,7 @@ static XQNode_t * ExpandKeyword ( XQNode_t * pNode, const CSphIndexSettings & tS
 
 static bool SkipExpand ( const CSphString & sWord )
 {
-	return ( sWord.Begins("=") || sWord.Begins("*") || sWord.Ends("*") );
+	return ( sWord.Begins("=") || HasWildcards ( sWord.cstr() ) );
 }
 
 void sphQueryExpandKeywords ( XQNode_t ** ppNode, const CSphIndexSettings & tSettings, int iExpandKeywords, bool bWordDict )
@@ -11338,8 +11338,8 @@ bool sphHasExpandableWildcards ( const char * sWord )
 
 bool sphExpandGetWords ( const char * sWord, const ExpansionContext_t & tCtx, ISphWordlist::Args_t & tWordlist )
 {
-	// fix for the case '=*term' that should count as infix
-	if ( sWord[0]=='=' && sWord[1]=='*' )
+	// fix for the cases '=*term', '=?term', '=%term' that should count as infix
+	if ( sWord[0]=='=' && sphIsWild ( sWord[1] ) )
 		sWord++;
 
 	if ( !sphIsWild ( *sWord ) || tCtx.m_iMinInfixLen==0 )

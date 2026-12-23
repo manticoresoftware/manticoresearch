@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>queries to system tables</name>
+
+<requires>
+<force-rt/>
+<http/>
+</requires>
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+}
+</config>
+
+<queries>
+<sphinxql>CREATE TABLE sys_user ( title text, price int )</sphinxql>
+<sphinxql>CREATE TABLE sys_user2 ( title text )</sphinxql>
+
+<!-- the rows come from a job of its own, which needs the session of the client -->
+<sphinxql>SELECT * FROM @@system.tables ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT * FROM @@system.tables LIMIT 1</sphinxql>
+<sphinxql>SELECT * FROM @@system.tables LIMIT 0</sphinxql>
+<sphinxql>SELECT * FROM @@system.tables WHERE id=100</sphinxql>
+<sphinxql>SELECT * FROM @@system.tables.@table</sphinxql>
+<sphinxql>SELECT * FROM sys_user.@table</sphinxql>
+<sphinxql>SELECT chunk_id, indexed_documents FROM sys_user.@status</sphinxql>
+<sphinxql>INSERT INTO sys_user VALUES (1,'first',10)</sphinxql>
+<sphinxql>FLUSH RAMCHUNK sys_user</sphinxql>
+<sphinxql>SELECT chunk_id, indexed_documents FROM sys_user.@status</sphinxql>
+
+<sphinxql>
+SELECT * FROM @@system.tables FACET type;;
+</sphinxql>
+<query endpoint="sql" method="POST">query=SELECT * FROM @@system.tables ORDER BY id ASC</query>
+
+<!-- given up after the job has started -->
+<sphinxql>SELECT * FROM @@system.tables OPTION cutoff=1</sphinxql>
+<sphinxql>SELECT no_such_function(id) FROM @@system.tables</sphinxql>
+<sphinxql>SELECT no_such_function(id) FROM @@system.threads</sphinxql>
+<sphinxql>SELECT no_such_function(id) FROM @@system.sessions</sphinxql>
+<sphinxql>SELECT no_such_column FROM @@system.tables</sphinxql>
+<sphinxql>SELECT * FROM @@system.tables WHERE no_such_column=1</sphinxql>
+<sphinxql>SELECT * FROM @@system.tables ORDER BY no_such_column ASC</sphinxql>
+<sphinxql>SELECT no_such_function(id) FROM @@system.tables.@table</sphinxql>
+<sphinxql>SELECT no_such_function(id) FROM sys_user.@table</sphinxql>
+<sphinxql>
+SELECT no_such_function(id) FROM @@system.tables FACET type;;
+</sphinxql>
+
+<!-- the feed function reports an error -->
+<sphinxql>SELECT * FROM no_such_table.@table</sphinxql>
+<sphinxql>SELECT * FROM no_such_table.@status</sphinxql>
+<sphinxql>SELECT * FROM no_such_table.@files</sphinxql>
+<sphinxql>SELECT * FROM sys_user.@files OPTION format=nosuch</sphinxql>
+
+<sphinxql>DROP TABLE sys_user</sphinxql>
+<sphinxql>DROP TABLE sys_user2</sphinxql>
+
+<!-- no user tables -->
+<sphinxql>SELECT * FROM @@system.tables</sphinxql>
+<sphinxql>SELECT no_such_function(id) FROM @@system.tables</sphinxql>
+</queries>
+
+</test>

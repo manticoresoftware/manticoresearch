@@ -13,6 +13,7 @@
 #include "dynamic_idx.h"
 #include "sphinxsort.h"
 #include "querycontext.h"
+#include "task_info.h"
 
 using namespace Threads;
 
@@ -50,13 +51,14 @@ protected:
 		if ( !pScheduler )
 			pScheduler = GlobalWorkPool();
 
-		StartJob ( [this, fnFeed = std::move ( m_fnFeed )] () mutable {
+		// feed functions read the client session (user, permissions), so the job runs with the task info of the query
+		StartJob ( myinfo::StickParent ( [this, fnFeed = std::move ( m_fnFeed )] {
 	 		m_tCanProduce.WaitEvent();
 	 		fnFeed ( this );
 	 		m_bProducerFinished.store ( true, std::memory_order_release );
 	 		m_eState.store ( FeedState_e::Idle, std::memory_order_release );
 	 		m_tCanConsume.SetEvent();
-	 	}, pScheduler );
+	 	} ), pScheduler );
 	}
 
 	void PublishAndWait ( FeedState_e eState )
@@ -73,20 +75,16 @@ protected:
 		return m_eState.load ( std::memory_order_acquire );
 	}
 
-	void ReleaseProducerAndWaitForFinish()
+	// The producer calls virtual methods of the feeder until it ends, so the final class has to call this in its destructor.
+	void FinishProducer() noexcept
 	{
-		m_bHaveMoreMatches = false;
-		m_tCanProduce.SetEvent();
-		while ( !m_bProducerFinished.load ( std::memory_order_acquire ) )
-			m_tCanConsume.WaitEvent();
-	}
-
-	void DrainProducer() noexcept
-	{
-		if ( !m_bProducerStarted || m_bProducerFinished.load ( std::memory_order_acquire ) )
+		if ( !m_bProducerStarted )
 			return;
 
-		m_pMatch = nullptr; // ignore any payload while draining
+		m_bHaveMoreMatches = false;
+		m_pMatch = nullptr; // ignore any payload
+
+		// checked only when the producer waits or has ended; right after a release it may be at its last access to this object
 		while ( !m_bProducerFinished.load ( std::memory_order_acquire ) )
 			ReleaseProducerAndWaitChunk();
 	}
@@ -114,7 +112,7 @@ public:
 
 	~GenericFeeder_c() override
 	{
-		DrainProducer();
+		assert ( !m_bProducerStarted || m_bProducerFinished.load ( std::memory_order_relaxed ) );
 	}
 
 	// set upstream match
@@ -136,7 +134,7 @@ public:
 		if ( eState==FeedState_e::RowReady )
 			return m_bHaveMoreMatches;
 
-		ReleaseProducerAndWaitForFinish();
+		FinishProducer();
 		return false;
 	}
 
@@ -194,6 +192,11 @@ public:
 	{
 	}
 
+	~Feeder_c() override
+	{
+		FinishProducer();
+	}
+
 	// collecting schema
 	void SetSchema ( CSphSchema * pSchema )
 	{
@@ -202,7 +205,7 @@ public:
 		auto eState = ReleaseProducerAndWaitChunk();
 		assert ( eState==FeedState_e::SchemaReady || eState==FeedState_e::Idle );
 		if ( eState!=FeedState_e::SchemaReady )
-			ReleaseProducerAndWaitForFinish();
+			FinishProducer();
 	}
 
 	void PrepareFillNextMatch() noexcept override
@@ -485,6 +488,10 @@ public:
 		: GenericFeeder_c ( std::move ( fnFeed ) )
 	{}
 
+	~FeederSchema_c() override
+	{
+		FinishProducer();
+	}
 
 	// collecting schema
 	void SetSchema ( CSphSchema * pSchema )

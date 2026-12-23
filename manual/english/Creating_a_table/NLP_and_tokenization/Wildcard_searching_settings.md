@@ -347,7 +347,9 @@ This setting expands keywords with their exact forms and/or with stars when poss
 * `star` - augment the keyword by adding `*` around it. For instance, `running` will become `(running | *running*)`
 This setting is optional, and the default value is 0 (keywords are not expanded).
 
-Queries against tables with `expand_keywords` feature enabled are internally expanded as follows: if the table was built with prefix or infix indexing enabled, every keyword gets internally replaced with a disjunction of the keyword itself and a respective prefix or infix (keyword with stars). If the table was built with both stemming and [index_exact_words](../../Creating_a_table/NLP_and_tokenization/Morphology.md#index_exact_words) enabled, exact form is also added.
+Queries against tables with `expand_keywords` feature enabled are internally expanded as follows: if the table was built with prefix or infix indexing enabled, every keyword gets internally replaced with a disjunction of the keyword itself and a respective prefix or infix (keyword with stars). If the table was built with [index_exact_words](../../Creating_a_table/NLP_and_tokenization/Morphology.md#index_exact_words) enabled, exact form is also added; stemming is not required for this.
+
+Keywords that already contain a wildcard (`*`, `?`, or `%`) are not expanded: `run?` stays `run?` and does not become `*run?*`. Keywords with the [exact form modifier](../../Searching/Full_text_matching/Operators.md#Exact-form-modifier) (`=run`) are not expanded either, but this requires `index_exact_words=1`.
 
 <!-- intro -->
 ##### SQL:

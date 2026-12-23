@@ -3,6 +3,8 @@ cmake_minimum_required ( VERSION 3.20 )
 add_library ( daemon OBJECT
 		api_search.cpp
 		api_search.h
+		cli_table.cpp
+		cli_table.h
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp
@@ -13,6 +15,10 @@ add_library ( daemon OBJECT
 		logger.h
 		match_iterator.cpp
 		match_iterator.h
+		metrics.cpp
+		crash_log.cpp
+		metrics.h
+		crash_log.h
 		minimize_aggr_result.cpp
 		minimize_aggr_result.h
 		http_log.cpp
@@ -22,6 +28,8 @@ add_library ( daemon OBJECT
 		search_handler.cpp
 		search_handler.h
 		system_tables.cpp
+		telemetry.cpp
+		telemetry.h
 		winservice.cpp
 		winservice.h
 		api_commands.h

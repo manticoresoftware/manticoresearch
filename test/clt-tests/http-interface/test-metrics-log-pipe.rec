@@ -1,0 +1,28 @@
+––– comment –––
+The log may be a pipe, as in Docker. Reading it would wait forever, so it is not read:
+the daemon starts, answers queries and /metrics, and reports no crashes.
+––– comment –––
+––– input –––
+export TELEMETRY=0; echo $TELEMETRY
+––– output –––
+0
+––– input –––
+sed -i 's|^\( *log *=\).*|\1 /dev/stdout|' /etc/manticoresearch/manticore.conf; grep -c ' log = /dev/stdout' /etc/manticoresearch/manticore.conf
+––– output –––
+1
+––– input –––
+searchd --stopwait > /dev/null 2>&1; (searchd --nodetach 2>&1 | cat > /tmp/searchd.out &) ; if timeout 10 grep -qm1 'accepting connections' <(tail -f -n 1000 /tmp/searchd.out); then echo started; else echo timeout; fi
+––– output –––
+started
+––– input –––
+timeout 10 curl -s localhost:9308/metrics | grep '^manticore_searchd_crashes_total'
+––– output –––
+manticore_searchd_crashes_total 0
+––– input –––
+timeout 10 mysql -h0 -P9306 -N -e 'select 1' | tr -cd '0-9'; echo
+––– output –––
+1
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+#!/[0-9]+/!#

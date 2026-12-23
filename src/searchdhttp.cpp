@@ -25,10 +25,14 @@
 #include "tracer.h"
 #include "searchdbuddy.h"
 #include "compressed_http.h"
+#include "daemon/cli_table.h"
 #include "daemon/logger.h"
+#include "daemon/metrics.h"
 #include "daemon/search_handler.h"
 #include "sphinxquery/xqparser.h"
 #include "aggrexpr.h"
+#include "auth/auth.h"
+#include "auth/auth_perms.h"
 #include "auth/auth_proto_http.h"
 #include "auth/auth_proto_mysql.h"
 #include "netfetch.h"
@@ -180,7 +184,8 @@ static Endpoint_t g_dEndpoints[(size_t)EHTTP_ENDPOINT::TOTAL] =
 		{ "cli", nullptr },
 		{ "cli_json", nullptr },
 		{ "_bulk", "_bulk/" },
-		{ "token", nullptr }
+		{ "token", nullptr },
+		{ "metrics", nullptr }
 };
 
 EHTTP_ENDPOINT StrToHttpEndpoint ( const CSphString& sEndpoint ) noexcept
@@ -1854,9 +1859,10 @@ class HttpRawSqlHandler_c final: public HttpHandler_c, public HttpOptionTrait_t
 	Str_t m_sQuery;
 
 public:
-	explicit HttpRawSqlHandler_c ( Str_t sQuery, const OptionsHash_t & tOptions )
+	HttpRawSqlHandler_c ( Str_t sQuery, const OptionsHash_t & tOptions, bool bCliTable = false )
 		: HttpOptionTrait_t ( tOptions )
 		, m_sQuery ( sQuery )
+		, m_bCliTable ( bCliTable )
 	{}
 
 	bool Process () final
@@ -1871,6 +1877,9 @@ public:
 		if ( IsBuddyQuery ( m_tOptions ) )
 			session::SetQueryDisableLog();
 
+		if ( m_bCliTable )
+			return ReplyCliTable();
+
 		JsonRowBuffer_c tOut;
 		session::Execute ( m_sQuery, tOut );
 		if ( tOut.IsError() )
@@ -1880,6 +1889,19 @@ public:
 		}
 		BuildReply ( tOut.Finish(), EHTTP_STATUS::_200 );
 		return true;
+	}
+
+private:
+	const bool m_bCliTable;
+
+	// /cli reports errors as a part of the text. A denied statement still gets 403, so it is never passed further
+	bool ReplyCliTable()
+	{
+		StringBuilder_c sReply;
+		EMYSQL_ERR eError = EMYSQL_ERR::UNKNOWN_COM_ERROR;
+		bool bOk = ExecuteCliTable ( m_sQuery, sReply, m_sError, eError );
+		BuildReply ( sReply, eError==EMYSQL_ERR::ACCESS_DENIED_ERROR ? EHTTP_STATUS::_403 : EHTTP_STATUS::_200 );
+		return bOk;
 	}
 };
 
@@ -2819,6 +2841,32 @@ public:
 	bool Process () final;
 };
 
+class HttpMetricsHandler_c final : public HttpHandler_c
+{
+public:
+	bool Process () final
+	{
+		TRACE_CONN ( "conn", "HttpMetricsHandler_c::Process" );
+
+		// the same permission as SHOW STATUS needs
+		CSphString sError;
+		if ( IsAuthEnabled() && !CheckPermsOrBackup ( session::GetUser(), AuthAction_e::SCHEMA, "", true, sError ) )
+		{
+			ReportError ( sError.cstr(), EHTTP_STATUS::_403 );
+			return false;
+		}
+
+		StringBuilder_c sMetrics;
+		BuildMetrics ( sMetrics );
+
+		HttpReplyTrait_t tReply { EHTTP_STATUS::_200, (Str_t)sMetrics };
+		tReply.m_sContentType = "text/plain";
+		tReply.m_bSendHeaders = m_bNeedHttpResponse;
+		ReplyBuf ( tReply, m_dData );
+		return true;
+	}
+};
+
 static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoint, CharStream_c & tSource, Str_t & sQuery, OptionsHash_t & tOptions,
 	http_method eRequestType, bool bCompressed, std::unique_ptr<CharStream_c> & pDecodedSource )
 {
@@ -2890,8 +2938,15 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 		{
 			pOption = tOptions ( "raw_query" );
 			auto tQuery = pOption ? FromStr ( *pOption ) : dEmptyStr;
+			const bool bCliTable = eEndpoint==EHTTP_ENDPOINT::CLI;
+
+			// clients of /cli may send the query as they do to /sql
+			constexpr Str_t sQueryHead { FROMS ( "query=" ) };
+			if ( bCliTable && tQuery.second>=sQueryHead.second && !memcmp ( tQuery.first, sQueryHead.first, sQueryHead.second ) )
+				tQuery = { tQuery.first+sQueryHead.second, tQuery.second-sQueryHead.second };
+
 			SetQuery ( std::move ( tQuery ) );
-			return std::make_unique<HttpRawSqlHandler_c> ( sQuery, tOptions ); // non-json
+			return std::make_unique<HttpRawSqlHandler_c> ( sQuery, tOptions, bCliTable ); // text table or non-json
 		}
 
 	case EHTTP_ENDPOINT::JSON_SEARCH:
@@ -2954,6 +3009,13 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 
 	case EHTTP_ENDPOINT::TOKEN:
 		return std::make_unique<HttpTokenHandler_c> ( tOptions );
+
+	case EHTTP_ENDPOINT::METRICS:
+		// the body is not used, but what is left of it would be read as the next request
+		tSource.ReadAll();
+		if ( tSource.GetError() )
+			return nullptr;
+		return std::make_unique<HttpMetricsHandler_c>();
 
 	case EHTTP_ENDPOINT::TOTAL:
 		SetQuery ( tSource.ReadAll() );
@@ -3024,10 +3086,6 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 		}
 		return tRes;
 	}
-	// will be processed by buddy right after source data got parsed
-	if ( tRes.m_eEndpoint == EHTTP_ENDPOINT::CLI )
-		return tRes;
-
 	pHandler->SetErrorFormat ( bNeedHttpResponse );
 	const bool bJsonEndpoint = [&] {
 		switch ( tRes.m_eEndpoint )
@@ -3037,6 +3095,7 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 		case EHTTP_ENDPOINT::CLI:
 		case EHTTP_ENDPOINT::CLI_JSON:
 		case EHTTP_ENDPOINT::TOKEN:
+		case EHTTP_ENDPOINT::METRICS:
 			return false;
 		default:
 			return true;

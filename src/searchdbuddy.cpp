@@ -828,20 +828,11 @@ static bool SetSessionMeta ( const JsonObj_c & tBudyyReply )
 	return true;
 }
 
-// we call it ALWAYS, because even with absolutely correct result, we still might reject it for '/cli' endpoint if buddy is not available or prohibited
+// we call it ALWAYS; it decides itself whether the result needs buddy
 bool ProcessHttpQueryBuddy ( HttpProcessResult_t & tRes, Str_t sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType )
 {
 	if ( tRes.m_bOk || !HasBuddy() || tRes.m_eEndpoint==EHTTP_ENDPOINT::INDEX || tRes.m_eEndpoint==EHTTP_ENDPOINT::TOKEN || IsBuddyQuery ( hOptions ) || tRes.m_bSkipBuddy )
 	{
-		if ( tRes.m_eEndpoint==EHTTP_ENDPOINT::CLI && !tRes.m_bSkipBuddy )
-		{
-			if ( !HasBuddy() )
-				tRes.m_sError.SetSprintf ( "can not process /cli endpoint without buddy" );
-			else if ( IsBuddyQuery ( hOptions ) )
-				tRes.m_sError.SetSprintf ( "can not process /cli endpoint with User-Agent:Manticore Buddy" );
-			sphHttpErrorReply ( dResult, EHTTP_STATUS::_501, tRes.m_sError.cstr() );
-		}
-
 		assert ( dResult.GetLength()>0 );
 		return tRes.m_bOk;
 	}

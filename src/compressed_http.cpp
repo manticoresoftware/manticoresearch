@@ -101,6 +101,31 @@ bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, int iMaxDec
 }
 
 
+bool GzipCompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes )
+{
+#if WITH_ZLIB
+	const int iGzipWindowBits = MAX_WBITS + 16;
+	const int iMemLevel = 8; // the default of zlib
+	z_stream tDeflate {};
+	if ( deflateInit2 ( &tDeflate, Z_DEFAULT_COMPRESSION, Z_DEFLATED, iGzipWindowBits, iMemLevel, Z_DEFAULT_STRATEGY )!=Z_OK )
+		return false;
+
+	dRes.Resize ( (int)deflateBound ( &tDeflate, sIn.second ) );
+	tDeflate.next_in = (z_const Bytef *)sIn.first;
+	tDeflate.avail_in = sIn.second;
+	tDeflate.next_out = dRes.Begin();
+	tDeflate.avail_out = dRes.GetLength();
+
+	bool bDone = deflate ( &tDeflate, Z_FINISH )==Z_STREAM_END;
+	dRes.Resize ( (int)tDeflate.total_out );
+	deflateEnd ( &tDeflate );
+	return bDone;
+#else
+	return false;
+#endif
+}
+
+
 bool HasGzip()
 {
 #if WITH_ZLIB

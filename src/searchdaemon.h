@@ -1366,6 +1366,7 @@ enum class EHTTP_ENDPOINT : BYTE
 	CLI_JSON,
 	ES_BULK,
 	TOKEN,
+	METRICS,
 
 	TOTAL
 };
@@ -1401,6 +1402,14 @@ void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tRe
 void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffer_c & tReq );
 
 void BuildStatusOneline ( StringBuilder_c& sOut );
+/// rows of SHOW STATUS
+void BuildStatus ( VectorLike & dStatus );
+/// rows of SHOW TABLES for the current user
+void BuildTablesList ( VectorLike & dTables, bool bSystem );
+/// rows of SHOW TABLE ... STATUS; false if there is no such table
+bool BuildTableStatus ( VectorLike & dStatus, const CSphString & sName );
+/// rows of DESCRIBE of a local table
+void DescribeLocalSchema ( VectorLike & dOut, const CSphSchema & tSchema, bool bShowFields );
 
 void UpdateLastMeta ( VecTraits_T<AggrResult_t> tResults, const VecTraits_T<CSphQuery> & dQueries );
 

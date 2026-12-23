@@ -73,6 +73,7 @@
 #include "taskglobalidf.h"
 #include "tasksavestate.h"
 #include "taskflushbinlog.h"
+#include "daemon/telemetry.h"
 #include "taskflushattrs.h"
 #include "taskflushmutable.h"
 #include "taskpreread.h"
@@ -177,7 +178,7 @@ CSphString				g_sBanner;
 CSphString				g_sStatusVersion = szMANTICORE_VERSION;
 CSphString				g_sSecondaryError;
 static std::optional<CSphString>		g_sBuddyPath;
-static bool				g_bTelemetry = env_bool ( "MANTICORE_TELEMETRY" ).value_or ( true );
+static bool				g_bTelemetry = env_bool ( "MANTICORE_TELEMETRY" ).value_or ( true ) && env_bool ( "TELEMETRY" ).value_or ( true );
 static bool				g_bAutoSchema = true;
 static bool				g_bNoChangeCwd = env_exists ( "MANTICORE_NO_CHANGE_CWD" );
 static bool				g_bCwdChanged = false;
@@ -6914,11 +6915,11 @@ CSphVector<NamedIndexType_t> GetAllServedIndexes()
 	return dIndexes;
 }
 
-void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
+void BuildTablesList ( VectorLike & dTable, bool bSystem )
 {
 	auto dIndexes = GetAllServedIndexes();
 	bool bWithClusters = ClusterFlavour();
-	auto fnFilter = [bSystem = pStmt->m_iIntParam==1] ( const NamedIndexType_t& tIdx )
+	auto fnFilter = [bSystem] ( const NamedIndexType_t& tIdx )
 	{
 		bool bIsSystem = tIdx.m_sName.SubString ( 0, 7 ).EqN ("system.");
 		return bSystem == bIsSystem;
@@ -6930,8 +6931,6 @@ void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 	if ( bAuthCheck )
 		sUser = session::GetUser();
 
-	// output the results
-	VectorLike dTable ( pStmt->m_sStringParam, { "Table", "Type" } );
 	for ( auto& dPair : dIndexes )
 	{
 		if ( !fnFilter ( dPair ) )
@@ -6945,6 +6944,13 @@ void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 		else
 			dTable.MatchTuplet( dPair.m_sName.cstr (), szIndexType(dPair.m_eType) );
 	}
+}
+
+void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
+{
+	// output the results
+	VectorLike dTable ( pStmt->m_sStringParam, { "Table", "Type" } );
+	BuildTablesList ( dTable, pStmt->m_iIntParam==1 );
 	tOut.DataTable ( dTable );
 }
 
@@ -11579,30 +11585,39 @@ const char * szIndexType ( IndexType_e eType )
 	}
 }
 
-static void AddPlainIndexStatus ( RowBuffer_i & tOut, const cServedIndexRefPtr_c& pServed, const ServedStats_c& tStats, const CSphString & sName, const CSphString & sPattern )
+static void BuildPlainIndexStatus ( VectorLike & dStatus, const cServedIndexRefPtr_c& pServed, const ServedStats_c& tStats )
 {
 	assert ( pServed );
 	RIdx_c pIndex { pServed };
 	assert ( pIndex );
 
-	VectorLike dStatus ( sPattern );
 	dStatus.MatchTuplet ( "table_type", szIndexType ( pServed->m_eType ) );
 	if ( pServed->m_eType != IndexType_e::TEMPLATE )
 	{
 		AddDiskIndexStatus ( dStatus, pIndex, pServed->m_eType == IndexType_e::RT, pServed->m_eType == IndexType_e::PERCOLATE );
 		tStats.GetIndexQueryStats ( dStatus );
 	}
-	tOut.DataTable ( dStatus );
 }
 
 
-static void AddDistibutedIndexStatus ( RowBuffer_i & tOut, const cDistributedIndexRefPtr_t& pIndex, const CSphString & sName, const CSphString & sPattern )
+static void BuildDistributedIndexStatus ( VectorLike & dStatus, const cDistributedIndexRefPtr_t& pIndex )
 {
 	assert ( pIndex );
-	VectorLike dStatus ( sPattern );
 	dStatus.MatchTuplet( "table_type", szIndexType ( pIndex->GetType() ) );
 	pIndex->m_tStats.GetIndexQueryStats ( dStatus );
-	tOut.DataTable ( dStatus );
+}
+
+
+bool BuildTableStatus ( VectorLike & dStatus, const CSphString & sName )
+{
+	if ( auto pServed = GetServed ( sName ) )
+		BuildPlainIndexStatus ( dStatus, pServed, *pServed->m_pStats );
+	else if ( auto pDist = GetDistr ( sName ) )
+		BuildDistributedIndexStatus ( dStatus, pDist );
+	else
+		return false;
+
+	return true;
 }
 
 void HandleMysqlShowIndexStatus ( RowBuffer_i& tOut, const SqlStmt_t& tStmt )
@@ -11632,7 +11647,11 @@ void HandleMysqlShowIndexStatus ( RowBuffer_i& tOut, const SqlStmt_t& tStmt )
 				tOut.DataTable ( dStatus );
 			} );
 		} else
-			AddPlainIndexStatus ( tOut, pServed, *pServed->m_pStats, tStmt.m_sIndex, tStmt.m_sStringParam );
+		{
+			VectorLike dStatus ( tStmt.m_sStringParam );
+			BuildPlainIndexStatus ( dStatus, pServed, *pServed->m_pStats );
+			tOut.DataTable ( dStatus );
+		}
 		return;
 	}
 
@@ -11641,7 +11660,9 @@ void HandleMysqlShowIndexStatus ( RowBuffer_i& tOut, const SqlStmt_t& tStmt )
 	if ( pIndex )
 	{
 		pIndex->m_tStats.IncCmd ( SEARCHD_COMMAND_STATUS );
-		AddDistibutedIndexStatus ( tOut, pIndex, tStmt.m_sIndex, tStmt.m_sStringParam );
+		VectorLike dStatus ( tStmt.m_sStringParam );
+		BuildDistributedIndexStatus ( dStatus, pIndex );
+		tOut.DataTable ( dStatus );
 	} else
 	{
 		tOut.Error ( "SHOW TABLE STATUS requires an existing table" );
@@ -16305,7 +16326,7 @@ void ConfigureSearchd ( const CSphConfig & hConf, bool bNeedPIDFile, bool bTestM
 		sphWarning ( "%s", sWarning.cstr() );
 
 	g_sBuddyPath = hSearchd.OptStr ( "buddy_path" );
-	g_bTelemetry = ( hSearchd.GetInt ( "telemetry", g_bTelemetry ? 1 : 0 )!=0 );
+	g_bTelemetry = g_bTelemetry && hSearchd.GetInt ( "telemetry", 1 )!=0; // any opt-out wins over the others
 	g_bAutoSchema = ( hSearchd.GetInt ( "auto_schema", g_bAutoSchema ? 1 : 0 )!=0 );
 
 	SetAccurateAggregationDefault ( hSearchd.GetInt ( "accurate_aggregation", GetAccurateAggregationDefault() )!=0 );
@@ -17581,6 +17602,10 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	// otherwise daemon generates warning message that counts as bad daemon restart by ubertest
 	if ( bWithBuddy.value_or (!bTestMode) )
 		BuddyStart ( g_sBuddyPath, PluginGetDir(), dListenerDescs, g_bTelemetry, MaxChildrenThreads(), g_sConfigFile, RealPath ( GetDataDirInt() ) );
+
+	// test runs must not report anything
+	if ( g_bTelemetry && !bTestMode )
+		StartTelemetry();
 
 	g_bJsonConfigLoadedOk = true;
 

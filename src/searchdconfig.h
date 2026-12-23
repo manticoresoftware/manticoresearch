@@ -94,6 +94,8 @@ struct IndexDesc_t
 // load data from internal config on daemon start
 bool		LoadConfigInt ( const CSphConfig & hConf, const CSphString & sConfigFile, CSphString & sError );
 bool		SaveConfigInt ( CSphString & sError );
+// names of all tables of manticore.json, both served and not
+StrVec_t	GetSavedTableNames();
 struct DistributedIndex_t;
 IndexDescDistr_t GetDistributedDesc ( const DistributedIndex_t & tDist );
 

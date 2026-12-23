@@ -432,7 +432,9 @@ Nothing is open.
   - `vector-knn/test-knn-search-by-doc-id.rec`: the number patterns accept both forms. The daemon's form for vectors is pinned by `vector-knn/test-knn-validation.rec`.
   - `buddy-plugins/test-fuzzy-trailing-semicolon.rec`: key order and line breaks.
   - `bugs/3832-fuzzy-cli-json-multiquery.rec`: the same, and one more difference. For `SELECT ... option fuzzy=1; SHOW META` Buddy lost the second result. The daemon returns both, as for every other pair of statements.
-- **The full functional suite runs after every merge.** `test_505` failed on the branch without being noticed, because only the tests of the merged statements were run. On the test server the original daemon fails `test_241` (its agent on a unix socket does not start) and `test_309`, `test_310`, `test_311` (another Jieba dictionary than the recorded one). The branch fails these four with the same differences, and they are no regressions. Any other failure is.
+- **The full functional suite runs after every merge.** `test_505` failed on the branch without being noticed, because only the tests of the merged statements were run. On the test server the original daemon fails `test_241` (its agent on a unix socket does not start) and `test_309`, `test_310`, `test_311` (another Jieba dictionary than the recorded one). In a run of all odd test numbers it also fails `test_445`, `test_451`, `test_513` and `test_541` with `agent closed connection`; these pass in a small group, so they depend on tests that run before them. The branch fails the same eight, and they are no regressions. Any other failure is.
+- `integrations/dbeaver/test-integrations-dbeaver.rec` expects an empty reply to `SELECT COUNT(*) as table_count, 'tables' as type FROM information_schema.tables`, because Buddy answered with nothing. The daemon answers with the number of tables, so the expected output of this one statement changes.
+- `information_schema.columns` gives MySQL type names (`VARCHAR`, `INT UNSIGNED`) to every client. Buddy did so only if the text of the query contained `DBeaver` or `HeidiSQL`. `DESCRIBE` keeps Manticore's names.
 
 ## 10. Main risks
 

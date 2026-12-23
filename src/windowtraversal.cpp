@@ -311,7 +311,117 @@ MatchWindowResult_t IteratorWindow_c::FillOr ( const MatchWindow_t & tWindow, DW
 	} );
 }
 
+
+// Intersects completed query windows with the filter's sorted row IDs.
+class FilteredWindows_c final : public CountWindowIterator_i
+{
+public:
+							FilteredWindows_c ( QueryNode_i & tRoot, CountWindowIterator_i & tSource, std::unique_ptr<MatchWindow_c> pFilter );
+
+	CountWindow_t *			NextWindow() override;
+	bool					CheckContinue() override	{ return m_tSource.CheckContinue(); }
+	const char *			GetName() const override	{ return m_tSource.GetName(); }
+
+private:
+	QueryNode_i &					m_tRoot;
+	CountWindowIterator_i &			m_tSource;
+	std::unique_ptr<MatchWindow_c>	m_pFilter;
+	CSphVector<RowID_t>				m_dRows;
+	RowID_t							m_tNext = 0;
+
+	bool					IntersectRows ( CountWindow_t & tWindow );
+	bool					IntersectBitmap ( CountWindow_t & tWindow );
+};
+
+
+FilteredWindows_c::FilteredWindows_c ( QueryNode_i & tRoot, CountWindowIterator_i & tSource, std::unique_ptr<MatchWindow_c> pFilter )
+	: m_tRoot ( tRoot )
+	, m_tSource ( tSource )
+	, m_pFilter ( std::move(pFilter) )
+{}
+
+
+bool FilteredWindows_c::IntersectRows ( CountWindow_t & tWindow )
+{
+	if ( !tWindow.m_iRows )
+		return false;
+
+	// Several batches may share a base. Consume the filter only through
+	// the last row in this batch so later batches can reuse its lookahead.
+	const RowID_t * pRows = tWindow.m_pRows;
+	const RowID_t tFirst = pRows[0];
+	const uint64_t uEnd = uint64_t(pRows[tWindow.m_iRows-1])+1;
+	assert ( uEnd<=uint64_t(tFirst)+CountWindow_t::ROWS );
+
+	DWORD dBits[CountWindow_t::WORDS] = {};
+	const auto tResult = m_pFilter->FillOr ( { tFirst, tFirst, uEnd }, dBits );
+	m_tNext = tResult.m_bStopped ? INVALID_ROWID : tResult.m_tNext;
+	if ( tResult.m_bStopped || !tResult.m_iRows )
+		return false;
+
+	// Compact into our own buffer because the source rows are borrowed.
+	m_dRows.Resize(tWindow.m_iRows);
+
+	int iMatches = 0;
+	for ( int i=0; i<tWindow.m_iRows; ++i )
+	{
+		DWORD uOffset = pRows[i]-tFirst;
+		m_dRows[iMatches] = pRows[i];
+		iMatches += (dBits[uOffset>>5]>>(uOffset&31)) & 1;
+	}
+
+	tWindow.m_pRows = m_dRows.Begin();
+	tWindow.m_iRows = iMatches;
+	return iMatches!=0;
+}
+
+
+bool FilteredWindows_c::IntersectBitmap ( CountWindow_t & tWindow )
+{
+	const uint64_t uEnd = Min ( uint64_t(tWindow.m_tBase)+CountWindow_t::ROWS, uint64_t(INVALID_ROWID) );
+	const auto tResult = m_pFilter->FillAnd ( { tWindow.m_tBase, tWindow.m_tBase, uEnd }, tWindow.m_dBits );
+	m_tNext = tResult.m_bStopped ? INVALID_ROWID : tResult.m_tNext;
+	return !tResult.m_bStopped && tResult.m_iRows;
+}
+
+
+CountWindow_t * FilteredWindows_c::NextWindow()
+{
+	if ( !m_tNext )
+		m_tNext = m_pFilter->AdvanceTo(0).m_tNext;
+
+	while ( m_tNext!=INVALID_ROWID )
+	{
+		// Skip ranges with no filter matches before asking the root to evaluate them.
+		m_tRoot.HintRowID(m_tNext);
+
+		auto * pWindow = m_tSource.NextWindow();
+		if ( !pWindow )
+			return nullptr;
+
+		if ( pWindow->m_pRows ? IntersectRows(*pWindow) : IntersectBitmap(*pWindow) )
+			return pWindow;
+	}
+
+	return nullptr;
+}
+
 } // namespace
+
+
+std::unique_ptr<CountWindowIterator_i> CreateFilteredWindows ( QueryNode_i & tRoot, RowidIterator_i & tIterator )
+{
+	auto * pSource = tRoot.GetCountWindows();
+	if ( !pSource )
+		return nullptr;
+
+	PostingWindowContext_t tContext { pSource, [] ( void * p ) { return static_cast<CountWindowIterator_i *>(p)->CheckContinue(); } };
+	auto pFilter = CreateIteratorWindow ( tIterator, tContext );
+	if ( !pFilter )
+		return nullptr;
+
+	return std::make_unique<FilteredWindows_c> ( tRoot, *pSource, std::move(pFilter) );
+}
 
 
 std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext )

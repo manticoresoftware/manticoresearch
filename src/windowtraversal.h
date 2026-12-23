@@ -16,6 +16,10 @@
 #include <iterator>
 
 
+// Intersects the root's count windows with an ordered filter iterator.
+std::unique_ptr<CountWindowIterator_i> CreateFilteredWindows ( QueryNode_i & tRoot, RowidIterator_i & tIterator );
+
+
 // Exposes a filter iterator's ordered row ID blocks as a forward-only membership cursor.
 std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext );
 

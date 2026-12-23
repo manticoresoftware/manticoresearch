@@ -1357,16 +1357,6 @@ public:
 		return bool(m_pProducer);
 	}
 
-	bool SetIterator ( RowidIterator_i & tIterator ) override
-	{
-		// Appending a conjunct to an OR or quorum would change its semantics.
-		if ( IS_QUORUM || (!IS_AND && m_dTerms.GetLength()!=1) || m_pProducer || m_pOrFilter || m_pIteratorWindow )
-			return false;
-
-		m_pIteratorWindow = CreateIteratorWindow ( tIterator, CursorContext() );
-		return bool(m_pIteratorWindow);
-	}
-
 	CountWindow_t * NextWindow() override
 	{
 		if ( m_pOrFilter )
@@ -1386,7 +1376,7 @@ public:
 
 		if constexpr ( IS_QUORUM )
 			return FillQuorumWindow();
-		else if ( IS_AND || m_pIteratorWindow )
+		else if constexpr ( IS_AND )
 			return FillAndWindow();
 		else
 			return FillOrWindow(m_dTerms);
@@ -1410,8 +1400,6 @@ public:
 	void Reset ( const ISphQwordSetup & tSetup ) override
 	{
 		ResetWindow(tSetup);
-		m_dAndChildren.Resize(0);
-		m_pIteratorWindow.reset();
 		m_pProducer.reset();
 		m_pOrFilter = nullptr;
 		m_iFilteredRead = m_iFilteredCount = 0;
@@ -1541,8 +1529,6 @@ private:
 	RowID_t					m_tFilteredNext = 0;
 	RowID_t					m_tFilteredHint = 0;
 	CSphFixedVector<Term_t> m_dTerms;
-	std::unique_ptr<MatchWindow_c> m_pIteratorWindow;
-	CSphVector<MatchWindow_c *> m_dAndChildren;
 	std::unique_ptr<PostingProducer_i> m_pProducer;
 	int						m_iThreshold = 1;
 	bool					m_bDistinct = true;
@@ -1559,7 +1545,7 @@ private:
 
 	// Only candidates surviving the materialized clauses are probed. A cursor
 	// that jumps ahead lets us discard all candidates before its next posting.
-	bool ProbeCandidates ( int iFirstChild )
+	bool ProbeCandidates ( int iFirstTerm )
 	{
 		RowID_t tSkipTo = 0;
 		for ( int iWord=0; iWord<CountWindow_t::WORDS; ++iWord )
@@ -1571,9 +1557,9 @@ private:
 				uBits &= uBits-1;
 				const RowID_t tRow = m_tWindow.m_tBase+iWord*32+sphLog2(uBit)-1;
 				bool bMatch = tRow>=tSkipTo;
-				for ( int i=iFirstChild; bMatch && i<m_dAndChildren.GetLength(); ++i )
+				for ( int i=iFirstTerm; bMatch && i<m_dTerms.GetLength(); ++i )
 				{
-					const auto tResult = m_dAndChildren[i]->Probe(tRow);
+					const auto tResult = m_dTerms[i].m_pCursor->Probe(tRow);
 					m_bStopped |= tResult.m_tState.m_bStopped;
 					if ( m_bStopped )
 						return false;
@@ -1591,11 +1577,11 @@ private:
 		return true;
 	}
 
-	bool AdvanceAndChildren ( RowID_t & tFirst )
+	bool AdvanceAndTerms ( RowID_t & tFirst )
 	{
-		for ( auto * pChild : m_dAndChildren )
+		for ( auto & tTerm : m_dTerms )
 		{
-			const auto tResult = pChild->AdvanceTo(tFirst);
+			const auto tResult = tTerm.m_pCursor->AdvanceTo(tFirst);
 			m_bStopped |= tResult.m_bStopped;
 			if ( m_bStopped || tResult.m_tNext==INVALID_ROWID || tResult.m_tNext>m_tBounds.m_tMaxRowID )
 				return false;
@@ -1610,17 +1596,17 @@ private:
 	{
 		m_tWindow.m_pRows = nullptr;
 		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
-		const auto tLead = m_dAndChildren[0]->FillOr ( tRange, m_tWindow.m_dBits );
+		const auto tLead = m_dTerms[0].m_pCursor->FillOr ( tRange, m_tWindow.m_dBits );
 		m_bStopped |= tLead.m_bStopped;
 		if ( m_bStopped )
 			return false;
 
 		int iRows = tLead.m_iRows;
 		const int iThreshold = Max ( 1, int(tRange.m_uEnd-tRange.m_tMin)/32 );
-		int iChild = 1;
-		for ( ; iChild<m_dAndChildren.GetLength() && iRows>=iThreshold; ++iChild )
+		int iTerm = 1;
+		for ( ; iTerm<m_dTerms.GetLength() && iRows>=iThreshold; ++iTerm )
 		{
-			const auto tResult = m_dAndChildren[iChild]->FillAnd ( tRange, m_tWindow.m_dBits );
+			const auto tResult = m_dTerms[iTerm].m_pCursor->FillAnd ( tRange, m_tWindow.m_dBits );
 			m_bStopped |= tResult.m_bStopped;
 			if ( m_bStopped )
 				return false;
@@ -1628,7 +1614,7 @@ private:
 			iRows = tResult.m_iRows;
 		}
 
-		if ( iRows && iChild<m_dAndChildren.GetLength() && !ProbeCandidates(iChild) )
+		if ( iRows && iTerm<m_dTerms.GetLength() && !ProbeCandidates(iTerm) )
 			return false;
 
 		return iRows && bitmap::Count ( m_tWindow.m_dBits, CountWindow_t::WORDS );
@@ -1636,21 +1622,10 @@ private:
 
 	CountWindow_t * FillAndWindow()
 	{
-		// Terms are ordered by document frequency. Probe the filter iterator
-		// only for surviving rows when the term intersection becomes sparse.
-		if ( m_dAndChildren.IsEmpty() )
-		{
-			for ( auto & tTerm : m_dTerms )
-				m_dAndChildren.Add ( tTerm.m_pCursor.get() );
-
-			if ( m_pIteratorWindow )
-				m_dAndChildren.Add ( m_pIteratorWindow.get() );
-		}
-
 		while ( CheckInterrupted() )
 		{
 			RowID_t tFirst = m_tBounds.m_tMinRowID;
-			if ( !AdvanceAndChildren(tFirst) )
+			if ( !AdvanceAndTerms(tFirst) )
 				return nullptr;
 
 			m_tWindow.m_tBase = tFirst & ~(RowID_t(CountWindow_t::ROWS)-1);

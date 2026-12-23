@@ -12,6 +12,7 @@
 
 #include "sphinxsearch.h"
 #include "searchnode.h"
+#include "windowtraversal.h"
 #include "querycontext.h"
 #include "sphinxplugin.h"
 #include "sphinxqcache.h"
@@ -215,6 +216,7 @@ public:
 
 protected:
 	std::unique_ptr<QueryNode_i>	m_pRoot;
+	std::unique_ptr<CountWindowIterator_i> m_pFilteredWindows;
 	bool						m_bCountOnly = false;
 	ExtNode_i *					m_pOriginalRoot = nullptr;	// owned by the SI wrapper until Reset
 	WindowDocsAdapter_i *		m_pWindowAdapter = nullptr;	// optional adapter below the SI wrapper
@@ -255,13 +257,17 @@ protected:
 		{
 		case EXTRA_SET_ITERATOR:
 		{
-			assert ( !m_pOriginalRoot );
+			assert ( !m_pOriginalRoot && !m_pFilteredWindows );
 			DisableCaching();
 
 			auto * pIterator = static_cast<RowidIterator_i *>(*ppResult);
 			auto * pWindows = m_pRoot->GetCountWindows();
-			if ( m_bCountOnly && pWindows && pWindows->SetIterator(*pIterator) )
-				return true;
+			if ( m_bCountOnly && pWindows )
+			{
+				m_pFilteredWindows = CreateFilteredWindows ( *m_pRoot, *pIterator );
+				if ( m_pFilteredWindows )
+					return true;
+			}
 
 			if ( !m_pRoot->GetDocsNode() && pWindows )
 			{
@@ -825,6 +831,7 @@ void ExtRanker_c::Reset ( const ISphQwordSetup & tSetup )
 	// A consumer can stop partway through the last filtered batch.
 	m_pDoclist = nullptr;
 	m_pHitlist = nullptr;
+	m_pFilteredWindows.reset();
 
 	if ( m_pRoot )
 		m_pRoot->Reset(tSetup);
@@ -1341,9 +1348,8 @@ int64_t ExtRanker_T<USE_BM25>::CountDocs ( const DeadRowMap_Disk_c * pDeadRows )
 	// the node tree decides the match; only attribute filters need a row, and nothing needs a CSphMatch
 	const bool bFilter = m_pCtx->m_pFilter || !m_pCtx->m_dCalcFilter.IsEmpty();
 
-	// Inspect the current root, not m_pOriginalRoot: an SI wrapper owns filters
-	// which may already have been removed from the query context.
-	auto * pWindows = m_pRoot->GetCountWindows();
+	// The SI predicate has already been removed from the residual filters.
+	auto * pWindows = m_pFilteredWindows ? m_pFilteredWindows.get() : m_pRoot->GetCountWindows();
 	if ( pWindows )
 		return CountDocsWindowed ( *pWindows, pDeadRows, bFilter );
 

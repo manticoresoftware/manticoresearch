@@ -208,9 +208,10 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 
 ### Phase 1. Statements and grammar
 
-- [ ] Fix the `PUT /<table>` data loss, with a new test.
-- [ ] DDL: accept `manticore.` like the main grammar does.
-- [ ] The logic of `EmptyString`: the statements it accepts for MySQL clients work through the grammars. Its prefix matching is not moved. `CREATE CLUSTER IF NOT EXISTS`.
+- [x] Fix the `PUT /<table>` data loss, with a new test (`test_549`).
+- [x] DDL: accept `manticore.` like the main grammar does (`DdlParser_c::AddTableOfDb`, tests in `test_429`).
+- [x] The logic of `EmptyString`: the statements it accepts for MySQL clients work through the grammars. Its prefix matching is not moved: a statement with something wrong after a known beginning is an error now. Tests in `test_429`.
+- [x] `CREATE CLUSTER IF NOT EXISTS`: the check is made in `ClusterCreate` under the lock of cluster operations. Test: `replication/test-create-cluster-if-not-exists.rec`.
 - [ ] Table alias in `WHERE`, `ORDER BY`, `GROUP BY`.
 - [ ] `ALTER TABLE ... RENAME`: keep external files and cluster rules (`bugs/4176-rename-rt-externals.rec`).
 - [ ] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`.
@@ -266,7 +267,7 @@ Buddy keeps a queue of SQL strings in `system.sharding_queue` and checks it ever
 - the master is derived from the cluster's own membership view, without a separate heartbeat;
 - every node compares the wanted layout with what it has and does its own part. This can be repeated safely after a restart.
 
-- [ ] Design document, covering node loss, node return, `rf=1`, interrupted moves and clusters where some nodes still run Buddy.
+- [x] Design (section 6.4), covering node loss, node return, `rf=1`, interrupted moves and clusters where some nodes still run Buddy.
 - [ ] Grammar for `shards`, `rf`, `timeout` and cluster prefixes; create and drop.
 - [ ] Placement: port the cases from `Util*Test.php`.
 - [ ] Rebalance and recovery: port the cases from the outage, rebalance and rollback tests.
@@ -289,6 +290,63 @@ Starts only when the whole work list passes without Buddy.
 - [ ] Decide whether `buddy_path` becomes an error or an ignored setting.
 - [ ] Packaging: `deps.txt`, `cmake/builds/CommonRpm.cmake`, `CommonDeb.cmake`, `dist/`, the installer, the Windows installer (no more Docker), CI workflows. Check whether `manticore-executor` is still needed by `manticore-backup` and `manticore-load`.
 - [ ] Documentation: 43 pages in `manual/english` mention Buddy, the changelog aside.
+
+### 6.4 Designs of the large parts
+#### backup
+
+What the user gets: `BACKUP [TABLE|TABLES a, b] TO path [OPTION async=1, compress=1]` answers with one column `Path`, and the `manticore-backup` tool restores the result.
+
+- **Place.** `src/daemon/backup.cpp`; one dispatch line in `ClientSession_c::Execute`. The `backup` rule in `sphinxql_second.y` keeps the path as written and the options.
+- **Reuse.** The per-table part of `FREEZE` and `UNFREEZE` is extracted from its handlers and called from both. Versions come from the getters behind `searchd --version`.
+- **Steps.** Create the directory; check tables; copy config and state; freeze all tables; flush attributes; copy the files of the tables in parallel with a fixed bound, and unfreeze each table when its files are done; write `manifest.json` last. A backup without a manifest is incomplete by definition.
+- **Locks and threads.** A freeze is held by an object that releases it on every path. Copying and compression run on their own small thread pool, never on search threads. No table lock is held while copying: a frozen table does not change its files.
+- **Failures.** The first error stops the copy, all tables are unfrozen and the error is returned. For `async` it goes to the log and the job disappears from `SHOW QUERIES`.
+- **Better than before.** The physical tables of a sharded table are copied too; today their data is missing from the backup.
+- **Tests.** Backup and restore with the tool, compressed and not; a table dropped during the copy; an unwritable path; permissions; a table already frozen by the user stays frozen.
+
+#### Elasticsearch-compatible requests
+
+- **Place.** Routes in `HttpCompatHandler_c::ProcessEndpoints`, before the rule that treats every `GET` as a table name. Storage of saved objects, aliases and templates, and the replies built from table data (`_cat`, `_field_caps`, `_resolve`, `_mget`), go to separate files next to it.
+- **Storage.** The tables `system.kibana_entities`, `system.kibana_aliases` and `system.kibana_templates` stay, with the same columns and document ids, so existing installations keep their objects. Values are written through the insert path as values, never as SQL text.
+- **Permissions.** Checked for the index named in the request before a `system.` table is touched. Lists show only tables the user can read.
+- **Replies.** Where a test in the CI list expects a reply, that reply is the contract, including `PUT /_template/<name>` with `mappings`. Fixed replies are data files in `src/http`, as `log_management.h` is.
+- **Nested aggregations.** `JsonAggr_t` gets children. For every level one grouped query runs over the grouping columns of that level and the levels above it, in one batch, as facets do today. The reply is assembled from parent to child. Bucket kinds that exist on one level (terms, histogram, date histogram, ranges) work on every level. The number of buckets per level and the depth are limited.
+
+#### sharding
+
+What the user gets: the same statements, options, errors, table names and system tables. What changes: no queue of SQL text, no heartbeat table, no master that can be lost.
+
+- **State.** `system.sharding_table` and `system.sharding_state` stay readable with their columns, because tests and users read them; `system.sharding_queue` stays as an empty table for the same reason. The layout of a table is one record in `system.sharding_state` with a version number.
+- **Order.** A change of layout is a replicated command (new `ReplCmd_e`) with total order, like `CLUSTER_ALTER_UPDATE`. It carries the version it was computed from. A node that already has a newer version refuses it. So two nodes that react to the same event cannot both win.
+- **Doing the work.** Each node runs one task that compares the wanted layout with its own tables and makes one step at a time: create a shard table, join or leave an internal cluster, replace the distributed definition in one step, drop what is no longer wanted. Every step may be repeated. After a restart the task starts again from the comparison.
+- **Who decides.** The first node of the cluster's current primary view, in sorted order, computes a new layout when the view changes. `SHOW SHARDING MASTER` shows this node. A node without a primary view decides nothing.
+- **Placement.** Buddy's algorithm exactly, with its unit cases ported to `src/gtests`.
+- **Moving data.** With `rf>=2` a new replica joins the shard's internal cluster; the old replica is removed only after the new one is synced and the new definition is active everywhere. With `rf=1` a shard is moved through a temporary cluster, only between living nodes.
+- **CREATE and DROP** answer after every living node reports the version done, or with the timeout error. A failed step is reported as an error; today it can be reported as success.
+- **Locks.** No lock is held while waiting for another node. `g_tCreateTableMutex` covers only local steps.
+- **Upgrade.** On start, tables created by Buddy are read from `system.sharding_table` and get version 1. A node does not control layouts while a node in the cluster is of a version without this command.
+- **Log lines** that the tests look for keep their text.
+- **Failure cases to test.** Node lost before, during and after a change; the deciding node lost during a change; a node that returns with old tables; two changes at once; a full cluster restart; a cluster without a majority; `rf=1` with a dead node.
+
+#### Kafka
+
+- **Place.** `src/daemon/kafka_source.cpp` for statements and state, `kafka_consumer.cpp` for consuming. `librdkafka` is loaded at run time when the first source needs it, as curl is.
+- **State.** The system tables of Buddy stay, with their columns: grants name them. The buffer table stays, because the view's `SELECT` runs over it.
+- **Consuming.** One background thread per consumer waits for Kafka. The work on a batch runs in the daemon's coroutines: write the batch to the buffer, run the view's parsed query, write the rows to the destination, commit the offset, empty the buffer. The offset is committed only after the destination has the rows. A failed batch is tried again after a growing pause and is visible in the log.
+- **Consistency.** Delivery is at least once. Rows with an `id` are replaced, so a repeated batch does not duplicate them.
+- **Permissions.** As today on the system tables, and also `WRITE` on the destination when the view is created.
+- **Stopping.** Suspend, drop and shutdown stop the consumer between batches and leave the consumer group.
+- **Clusters.** Consumers run where the source was created. The definition is not replicated, as today.
+- **Test that cannot pass as written.** `integrations/kafka/test-integration-kafka-auth.rec` waits for the text of Buddy's HTTP request in the log. That wait is a wait for Buddy, so it is replaced when Buddy is removed.
+
+#### chat
+
+- **Place.** `src/daemon/chat.cpp` for the statements, models and history, `llm_client.cpp` for the requests to the language model through the daemon's curl code.
+- **State.** `system.chat_model_<name>` and `system.chat_history_<name>` stay as they are.
+- **Flow.** The same steps, limits, prompts and errors as in Buddy. Retrieval fills a search query object directly; no SQL text is built from user input.
+- **Threads.** The request to the language model is awaited by a coroutine without holding a table or a worker thread. The timeout of the model limits it, and closing the client connection ends it.
+- **Secrets.** `api_key` never appears in replies, logs or error texts.
+- **Tests.** A small local server plays the language model, as the existing tests do.
 
 ## 7. Tests
 

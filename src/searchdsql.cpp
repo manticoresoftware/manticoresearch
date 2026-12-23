@@ -272,6 +272,14 @@ void SqlParserTraits_c::SetIndex ( const CSphString& sIndex ) const
 }
 
 
+// where the table list is in the query, to forward the statement to agents with their table names
+void SqlParserTraits_c::SetListPosition ( const SqlNode_t& tNode ) const
+{
+	m_pStmt->m_iListStart = tNode.m_iStart;
+	m_pStmt->m_iListEnd = tNode.m_iEnd;
+}
+
+
 void SqlParserTraits_c::Comment ( const SqlNode_t& tNode ) const
 {
 }
@@ -417,10 +425,12 @@ public:
 	/// (i think there should be a simpler way to track these though)
 	void			SetSelect ( SqlNode_t * pStart, SqlNode_t * pEnd=NULL );
 	bool			AddSchemaItem ( SqlNode_t * pNode );
+	bool			SetPartialReplace ( const SqlNode_t & tSet );
 	bool			SetMatch ( const SqlNode_t & tValue );
 	bool			AddMatch ( const SqlNode_t & tValue, const SqlNode_t & tIndex );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
+	bool			SetKNNByDocId ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tDocId, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			SetHybridMatch ( const SqlNode_t & tText, const SqlNode_t & tAttr, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			SetHybridMatch ( const SqlNode_t & tText, const CSphVector<CSphNamedVariant> * pOpts );
 	void			AliasLastWhereItem ( const SqlNode_t & tAlias );
@@ -1345,6 +1355,31 @@ void SqlParser_c::AliasLastItem ( SqlNode_t * pAlias )
 }
 
 
+// only REPLACE ... SET ... WHERE id=N is supported; anything else fails as if SET were not known
+bool SqlParser_c::SetPartialReplace ( const SqlNode_t & tSet )
+{
+	const CSphQuery & tQuery = m_pStmt->m_tQuery;
+	const bool bOneDocId = tQuery.m_dFilters.GetLength()==1
+		&& tQuery.m_dFilterTree.GetLength()<=1
+		&& tQuery.m_sQuery.IsEmpty()
+		&& tQuery.m_dKnnSettings.IsEmpty()
+		&& tQuery.m_dFilters[0].m_sAttrName==sphGetDocidName()
+		&& tQuery.m_dFilters[0].m_eType==SPH_FILTER_VALUES
+		&& !tQuery.m_dFilters[0].m_bExclude
+		&& tQuery.m_dFilters[0].m_dValues.GetLength()==1;
+
+	if ( m_pStmt->m_eStmt!=STMT_REPLACE || !bOneDocId )
+	{
+		m_pLastTokenStart = m_pBuf + tSet.m_iStart;
+		yyerror ( this, "syntax error, unexpected SET, expecting VALUES" );
+		return false;
+	}
+
+	m_pStmt->m_eStmt = STMT_REPLACE_SET;
+	return true;
+}
+
+
 void SqlParser_c::AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & tNode )
 {
 	SqlInsert_t & tIns = dVec.Add();
@@ -2132,6 +2167,18 @@ bool SqlParser_c::SetKNN ( const SqlNode_t & tAttr, int iK, const SqlNode_t & tV
 	m_eLastWhereItem = LastWhereItem_e::KNN;
 	m_iLastWhereItemKnn = m_pQuery->m_dKnnSettings.GetLength() - 1;
 
+	return true;
+}
+
+
+bool SqlParser_c::SetKNNByDocId ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tDocId, const CSphVector<CSphNamedVariant> * pOpts )
+{
+	SqlNode_t tNoValues;
+	tNoValues.m_iValues = -1;
+	if ( !SetKNN ( tAttr, tK, tNoValues, pOpts, false ) )
+		return false;
+
+	m_pQuery->m_dKnnSettings.Last().m_tDocId = tDocId.m_bNegative ? tDocId.GetValueInt() : (DocID_t)tDocId.GetValueUint();
 	return true;
 }
 

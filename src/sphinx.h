@@ -562,6 +562,7 @@ struct KnnSearchSettings_t
 	float			m_fOversampling = 3.0f;	///< KNN oversampling
 	knn::HNSWTerminationPolicy_e m_eTerminationPolicy = knn::HNSWTerminationPolicy_e::QUANTILE;  ///< HNSW termination policy
 	CSphVector<float> m_dVec;				///< KNN anchor vector
+	std::optional<DocID_t>	m_tDocId;	///< take the anchor vector from this document; resolved by the coordinator
 	std::optional<CSphString> m_sEmbStr;	///< string to generate embeddings from
 	CSphString		m_sAlias;				///< user-assigned alias for fusion_weights referencing
 

@@ -6,6 +6,8 @@ add_library ( daemon OBJECT
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp
+		distr_maintenance.cpp
+		distr_maintenance.h
 		failures_log.cpp
 		failures_log.h
 		logger.h
@@ -14,6 +16,8 @@ add_library ( daemon OBJECT
 		minimize_aggr_result.cpp
 		minimize_aggr_result.h
 		http_log.cpp
+		knn_by_id.cpp
+		knn_by_id.h
 		query_log.cpp
 		search_handler.cpp
 		search_handler.h
@@ -23,6 +27,8 @@ add_library ( daemon OBJECT
 		api_commands.h
 		notifier.h
 		notifier.cpp
+		partial_replace.cpp
+		partial_replace.h
 		daemon_ipc.cpp
 		daemon_ipc.h
 )

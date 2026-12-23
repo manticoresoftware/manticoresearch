@@ -26,9 +26,9 @@ REPLACE INTO table
     SET field1=value1[, ..., fieldN=valueN]
     WHERE id = <id>
 ```
-Note, you can filter only by id in this mode.
+Note, you can filter only by id in this mode. All full-text fields of the table must be `stored`, because the values of the other columns are read from the document and written back. If there is no document with this id, it is created with the listed columns. Two partial replaces of one document run one after another on one node; this does not cover a transaction started with `BEGIN`, writes on other cluster nodes, or concurrent `UPDATE`.
 
-> NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+If the statement sets a column that an [auto-embedding](Searching/KNN.md#Auto-Embeddings-%28Recommended%29) is computed from and does not set the embedding itself, the embedding is computed again. Otherwise the stored vector is kept and the model is not called.
 
 **To replace from a SELECT:**
 ```sql
@@ -76,14 +76,14 @@ See the examples for more details.
   ```
   POST /<{table | cluster:table}>/_update/<id>
   {
-    "<field1>": <value1>,
-    ...
-    "<fieldN>": <valueN>
+    "doc": {
+      "<field1>": <value1>,
+      ...
+      "<fieldN>": <valueN>
+    }
   }
   ```
   The `<table name>` can either be just the table name or in the format `cluster:table`. This allows for updates across a specific cluster if needed.
-
-  > NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
 
 See the examples for more details.
 
@@ -238,8 +238,6 @@ POST /products/_doc/3
 
 <!-- request Elasticsearch-like partial -->
 
-> NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 ```json
 POST /products/_update/55
 {
@@ -253,7 +251,7 @@ POST /products/_update/55
 <!-- response Elasticsearch-like partial -->
 ```json
 {
-"table":"products",
+"_index":"products",
 "updated":1
 }
 ```
@@ -276,7 +274,7 @@ POST /cluster_name:products/_update/55
 <!-- response Elasticsearch-like partial in cluster -->
 ```json
 {
-"table":"products",
+"_index":"products",
 "updated":1
 }
 ```

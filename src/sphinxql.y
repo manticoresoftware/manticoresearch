@@ -796,6 +796,16 @@ knn_item:
 			if ( !pParser->SetKNN ( $3, $6, nullptr, false ) )
 				YYERROR;
 		}
+	| TOK_KNN '(' ident ',' const_int ',' const_int ')'
+		{
+			if ( !pParser->SetKNNByDocId ( $3, $5, $7, nullptr ) )
+				YYERROR;
+		}
+	| TOK_KNN '(' ident ',' const_int ',' const_int ',' '{' named_const_list '}' ')'
+		{
+			if ( !pParser->SetKNNByDocId ( $3, $5, $7, &( pParser->GetNamedVec ( $10.GetValueInt() ) ) ) )
+				YYERROR;
+		}
 	| TOK_KNN '(' ident ',' const_int ',' TOK_QUOTED_STRING ')'
 		{
 			if ( !pParser->SetKNN ( $3, $5, $7, nullptr, true ) )
@@ -915,9 +925,13 @@ filter_item:
 			CSphFilterSettings * pFilter = pParser->AddValuesFilter ( $1 );
 			if ( !pFilter )
 				YYERROR;
-			if ( pParser->NumIsSaturated ( $3.m_uValue, $3.m_bNegative ) )
+			// a partial replace takes document ids of the whole unsigned range, as a plain one does
+			const bool bPartialReplace = pParser->m_pStmt->m_eStmt==STMT_REPLACE;
+			if ( bPartialReplace )
+				pParser->m_pStmt->m_bNegativeDocId = $3.m_bNegative;
+			else if ( pParser->NumIsSaturated ( $3.m_uValue, $3.m_bNegative ) )
 				YYERROR;
-			pFilter->m_dValues.Add ( $3.GetValueInt() );
+			pFilter->m_dValues.Add ( bPartialReplace && !$3.m_bNegative ? (int64_t)$3.m_uValue : $3.GetValueInt() );
 		}
 	| expr_ident TOK_NE bool_or_integer_value
 		{
@@ -1994,6 +2008,24 @@ start_transaction:
 
 insert_into:
 	insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_VALUES insert_rows_list opt_option_clause
+	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET replace_set_list where_clause
+		{
+			if ( !pParser->SetPartialReplace ( $4 ) )
+				YYERROR;
+		}
+	;
+
+replace_set_list:
+	replace_set_item
+	| replace_set_list ',' replace_set_item
+	;
+
+replace_set_item:
+	column_ident '=' insert_val
+		{
+			pParser->AddSchemaItem ( &$1 );
+			pParser->AddInsval ( pParser->m_pStmt->m_dInsertValues, $3 );
+		}
 	;
 
 insert_or_replace:

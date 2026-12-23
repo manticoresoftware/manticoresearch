@@ -25,7 +25,7 @@ OPTIMIZE TABLE table_name [OPTION opt_name = opt_value [,...]]
 
 For an RT table, the statement adds the table to the optimization queue, which is processed by a background thread by default. For a distributed table, `OPTION sync=1` is required: the command optimizes every local RT component and every configured remote mirror except blackhole agents. A sharded table supports the same native synchronous fan-out across its physical RT targets. The `cutoff` value is applied to every physical RT target.
 
-When Manticore Buddy is available, sharded tables created with the `shards` and `rf` options also retain the asynchronous `OPTIMIZE TABLE table_name` form handled by Buddy. Use `OPTION sync=1` to run the native synchronous fan-out directly in Manticore Search.
+Without `OPTION sync=1`, `OPTIMIZE TABLE` on a sharded table starts the optimization of every physical RT target and returns without waiting for it.
 
 <!-- intro -->
 ##### SQL:

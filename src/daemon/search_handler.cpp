@@ -17,6 +17,7 @@
 #include "joinsorter.h"
 #include "pseudosharding.h"
 #include "api_search.h"
+#include "knn_by_id.h"
 #include "logger.h"
 #include "schematransform.h"
 #include "minimize_aggr_result.h"
@@ -274,7 +275,10 @@ void SearchHandler_c::RunQueries()
 
 		// hybrid search runs one query per subset (RunLocalSearches routes by m_dNQueries.First()); never batch it with other statements, facet helpers stay with their head
 		bool bHybridBoundary = ( m_dQueries[i].m_bHybridSearch || m_dQueries[iStart].m_bHybridSearch ) && !m_dQueries[i].m_bFacet;
-		if ( m_dQueries[i].m_sIndexes!=m_dQueries[iStart].m_sIndexes || bHybridBoundary )
+		// same for knn by document id: its vector is found per subset
+		auto fnByDocId = [] ( const CSphQuery & tQuery ) { return tQuery.m_dKnnSettings.any_of ( [] ( const auto & tKNN ) { return tKNN.m_tDocId.has_value(); } ); };
+		bool bDocIdBoundary = ( fnByDocId ( m_dQueries[i] ) || fnByDocId ( m_dQueries[iStart] ) ) && !m_dQueries[i].m_bFacet;
+		if ( m_dQueries[i].m_sIndexes!=m_dQueries[iStart].m_sIndexes || bHybridBoundary || bDocIdBoundary )
 		{
 			RunSubset ( iStart, i );
 			iStart = i;
@@ -2098,6 +2102,20 @@ static void FinalizeFacetZeroes ( const VecTraits_T<CSphQuery> & dQueries, const
 	}
 }
 
+// successful results without rows
+void SearchHandler_c::SetEmptyResults()
+{
+	CSphSchema tSchema;
+	tSchema.AddAttr ( CSphColumnInfo ( sphGetDocidName(), SPH_ATTR_BIGINT ), true );
+	for ( AggrResult_t & tRes : m_dNAggrResults )
+	{
+		tRes.m_tSchema = tSchema;
+		tRes.AddEmptyResultset ( nullptr, 0, tSchema );
+		tRes.m_iSuccesses = 1;
+		Debug ( tRes.m_bSingle = true; )
+	}
+}
+
 // one or more queries against one and same set of indexes
 void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 {
@@ -2194,6 +2212,24 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 	{
 		m_sError << "only one local table allowed in streaming select";
 		return;
+	}
+
+	if ( tFirst.m_dKnnSettings.any_of ( [] ( const auto & tKNN ) { return tKNN.m_tDocId.has_value(); } ) )
+	{
+		CSphString sError;
+		switch ( ResolveKnnByDocId ( m_dNQueries, sError ) )
+		{
+		case KnnByDocId_e::RESOLVED:
+			break;
+
+		case KnnByDocId_e::NO_VECTOR:
+			SetEmptyResults();
+			return;
+
+		case KnnByDocId_e::FAILED:
+			m_sError << sError;
+			return;
+		}
 	}
 
 	// select lists must have no expressions

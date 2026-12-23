@@ -18,7 +18,7 @@ For emptying a distributed table, use syntax without the `with reconfigure` opti
 TRUNCATE TABLE distributed_table
 ```
 
-> NOTE: Emptying a distributed table requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+The statement empties every local table and every agent mirror of a distributed table. For a sharded table it empties one replica of each shard, and replication applies it to the others. If some of them fail, the rest are still emptied and the errors are returned.
 
 A table can also be emptied with `DELETE FROM index WHERE id>0`, but it's not recommended as it's slower than `TRUNCATE`.
 

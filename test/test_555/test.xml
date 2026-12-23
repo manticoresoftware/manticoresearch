@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<test>
+<name>statements on distributed tables, knn by document id, partial replace</name>
+
+<skip_indexer/>
+
+<requires>
+<knn/>
+<knn_float_tolerance/>
+<http/>
+<force-rt/>
+</requires>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path path="data0"/>
+}
+</config>
+
+<queries>
+<sphinxql>
+	create table p1 (title text, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2');
+	create table p2 (title text, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2');
+	create table d type='distributed' local='p1' agent='<agent0_address/>:p2';
+	create table d_broken type='distributed' local='p1' agent='<agent0_address/>:absent';
+	insert into p1 values (1,'one',(0.1,0.1,0.1,0.1)), (2,'two',(0.2,0.1,0.1,0.1)), (3,'three',(0.9,0.9,0.9,0.9));
+	insert into p2 values (4,'four',(0.1,0.2,0.1,0.1)), (5,'five',(0.5,0.5,0.5,0.5));
+
+	<!-- knn by document id: the document itself is not returned, but counted -->
+	select id, knn_dist() from p1 where knn(vec, 5, 1);
+	select id, knn_dist() from p1 where knn(vec, 5, 1, {ef=100}) and id>2;
+	select count(*) from p1 where knn(vec, 5, 1);
+	select id, knn_dist() from d where knn(vec, 5, 4);
+	select id from d where knn(vec, 5, 1) limit 1, 2;
+	select count(*) from d where knn(vec, 5, 4);
+	select id from p1 where knn(vec, 5, 100);
+	select count(*) from p1 where knn(vec, 5, 100);
+	select id, knn_dist() from p1 where knn(vec, 5, 100);
+	select id from p1 where knn(vec, 0, 1);
+	select id from p1 where knn(title, 5, 1);
+	select id from p1 where knn(nothing, 5, 1);
+	create table n (title text, num int, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2');
+	insert into n (id, title, num) values (1, 'a', 7);
+	select id from n where knn(vec, 5, 1);
+	select id from n where knn(num, 5, 1);
+	<!-- search options work the same as with a vector -->
+	select id, knn_dist() from p1 where knn(vec, 5, 1, {ef=100, rescore=1, oversampling=2.0});
+	select id, knn_dist() from d where knn(vec, 5, 1, {ef=100, rescore=0, oversampling=1.0});
+	create table noknn (title text, vec float_vector);
+	insert into noknn values (1, 'a', (0.1,0.2,0.3,0.4));
+	select count(*) from noknn where knn(vec, 10, 1);
+	create table kd (title text, num int, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2');
+	insert into kd values (1,'one',1,(0.1,0.1,0.1,0.1)), (2,'two',2,(0.2,0.1,0.1,0.1)), (3,'three',3,(0.3,0.1,0.1,0.1)), (4,'four',4,(0.5,0.1,0.1,0.1)), (5,'five',5,(0.8,0.1,0.1,0.1));
+	create table kd2 (title text, num int, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2');
+	insert into kd2 values (6,'six',6,(0.15,0.1,0.1,0.1)), (7,'seven',7,(0.9,0.9,0.9,0.9));
+	create table kdist type='distributed' local='kd' agent='<agent0_address/>:kd2';
+
+	<!-- flush, optimize and truncate of every part -->
+	flush ramchunk d;
+	optimize table d option sync=1;
+	optimize table d;
+	flush ramchunk d_broken;
+	flush ramchunk absent;
+	truncate table d_broken;
+	select count(*) from p1;
+	select count(*) from p2;
+	truncate table d;
+	select count(*) from d;
+	truncate table absent;
+
+	<!-- partial replace -->
+	create table r (title text, plain string, num int, big bigint, f float, b bool, ts timestamp, m multi, m64 multi64, j json, vec float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2');
+	insert into r values (1, 'title one', 'text', 10, -5, 1.5, 1, 1600000000, (1,2,3), (-1,9000000000), '{"a":1,"b":["x"]}', (0.5,0.25));
+	insert into r (id) values (2);
+	replace into r set num=11 where id=1;
+	select * from r where id=1;
+	replace into r set title='new title', m=(), j='{"c":2}', vec=(0.1,0.2) where id=1;
+	select * from r where id=1;
+	replace into r set num=1 where id=2;
+	select * from r where id=2;
+	replace into r set num=3 where id=3;
+	select * from r where id=3;
+	replace into r set id=4 where id=1;
+	select id, title, num from r order by id asc;
+	replace into r set nothing=1 where id=1;
+	replace into r set num=1 where id>1;
+	replace into r set num=1 where id in (1,2);
+	replace into r set num=1 where num=1;
+	replace into r set num=1 where id=1 and num=1;
+	insert into r set num=1 where id=1;
+	replace into absent set num=1 where id=1;
+	replace into d set num=1 where id=1;
+	create table ns (title text, hidden text indexed);
+	replace into ns set title='x' where id=1;
+	create table pq type='percolate';
+	replace into pq set query='x' where id=1;
+
+	<!-- knn by document id in a batch with other statements on the same table -->
+	select * from p1; select id from p1 where knn(vec, 5, 1);;
+	insert into p1 values (1,'one',(0.1,0.1,0.1,0.1)), (2,'two',(0.2,0.1,0.1,0.1)), (3,'three',(0.9,0.9,0.9,0.9));
+	select * from p1; select id from p1 where knn(vec, 5, 1);;
+	select id from p1 where knn(vec, 5, 999); select * from p1;;
+	select count(*) from p1 where knn(vec, 5, 1); select id from p1 where knn(vec, 5, 1);;
+	select * from kd; select id from kd where knn(vec, 5, 1) facet num; select id from kd;;
+	<!-- FACET does not change the rows; count() and GROUP BY count the document -->
+	select id from kd where knn(vec, 5, 1);
+	select id from kd where knn(vec, 5, 1) facet num;;
+	select count(*) from kd where knn(vec, 5, 1);
+	select count(*) from kd where knn(vec, 5, 1) facet num;;
+	select num, count(*) from kd where knn(vec, 5, 1) group by num order by num asc;
+
+	<!-- a part which does not answer may have the document -->
+	create table d_down type='distributed' local='p1' agent='127.0.0.1:1:p2';
+	select id from d_down where knn(vec, 5, 4);
+
+	<!-- an agent with several tables -->
+	create table q1 (title text);
+	create table q2 (title text);
+	insert into q1 values (1, 'a');
+	insert into q2 values (2, 'b');
+	create table dq type='distributed' agent='<agent0_address/>:q1,q2';
+	flush ramchunk dq;
+	optimize table dq option sync=1;
+	optimize table dq;
+	select count(*) from dq;
+	truncate table dq;
+	select count(*) from dq;
+
+	<!-- document ids of the whole unsigned range, and the same id in two tables -->
+	create table big (title text, num int, vec float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2');
+	insert into big values (9223372036854775807, 'a', 1, (0.1,0.1)), (9223372036854775808, 'b', 2, (0.2,0.1)), (18446744073709551615, 'c', 3, (0.3,0.1)), (1, 'd', 4, (0.4,0.1));
+	replace into big set num=11 where id=9223372036854775807;
+	replace into big set num=12 where id=9223372036854775808;
+	replace into big set num=13 where id=18446744073709551615;
+	replace into big set num=14 where id=1;
+	select id, title, num from big order by id asc;
+	select id from big where knn(vec, 5, 9223372036854775808);
+	select id from big where knn(vec, 5, 18446744073709551615);
+	replace into big set num=1 where id=-1;
+	replace into big (id, title) values (-1, 'x');
+	select * from big where id=18446744073709551615;
+</sphinxql>
+
+<query endpoint="big/_update/9223372036854775808" mode="raw">
+{ "doc": { "num": 22 } }
+</query>
+
+<query endpoint="big/_update/18446744073709551615" mode="raw">
+{ "doc": { "num": 23 } }
+</query>
+
+<query endpoint="big/_update/-1" mode="raw">
+{ "doc": { "num": 24 } }
+</query>
+
+<sphinxql>
+	select id, title, num from big order by id asc;
+</sphinxql>
+
+<query endpoint="json/search">
+{ "table": "r", "_source": ["title"], "knn": { "field": "vec", "doc_id": 2, "k": 5 } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "r", "knn": { "field": "vec", "doc_id": 100, "k": 5 } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "kd", "_source": ["title"], "knn": { "field": "vec", "doc_id": 1, "k": 5 } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "kd", "_source": ["title"], "size": 2, "from": 1, "knn": { "field": "vec", "doc_id": 1, "k": 5 } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "kd", "_source": ["title"], "knn": { "field": "vec", "doc_id": 1, "k": 5, "ef": 100, "rescore": true, "oversampling": 2.0, "filter": { "range": { "num": { "gt": 2 } } } } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "kdist", "_source": ["title"], "knn": { "field": "vec", "doc_id": 6, "k": 5 } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "kd", "_source": ["num"], "knn": { "field": "vec", "doc_id": 1, "k": 5 }, "aggs": { "n": { "terms": { "field": "num" } } } }
+</query>
+
+<query endpoint="json/search" mode="raw">
+{ "table": "r", "knn": { "field": "vec", "doc_id": 1, "query_vector": [1,2], "k": 5 } }
+</query>
+
+<query endpoint="r/_update/1" mode="raw">
+{ "doc": { "num": 100 } }
+</query>
+
+<query endpoint="r/_update/1" mode="raw">
+{ "num": 100 }
+</query>
+
+<query endpoint="r/_update/abc" mode="raw">
+{ "doc": { "num": 100 } }
+</query>
+
+<query endpoint="absent/_update/1" mode="raw">
+{ "doc": { "num": 100 } }
+</query>
+
+<sphinxql>
+	select id, title, num from r where id=1;
+	drop table d;
+	drop table d_broken;
+	drop table p1;
+	drop table p2;
+	drop table n;
+	drop table noknn;
+	drop table kdist;
+	drop table kd;
+	drop table kd2;
+	drop table r;
+	drop table ns;
+	drop table pq;
+	drop table d_down;
+	drop table dq;
+	drop table q1;
+	drop table q2;
+	drop table big;
+</sphinxql>
+</queries>
+
+</test>

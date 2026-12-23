@@ -107,6 +107,7 @@ public:
 private:
 									explicit SearchHandler_c ( int iQueries ) noexcept;
 	void							RunSubset ( int iStart, int iEnd );	///< run queries against index(es) from first query in the subset
+	void							SetEmptyResults();
 	void							RunLocalSearches();
 	bool							AllowsMulti() const;
 	void							SetupLocalDF();

@@ -25,10 +25,15 @@ searchd
 	create table issue4615(version int, meta_content text);
 	<!-- line below should be correctly truncated; related code is in SendMysqlErrorPacket() -->
 	REPLACE INTO issue4615 SET version = 25, meta_content = '————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————— ——', WHERE id = 1000;
+	<!-- the statement above fails after the long text; these fail before it, and the cut falls on each byte of a character -->
+	REPLACE INTO issue4615 SET = 2, some_other_column = 7, one_more_column = 8, meta_content = '————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————— ——', WHERE id = 1000;
+	REPLACE INTO issue4615 SET = 25, some_other_column = 7, one_more_column = 8, meta_content = '————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————— ——', WHERE id = 1000;
+	REPLACE INTO issue4615 SET = 250, some_other_column = 7, one_more_column = 8, meta_content = '————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————— ——', WHERE id = 1000;
 	select count(*) from issue4615;
 </sphinxql>
 	<!-- line below should be print in full size, overriding default 1024 chars. Related code is in SqlParserTraits_c::ProcessParsingError() -->
 <query endpoint="sql?mode=raw" method="post">REPLACE INTO issue4615 SET version = 25, meta_content = '—————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————— ——', WHERE id = 1000</query>
+<query endpoint="sql?mode=raw" method="post">REPLACE INTO issue4615 SET = 25, some_other_column = 7, one_more_column = 8, meta_content = '—————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————————— ——', WHERE id = 1000</query>
 <query endpoint="sql?mode=raw" method="post">DROP TABLE issue4615</query>
 </queries>
 

@@ -269,6 +269,14 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 			return true;
 		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
 
+	case STMT_REPLACE_SET:
+		// the rest of the document is read to be written back
+		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
+			return false;
+
+		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
+
 	case STMT_INSERT:
 	case STMT_REPLACE:
 	case STMT_DELETE:

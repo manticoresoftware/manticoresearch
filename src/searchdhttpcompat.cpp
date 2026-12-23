@@ -13,6 +13,7 @@
 #include "searchdsql.h"
 #include "searchdhttp.h"
 #include "daemon/search_handler.h"
+#include "daemon/partial_replace.h"
 #include "nlohmann/json.hpp"
 #include "auth/auth.h"
 #include "auth/auth_proto_http.h"
@@ -57,6 +58,7 @@ public:
 private:
 	bool ProcessEndpoints();
 	bool CheckIndexPerms ( AuthAction_e eAction, const CSphString & sIndex );
+	bool ProcessPartialReplace();
 
 	void ReportMissedIndex ( const CSphString & sIndex );
 	void ReportExistingIndex ( const CSphString & sIndex );
@@ -1916,6 +1918,64 @@ bool HttpCompatHandler_c::ProcessDeleteDoc()
 	return true;
 }
 
+// POST /[cluster:]table/_update/id {"doc":{...}}
+bool HttpCompatHandler_c::ProcessPartialReplace()
+{
+	SqlStmt_t tStmt;
+	const StrVec_t dName = sphSplit ( GetUrlParts()[0].cstr(), ":" );
+	if ( dName.GetLength()==2 )
+		tStmt.m_sCluster = dName[0];
+	tStmt.m_sIndex = dName.Last();
+
+	if ( !CheckIndexPerms ( AuthAction_e::READ, tStmt.m_sIndex ) || !CheckIndexPerms ( AuthAction_e::WRITE, tStmt.m_sIndex ) )
+		return false;
+
+	const char * szId = GetUrlParts()[2].cstr();
+	char * pIdEnd = nullptr;
+	const DocID_t tDocId = (DocID_t)strtoull ( szId, &pIdEnd, 10 );
+	if ( pIdEnd==szId || *pIdEnd )
+	{
+		FormatError ( EHTTP_STATUS::_400, "document id must be an integer, got '%s'", szId );
+		return false;
+	}
+
+	const JsonObj_c tRoot ( GetBody() );
+	const JsonObj_c tDoc = tRoot.GetItem ( "doc" );
+	CSphString sError;
+	if ( !tDoc.IsObj() )
+		sError = R"("doc" object is required)";
+
+	if ( !sError.IsEmpty() || !ParseJsonInsertSource ( tDoc, tStmt, true, sError ) )
+	{
+		FormatError ( EHTTP_STATUS::_400, "%s", sError.cstr() );
+		return false;
+	}
+
+	tStmt.m_eStmt = STMT_REPLACE_SET;
+	tStmt.m_bNegativeDocId = *szId=='-';
+	tStmt.m_sEndpoint = "_update";
+
+	CSphFilterSettings & tFilter = tStmt.m_tQuery.m_dFilters.Add();
+	tFilter.m_sAttrName = sphGetDocidName();
+	tFilter.m_eType = SPH_FILTER_VALUES;
+	tFilter.m_dValues.Add ( tDocId );
+
+	std::unique_ptr<StmtErrorReporter_i> pReporter ( CreateHttpErrorReporter() );
+	HandlePartialReplace ( *pReporter, tStmt );
+	if ( pReporter->IsError() )
+	{
+		FormatError ( EHTTP_STATUS::_400, "%s", pReporter->GetError() );
+		return false;
+	}
+
+	nljson tRes;
+	tRes["_index"] = tStmt.m_sIndex.cstr();
+	tRes["updated"] = 1;
+	const std::string sRes = tRes.dump();
+	BuildReply ( FromStd ( sRes ), EHTTP_STATUS::_200 );
+	return true;
+}
+
 static void DropTable ( const CSphString & sName )
 {
 	CSphString sError;
@@ -2132,6 +2192,9 @@ bool HttpCompatHandler_c::ProcessEndpoints()
 			return true;
 		}
 	}
+
+	if ( GetRequestType()==HTTP_POST && m_dUrlParts.GetLength()==3 && m_dUrlParts[1]=="_update" )
+		return ProcessPartialReplace();
 
 	if ( GetRequestType()==HTTP_POST && m_dUrlParts.GetLength()>1 && m_dUrlParts[1]=="_search" )
 		return ProcessSearch();

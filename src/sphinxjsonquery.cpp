@@ -1365,8 +1365,22 @@ static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN
 
 	if ( !tJson.FetchStrItem ( tKNN.m_sAlias, "name", sError, true ) )	return false;
 
+	JsonObj_c tDocId = tJson.GetIntItem ( "doc_id", sError, true );
+	if ( !sError.IsEmpty() )
+		return false;
+
 	JsonObj_c tQueryVec = tJson.GetArrayItem ( "query_vector", sError, true );
-	if ( tQueryVec )
+	if ( tDocId )
+	{
+		if ( tQueryVec || tJson.GetItem("query") )
+		{
+			sError = R"("doc_id" cannot be used together with "query" or "query_vector")";
+			return false;
+		}
+
+		tKNN.m_tDocId = tDocId.IntVal();
+	}
+	else if ( tQueryVec )
 	{
 		if ( !FillQueryVec ( tKNN, tQueryVec, sError ) )
 			return false;

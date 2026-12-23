@@ -341,6 +341,7 @@ truncate:
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_TRUNCATE_RTINDEX;
+			pParser->SetListPosition ( $3 );
 		}
 	;
 
@@ -408,6 +409,7 @@ flush_ramchunk:
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_FLUSH_RAMCHUNK;
 			pParser->ToString ( tStmt.m_sIndex, $3 );
+			pParser->SetListPosition ( $3 );
 		}
 	;
 

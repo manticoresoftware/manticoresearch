@@ -1199,7 +1199,7 @@ static CSphString ApplyClusterName ( const CSphString& sIndex ) noexcept
 }
 
 // process system.table and remove 1-st subkey
-inline static void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
+void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
 {
 	auto sName = ApplyClusterName ( pStmt->m_sIndex );
 	bool bNameFromQuery = false;

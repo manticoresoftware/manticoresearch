@@ -1138,6 +1138,10 @@ inline cServedIndexRefPtr_c GetServed ( const CSphString &sName )
 
 void CanonicalizeIndexName ( CSphString & sName ) noexcept;
 
+struct SqlStmt_t;
+/// make one name of system.table, which the parser gives as a table and a subkey
+void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept;
+
 class ServedClone_c: ISphNoncopyable
 {
 	cServedIndexRefPtr_c m_pSource;

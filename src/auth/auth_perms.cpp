@@ -10,6 +10,8 @@
 
 #include "sphinxstd.h"
 
+#include "searchdaemon.h"
+#include "searchdha.h"
 #include "auth_common.h"
 #include "auth_log.h"
 #include "auth.h"
@@ -46,13 +48,53 @@ static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, con
 	return ( bAllowEmpty && bHasAllow );
 }
 
+// every table is allowed, and no table is denied
+static bool HasUnrestrictedPerms ( const UserPerms_t & dPerms, AuthAction_e eAction )
+{
+	bool bHasGlobalAllow = false;
+	for ( const auto & tPerm : dPerms )
+	{
+		if ( tPerm.m_eAction!=eAction )
+			continue;
+		if ( !tPerm.m_bAllow )
+			return false;
+		bHasGlobalAllow |= tPerm.m_bTargetWildcardAll;
+	}
+	return bHasGlobalAllow;
+}
+
 static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
 {
 	assert ( IsAuthEnabled() );
 
 	AuthUsersPtr_t pUsers = GetAuth();
 	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	return pPerms && pPerms->GetLength() && ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+	if ( !pPerms || pPerms->IsEmpty() )
+		return false;
+
+	// the client may name several tables, in any letter case. Take the names the same way as the statement does,
+	// so that it can not reach a table which was not checked. User and system variables are single names
+	StrVec_t dTables;
+	if ( ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE ) && !sTarget.Begins ( "@" ) )
+	{
+		// a search in all tables
+		if ( sTarget=="*" )
+			return HasUnrestrictedPerms ( *pPerms, eAction );
+
+		ParseIndexList ( sTarget, dTables );
+	}
+
+	if ( dTables.IsEmpty() )
+		return ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+
+	for ( CSphString & sTable : dTables )
+	{
+		CanonicalizeIndexName ( sTable );
+		// users and their password hashes are changed by statements like CREATE USER only, and are never shown
+		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || !ProcessPerms ( pPerms, eAction, sTable, bAllowEmpty ) )
+			return false;
+	}
+	return true;
 }
 
 
@@ -91,18 +133,7 @@ bool CheckUnrestrictedPerms ( const CSphString & sUser, AuthAction_e eAction, CS
 
 	AuthUsersPtr_t pUsers = GetAuth();
 	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	bool bHasGlobalAllow = false;
-	bool bHasDeny = false;
-	if ( pPerms )
-		for ( const auto & tPerm : *pPerms )
-		{
-			if ( tPerm.m_eAction!=eAction )
-				continue;
-			bHasDeny |= !tPerm.m_bAllow;
-			bHasGlobalAllow |= tPerm.m_bAllow && tPerm.m_bTargetWildcardAll;
-		}
-
-	if ( bHasGlobalAllow && !bHasDeny )
+	if ( pPerms && HasUnrestrictedPerms ( *pPerms, eAction ) )
 		return true;
 
 	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );

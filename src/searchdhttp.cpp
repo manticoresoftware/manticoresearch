@@ -1333,7 +1333,9 @@ protected:
 	virtual void			SetStmt ( SearchHandler_c & tHandler ) {};
 	virtual bool CheckReadPerms()
 	{
-		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData );
+		const CSphQuery & tQuery = m_tParsed.m_tQuery;
+		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData )
+			&& ( tQuery.m_sJoinIdx.IsEmpty() || HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sJoinIdx, m_eHttpCode, m_sError, m_dData ) );
 	}
 };
 
@@ -1378,7 +1380,10 @@ protected:
 		}
 
 		for ( auto & tStmt : m_dStmt )
+		{
 			tStmt.m_sStmt = pRawQl->cstr();
+			FixupSystemTableName ( &tStmt );
+		}
 
 		( (CSphQuery &) m_tParsed.m_tQuery ) = m_dStmt[0].m_tQuery;
 		bool bFacet = ( m_dStmt.GetLength()>1 );

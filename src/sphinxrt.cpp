@@ -2150,7 +2150,7 @@ public:
 	void				Optimize ( OptimizeTask_t tTask ) final;
 	void				CheckStartAutoOptimize ();
 	int					ClassicOptimize ();
-	int					ProgressiveOptimize ( int iCutoff );
+	int					ProgressiveOptimize ( int iCutoff, bool bBounded );
 	int					CommonOptimize ( OptimizeTask_t tTask );
 	void				DropDiskChunk ( int iChunk, int* pAffected=nullptr );
 	void				DropDiskChunks ( IntVec_t& dChunks, int* pAffected=nullptr ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
@@ -12478,7 +12478,7 @@ int GetCutOff ( const MutableIndexSettings_c & tSettings, bool bKNN )
 	return MutableIndexSettings_c::GetDefaults().m_iOptimizeCutoff;
 }
 
-int RtIndex_c::ProgressiveOptimize ( int iCutoff )
+int RtIndex_c::ProgressiveOptimize ( int iCutoff, bool bBounded )
 {
 	TRACE_CORO ( "rt", "RtIndex_c::ProgressiveOptimize" );
 
@@ -12489,19 +12489,40 @@ int RtIndex_c::ProgressiveOptimize ( int iCutoff )
 	const int iMergeChunksPerJob = Max ( 2, MergeChunksPerJob() );
 	const char * szActionName = "progressive optimize";
 
+	// An explicit cutoff request must eventually finish even if flushes
+	// create chunks faster than this worker can merge them. Budget the
+	// reductions required by the initial chunk count, not the moving
+	// count after every flush. A later *stricter* cutoff can extend the
+	// budget by the difference, but new chunks cannot extend it forever.
+	// The synchronous caller checks the actual cutoff and retries once;
+	// if concurrent writes prevent it, it returns an explicit error.
+	int iRemainingReductions = -1;
 	bool bWork = true;
 	while ( bWork &= MergeCanRun() )
 	{
 		int iRequestedCutoff = m_iManualOptimizeCutoff.exchange ( 0, std::memory_order_acq_rel );
 		if ( iRequestedCutoff>0 )
-			iCutoff = Min ( iCutoff, iRequestedCutoff );
+		{
+			bBounded = true;
+			const int iNewCutoff = Min ( iCutoff, iRequestedCutoff );
+			if ( iRemainingReductions>=0 )
+				iRemainingReductions += iCutoff-iNewCutoff;
+			iCutoff = iNewCutoff;
+		}
 
 		auto pChunks = m_tRtChunks.DiskChunks();
 		const int iFinallyRemainigChunks = pChunks->GetLength() - GetNumOfOptimizingNow ( *pChunks );
 		if ( iFinallyRemainigChunks <= iCutoff )
 			break;
 
-		const int iJobSize = Min ( iMergeChunksPerJob, iFinallyRemainigChunks - iCutoff + 1 );
+		if ( bBounded && iRemainingReductions<0 )
+			iRemainingReductions = Max ( 0, pChunks->GetLength()-iCutoff );
+		if ( !iRemainingReductions )
+			break;
+
+		int iJobSize = Min ( iMergeChunksPerJob, iFinallyRemainigChunks - iCutoff + 1 );
+		if ( iRemainingReductions>=0 )
+			iJobSize = Min ( iJobSize, iRemainingReductions+1 );
 
 		CSphVector<ConstDiskChunkRefPtr_t> dChosenChunks;
 		dChosenChunks.Reserve ( iJobSize );
@@ -12562,17 +12583,32 @@ int RtIndex_c::ProgressiveOptimize ( int iCutoff )
 		StringBuilder_c sLog;
 		RtMergeTimings_t tTimings;
 		bWork &= MergeNChunks ( szActionName, dChosenChunks, &iAffected, &sLog, tTimings );
+		if ( bWork && iRemainingReductions>=0 )
+			iRemainingReductions -= dChosenChunks.GetLength()-1;
 
 		auto tmPass = sphMicroTimer() - tmStart;
 		LogInfo ( "rt: table %s: merged chunks %s in %t (build %t: attrs %t, words %t, finalize %t; publish %t). Remaining chunk count: %d",
 			GetName(), sLog.cstr(), tmPass, tTimings.m_tmBuild, tTimings.m_tmAttrs, tTimings.m_tmWords, tTimings.m_tmFinalize, tTimings.m_tmPublish, m_tRtChunks.GetDiskChunksCount() );
 	}
 
-	RTDLOG << "Optimize: start compressing pass for the rest of " << m_tRtChunks.GetDiskChunksCount() << " chunks.";
-	// light optimize (drop totally killed chunks) in the rest of the chunks
-	for ( int i = 0; bWork && i < m_tRtChunks.GetDiskChunksCount(); ++i )
+	// Bound the cleanup to the chunks present at the start of this pass.
+	// Do not retain the old chunk vector while dropping chunks, and do not
+	// skip the next chunk when a previous removal shifts its array index.
+	IntVec_t dRemainingIDs;
 	{
-		auto pVictim = m_tRtChunks.DiskChunkByIdx ( i );
+		auto pChunks = m_tRtChunks.DiskChunks();
+		dRemainingIDs.Reserve ( pChunks->GetLength() );
+		for ( const auto & pChunk : *pChunks )
+			dRemainingIDs.Add ( pChunk->Cidx().m_iChunk );
+	}
+	RTDLOG << "Optimize: start compressing pass for the rest of " << dRemainingIDs.GetLength() << " chunks.";
+	for ( int iChunkID : dRemainingIDs )
+	{
+		if ( !bWork || !MergeCanRun() )
+			break;
+		auto pVictim = m_tRtChunks.DiskChunkByID ( iChunkID );
+		if ( !pVictim || pVictim->m_bOptimizing.load ( std::memory_order_relaxed ) )
+			continue;
 		const CSphIndex& tVictim = pVictim->Cidx();
 		SkipOrDrop ( tVictim.m_iChunk, tVictim, false, &iAffected );
 	}
@@ -12601,7 +12637,7 @@ int RtIndex_c::CommonOptimize ( OptimizeTask_t tTask )
 		break;
 	}
 
-	return bProgressive ? ProgressiveOptimize( tTask.m_iCutoff ) : ClassicOptimize();
+	return bProgressive ? ProgressiveOptimize ( tTask.m_iCutoff, tTask.m_eVerb==OptimizeTask_t::eManualOptimize && tTask.m_iCutoff>0 ) : ClassicOptimize();
 }
 
 void RtIndex_c::CheckStartAutoOptimize()

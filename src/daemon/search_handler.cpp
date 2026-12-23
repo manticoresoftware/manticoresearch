@@ -37,6 +37,18 @@ extern int g_iQueryLogMinMs; // log 'slow' threshold for query, defined in searc
 
 using namespace Threads;
 
+// Snapshot admission is an all-or-nothing property of a search, not an
+// ordinary failed backend which distributed search may ignore. Keep the
+// prefix stable across the binary search protocol (which carries error text).
+static constexpr const char * COW_ADMISSION_ERROR = "RT snapshot admission failed: ";
+
+static CSphString SnapshotAdmissionError ( const CSphString & sReason )
+{
+	CSphString sError;
+	sError.SetSprintf ( "%s%s", COW_ADMISSION_ERROR, sReason.cstr() );
+	return sError;
+}
+
 /////////////////////////////////////////////////////////////////////////////
 SearchHandler_c::SearchHandler_c ( int iQueries ) noexcept
 	: m_dQueries { 0 }
@@ -198,7 +210,7 @@ void SearchHandler_c::RunActionQuery ( const CSphQuery & tQuery, const CSphStrin
 	int64_t tmLocal = -sphMicroTimer();
 	int64_t tmCPU = -sphTaskCpuTimer ();
 
-	RunLocalSearches();
+	const auto sAdmissionError = RunLocalSearches();
 	tmLocal += sphMicroTimer();
 	tmCPU += sphTaskCpuTimer();
 
@@ -214,7 +226,9 @@ void SearchHandler_c::RunActionQuery ( const CSphQuery & tQuery, const CSphStrin
 	tRes.SetRealQueryTimeUs ( tmLocal );
 	tRes.m_iCpuTime += tmCPU;
 
-	if ( !tRes.m_iSuccesses )
+	if ( !sAdmissionError.IsEmpty() )
+		*pErrors = sAdmissionError;
+	else if ( !tRes.m_iSuccesses )
 	{
 		StringBuilder_c sFailures;
 		m_dFailuresSet[0].BuildReport ( sFailures );
@@ -1030,7 +1044,7 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 }
 
 
-void SearchHandler_c::RunLocalSearches()
+CSphString SearchHandler_c::RunLocalSearches()
 {
 	int64_t tmLocal = sphMicroTimer ();
 
@@ -1092,6 +1106,9 @@ void SearchHandler_c::RunLocalSearches()
 //	for ( int iOrder : dOrder )
 //		sphWarning ( "Sorted: %d, Order %d, mass %d", !!bSingle, iOrder, (int) m_dLocal[iOrder].m_iMass );
 
+	// Each dispatched local index has a unique slot; read only after all
+	// coroutines finish. This survives context merges and ordinary warnings.
+	CSphFixedVector<CSphString> dAdmissionErrors { iNumLocals };
 	std::atomic iTotalSuccesses { 0 };
 	Coro::ExecuteN ( dCtx.Concurrency ( iNumLocals ), [&]
 	{
@@ -1188,6 +1205,7 @@ void SearchHandler_c::RunLocalSearches()
 				auto pReadSnapshot = pIndex->CreateReadSnapshot(&sSnapshotError,iWaitMs);
 				if ( !sSnapshotError.IsEmpty() )
 				{
+					dAdmissionErrors[iLocal] = SnapshotAdmissionError ( sSnapshotError );
 					for ( int i=0; i<iQueries; ++i )
 						dNFailuresSet[i].Submit ( sLocal, szParent, sSnapshotError.cstr() );
 					continue;
@@ -1284,10 +1302,24 @@ void SearchHandler_c::RunLocalSearches()
 	LOCSEARCHINFO << "RunLocalSearches processed in " << dCtx.NumWorked() << " thread(s)";
 	dCtx.Finalize (); // merge mt results (if any)
 
+	for ( const auto & sError : dAdmissionErrors )
+		if ( !sError.IsEmpty() )
+		{
+			// Do not merge partial sorters. Release the successful sources'
+			// matches and reservations before any further query processing.
+			for ( auto & tRes : m_dNAggrResults )
+			{
+				tRes.m_iSuccesses = 0;
+				tRes.m_dResults.Reset();
+			}
+			return sError;
+		}
+
 	tGlobalSorters.MergeResults(m_dNAggrResults);
 
 	// Query time is already accumulated from query metadata; adding tmLocal again causes double accounting
 	tmLocal = sphMicroTimer ()-tmLocal;
+	return {};
 }
 
 // check expressions into a query to make sure that it's ready for multi query optimization
@@ -2282,6 +2314,10 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 	// run local queries
 	//////////////////////
 
+	// Unlike regular backend failures, admission errors must survive a
+	// successful response from another source, including remote agents.
+	CSphFixedVector<CSphString> dAdmissionErrors { iQueries };
+
 	// while the remote queries are running, do local searches
 	if ( m_dLocal.GetLength() )
 	{
@@ -2291,7 +2327,10 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 		m_bNeedDocIDs = m_dLocal.GetLength()+dRemotes.GetLength()>1;
 		tmLocal = -sphMicroTimer();
 		tmCpu -= sphTaskCpuTimer ();
-		RunLocalSearches();
+		const auto sError = RunLocalSearches();
+		if ( !sError.IsEmpty() )
+			for ( auto & sAdmissionError : dAdmissionErrors )
+				sAdmissionError = sError;
 		tmCpu += sphTaskCpuTimer ();
 		tmLocal += sphMicroTimer();
 	}
@@ -2339,6 +2378,11 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 						continue;
 
 					auto &tRemoteResult = pResult->m_dResults[iRes];
+
+					// The agent sends the fatal admission error as SEARCHD_ERROR;
+					// do not silently downgrade it to a partial-result warning.
+					if ( tRemoteResult.m_sError.Begins ( COW_ADMISSION_ERROR ) && dAdmissionErrors[iRes].IsEmpty() )
+						dAdmissionErrors[iRes] = tRemoteResult.m_sError;
 
 					// copy errors or warnings
 					if ( !tRemoteResult.m_sError.IsEmpty() )
@@ -2418,7 +2462,19 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 	SwitchProfile ( m_pProfile, SPH_QSTATE_AGGREGATE );
 	CSphIOStats tIO;
 
-	if ( m_bMaster && bGroupConcatBundle && m_dNAggrResults[0].m_iSuccesses )
+	// Facets and limited GROUP_CONCAT helpers are part of the same logical
+	// query. A failed component invalidates that entire response.
+	if ( bGroupConcatBundle || tFirst.m_bFacetHead )
+		for ( const auto & sAdmissionError : dAdmissionErrors )
+			if ( !sAdmissionError.IsEmpty() )
+			{
+				const CSphString sError = sAdmissionError;
+				for ( auto & sTarget : dAdmissionErrors )
+					sTarget = sError;
+				break;
+			}
+
+	if ( m_bMaster && bGroupConcatBundle && m_dNAggrResults[0].m_iSuccesses && dAdmissionErrors[0].IsEmpty() )
 	{
 		AggrResult_t & tHead = m_dNAggrResults[0];
 		const int iHeadSuccesses = tHead.m_iSuccesses;
@@ -2450,6 +2506,16 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 
 		// minimize sorters needs these pointers
 		tIO.Add ( tRes.m_tIOStats );
+
+		// Drop all partial results even when some backends succeeded. In
+		// particular, do not evaluate post-limit expressions against them.
+		if ( !dAdmissionErrors[iRes].IsEmpty() )
+		{
+			tRes.m_iSuccesses = 0;
+			tRes.m_dResults.Reset();
+			tRes.m_sError = dAdmissionErrors[iRes];
+			continue;
+		}
 
 		// terminal coordinators consume helpers as one logical query bundle
 		if ( m_bMaster && bGroupConcatBundle && iRes>0 )

@@ -107,7 +107,7 @@ public:
 private:
 									explicit SearchHandler_c ( int iQueries ) noexcept;
 	void							RunSubset ( int iStart, int iEnd );	///< run queries against index(es) from first query in the subset
-	void							RunLocalSearches();
+	CSphString						RunLocalSearches(); // non-empty on fatal snapshot admission failure
 	bool							AllowsMulti() const;
 	void							SetupLocalDF();
 

@@ -494,6 +494,17 @@ jobs:
         export MCL_LOCAL_RUNTIME=OFF
         ctest -VV -S misc/ctest/gltest.cmake --no-compress-output
 
+  cow_validation:
+    name: RT COW visibility validation
+    needs: [build_linux_release_tests]
+    if: needs.build_linux_release_tests.result == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cow-validation.yml
+    with:
+      # Long matched repeats are temporary while the COW draft is under evaluation.
+      long_tests: ${{ github.event_name == 'pull_request' && github.head_ref == 'wip/397-cow-visibility' }}
+
   mcl_test_package_cache_probe:
     name: MCL test package cache probe
     needs: [meta]
@@ -1232,6 +1243,7 @@ jobs:
       - test_linux_debug_mcl
       - build_linux_release
       - build_linux_release_tests
+      - cow_validation
       - mcl_runtime_linux_release_cached
       - mcl_runtime_linux_release
       - test_linux_release_plain
@@ -1265,6 +1277,7 @@ jobs:
             "test_linux_debug_mcl:${{ needs.test_linux_debug_mcl.result }}:${{ needs.test_linux_debug_mcl.outputs.test_outcome }}"
             "build_linux_release:${{ needs.build_linux_release.result }}"
             "build_linux_release_tests:${{ needs.build_linux_release_tests.result }}"
+            "cow_validation:${{ needs.cow_validation.result }}"
             "mcl_runtime_linux_release_cached:${{ needs.mcl_runtime_linux_release_cached.result }}"
             "mcl_runtime_linux_release:${{ needs.mcl_runtime_linux_release.result }}"
             "test_linux_release_plain:${{ needs.test_linux_release_plain.result }}:${{ needs.test_linux_release_plain.outputs.test_outcome }}"
@@ -1336,6 +1349,10 @@ jobs:
             fi
           fi
           if [[ "${{ needs.meta.outputs.run_builds }}" == "true" ]]; then
+            if [[ "${{ needs.cow_validation.result }}" != "success" ]]; then
+              echo "cow_validation: required but result was ${{ needs.cow_validation.result }}"
+              failed=1
+            fi
             if [[ "${{ needs.test_kit_light_docker_build.result }}" != "success" ]]; then
               echo "test_kit_light_docker_build: required but result was ${{ needs.test_kit_light_docker_build.result }}"
               failed=1

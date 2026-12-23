@@ -544,6 +544,14 @@ show create table test8;
 insert into test8 values (1, 'abc'), (2, 'bc');
 select id from test8 where match('=bc') order by id asc;
 drop table test8;
+
+<!-- regression ALTER TABLE did not force index_exact_words as CREATE TABLE does -->
+create table test8 ( title text ) morphology='stem_en';
+alter table test8 min_infix_len='2';
+show create table test8;
+insert into test8 values (1, 'running'), (2, 'run');
+select id from test8 where match('runni*') order by id asc;
+drop table test8;
 </sphinxql>
 
 </queries>

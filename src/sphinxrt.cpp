@@ -12196,7 +12196,7 @@ void RtIndex_c::GetStatus ( CSphIndexStatus * pRes ) const
 // RECONFIGURE
 //////////////////////////////////////////////////////////////////////////
 
-bool CreateReconfigure ( const CSphString & sIndexName, bool bIsStarDict, DictFormat_e eCurrentDictFormat, const ISphFieldFilter * pFieldFilter,
+bool CreateReconfigure ( const CSphString & sIndexName, DictFormat_e eCurrentDictFormat, const ISphFieldFilter * pFieldFilter,
 	const CSphIndexSettings & tIndexSettings, uint64_t uTokHash, uint64_t uDictHash, int iMaxCodepointLength, int64_t iMemLimit,
 	bool bSame, CSphReconfigureSettings & tSettings, CSphReconfigureSetup & tSetup, StrVec_t & dWarnings, CSphString & sError )
 {
@@ -12252,7 +12252,8 @@ bool CreateReconfigure ( const CSphString & sIndexName, bool bIsStarDict, DictFo
 	if ( tSettings.m_tIndex.m_bIndexExactWords && !bNeedExact )
 		tSettings.m_tIndex.m_bIndexExactWords = false;
 
-	if ( tDict->GetSettings().IsWordDict() && tDict->HasMorphology() && bIsStarDict && !tSettings.m_tIndex.m_bIndexExactWords )
+	// FIXME!!! morphology_skip_fields is not handled here, reconfigure does not update m_tMorphFields
+	if ( !tSettings.m_tIndex.m_bIndexExactWords && ForceExactWords ( tDict->GetSettings().IsWordDict(), tDict->HasMorphology(), tSettings.m_tIndex.RawMinPrefixLen(), tSettings.m_tIndex.m_iMinInfixLen, true ) )
 		tSettings.m_tIndex.m_bIndexExactWords = true;
 
 	const uint64_t pTokenizer_GetSettingsFNV = pTokenizer->GetSettingsFNV();
@@ -12372,8 +12373,7 @@ bool RtIndex_c::IsSameSettings ( CSphReconfigureSettings & tSettings, CSphReconf
 		bSame = false;
 	}
 
-	const bool bWordDict = IsWordDict();
-	return CreateReconfigure ( GetName(), IsStarDict ( bWordDict ), GetDictFormat(), m_pFieldFilter.get(), m_tSettings, m_pTokenizer->GetSettingsFNV(), m_pDict->GetSettingsFNV(), m_pTokenizer->GetMaxCodepointLength(),
+	return CreateReconfigure ( GetName(), GetDictFormat(), m_pFieldFilter.get(), m_tSettings, m_pTokenizer->GetSettingsFNV(), m_pDict->GetSettingsFNV(), m_pTokenizer->GetMaxCodepointLength(),
 		GetMemLimit(), bSame, tSettings, tSetup, dWarnings, sError );
 }
 

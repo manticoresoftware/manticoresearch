@@ -783,11 +783,11 @@ insert_val:
 	;
 
 create_cluster:
-	TOK_CREATE TOK_CLUSTER ident cluster_opts_list
+	TOK_CREATE TOK_CLUSTER _if_not_exists ident cluster_opts_list
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_CLUSTER_CREATE;
-			pParser->ToString ( tStmt.m_sCluster, $3 );
+			pParser->ToString ( tStmt.m_sCluster, $4 );
 		}
 	;
 

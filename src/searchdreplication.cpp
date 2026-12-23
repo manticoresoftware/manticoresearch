@@ -2686,12 +2686,15 @@ bool ClusterJoin ( const CSphString & sCluster, const StrVec_t & dNames, const C
  /////////////////////////////////////////////////////////////////////////////
 // cluster creates master node
 /////////////////////////////////////////////////////////////////////////////
-bool ClusterCreate ( const CSphString & sCluster, const StrVec_t & dNames, const CSphVector<SqlInsert_t> & dValues ) EXCLUDES ( g_tClustersLock )
+bool ClusterCreate ( const CSphString & sCluster, const StrVec_t & dNames, const CSphVector<SqlInsert_t> & dValues, bool bIfNotExists ) EXCLUDES ( g_tClustersLock )
 {
 	Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
 	TlsMsg::ResetErr();
 	if ( !g_bReplicationStarted )
 		return TlsMsg::Err ( "can not create cluster '%s': %s", sCluster.cstr(), g_sReplicationStartError.cstr() );
+
+	if ( bIfNotExists && CheckClusterExists ( sCluster ) )
+		return true;
 
 	auto tDesc = ClusterDescFromSphinxqlStatement ( sCluster, dNames, dValues, MAKE_E::CREATE );
 	if ( !tDesc )

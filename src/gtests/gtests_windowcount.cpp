@@ -15,6 +15,7 @@
 #include "tokenizer/tokenizer.h"
 #include "dict/dict_base.h"
 #include "searchnode.h"
+#include "windowtraversal.h"
 #include "querycontext.h"
 #include "queuecreator.h"
 #include "sphinxsort.h"
@@ -194,6 +195,9 @@ class WindowTestIterator_c final : public RowidIterator_i
 {
 public:
 	std::vector<RowID_t> m_dRows;
+	bool m_bOrdered = true;
+
+	bool IsRowIdOrdered() const override { return m_bOrdered; }
 	bool HintRowID ( RowID_t tRow ) override
 	{
 		while ( m_iPos<m_dRows.size() && m_dRows[m_iPos]<tRow ) ++m_iPos;
@@ -2342,9 +2346,10 @@ TEST ( WindowCount, FilteredCountingCancellationPreservesPartialCount )
 		// Avoid unrelated rescheduling outside the deliberately slow filter.
 		Threads::Coro::SetThrottlingPeriodMS(60000);
 		Threads::Coro::RestartRuntime();
-		for ( int iMode : { 0, 1, 2 } )
+		for ( int iMode : { 0, 1, 2, 3 } )
 		{
 			const bool bRows = iMode==1;
+			const bool bIterator = iMode==3;
 			SCOPED_TRACE(iMode);
 			ScopedInfo_T<ClientTaskInfo_t> tSession ( new ClientTaskInfo_t );
 			WindowTestSetup_c tSetup;
@@ -2370,7 +2375,7 @@ TEST ( WindowCount, FilteredCountingCancellationPreservesPartialCount )
 
 			XQQuery_t tXQ;
 			tXQ.m_pRoot = new XQNode_t ( XQLimitSpec_t() );
-			tXQ.m_pRoot->SetOp ( iMode==2 ? SPH_QUERY_AND : SPH_QUERY_OR );
+			tXQ.m_pRoot->SetOp ( iMode>=2 ? SPH_QUERY_AND : SPH_QUERY_OR );
 			tXQ.m_pRoot->AddDirtyWord ( { "alpha", 1 } );
 			tXQ.m_pRoot->AddDirtyWord ( { "beta", 2 } );
 			CSphQuery tQuery;
@@ -2383,8 +2388,23 @@ TEST ( WindowCount, FilteredCountingCancellationPreservesPartialCount )
 			auto * pFilter = static_cast<InterruptingFilter_c*>(tContext.m_pFilter.get());
 			tSetup.m_pCtx = &tContext;
 			CSphQueryResultMeta tMeta;
-			auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), { true, true } );
+			RankerWindowSettings_t tWindows;
+			tWindows.m_bWindows = true;
+			tWindows.m_bCountOnly = true;
+
+			auto pRanker = sphCreateRanker ( tXQ, tQuery, tSettings, tMeta, tSetup, tContext, pIndex->GetMatchSchema(), tWindows );
 			ASSERT_TRUE ( pRanker ) << tMeta.m_sError.cstr();
+
+			WindowTestIterator_c tIterator;
+			if ( bIterator )
+			{
+				for ( RowID_t i=0; i<8192; ++i )
+					tIterator.m_dRows.push_back(i);
+
+				RowidIterator_i * pIterator = &tIterator;
+				ASSERT_TRUE ( pRanker->ExtraData ( EXTRA_SET_ITERATOR, (void**)&pIterator ) );
+			}
+
 			ASSERT_TRUE ( pRanker->UsedCountWindows() );
 
 			// Preserve the first window and accepted rows of the interrupted window.
@@ -2407,8 +2427,88 @@ TEST ( WindowCount, FilteredCountingCancellationPreservesPartialCount )
 			tContext.m_pFilter.reset();
 			pRanker->Reset(tSetup);
 			EXPECT_EQ ( pRanker->CountDocs(nullptr), 8192 );
+
+			if ( bIterator )
+			{
+				for ( bool bOrdered : { true, false } )
+				{
+					pRanker->Reset(tSetup);
+
+					WindowTestIterator_c tSparse;
+					tSparse.m_dRows = { 0, 4095, 4096, 8191 };
+					tSparse.m_bOrdered = bOrdered;
+					RowidIterator_i * pIterator = &tSparse;
+					ASSERT_TRUE ( pRanker->ExtraData ( EXTRA_SET_ITERATOR, (void**)&pIterator ) );
+					EXPECT_EQ ( pRanker->UsedCountWindows(), bOrdered );
+					EXPECT_EQ ( pRanker->CountDocs(nullptr), 4 );
+					pRanker->Reset(tSetup);
+				}
+			}
 		}
 	} );
+}
+
+
+TEST ( WindowCount, IteratorCursor )
+{
+	WindowTestIterator_c tIterator;
+	for ( RowID_t tRow=0; tRow<8300; tRow+=2 )
+		tIterator.m_dRows.push_back(tRow);
+
+	tIterator.m_dRows.push_back(INVALID_ROWID-1);
+	tIterator.m_bOrdered = false;
+	EXPECT_FALSE ( CreateIteratorWindow ( tIterator, {} ) );
+	tIterator.m_bOrdered = true;
+
+	auto pCursor = CreateIteratorWindow ( tIterator, {} );
+	ASSERT_TRUE(pCursor);
+	EXPECT_EQ ( pCursor->AdvanceTo(11).m_tNext, 12U );
+	EXPECT_TRUE ( pCursor->Probe(12).m_bMatch );
+	EXPECT_TRUE ( pCursor->Probe(12).m_bMatch );
+
+	RowID_t dRows[41];
+	auto tState = pCursor->ReadRows ( { 0, 12, 4096 }, dRows, 41 );
+	EXPECT_EQ ( tState.m_iRows, 41 );
+	EXPECT_EQ ( dRows[0], 12U );
+	EXPECT_EQ ( dRows[40], 92U );
+	EXPECT_EQ ( tState.m_tNext, 94U );
+	EXPECT_FALSE ( pCursor->Probe(95).m_bMatch );
+
+	DWORD dBits[MatchWindow_t::WORDS];
+	std::fill_n ( dBits, MatchWindow_t::WORDS, UINT32_MAX );
+	tState = pCursor->FillAnd ( { 0, 97, 4096 }, dBits );
+	EXPECT_EQ ( tState.m_iRows, (4096-98)/2 );
+	EXPECT_EQ ( tState.m_tNext, 4096U );
+	EXPECT_EQ ( dBits[2], 0U );
+	EXPECT_EQ ( dBits[3], 0x55555554U );
+	EXPECT_EQ ( dBits[127], 0x55555555U );
+
+	DWORD uBits = 2;
+	tState = pCursor->FillOr ( { 4096, 4096, 4101 }, &uBits );
+	EXPECT_EQ ( tState.m_iRows, 3 );
+	EXPECT_EQ ( uBits, 23U );
+	EXPECT_EQ ( tState.m_tNext, 4102U );
+	EXPECT_TRUE ( pCursor->Probe(INVALID_ROWID-1).m_bMatch );
+	EXPECT_EQ ( pCursor->AdvanceTo(INVALID_ROWID).m_tNext, INVALID_ROWID );
+	EXPECT_FALSE ( pCursor->Probe(INVALID_ROWID).m_bMatch );
+}
+
+
+TEST ( WindowCount, IteratorCancellation )
+{
+	WindowTestIterator_c tIterator;
+	for ( RowID_t tRow=0; tRow<100; ++tRow )
+		tIterator.m_dRows.push_back(tRow);
+
+	PostingWindowContext_t tContext { &tIterator, [] ( void * p ) { return !static_cast<WindowTestIterator_c *>(p)->GetNumProcessed(); } };
+	auto pCursor = CreateIteratorWindow ( tIterator, tContext );
+	DWORD dBits[4] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+	auto tState = pCursor->FillAnd ( { 0, 0, 100 }, dBits );
+	EXPECT_TRUE ( tState.m_bStopped );
+	EXPECT_EQ ( tState.m_iRows, 47 );
+	EXPECT_EQ ( dBits[1], 0x7fffU );
+	EXPECT_EQ ( dBits[2], 0U );
+	EXPECT_TRUE ( pCursor->AdvanceTo(50).m_bStopped );
 }
 
 
@@ -2469,6 +2569,18 @@ TEST ( WindowCount, AdaptiveIntersection )
 		EXPECT_STREQ ( pNode->GetCountWindows()->GetName(), "WindowAndCount" );
 		EXPECT_EQ ( ReadWindows(*pNode), dExpected );
 		EXPECT_TRUE ( ReadWindows(*pNode).empty() );
+
+		WindowTestIterator_c tFilter;
+		for ( RowID_t tRow=0; tRow<16384; tRow+=3 )
+			tFilter.m_dRows.push_back(tRow);
+
+		tFilter.m_dRows.push_back(INVALID_ROWID-1);
+		std::vector<RowID_t> dFiltered;
+		std::set_intersection ( dExpected.begin(), dExpected.end(), tFilter.m_dRows.begin(), tFilter.m_dRows.end(), std::back_inserter(dFiltered) );
+
+		pNode->Reset(tSetup);
+		ASSERT_TRUE ( pNode->GetCountWindows()->SetIterator(tFilter) );
+		EXPECT_EQ ( ReadWindows(*pNode), dFiltered );
 
 		auto pAdapter = CreateWindowDocsAdapter ( std::move(pNode) );
 		pAdapter->Reset(tSetup);
@@ -2599,6 +2711,13 @@ TEST ( WindowCount, FilteredTermProducerBoundsHintsResetAndStats )
 		std::unique_ptr<QueryNode_i> pNode ( CreateWindowTermCountNode ( &tRoot, tSetup, nullptr ) );
 		ASSERT_TRUE(pNode);
 		EXPECT_STREQ ( pNode->GetCountWindows()->GetName(), "WindowTermCount" );
+
+		WindowTestIterator_c tIterator;
+		tIterator.m_dRows = { 0, 1, 200, 4096, 4200, 4201, 9999, INVALID_ROWID-1 };
+		ASSERT_TRUE ( pNode->GetCountWindows()->SetIterator(tIterator) );
+		pNode->SetRowidBoundaries ( { 200, 9998 } );
+		EXPECT_EQ ( ReadWindows(*pNode), ( std::vector<RowID_t> { 4096, 4201 } ) );
+
 		for ( RowID_t tEnd : { RowID_t(8300), INVALID_ROWID } )
 		{
 			pNode->Reset(tSetup);

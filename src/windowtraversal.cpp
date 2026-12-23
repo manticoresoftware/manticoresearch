@@ -10,7 +10,9 @@
 
 #include "windowtraversal.h"
 
+#include "secondaryindex.h"
 #include "sphinxint.h"
+#include <algorithm>
 #include "sphinxsearch.h"
 #include "mini_timer.h"
 #include "coroutine.h"
@@ -170,7 +172,155 @@ MatchWindowResult_t DocsToWindow_c::FillOr ( const MatchWindow_t & tWindow, DWOR
 	} );
 }
 
+
+// Reads a sorted stream of filter matches without converting row IDs to ExtDoc_t.
+class IteratorWindow_c final : public MatchWindow_c
+{
+public:
+							IteratorWindow_c ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext );
+
+	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) override;
+	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
+	MatchWindowResult_t		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) override;
+	MatchProbeResult_t		Probe ( RowID_t tRow ) override;
+
+private:
+	RowidIterator_i &		m_tIterator;
+	PostingWindowContext_t	m_tContext;
+	RowIdBlock_t			m_dRows;
+	int						m_iPos = 0;
+	bool					m_bEOF = false;
+	bool					m_bStopped = false;
+
+	bool					CheckContinue();
+	bool					Refill ( RowID_t tMin );
+	MatchWindowResult_t		Result ( int iRows=0 ) const;
+
+	template<typename WRITE>
+	MatchWindowResult_t		Consume ( const MatchWindow_t & tWindow, int iCapacity, WRITE fnWrite );
+};
+
+
+IteratorWindow_c::IteratorWindow_c ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext )
+	: m_tIterator ( tIterator )
+	, m_tContext ( tContext )
+{}
+
+
+bool IteratorWindow_c::CheckContinue()
+{
+	if ( !m_bStopped && m_tContext.m_fnContinue && !m_tContext.m_fnContinue(m_tContext.m_pContext) )
+		m_bStopped = true;
+
+	return !m_bStopped;
+}
+
+
+bool IteratorWindow_c::Refill ( RowID_t tMin )
+{
+	assert ( m_iPos==m_dRows.GetLength() );
+
+	while ( !m_bEOF && CheckContinue() )
+	{
+		// The iterator can replace the borrowed block on either call.
+		m_dRows = {};
+		m_iPos = 0;
+		if ( ( tMin && !m_tIterator.HintRowID(tMin) ) || !m_tIterator.GetNextRowIdBlock(m_dRows) )
+		{
+			m_bEOF = true;
+			break;
+		}
+
+		if ( m_dRows.GetLength() )
+			return true;
+	}
+
+	return false;
+}
+
+
+MatchWindowResult_t IteratorWindow_c::Result ( int iRows ) const
+{
+	return { m_iPos<m_dRows.GetLength() ? m_dRows[m_iPos] : INVALID_ROWID, iRows, m_bStopped };
+}
+
+
+MatchWindowResult_t IteratorWindow_c::AdvanceTo ( RowID_t tMin )
+{
+	if ( m_iPos<m_dRows.GetLength() && !CheckContinue() )
+		return { INVALID_ROWID, 0, true };
+
+	// A hint can land before the requested row. Search only the unread suffix.
+	do
+	{
+		if ( m_iPos<m_dRows.GetLength() && m_dRows[m_iPos]<tMin )
+			m_iPos = int ( std::lower_bound ( m_dRows.Begin()+m_iPos, m_dRows.End(), tMin ) - m_dRows.Begin() );
+
+		if ( m_iPos<m_dRows.GetLength() )
+			break;
+	} while ( Refill(tMin) );
+
+	return Result();
+}
+
+
+MatchProbeResult_t IteratorWindow_c::Probe ( RowID_t tRow )
+{
+	auto tState = AdvanceTo(tRow);
+	return { tState, tRow!=INVALID_ROWID && tState.m_tNext==tRow };
+}
+
+
+template<typename WRITE>
+MatchWindowResult_t IteratorWindow_c::Consume ( const MatchWindow_t & tWindow, int iCapacity, WRITE fnWrite )
+{
+	assert ( iCapacity>0 );
+	auto tState = AdvanceTo(tWindow.m_tMin);
+	if ( tState.m_tNext==INVALID_ROWID )
+		return tState;
+
+	int iRows = 0;
+	do
+	{
+		while ( m_iPos<m_dRows.GetLength() )
+		{
+			RowID_t tRow = m_dRows[m_iPos];
+			if ( tRow>=tWindow.m_uEnd || iRows==iCapacity )
+				return Result(iRows);
+
+			fnWrite ( tRow, iRows++ );
+			++m_iPos;
+		}
+	} while ( Refill(0) );
+
+	return Result(iRows);
+}
+
+
+MatchWindowResult_t IteratorWindow_c::ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity )
+{
+	return Consume ( tWindow, iCapacity, [pRows] ( RowID_t tRow, int i ) { pRows[i] = tRow; } );
+}
+
+
+MatchWindowResult_t IteratorWindow_c::FillOr ( const MatchWindow_t & tWindow, DWORD * pBits )
+{
+	return Consume ( tWindow, MatchWindow_t::ROWS, [=] ( RowID_t tRow, int ) {
+		DWORD uOffset = tRow-tWindow.m_tBase;
+		pBits[uOffset>>5] |= DWORD(1)<<(uOffset&31);
+	} );
+}
+
 } // namespace
+
+
+std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext )
+{
+	if ( !tIterator.IsRowIdOrdered() )
+		return nullptr;
+
+	return std::make_unique<IteratorWindow_c> ( tIterator, tContext );
+}
 
 
 std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )

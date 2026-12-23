@@ -28,6 +28,8 @@ class RowidIterator_i
 public:
 	virtual			~RowidIterator_i(){}
 
+	// True when row IDs are strictly increasing across all returned blocks.
+	virtual bool	IsRowIdOrdered() const { return false; }
 	virtual bool	HintRowID ( RowID_t tRowID ) = 0;
 	virtual bool	GetNextRowIdBlock ( RowIdBlock_t & dRowIdBlock ) = 0;
 	virtual int64_t	GetNumProcessed() const = 0;

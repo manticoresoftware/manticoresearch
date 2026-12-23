@@ -16,6 +16,10 @@
 #include <iterator>
 
 
+// Exposes a filter iterator's ordered row ID blocks as a forward-only membership cursor.
+std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext );
+
+
 // Exposes verified document chunks as a forward-only membership cursor.
 std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_t & tContext );
 

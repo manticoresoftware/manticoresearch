@@ -40,6 +40,9 @@ bool ReturnIteratorResult ( RowID_t * pRowID, RowID_t * pRowIdStart, RowIdBlock_
 //////////////////////////////////////////////////////////////////////////
 class SecondaryIndexIterator_c : public RowidIterator_i
 {
+public:
+	bool	IsRowIdOrdered() const override { return true; }
+
 protected:
 	static const int MAX_COLLECTED = 1024;
 	CSphFixedVector<RowID_t> m_dCollected {MAX_COLLECTED};
@@ -266,6 +269,15 @@ class RowidIterator_Intersect_T : public RowidIterator_Base_T<T,ROWID_LIMITS>
 
 public:
 				RowidIterator_Intersect_T ( T ** ppIterators, int iNumIterators, const RowIdBoundaries_t * pBoundaries = nullptr );
+
+	bool		IsRowIdOrdered() const override
+	{
+		for ( const auto & tState : BASE::m_dIterators )
+			if ( !tState.m_pIterator->IsRowIdOrdered() )
+				return false;
+
+		return true;
+	}
 
 	bool		HintRowID ( RowID_t tRowID ) override;
 	bool		GetNextRowIdBlock ( RowIdBlock_t & dRowIdBlock ) override;
@@ -503,7 +515,9 @@ template <bool ROWID_LIMITS>
 class RowidIterator_Wrapper_T : public RowidIterator_i
 {
 public:
-			RowidIterator_Wrapper_T ( common::BlockIterator_i * pIterator, const RowIdBoundaries_t * pBoundaries = nullptr );
+			RowidIterator_Wrapper_T ( common::BlockIterator_i * pIterator, const RowIdBoundaries_t * pBoundaries, bool bOrdered );
+
+	bool	IsRowIdOrdered() const override { return m_bOrdered; }
 
 	bool	HintRowID ( RowID_t tRowID ) override { return m_pIterator->HintRowID(tRowID); }
 	bool	GetNextRowIdBlock ( RowIdBlock_t & dRowIdBlock ) override;
@@ -514,13 +528,15 @@ public:
 
 private:
 	std::unique_ptr<common::BlockIterator_i> m_pIterator;
+	bool				m_bOrdered;
 	RowIdBoundaries_t	m_tBoundaries;
 	CSphVector<RowID_t>	m_dCollected;
 };
 
 template <bool ROWID_LIMITS>
-RowidIterator_Wrapper_T<ROWID_LIMITS>::RowidIterator_Wrapper_T ( common::BlockIterator_i * pIterator, const RowIdBoundaries_t * pBoundaries )
+RowidIterator_Wrapper_T<ROWID_LIMITS>::RowidIterator_Wrapper_T ( common::BlockIterator_i * pIterator, const RowIdBoundaries_t * pBoundaries, bool bOrdered )
 	: m_pIterator ( pIterator )
+	, m_bOrdered ( bOrdered )
 {
 	if ( pBoundaries )
 		m_tBoundaries = *pBoundaries;
@@ -1097,9 +1113,9 @@ RowidIterator_i * CreateIteratorIntersect ( CSphVector<RowidIterator_i*> & dIter
 RowidIterator_i * CreateIteratorWrapper ( common::BlockIterator_i * pIterator, const RowIdBoundaries_t * pBoundaries )
 {
 	if ( pBoundaries )
-		return new RowidIterator_Wrapper_T<true> ( pIterator, pBoundaries );
+		return new RowidIterator_Wrapper_T<true> ( pIterator, pBoundaries, false );
 	else
-		return new RowidIterator_Wrapper_T<false> ( pIterator );
+		return new RowidIterator_Wrapper_T<false> ( pIterator, nullptr, false );
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1107,6 +1123,7 @@ RowidIterator_i * CreateIteratorWrapper ( common::BlockIterator_i * pIterator, c
 class RowidEmptyIterator_c : public RowidIterator_i
 {
 public:
+	bool	IsRowIdOrdered() const override { return true; }
 			RowidEmptyIterator_c ( const CSphString & sAttr ) : m_sAttr ( sAttr ){}
 
 	bool	HintRowID ( RowID_t tRowID ) override { return false; }
@@ -1237,9 +1254,9 @@ RowidIterator_i * SIIteratorCreator_c::CreateRowIdIteratorFromSI ( std::vector<c
 	else if ( dFilterIt.size()==1 )
 	{
 		if ( m_pRowIdFilter )
-			pIt = new RowidIterator_Wrapper_T<true> ( dFilterIt[0], &m_tRowidBounds );
+			pIt = new RowidIterator_Wrapper_T<true> ( dFilterIt[0], &m_tRowidBounds, true );
 		else
-			pIt = new RowidIterator_Wrapper_T<false> ( dFilterIt[0] );
+			pIt = new RowidIterator_Wrapper_T<false> ( dFilterIt[0], nullptr, true );
 	}
 	else
 	{

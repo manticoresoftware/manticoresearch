@@ -77,10 +77,14 @@ struct CountWindow_t
 	int				m_iRows = 0;
 };
 
+class RowidIterator_i;
+
 class CountWindowIterator_i
 {
 public:
 	virtual ~CountWindowIterator_i() = default;
+	// Restrict this chunk's matches to the rows supplied by a borrowed filter iterator.
+	virtual bool SetIterator ( RowidIterator_i & ) { return false; }
 	// Mutable until the next call; null means EOF (or interruption).
 	virtual CountWindow_t * NextWindow() = 0;
 	// Also checked while an adapter drains an already produced window.
@@ -204,7 +208,6 @@ WindowNode_i * CreateWindowQuorumCountNode ( const XQNode_t * pNode, const ISphQ
 // Takes exclusive ownership of a window-only source; exposes no window capability.
 std::unique_ptr<WindowDocsAdapter_i> CreateWindowDocsAdapter ( std::unique_ptr<QueryNode_i> pSource );
 
-class RowidIterator_i;
 std::unique_ptr<ExtNode_i> CreatePseudoFTNode ( ExtNode_i * pNode, RowidIterator_i * pIterator );
 
 class NodeCacheContainer_c;

@@ -215,6 +215,7 @@ public:
 
 protected:
 	std::unique_ptr<QueryNode_i>	m_pRoot;
+	bool						m_bCountOnly = false;
 	ExtNode_i *					m_pOriginalRoot = nullptr;	// owned by the SI wrapper until Reset
 	WindowDocsAdapter_i *		m_pWindowAdapter = nullptr;	// optional adapter below the SI wrapper
 	ExtNode_i *					m_pDocsRoot = nullptr;		// current document capability, not owned
@@ -253,8 +254,16 @@ protected:
 		switch ( eType )
 		{
 		case EXTRA_SET_ITERATOR:
+		{
 			assert ( !m_pOriginalRoot );
-			if ( !m_pRoot->GetDocsNode() && m_pRoot->GetCountWindows() )
+			DisableCaching();
+
+			auto * pIterator = static_cast<RowidIterator_i *>(*ppResult);
+			auto * pWindows = m_pRoot->GetCountWindows();
+			if ( m_bCountOnly && pWindows && pWindows->SetIterator(*pIterator) )
+				return true;
+
+			if ( !m_pRoot->GetDocsNode() && pWindows )
 			{
 				auto pAdapter = CreateWindowDocsAdapter ( std::move(m_pRoot) );
 				m_pWindowAdapter = pAdapter.get();
@@ -264,11 +273,10 @@ protected:
 			m_pOriginalRoot = m_pRoot->GetDocsNode();
 			assert ( m_pOriginalRoot );
 			m_pRoot.release();
-			m_pRoot = CreatePseudoFTNode ( m_pOriginalRoot, (RowidIterator_i*)*ppResult );
+			m_pRoot = CreatePseudoFTNode ( m_pOriginalRoot, pIterator );
 			m_pDocsRoot = m_pRoot->GetDocsNode();
-			// if SI iterator created - disable caching; only qcache or SI could work at the time
-			DisableCaching();
 			return true;
+		}
 
 		case EXTRA_SET_BOUNDARIES:
 			m_pRoot->SetRowidBoundaries ( *(const RowIdBoundaries_t*)ppResult );
@@ -705,6 +713,7 @@ void QueryProfile_c::BuildResult ( XQNode_t * pRoot, const CSphSchema & tSchema,
 }
 
 ExtRanker_c::ExtRanker_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup, const RankerSettings_t & tSettings, bool bUseBM25 )
+	: m_bCountOnly ( tSettings.m_bCountOnly )
 {
 	assert ( tSetup.m_pCtx );
 

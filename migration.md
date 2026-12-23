@@ -9,7 +9,7 @@ Buddy is a PHP process that `searchd` starts next to itself. When a query fails 
 
 ## 1. Rules for this work
 
-1. **The existing tests are the contract.** A test is never edited to match the new code. If a test fails, the code is wrong until proven otherwise. Tests that check Buddy itself, such as switching a Buddy plugin off, cannot pass without Buddy. They are listed in section 7.3 and only you decide what happens to them.
+1. **The existing tests are the contract.** A test is never edited to match the new code. If a test fails, the code is wrong until proven otherwise. Tests that check Buddy itself, such as switching a Buddy plugin off, cannot pass without Buddy. They are listed in section 7.3; section 9 says what happens to them.
 2. **All behaviour is preserved; the mechanism is not.** This is the main goal. For every feature: what problem was Buddy solving, who relies on it, and which part of the daemon should have solved it. The answer may be a grammar rule, a statement handler, a filter type, an HTTP endpoint, a background task or a new module.
 3. **No plugin layer and no query rewriting in C++.** No matching on error text, no regular expressions over SQL, no building SQL strings to send back to ourselves.
 4. **Hacks and redundant plugins are not moved, but nothing they achieve may be lost.** A plugin is skipped only with proof: either the daemon already gives the same result, or the plugin does nothing today. If a hack produced a result somebody relies on, that result gets a proper implementation.
@@ -133,7 +133,7 @@ Size: S is a local change, M touches several functions, L is a new module or cut
 | `ConversationalSearch` | migrate | `CALL CHAT` and chat models | XL |
 | `ModifyTable` | drop | dead: its check returns false for every input (`Payload.php:105`) | - |
 | `Update` | drop | dead for its purpose: it looks for `not found`, the daemon says `can not be updated` | - |
-| `Plugin` | drop, after D3 | installs PHP packages into Buddy | - |
+| `Plugin` | drop | installs PHP packages into Buddy | - |
 | `Test` | drop | makes Buddy hang on purpose | - |
 
 Also dropped: `OpenSearchDashboards/` and `FindEntityHandler` inside `EmulateElastic`, and `HealthMonitor` and `CleanupManager` inside `Sharding`. Nothing calls them.
@@ -182,7 +182,7 @@ Order, from small and independent to large. Later plugins use what earlier ones 
 
 "Pattern to follow" is a starting point from reading the code; step 3 confirms or changes it.
 
-Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `Test`, and `Plugin` (D3).
+Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `Test`, and `Plugin`.
 
 ### Phase 0. Baseline
 
@@ -273,7 +273,7 @@ Known errors that are not copied: `CREATE` can report success after a failed ste
 Starts only when the whole work list passes without Buddy.
 
 - [ ] Delete `searchdbuddy.*`, all `HasBuddy` branches, session flags, the `system.buddy` user and token, the extra HTTPS listener (`src/searchd.cpp:17084`) and `--with-buddy`.
-- [ ] Decide with D3 whether `buddy_path` becomes an error or an ignored setting.
+- [ ] Decide whether `buddy_path` becomes an error or an ignored setting.
 - [ ] Packaging: `deps.txt`, `cmake/builds/CommonRpm.cmake`, `CommonDeb.cmake`, `dist/`, the installer, the Windows installer (no more Docker), CI workflows. Check whether `manticore-executor` is still needed by `manticore-backup` and `manticore-load`.
 - [ ] Documentation: 43 pages in `manual/english` mention Buddy, the changelog aside.
 
@@ -301,7 +301,7 @@ Starts only when the whole work list passes without Buddy.
 
 ### 7.3 Tests that check Buddy itself
 
-These cannot pass without Buddy, whatever the daemon does. I will not change them without your decision (D3):
+These cannot pass without Buddy, whatever the daemon does. Start blocks are replaced by a normal start; the rest is removed in phase 9 (section 9):
 
 - `base/start-searchd-with-buddy.recb` and the other start blocks that wait for `[BUDDY] started` in the log
 - `buddy-plugins/test-enable-disable-buddy-plugin.rec`, `test-skipping-plugin-loading.rec`
@@ -336,14 +336,9 @@ For each change:
 
 To save time: keep the build directory and dependency cache, build once per change and test many times, and run CLT tests in parallel containers. dev2 had 19 GB of free memory when checked, so start with 4 test containers at a time. Cluster and performance tests run alone.
 
-## 9. Decisions needed
+## 9. Decisions
 
-| # | Question | Recommendation |
-|---|---|---|
-| D3 | What happens to features and tests that are about Buddy itself (7.3)? | Retire them in phase 9, as one separate commit you approve |
-| D10 | Four tests, `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`, expect an error because Buddy is absent. Other tests expect the same statements to work, for example `SHOW QUERIES`. After a port both cannot pass. | Allow the lines that expect such an error to be replaced by the working result, in the commit that ports the statement |
-
-Settled:
+Nothing is open.
 
 - **Own design.** This work follows its own design, from scratch. Pull request #5177 and the documents attached to it are used as experience, not as binding rules.
 - **Logic, not mechanism (was D7).** A plugin that is useless as code is not moved as it is. What it achieves is preserved, and the existing tests pass.
@@ -352,7 +347,9 @@ Settled:
 - **Kafka (was D1).** Consumers live inside `searchd`. `librdkafka` is loaded only when a source exists, the way curl is loaded today.
 - **Chat (was D2).** It is part of the behaviour to preserve, so it moves too, last. Requests to language models go through the curl code the daemon already has, outside search threads.
 
-D3 is needed only for phase 9. A port that touches one of the four tests needs D10.
+- **Tests of Buddy itself (was D3).** They are removed together with Buddy, in phase 9, in a separate commit.
+- **Blocks that start the daemon with Buddy.** They are replaced by a normal start. The content of the tests that use them stays exactly as it is.
+- **Tests that expect an error because Buddy is absent (was D10).** These are lines in `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`. The commit that ports a statement replaces its line with the working result. Other lines do not change.
 
 ## 10. Main risks
 

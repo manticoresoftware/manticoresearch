@@ -23,16 +23,23 @@
 
 %token	TOK_QUOTED_STRING "string"
 
+%token	TOK_CHARACTER
+%token	TOK_CHARSET
+%token	TOK_COLLATE
 %token	TOK_CREATE
 %token	TOK_COLUMNS
 %token	TOK_DATABASE
+%token	TOK_DEFAULT
+%token	TOK_EXISTS
 %token	TOK_FIELDS
 %token	TOK_FLUSH
 %token	TOK_FROM
 %token	TOK_GLOBAL
+%token	TOK_IF
 %token	TOK_LIKE
 %token	TOK_LOCAL
 %token	TOK_LOCK
+%token	TOK_NOT
 %token	TOK_READ
 %token	TOK_RELOAD
 %token	TOK_SAVEPOINT
@@ -80,7 +87,8 @@ statement:
 ident:
 	TOK_FIELDS | TOK_FLUSH | TOK_FROM | TOK_LOCAL | TOK_LOCK | TOK_READ | TOK_RELOAD | TOK_SAVEPOINT
 	| TOK_SET | TOK_SHOW | TOK_TABLE | TOK_TABLES | TOK_UNLOCK | TOK_USE | TOK_WITH | TOK_IDENT
-	| TOK_TRIGGERS | TOK_LIKE | TOK_CREATE | TOK_DATABASE | TOK_COLUMNS
+	| TOK_TRIGGERS | TOK_LIKE | TOK_CREATE | TOK_DATABASE | TOK_COLUMNS | TOK_CHARACTER | TOK_CHARSET | TOK_COLLATE
+	| TOK_DEFAULT | TOK_EXISTS | TOK_IF | TOK_NOT
 	; // no TOK_SESSION, no TOK_GLOBAL
 
 //////////////////////////////////////////////////////////////////////////
@@ -273,11 +281,52 @@ like_filter:
 
 
 create_database:
-	TOK_CREATE TOK_DATABASE database_ident
+	TOK_CREATE TOK_DATABASE opt_comments database_name opt_database_options
 		{
     		pParser->DefaultOk();
     	}
     ;
+
+database_name:
+	database_ident
+	| TOK_IF TOK_NOT TOK_EXISTS database_ident
+	;
+
+opt_database_options:
+	// empty
+	| opt_database_options database_option
+	;
+
+database_option:
+	comment
+	| opt_default character_set opt_equal charset_name
+	| opt_default TOK_COLLATE opt_equal charset_name
+	;
+
+character_set:
+	TOK_CHARACTER TOK_SET
+	| TOK_CHARSET
+	;
+
+opt_default:
+	// empty
+	| TOK_DEFAULT
+	;
+
+opt_equal:
+	// empty
+	| '='
+	;
+
+charset_name:
+	TOK_IDENT
+	| TOK_QUOTED_STRING
+	;
+
+opt_comments:
+	// empty
+	| comments
+	;
 
 comment:
 	TOK_COMMENT

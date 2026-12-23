@@ -427,6 +427,7 @@ public:
 	void			AddConst ( int iList, const SqlNode_t& tValue );
 	void			SetLocalStatement ( const SqlNode_t & tName );
 	void			SetLocalStatement ( const SqlNode_t & tName, const SqlNode_t & tValue );
+	bool			SaveSysvarToUservar ( const SqlNode_t & tName );
 	bool			AddFloatRangeFilter ( const SqlNode_t & tAttr, float fMin, float fMax, bool bHasEqual, bool bExclude=false );
 	bool			AddFloatFilterGreater ( const SqlNode_t & tAttr, float fVal, bool bHasEqual );
 	bool			AddFloatFilterLesser ( const SqlNode_t & tAttr, float fVal, bool bHasEqual );
@@ -2238,6 +2239,16 @@ void SqlParser_c::SetLocalStatement ( const YYSTYPE & tName, const YYSTYPE & tVa
 		ToString ( m_pStmt->m_sIndex, tValue ).Unquote();
 		m_pStmt->m_sIndex.ToLower();
 	}
+}
+
+// MySQL dumps save a system variable to a user variable, change it and restore it later; nothing to do for us
+bool SqlParser_c::SaveSysvarToUservar ( const YYSTYPE & tName )
+{
+	if ( !GetString ( tName ).Begins ( "@" ) )
+		return false;
+
+	m_pStmt->m_eStmt = STMT_DUMMY;
+	return true;
 }
 
 void SqlParser_c::SwapSubkeys ()

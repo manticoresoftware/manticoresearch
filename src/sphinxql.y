@@ -1841,8 +1841,17 @@ set_stmt:
 		{
 			pParser->SetLocalStatement ( $2 );
 		}
+	| TOK_SET ident_for_set_stmt '=' sysvar
+		{
+			if ( !pParser->SaveSysvarToUservar ( $2 ) )
+			{
+				yyerror ( pParser, "syntax error, unexpected @@sysvar" );
+				YYERROR;
+			}
+		}
 	| TOK_SET TOK_NAMES ident_or_string_or_num_or_nulls opt_collate { pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET sysvar '=' ident_or_string_or_num_or_nulls	{ pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
+	| TOK_SET sysvar '=' sysvar	{ pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET TOK_CHARACTER TOK_SET ident_or_string_or_num_or_nulls { pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET TOK_PASSWORD TOK_QUOTED_STRING
 		{

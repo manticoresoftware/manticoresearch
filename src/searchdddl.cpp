@@ -119,6 +119,7 @@ public:
 	CSphString	GetTableName ( const SqlNode_t& tDb, const SqlNode_t& tName ) const noexcept;
 	bool		IsBacktickQuoted ( const SqlNode_t & tName ) const noexcept { return tName.m_iStart>0 && m_pBuf[tName.m_iStart-1]=='`'; }
 	bool		ValidateIdentifier ( const SqlNode_t & tName, int iMaxBytes = 0, bool bAllowCompatibilityNames = false );
+	bool		AddTableOfDb ( const SqlNode_t & tDb, const SqlNode_t & tTable );
 
 private:
 	CSphString		m_sError;
@@ -898,6 +899,26 @@ void DdlParser_c::AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & 
 		tIns.m_sVal = ToStringUnescape ( tNode );
 	tIns.m_pVals = CloneMvaVecPtr ( tNode.m_iValues );
 }
+
+// tables of 'manticore', the only user database, are known by plain names; system tables keep the prefix
+bool DdlParser_c::AddTableOfDb ( const SqlNode_t & tDb, const SqlNode_t & tTable )
+{
+	const CSphString sDb = GetString ( tDb );
+	const bool bManticore = !strcasecmp ( sDb.cstr(), "manticore" );
+	const int iMaxBytes = bManticore ? SPH_MAX_TABLE_NAME_BYTES : SPH_MAX_TABLE_NAME_BYTES + SPH_MAX_GENERATED_TABLE_SUFFIX_BYTES;
+	if ( !ValidateIdentifier ( tTable, iMaxBytes ) )
+		return false;
+
+	if ( !bManticore && sDb!="system" )
+	{
+		m_sError.SetSprintf ( "unexpected db '%s', only 'system' allowed", sDb.cstr() );
+		return false;
+	}
+
+	m_pStmt->m_dStringSubkeys.Add ( bManticore ? GetTableName ( tTable ) : GetTableName ( tDb, tTable ) );
+	return true;
+}
+
 
 CSphString DdlParser_c::GetTableName ( const SqlNode_t& tName ) const noexcept
 {

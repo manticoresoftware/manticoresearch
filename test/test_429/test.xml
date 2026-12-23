@@ -26,6 +26,44 @@ select @@character_set_client, @@character_set_connection, @@character_set_serve
 SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE table_schema = 'performance_schema' AND table_name = 'session_variables';
 SELECT CAST(DATABASE() AS BINARY);
 SELECT CAST(@@character_set_client AS BINARY);
+
+<!-- variables saved, changed and restored by mysqldump and other clients -->
+SET @saved_cs_client = @@character_set_client;
+SET character_set_client = utf8mb4;
+SET character_set_client = @saved_cs_client;
+SET @@session.time_zone = @@global.time_zone;
+SET SQL_SELECT_LIMIT=501;
+SET SQL_SELECT_LIMIT=DEFAULT;
+SET SESSION TRANSACTION READ ONLY;
+SET SESSION TRANSACTION READ WRITE;
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY;
+CREATE DATABASE IF NOT EXISTS db;
+CREATE DATABASE /*!32312 IF NOT EXISTS*/ db /*!40100 DEFAULT CHARACTER SET utf8mb4 */;
+CREATE DATABASE db DEFAULT CHARACTER SET = utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE DATABASE db DEFAULT CHARSET=utf8mb4;
+
+<!-- only complete statements are accepted -->
+SET autocommit = @@autocommit;
+SET @saved_cs_client = @@character_set_client extra;
+SET SESSION TRANSACTION READ;
+SET SESSION TRANSACTION READ ONLY extra;
+CREATE DATABASE;
+CREATE DATABASE IF NOT EXISTS;
+CREATE DATABASE db extra;
+
+<!-- tables of the only database can be named with its prefix -->
+CREATE TABLE manticore.t (a int);
+ALTER TABLE manticore.t ADD COLUMN b int;
+ALTER TABLE MANTICORE.t DROP COLUMN a;
+CREATE TABLE manticore.t2 LIKE manticore.t;
+CREATE TABLE IF NOT EXISTS manticore.t (a int);
+DESC t2;
+ALTER TABLE other.t ADD COLUMN c int;
+DROP TABLE other.t;
+DROP TABLE manticore.t;
+DROP TABLE manticore.t2;
+DROP TABLE IF EXISTS manticore.t;
+SHOW TABLES;
 </sphinxql>
 </queries>
 

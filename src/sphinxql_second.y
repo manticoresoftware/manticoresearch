@@ -48,6 +48,7 @@
 %token	TOK_LEVEL
 %token	TOK_LIKE
 %token	TOK_LOGS
+%token	TOK_ONLY
 %token	TOK_OPTION
 %token	TOK_QUERY
 %token	TOK_RAMCHUNK
@@ -68,6 +69,7 @@
 %token	TOK_USERVAR "@uservar"
 %token	TOK_WAIT
 %token	TOK_WITH
+%token	TOK_WRITE
 %token  TOK_FROM
 %token  TOK_PLUGINS
 %token  TOK_PURGE
@@ -123,7 +125,7 @@ ident_no_option:
 	| TOK_ON | TOK_QUERY | TOK_RAMCHUNK | TOK_READ | TOK_RECONFIGURE | TOK_REPEATABLE | TOK_DELETE | TOK_EXIT
 	| TOK_RTINDEX | TOK_SERIALIZABLE | TOK_SESSION | TOK_SET | TOK_TABLE | TOK_TABLES | TOK_TO
 	| TOK_UNCOMMITTED | TOK_UNFREEZE | TOK_WAIT | TOK_WITH | TOK_FROM | TOK_PLUGINS | TOK_RELOAD | TOK_SONAME
-	| TOK_TRUNCATE | TOK_PURGE | TOK_IDENT
+	| TOK_TRUNCATE | TOK_PURGE | TOK_ONLY | TOK_WRITE | TOK_IDENT
 	;
 
 ident:
@@ -308,10 +310,21 @@ global_or_session:
 	;
 
 set_transaction:
-	TOK_SET global_or_session TOK_TRANSACTION TOK_ISOLATION TOK_LEVEL isolation_level
+	TOK_SET global_or_session TOK_TRANSACTION transaction_modes
 		{
 			pParser->m_pStmt->m_eStmt = STMT_DUMMY;
 		}
+	;
+
+transaction_modes:
+	transaction_mode
+	| transaction_modes ',' transaction_mode
+	;
+
+transaction_mode:
+	TOK_ISOLATION TOK_LEVEL isolation_level
+	| TOK_READ TOK_ONLY
+	| TOK_READ TOK_WRITE
 	;
 
 isolation_level:

@@ -206,19 +206,12 @@ tablename:
 		}
 	| tableident '.' tableident
 		{
-			if ( !pParser->ValidateIdentifier ( $3, SPH_MAX_TABLE_NAME_BYTES + SPH_MAX_GENERATED_TABLE_SUFFIX_BYTES ) )
+			if ( !pParser->AddTableOfDb ( $1, $3 ) )
 			{
 				yyerror ( pParser, pParser->GetLastError() );
 				YYERROR;
 			}
 			$$ = $3;
-			auto sDbName = pParser->GetString ( $1 );
-			if ( sDbName!="system" )
-			{
-				yyerror ( pParser, SphSprintf ( "unexpected db '%s', only 'system' allowed", sDbName.cstr() ).cstr() );
-				YYERROR;
-			}
-			pParser->m_pStmt->m_dStringSubkeys.Add( pParser->GetTableName ( $1, $3 ));
 		}
 	;
 

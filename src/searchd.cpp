@@ -9587,6 +9587,10 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 		return true;
 	}
 
+	// MySQL clients set a limit of rows; ignored, as our own LIMIT rules apply
+	if ( sName == "sql_select_limit" )
+		return true;
+
 	// move check here from bison parser. Only boolean allowed below.
 	if ( iSetValue != 0 && iSetValue != 1 )
 	{
@@ -9645,6 +9649,7 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 	}
 
 	if ( sName == "character_set_results"
+				|| sName == "character_set_client"
 				|| sName == "sql_auto_is_null"
 				|| sName == "sql_safe_updates"
 				|| sName == "sql_mode"

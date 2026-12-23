@@ -129,8 +129,8 @@ Size: S is a local change, M touches several functions, L is a new module or cut
 | `PluginsAuthPermissions` | migrate | permission targets for sources, views and chat models | S |
 | `EmulateElastic` | migrate in parts | see phase 6 | XL |
 | `Sharding` | redesign | shard management in the daemon | XL |
-| `Queue` (Kafka, materialized views) | migrate, after D1 | consumers and views in the daemon | XL |
-| `ConversationalSearch` | migrate, after D2 | `CALL CHAT` and chat models | XL |
+| `Queue` (Kafka, materialized views) | migrate | consumers and views in the daemon | XL |
+| `ConversationalSearch` | migrate | `CALL CHAT` and chat models | XL |
 | `ModifyTable` | drop | dead: its check returns false for every input (`Payload.php:105`) | - |
 | `Update` | drop | dead for its purpose: it looks for `not found`, the daemon says `can not be updated` | - |
 | `Plugin` | drop, after D3 | installs PHP packages into Buddy | - |
@@ -144,7 +144,7 @@ Plugins are moved **one at a time**. The next one starts when the current one is
 
 1. **Behaviour.** List everything the plugin does for a user: statements, options, defaults, limits, results, error texts, side effects. Sources: its code, PHPUnit tests, CLT tests, the manual, and a comparison run with and without Buddy.
 2. **Already there?** Mark each item: the daemon does it already, Buddy does it, or it works nowhere today.
-3. **Place.** Name the file and function where the daemon should do it, and one existing feature built the same way that serves as the pattern. If two places are possible, write down why one is right. If no place fits, the plugin needs a module and a short design that you approve first. Check the place against the kinds in [rules.md, section 2](rules.md#2-porting-buddy-features).
+3. **Place.** Name the file and function where the daemon should do it, and one existing feature built the same way that serves as the pattern. If two places are possible, write down why one is right. If no place fits, the plugin needs a module, and a short design is written here first (section 9). Check the place against the kinds in [rules.md, section 2](rules.md#2-porting-buddy-features).
 4. **Reuse.** List the existing functions, caches and parallel helpers to call. Extract shared code only when the existing function cannot be called as it is.
 5. **Tests first**, then the implementation (section 7.2), in commits that each build and pass. Go through the [checklist in rules.md](rules.md#20-checklist) before each commit.
 6. **Close.** Every item from step 1 is covered by a passing test on the image without Buddy, or listed as an open decision. Only then is the plugin marked done or skipped.
@@ -264,8 +264,8 @@ Known errors that are not copied: `CREATE` can report success after a failed ste
 
 ### Phase 8. Kafka and chat
 
-- [ ] **Kafka sources and materialized views**, after D1. Commit the Kafka offset only after the destination table has the rows. Buddy clears the buffer even when the insert failed (`Workers/Kafka/View.php:123`) and forgets a failed batch (`Batch.php:65`), so messages can be lost.
-- [ ] **Chat**, after D2: chat models, history, routing, retrieval through the daemon's own KNN and hybrid search, and the request to the language model.
+- [ ] **Kafka sources and materialized views.** Commit the Kafka offset only after the destination table has the rows. Buddy clears the buffer even when the insert failed (`Workers/Kafka/View.php:123`) and forgets a failed batch (`Batch.php:65`), so messages can be lost.
+- [ ] **Chat**: chat models, history, routing, retrieval through the daemon's own KNN and hybrid search, and the request to the language model.
 - [ ] Permission targets for sources, views and chat models; then remove `CheckAuthTargetForBuddy` (`src/auth/auth.cpp:1529`).
 
 ### Phase 9. Remove Buddy
@@ -340,8 +340,6 @@ To save time: keep the build directory and dependency cache, build once per chan
 
 | # | Question | Recommendation |
 |---|---|---|
-| D1 | Should Kafka consumers live inside `searchd`? It needs `librdkafka`. | Yes, loaded only when a source exists, the way curl is loaded today |
-| D2 | Should `searchd` call language models for chat? PHP uses an extension for the different providers. | Yes, last, in its own library next to the embeddings one |
 | D3 | What happens to features and tests that are about Buddy itself (7.3)? | Retire them in phase 9, as one separate commit you approve |
 | D10 | Four tests, `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`, expect an error because Buddy is absent. Other tests expect the same statements to work, for example `SHOW QUERIES`. After a port both cannot pass. | Allow the lines that expect such an error to be replaced by the working result, in the commit that ports the statement |
 
@@ -350,9 +348,11 @@ Settled:
 - **Own design.** This work follows its own design, from scratch. Pull request #5177 and the documents attached to it are used as experience, not as binding rules.
 - **Logic, not mechanism (was D7).** A plugin that is useless as code is not moved as it is. What it achieves is preserved, and the existing tests pass.
 - **Following from that:** fixed replies for MySQL statements stay (D5), and telemetry stays with the same data and opt-out (D6). MySQL type names in DDL are left out, because they do not work today (D4).
-- **Place and design (was D8 and D9).** The place is chosen per plugin in step 3 of section 6.2. New modules and the XL parts get a design that you approve before code.
+- **Place and design (was D8 and D9).** The place is chosen per plugin in step 3 of section 6.2. Design decisions are delegated to whoever does this work, including Kafka, sharding, the Elasticsearch API, backup, metrics and `/cli`. Each of these gets a written design in this file before code: place, existing parts reused, locks and threads, failure cases, tests. It is checked against [rules.md](rules.md) by a separate reviewer.
+- **Kafka (was D1).** Consumers live inside `searchd`. `librdkafka` is loaded only when a source exists, the way curl is loaded today.
+- **Chat (was D2).** It is part of the behaviour to preserve, so it moves too, last. Requests to language models go through the curl code the daemon already has, outside search threads.
 
-Phases 0 to 7 do not depend on D1 and D2. A port that touches one of the four tests needs D10.
+D3 is needed only for phase 9. A port that touches one of the four tests needs D10.
 
 ## 10. Main risks
 

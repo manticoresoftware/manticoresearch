@@ -45,8 +45,10 @@ SearchHandler_c::SearchHandler_c ( int iQueries ) noexcept
 	, m_dFailuresSet { iQueries }
 	, m_dAgentTimes { iQueries }
 	, m_dTables { iQueries }
+	, m_dStmts { iQueries }
 	, m_dResults { iQueries }
 {
+	m_dStmts.ZeroVec();
 	for ( int i=0; i<iQueries; ++i )
 		m_dResults[i].m_pMeta = &m_dAggrResults[i];
 
@@ -165,10 +167,7 @@ bool KeepCollection_c::AddUniqIndex ( const CSphString & sName )
 
 void KeepCollection_c::AddIndex ( const CSphString & sName, cServedIndexRefPtr_c pIdx )
 {
-	if ( m_hIndexes.Exists ( sName ) )
-		return;
-
-	m_hIndexes.Add ( std::move ( pIdx ), sName );
+	m_hIndexes.AddUnique ( sName ) = std::move ( pIdx );
 }
 
 cServedIndexRefPtr_c KeepCollection_c::Get ( const CSphString & sName ) const
@@ -278,7 +277,9 @@ void SearchHandler_c::RunQueries()
 		// same for knn by document id: its vector is found per subset
 		auto fnByDocId = [] ( const CSphQuery & tQuery ) { return tQuery.m_dKnnSettings.any_of ( [] ( const auto & tKNN ) { return tKNN.m_tDocId.has_value(); } ); };
 		bool bDocIdBoundary = ( fnByDocId ( m_dQueries[i] ) || fnByDocId ( m_dQueries[iStart] ) ) && !m_dQueries[i].m_bFacet;
-		if ( m_dQueries[i].m_sIndexes!=m_dQueries[iStart].m_sIndexes || bHybridBoundary || bDocIdBoundary )
+		// rows of a dynamic table such as @@system.tables or a.@table can be read only once
+		bool bDynamicBoundary = ( !m_dQueries[i].m_dStringSubkeys.IsEmpty() || !m_dQueries[iStart].m_dStringSubkeys.IsEmpty() ) && !m_dQueries[i].m_bFacet && !m_dQueries[i].IsGroupConcatHelper();
+		if ( m_dQueries[i].m_sIndexes!=m_dQueries[iStart].m_sIndexes || bHybridBoundary || bDocIdBoundary || bDynamicBoundary )
 		{
 			RunSubset ( iStart, i );
 			iStart = i;
@@ -2125,6 +2126,7 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 	m_dNAggrResults = m_dAggrResults.Slice ( iStart, iQueries );
 	m_dNResults = m_dResults.Slice ( iStart, iQueries );
 	m_dNFailuresSet = m_dFailuresSet.Slice ( iStart, iQueries );
+	m_pStmt = m_dStmts[iStart];
 
 	// we've own scoped context here
 	auto pQueryInfo = new QueryInfo_t;

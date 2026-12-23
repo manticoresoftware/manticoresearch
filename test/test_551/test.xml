@@ -37,6 +37,28 @@ SELECT * FROM @@system.tables FACET type;;
 </sphinxql>
 <query endpoint="sql" method="POST">query=SELECT * FROM @@system.tables ORDER BY id ASC</query>
 
+<!-- each query of a request reads its own table -->
+<sphinxql>
+SELECT * FROM sys_user.@table; SELECT * FROM sys_user2.@table;;
+</sphinxql>
+<sphinxql>
+SELECT chunk_id, indexed_documents FROM sys_user.@status; SELECT * FROM sys_user.@table; SELECT * FROM sys_user.@table;;
+</sphinxql>
+<sphinxql>
+SELECT * FROM @@system.tables ORDER BY id ASC; SELECT * FROM @@system.sessions.@table; SELECT * FROM @@system.tables ORDER BY id DESC;;
+</sphinxql>
+<sphinxql>
+SELECT * FROM @@system.tables FACET type; SELECT * FROM sys_user2.@table FACET type;;
+</sphinxql>
+<sphinxql>SELECT type, GROUP_CONCAT(id) FROM @@system.tables GROUP BY type</sphinxql>
+<sphinxql>
+SELECT id, title FROM sys_user; SELECT * FROM sys_user.@table; SELECT id, title FROM sys_user;;
+</sphinxql>
+
+<query endpoint="sql" method="POST">query=SELECT * FROM @@system.tables FACET type; SELECT * FROM @@system.tables FACET type</query>
+<query endpoint="sql" method="POST">query=SELECT * FROM sys_user.@table FACET type; SELECT * FROM sys_user2.@table FACET type</query>
+<query endpoint="sql" method="POST">query=SELECT * FROM sys_user FACET price; SELECT * FROM sys_user2 FACET id</query>
+
 <!-- given up after the job has started -->
 <sphinxql>SELECT * FROM @@system.tables OPTION cutoff=1</sphinxql>
 <sphinxql>SELECT no_such_function(id) FROM @@system.tables</sphinxql>

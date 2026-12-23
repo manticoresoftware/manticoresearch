@@ -9333,13 +9333,11 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 		{
 		case STMT_SELECT:
 			{
-				if ( !tHandler.m_pStmt )
-					tHandler.m_pStmt = &tStmt;
-
 				// no log for search queries from the buddy in the info verbosity
 				if ( session::IsQueryLogDisabled() )
 					tStmt.m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
 
+				tHandler.SetStmt ( iSelect, tStmt );
 				tHandler.SetQuery ( iSelect, tStmt.m_tQuery, std::move ( tStmt.m_pTableFunc ) );
 				tHandler.SetJoinQueryOptions ( iSelect, tStmt.m_tJoinQueryOptions );
 				++iSelect;
@@ -13303,7 +13301,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 				dStmt.Begin()->m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
 			tHandler.SetQuery ( 0, dStmt.Begin()->m_tQuery, std::move ( dStmt.Begin()->m_pTableFunc ) );
 			tHandler.SetJoinQueryOptions ( 0, dStmt.Begin()->m_tJoinQueryOptions );
-			tHandler.m_pStmt = pStmt;
+			tHandler.SetStmt ( 0, *pStmt );
 
 			if ( tSess.IsProfile() )
 				tHandler.SetProfile ( &m_tProfile );

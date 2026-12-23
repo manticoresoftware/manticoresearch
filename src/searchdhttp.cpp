@@ -1417,7 +1417,8 @@ protected:
 
 	void SetStmt ( SearchHandler_c & tHandler )
 	{
-		tHandler.m_pStmt = &m_dStmt[0];
+		ARRAY_FOREACH ( i, m_dStmt )
+			tHandler.SetStmt ( i, m_dStmt[i] );
 		for  ( int i=1; i<m_dStmt.GetLength(); ++i )
 			tHandler.SetQuery ( i, m_dStmt[i].m_tQuery, nullptr );
 	}

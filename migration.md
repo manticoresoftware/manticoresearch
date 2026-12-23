@@ -1,6 +1,6 @@
 # Moving Buddy into the daemon
 
-Status: plan, nothing implemented yet. Branch: `feature/buddy-to-daemon`, based on `d6b1f607f`.
+Status: phase 0 is in progress; no plugin has been moved yet. Branch: `feature/buddy-to-daemon`, based on `d6b1f607f`.
 Sources: `src/` of this repo, `../manticoresearch-buddy` at `81fe3065` (version 4.4.16), and test runs on dev2 against `manticoresearch/manticore:dev` 32.2.27.
 
 Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process, the PHP runtime (`manticore-executor`) and the bridge between them can be removed.
@@ -16,7 +16,9 @@ Buddy is a PHP process that `searchd` starts next to itself. When a query fails 
 5. **Follow the daemon's own patterns, and choose the place first.** Every change starts with the question of where it belongs and how neighbouring code solves the same kind of problem (section 6.2). Use the daemon's parsers, table locks, accumulators, replication commands, coroutines, task manager and permission checks. Section 4 maps each need to the existing part, and [rules.md](rules.md) says how to write it.
 6. **Use caches and parallel execution wherever they are safe.** Section 5 has the rules. Results must be identical with caches on and off, and with one thread or many.
 7. **Buddy is absent during validation.** Otherwise it silently answers for a missing native feature and the test passes for the wrong reason.
-8. **One change, one commit**, staged by explicit path, on this branch. Edits happen on this machine; builds and tests run on dev2 only (section 8).
+8. **The code must be easy to maintain.** Small functions with one purpose, names that explain themselves, existing helpers instead of copies, no leftovers from Buddy's structure. If a change is hard to explain in a few sentences, simplify it before the audit.
+9. **Every change is audited before its commit** (section 6.3).
+10. **One change, one commit**, staged by explicit path, on this branch. Edits happen on this machine; builds and tests run on dev2 only (section 8).
 
 ## 2. How Buddy works today
 
@@ -146,8 +148,9 @@ Plugins are moved **one at a time**. The next one starts when the current one is
 2. **Already there?** Mark each item: the daemon does it already, Buddy does it, or it works nowhere today.
 3. **Place.** Name the file and function where the daemon should do it, and one existing feature built the same way that serves as the pattern. If two places are possible, write down why one is right. If no place fits, the plugin needs a module, and a short design is written here first (section 9). Check the place against the kinds in [rules.md, section 2](rules.md#2-porting-buddy-features).
 4. **Reuse.** List the existing functions, caches and parallel helpers to call. Extract shared code only when the existing function cannot be called as it is.
-5. **Tests first**, then the implementation (section 7.2), in commits that each build and pass. Go through the [checklist in rules.md](rules.md#20-checklist) before each commit.
-6. **Close.** Every item from step 1 is covered by a passing test on the image without Buddy, or listed as an open decision. Only then is the plugin marked done or skipped.
+5. **Tests first**, then the implementation (section 7.2), in changes that each build and pass. Go through the [checklist in rules.md](rules.md#20-checklist) for each one.
+6. **Audit** the change (section 6.3), fix what is confirmed, and commit.
+7. **Close.** Every item from step 1 is covered by a passing test on the image without Buddy, or listed as an open decision. Only then is the plugin marked done or skipped.
 
 Steps 1 to 4 are recorded in this file under the plugin's phase before any code is written.
 
@@ -184,11 +187,21 @@ Order, from small and independent to large. Later plugins use what earlier ones 
 
 Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `Test`, and `Plugin`.
 
+### 6.3 Audit before each commit
+
+The audit is done by a separate reviewer who did not write the code. The reviewer gets the task, the diff and [rules.md](rules.md), but not the author's reasoning or opinion of the result.
+
+1. **Questions for the reviewer.** Is the behaviour correct, including empty input, limits, errors, missing permissions, concurrent use, and distributed and cluster tables? Is any existing behaviour lost? Are locks, lifetimes and waiting safe? Is this the right place, and does it reuse what exists? Is it simple to read and maintain? Would the test fail without the change?
+2. **Form of a finding.** File and line, the exact input or sequence that goes wrong, the wrong result, and the code that proves it. Style preferences and "could be a problem" are not findings.
+3. **Checking.** The author opens the code for every finding and tries to disprove it, by reproducing it on dev2 where possible. Only confirmed findings are fixed. Rejected ones are reported with the reason.
+4. **After a fix**, build and run the tests again. If the fix changed the logic, the audit is repeated on the new diff.
+5. **Commit** when the tests pass and no confirmed finding is left.
+
 ### Phase 0. Baseline
 
 - [x] Baseline build of `d6b1f607f` on dev2: passed on 2026-12-23, 15 minutes with 12 CPUs.
-- [ ] Confirm that a second, incremental build works. Earlier work saw incremental links fail on `libcrypto`.
-- [ ] Build two test images from the same binaries: one with Buddy, one with the `manticore-buddy` directory removed.
+- [x] An incremental build works: 55 seconds after changing one file.
+- [x] Build two test images from the same binaries: one with Buddy, one with the `manticore-buddy` directory removed.
 - [ ] Run all CLT tests on both. Record three lists: passes on both, passes only with Buddy (**this is the work list**), fails on both (not ours).
 - [ ] Assign every test in the work list to a phase below. A phase is done when all its tests pass on the image without Buddy.
 - [ ] Turn the statement comparison from section 3 into a repeatable check.
@@ -346,7 +359,6 @@ Nothing is open.
 - **Place and design (was D8 and D9).** The place is chosen per plugin in step 3 of section 6.2. Design decisions are delegated to whoever does this work, including Kafka, sharding, the Elasticsearch API, backup, metrics and `/cli`. Each of these gets a written design in this file before code: place, existing parts reused, locks and threads, failure cases, tests. It is checked against [rules.md](rules.md) by a separate reviewer.
 - **Kafka (was D1).** Consumers live inside `searchd`. `librdkafka` is loaded only when a source exists, the way curl is loaded today.
 - **Chat (was D2).** It is part of the behaviour to preserve, so it moves too, last. Requests to language models go through the curl code the daemon already has, outside search threads.
-
 - **Tests of Buddy itself (was D3).** They are removed together with Buddy, in phase 9, in a separate commit.
 - **Blocks that start the daemon with Buddy.** They are replaced by a normal start. The content of the tests that use them stays exactly as it is.
 - **Tests that expect an error because Buddy is absent (was D10).** These are lines in `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`. The commit that ports a statement replaces its line with the working result. Other lines do not change.
@@ -362,7 +374,6 @@ Nothing is open.
 ## 11. Not verified
 
 - Which tests really need Buddy: known after phase 0.
-- Incremental builds on dev2.
 - Upgrading existing `system.*` tables created by Buddy.
 - Parts of the Kibana aggregation code and the content of its fixed replies were not read in full.
 - The suggestion problems in phase 5 and the Kafka message loss in phase 8 were found by reading the code, not reproduced.

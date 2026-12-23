@@ -46,7 +46,9 @@ What the Manticore core team accepts and rejects in code review, collected for t
 
 ## 2. Porting Buddy features
 
-The first port, the `EmptyString` plugin, is pull request [#5177](https://github.com/manticoresoftware/manticoresearch/pull/5177). tomatolog rejected its first version and attached three documents ([tomatolog, #5177](https://github.com/manticoresoftware/manticoresearch/pull/5177#pullrequestreview-6260866961)): [GROUNDING.md](https://github.com/user-attachments/files/36097214/GROUNDING.md) (rules for whoever ports the next plugin), [DESIGN.md](https://github.com/user-attachments/files/36097211/DESIGN.md) (where ported code lives) and [REVIEW.md](https://github.com/user-attachments/files/36097206/REVIEW.md). **Read GROUNDING.md before every port.** This section is a summary. On 22 December 2026 the pull request was rewritten along these lines; it is still open.
+**Status: experience, not binding.** The migration in [migration.md](migration.md) follows its own design. Where this section and the plan differ, the plan wins: a plugin's logic is preserved and the existing tests pass, while its mechanism is not moved.
+
+The first port, the `EmptyString` plugin, is pull request [#5177](https://github.com/manticoresoftware/manticoresearch/pull/5177). tomatolog rejected its first version and attached three documents ([tomatolog, #5177](https://github.com/manticoresoftware/manticoresearch/pull/5177#pullrequestreview-6260866961)): [GROUNDING.md](https://github.com/user-attachments/files/36097214/GROUNDING.md) (rules for whoever ports the next plugin), [DESIGN.md](https://github.com/user-attachments/files/36097211/DESIGN.md) (where ported code lives) and [REVIEW.md](https://github.com/user-attachments/files/36097206/REVIEW.md). This section is a summary. On 22 December 2026 the pull request was rewritten along these lines; it is still open.
 
 ### Decisions the documents record
 
@@ -56,7 +58,7 @@ The first port, the `EmptyString` plugin, is pull request [#5177](https://github
 | Statements that Buddy emulates with several queries get one directory in `src/` with its own CMake target | 2026-12-08 | No separate repository, no loadable library. The directory name and its header of daemon services are not chosen yet, so these ports wait |
 | Large subsystems (Kafka, sharding, the Elasticsearch API) need a written design each | 2026-12-09 | They are not started as an ordinary port |
 
-The first decision is narrower than "all behaviour is preserved" in migration.md. That conflict is decision D7 there.
+The first and second decisions are not followed here: the plan preserves the logic of each plugin, and chooses the place for each one separately.
 
 ### Four questions before any code
 

@@ -5,7 +5,7 @@ Sources: `src/` of this repo, `../manticoresearch-buddy` at `81fe3065` (version 
 
 Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process, the PHP runtime (`manticore-executor`) and the bridge between them can be removed.
 
-**How to write the code: [rules.md](rules.md).** It collects what the core team accepts and rejects in review, with links, and the maintainers' own rules for porting Buddy plugins. Read it before each change.
+**How to write the code: [rules.md](rules.md).** It collects what the core team accepts and rejects in review, with links, and lessons from the first attempt to port a Buddy plugin. Read it before each change.
 
 ## 1. Rules for this work
 
@@ -108,14 +108,14 @@ Size: S is a local change, M touches several functions, L is a new module or cut
 |---|---|---|---|
 | `EmptyString` | migrate | the remaining `SET` forms: `SQL_SELECT_LIMIT=100`, `SET @x = @@y` | S |
 | `CreateCluster` | migrate | `CREATE CLUSTER IF NOT EXISTS`. Buddy hides every error when this is used; only "already exists" may be ignored | S |
-| `AlterColumn`, `Drop` | replace | `manticore.t` accepted in all DDL. MySQL type names: decision D4 | S |
+| `AlterColumn`, `Drop` | replace | `manticore.t` accepted in all DDL. MySQL type names are left out | S |
 | `Alias` | replace | table alias resolved in `WHERE`, `ORDER BY` and `GROUP BY` | M |
 | `AlterRenameTable` | migrate | real rename of table files and registration, instead of create, attach and drop | M |
 | `AlterDistributedTable` | migrate | replace the definition in one step, instead of drop and create | S |
 | `CreateTable` (`WITH DATA`) | migrate | copy under the table lock, unlock on every path | M |
 | `CreateTable` (`ENGINE=`) | drop | does not work today. Buddy's version also ignored all columns | - |
 | `Truncate`, `Flush`, `Optimize` | migrate | fan-out for distributed and sharded tables with real error reporting | M |
-| `Show` | migrate | `SHOW QUERIES`, `VERSION`, `SCHEMAS`, `FULL TABLES`, `TABLES FROM`. Fixed replies for other MySQL statements: decision D5 | M |
+| `Show` | migrate | `SHOW QUERIES`, `VERSION`, `SCHEMAS`, `FULL TABLES`, `TABLES FROM`. Fixed replies for other MySQL statements stay | M |
 | `Select` | migrate the intent | `information_schema`, variables, number/string conversion, `LIKE` | L |
 | `Replace` | migrate | `REPLACE ... SET ... WHERE id=` and `/_update/` | M |
 | `Insert` (auto-schema) | migrate | type inference in the insert path | L |
@@ -155,7 +155,7 @@ Order, from small and independent to large. Later plugins use what earlier ones 
 
 | # | Plugin | Place in the daemon | Existing pattern to follow |
 |---|---|---|---|
-| 1 | `EmptyString` | in progress by Nick-S-2018 in [#5177](https://github.com/manticoresoftware/manticoresearch/pull/5177); not repeated here | the pull request itself is the pattern for small statements |
+| 1 | `EmptyString` | `sphinxql_extra.y`, `sphinxql_second.y`, `HandleSetLocal` | `create_database`, `set_transaction`, the list of ignored variables |
 | 2 | `AlterColumn`, `Drop` | table name rule in `ddl.y` | `manticore.` prefix in `sphinxql.y` |
 | 3 | `CreateCluster` | `ddl.y`, cluster creation | `CREATE TABLE IF NOT EXISTS` |
 | 4 | `Alias` | column name resolution in the main parser | `SELECT t.id`, which already resolves the alias |
@@ -197,7 +197,7 @@ Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `T
 
 - [ ] Fix the `PUT /<table>` data loss, with a new test.
 - [ ] DDL: accept `manticore.` like the main grammar does.
-- [ ] `CREATE CLUSTER IF NOT EXISTS`. The `SET` forms arrive with #5177.
+- [ ] The logic of `EmptyString`: the statements it accepts for MySQL clients work through the grammars. Its prefix matching is not moved. `CREATE CLUSTER IF NOT EXISTS`.
 - [ ] Table alias in `WHERE`, `ORDER BY`, `GROUP BY`.
 - [ ] `ALTER TABLE ... RENAME`: keep external files and cluster rules (`bugs/4176-rename-rt-externals.rec`).
 - [ ] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`.
@@ -223,7 +223,7 @@ Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `T
 
 - [ ] `/cli` table output: borders, multi-line cells, wide characters, `N rows in set` and error lines, as in `TableFormatter.php`.
 - [ ] `/metrics` with the same metric names, types and labels as `metric_definitions.json`, built from `BuildStatus` (`src/searchd.cpp:2801`).
-- [ ] Telemetry: decision D6. If kept: same opt-out settings, same fields, sent by a scheduled task through the existing curl code.
+- [ ] Telemetry: same opt-out settings, same fields, sent by a scheduled task through the existing curl code.
 
 ### Phase 5. Suggestions and fuzzy search
 
@@ -343,15 +343,16 @@ To save time: keep the build directory and dependency cache, build once per chan
 | D1 | Should Kafka consumers live inside `searchd`? It needs `librdkafka`. | Yes, loaded only when a source exists, the way curl is loaded today |
 | D2 | Should `searchd` call language models for chat? PHP uses an extension for the different providers. | Yes, last, in its own library next to the embeddings one |
 | D3 | What happens to features and tests that are about Buddy itself (7.3)? | Retire them in phase 9, as one separate commit you approve |
-| D4 | Accept MySQL type names such as `varchar(20)` in DDL? Buddy has a map, but it does not work today. | Only if you want it as a new feature |
-| D5 | Fixed replies for MySQL statements that mean nothing here (`SHOW ENGINES`, `SHOW EVENTS FROM` and others)? | Keep those that a test or a documented integration uses |
-| D6 | Does the daemon send telemetry itself? | Keep it, same data and same opt-out |
-| D7 | Preserve all of Buddy's behaviour, or only what named clients need? Rule 2 says all. The maintainers decided on 2026-12-09, in the review of [#5177](https://github.com/manticoresoftware/manticoresearch/pull/5177), that ports are not one to one. | Keep everything that a test, the manual or a named client uses. Drop only what Buddy's patterns accepted by accident, and list each case in the pull request |
-| D8 | Name of the directory in `src/` for statements that Buddy emulates with several queries, and its header of daemon services. The maintainers decided that it will exist, not what it is called, and ask that such ports wait. | Settle it with tomatolog before number 5 in the table of section 6.2 |
-| D9 | Who approves the designs of the large parts (Kafka, sharding, Elasticsearch API) and of the tools (backup, metrics, `/cli`)? The maintainers want to confirm each one before it starts. | One design document per part, reviewed by them |
-| D10 | Tests in `expected-errors/buddy-plugin-*.rec` expect an error when Buddy is absent, so a successful port makes them fail. The maintainers replace such a test with one that expects success. Rule 1 forbids editing tests. | Allow this one exception, per plugin, in the commit that ports it |
+| D10 | Four tests, `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`, expect an error because Buddy is absent. Other tests expect the same statements to work, for example `SHOW QUERIES`. After a port both cannot pass. | Allow the lines that expect such an error to be replaced by the working result, in the commit that ports the statement |
 
-Phases 0 and 1 depend on D4, D5, D7 and D10. The distributed `ALTER`, rename, copy and fan-out items of phase 1 also wait for D8.
+Settled:
+
+- **Own design.** This work follows its own design, from scratch. Pull request #5177 and the documents attached to it are used as experience, not as binding rules.
+- **Logic, not mechanism (was D7).** A plugin that is useless as code is not moved as it is. What it achieves is preserved, and the existing tests pass.
+- **Following from that:** fixed replies for MySQL statements stay (D5), and telemetry stays with the same data and opt-out (D6). MySQL type names in DDL are left out, because they do not work today (D4).
+- **Place and design (was D8 and D9).** The place is chosen per plugin in step 3 of section 6.2. New modules and the XL parts get a design that you approve before code.
+
+Phases 0 to 7 do not depend on D1 and D2. A port that touches one of the four tests needs D10.
 
 ## 10. Main risks
 

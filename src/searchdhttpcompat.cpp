@@ -31,6 +31,11 @@ static CSphString g_sKbnTableName = ".kibana";
 static CSphString g_sKbnTableAlias = ".kibana_1";
 static std::vector<CSphString> g_dKbnTablesNames { ".kibana_task_manager", ".apm-agent-configuration", g_sKbnTableName };
 
+static bool IsKbnTableName ( const CSphString & sName )
+{
+	return std::any_of ( g_dKbnTablesNames.cbegin(), g_dKbnTablesNames.cend(), [&sName] ( const CSphString & sPrefix ) { return sName.Begins ( sPrefix.cstr() ); } );
+}
+
 static nljson::json_pointer g_tConfigTables ( "/dashboards/tables" );
 static nljson::json_pointer g_tMode ( "/dashboards/mode" );
 
@@ -54,6 +59,7 @@ private:
 	bool CheckIndexPerms ( AuthAction_e eAction, const CSphString & sIndex );
 
 	void ReportMissedIndex ( const CSphString & sIndex );
+	void ReportExistingIndex ( const CSphString & sIndex );
 	void ReportIncorrectMethod ( const char * sAllowed );
 	void ReportMissedScript ( const CSphString & sIndex );
 	
@@ -1927,20 +1933,18 @@ bool HttpCompatHandler_c::ProcessCreateTable()
 	assert ( GetUrlParts().GetLength() );
 	const CSphString & sName = GetUrlParts()[0];
 
-	bool bDropExistTable = false;
+	const bool bExists = IndexIsServed ( sName );
+	bool bKnownTable = false;
+	if ( bExists )
 	{
-		auto tIndex ( GetServed ( sName ) );
-		if ( tIndex )
-		{
-			ScRL_t tLockTbl ( g_tLockKbnTable );
-			bDropExistTable = !g_tKbnTable.contains ( sName.cstr() );
-			if ( !bDropExistTable )
-			{
-				m_sError.SetSprintf ( "index [%s] already exists", sName.cstr() );
-				ReportError ( nullptr, HttpErrorType_e::ResourceAlreadyExists, EHTTP_STATUS::_400, sName.cstr() );
-				return true;
-			}
-		}
+		ScRL_t tLockTbl ( g_tLockKbnTable );
+		bKnownTable = g_tKbnTable.contains ( sName.cstr() );
+	}
+
+	if ( bKnownTable )
+	{
+		ReportExistingIndex ( sName );
+		return true;
 	}
 
 	if ( IsEmpty ( GetBody() ) )
@@ -1963,8 +1967,16 @@ bool HttpCompatHandler_c::ProcessCreateTable()
 		return false;
 	}
 
+	// only a Kibana table may be recreated without meta at json file; any other table holds user data
+	if ( bExists && !IsKbnTableName ( sName ) )
+	{
+		ReportExistingIndex ( sName );
+		return true;
+	}
+
 	// need to delete table loaded by manticore but without meta at json file
-	DropTable ( sName );
+	if ( bExists )
+		DropTable ( sName );
 
 	ComplexFields_t dFields;
 	CreateTableSettings_t tOpts;
@@ -2202,14 +2214,8 @@ static void DropKbnTables()
 		if ( !tIt.second )
 			continue;
 
-		for ( const CSphString & sName : g_dKbnTablesNames )
-		{
-			if ( tIt.first.Begins ( sName.cstr() ) )
-			{
-				dIdx.Add ( tIt.first );
-				break;
-			}
-		}
+		if ( IsKbnTableName ( tIt.first ) )
+			dIdx.Add ( tIt.first );
 	}
 
 	dIdx.Uniq();
@@ -2325,6 +2331,12 @@ void HttpCompatHandler_c::ReportMissedIndex ( const CSphString & sIndex )
 {
 	m_sError.SetSprintf ( "no such index [%s]", sIndex.cstr() );
 	ReportError ( nullptr, HttpErrorType_e::IndexNotFound, EHTTP_STATUS::_404, sIndex.cstr() );
+}
+
+void HttpCompatHandler_c::ReportExistingIndex ( const CSphString & sIndex )
+{
+	m_sError.SetSprintf ( "index [%s] already exists", sIndex.cstr() );
+	ReportError ( nullptr, HttpErrorType_e::ResourceAlreadyExists, EHTTP_STATUS::_400, sIndex.cstr() );
 }
 
 void HttpCompatHandler_c::ReportIncorrectMethod ( const char * sAllowed )

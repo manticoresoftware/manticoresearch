@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>PUT with mappings must not replace an existing table</name>
+
+<requires>
+<force-rt/>
+<http/>
+</requires>
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+}
+</config>
+
+<queries>
+<sphinxql>DROP TABLE IF EXISTS put_user</sphinxql>
+<sphinxql>DROP TABLE IF EXISTS put_new</sphinxql>
+<sphinxql>CREATE TABLE put_user ( title text, price int )</sphinxql>
+<sphinxql>INSERT INTO put_user VALUES (1,'first',10),(2,'second',20)</sphinxql>
+<query endpoint="put_user" method="PUT">{"mappings":{"properties":{"title":{"type":"text"}}}}</query>
+<query endpoint="put_user" method="PUT">{"mappings":{}}</query>
+<sphinxql>SELECT * FROM put_user ORDER BY id ASC</sphinxql>
+<sphinxql>DESC put_user</sphinxql>
+
+<!-- a table created by this request is kept by the next one -->
+<query endpoint="put_new" method="PUT">{"mappings":{"properties":{"title":{"type":"text"}}}}</query>
+<sphinxql>INSERT INTO put_new (id,title) VALUES (1,'first')</sphinxql>
+<query endpoint="put_new" method="PUT">{"mappings":{"properties":{"title":{"type":"text"}}}}</query>
+<sphinxql>SELECT id FROM put_new</sphinxql>
+
+<!-- a distributed table is kept too -->
+<sphinxql>CREATE TABLE put_dist TYPE='distributed' LOCAL='put_user'</sphinxql>
+<query endpoint="put_dist" method="PUT">{"mappings":{"properties":{"title":{"type":"text"}}}}</query>
+<sphinxql>SELECT * FROM put_dist ORDER BY id ASC</sphinxql>
+<sphinxql>SHOW TABLES LIKE 'put_%'</sphinxql>
+
+<sphinxql>DROP TABLE IF EXISTS put_dist</sphinxql>
+<sphinxql>DROP TABLE IF EXISTS put_user</sphinxql>
+<sphinxql>DROP TABLE IF EXISTS put_new</sphinxql>
+</queries>
+
+</test>

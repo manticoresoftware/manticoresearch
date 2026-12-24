@@ -17042,8 +17042,8 @@ static void ConfigureAndPreloadOnStartup ( const CSphConfig & hConf, const StrVe
 			iValidIndexes += ( eAdd!=ADD_ERROR ? 1 : 0 );
 			iCounter +=  ( eAdd== ADD_NEEDLOAD ? 1 : 0 );
 		}
-	} else {
-		assert ( IsConfigless() );
+	} else if ( IsConfigless() )
+	{
 		ConfigureAndPreloadConfiglessIndexes ( iValidIndexes, iCounter );
 		RecoverShardedTables();
 	}

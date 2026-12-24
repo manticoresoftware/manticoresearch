@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 #include "sphinxint.h"
+#include "indexing_sources/source_stats.h"
 #include "sphinxsearch.h"
 #include "sphinxfilter.h"
 #include "tokenizer/tokenizer.h"
@@ -2213,6 +2214,84 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 		auto pEmpty = Create();
 		ASSERT_TRUE(pEmpty);
 		EXPECT_TRUE ( ReadWindows(*pEmpty).empty() );
+
+		// A sparse term can still have multiple batches in one window.
+		class SparseIndex_c final : public CSphIndexStub
+		{
+		public:
+			SparseIndex_c() : CSphIndexStub ( "sparse", "unused" ) {}
+			const CSphSourceStats & GetStats() const override { return m_tStats; }
+
+			CSphSourceStats m_tStats { 100000, 0 };
+		};
+
+		SparseIndex_c tSparse;
+		tSparse.SetDictionary(pDict);
+		tSetup.m_pIndex = &tSparse;
+		tSetup.m_dPhraseRows.clear();
+		for ( RowID_t i=0; i<4096; ++i )
+			tSetup.m_dPhraseRows.push_back(i);
+
+		for ( RowID_t i=0; i<260; ++i )
+			tSetup.m_dCharge.push_back ( { i, i==127 ? 1U : 2U, 1, 0 } );
+
+		tSetup.m_dPhraseRows.insert ( tSetup.m_dPhraseRows.end(), { 4096, 70000, INVALID_ROWID-1 } );
+		for ( RowID_t tRow : { 4096u, 4097u, 5000u, 8192u, 69999u, 70000u, INVALID_ROWID-1 } )
+			tSetup.m_dCharge.push_back ( { tRow, 2, 1, 0 } );
+
+		for ( int i=0; i<2; ++i )
+		{
+			std::unique_ptr<ExtNode_i> pOrdinary ( ExtNode_i::Create ( tXQ.m_pRoot, tSetup, false, nullptr ) );
+			ASSERT_TRUE(pOrdinary);
+
+			const auto dRows = ReadChunks(*pOrdinary);
+			auto pSparse = Create();
+			ASSERT_TRUE(pSparse);
+
+			const auto * pBatch = pSparse->NextWindow();
+			ASSERT_TRUE(pBatch);
+			ASSERT_TRUE(pBatch->m_pRows);
+			EXPECT_EQ ( pBatch->m_pRows[0], 0U );
+			pSparse->Reset(tSetup);
+			EXPECT_EQ ( ReadWindows(*pSparse), dRows );
+
+			pSparse->Reset(tSetup);
+
+			WindowTestIterator_c tIterator;
+			tIterator.m_dRows = { 0, 126, 127, 128, 129, 256, 4097, 70000, INVALID_ROWID-1 };
+			auto pFiltered = CreateFilteredWindows ( *pSparse, tIterator );
+			ASSERT_TRUE(pFiltered);
+			EXPECT_EQ ( ReadCountWindows(*pFiltered), ( std::vector<RowID_t> { 0, 126, 128, 129, 256, 70000, INVALID_ROWID-1 } ) );
+
+			RowIdBoundaries_t tBounds { 127, 70000 };
+			auto pBounded = Create(&tBounds);
+			ASSERT_TRUE(pBounded);
+
+			std::vector<RowID_t> dBounded ( std::lower_bound ( dRows.begin(), dRows.end(), 127 ), std::upper_bound ( dRows.begin(), dRows.end(), 70000 ) );
+			EXPECT_EQ ( ReadWindows(*pBounded), dBounded );
+
+			auto pAdapter = CreateWindowDocsAdapter ( Create() );
+			ASSERT_TRUE ( pAdapter->GetDocsChunk() );
+			pAdapter->HintRowID(129);
+			EXPECT_EQ ( ReadChunks(*pAdapter), std::vector<RowID_t> ( std::lower_bound ( dRows.begin(), dRows.end(), 129 ), dRows.end() ) );
+
+			tXQ.m_pRoot->WithChildren ( [] ( CSphVector<XQNode_t *> & dNodes ) { std::swap ( dNodes[0], dNodes[1] ); } );
+		}
+
+		{
+			ScopedInfo_T<ClientTaskInfo_t> tSession ( new ClientTaskInfo_t );
+			tSetup.m_bCancel = true;
+			auto pInterrupted = Create();
+			ASSERT_TRUE(pInterrupted);
+			EXPECT_TRUE ( ReadWindows(*pInterrupted).empty() );
+			EXPECT_TRUE ( session::GetKilled() );
+			session::SetKilled(false);
+			tSetup.m_bCancel = false;
+		}
+
+		// Even a sparse term should not drive probes into a rarer phrase.
+		tSetup.m_dPhraseRows.resize(100);
+		EXPECT_FALSE ( Create() );
 	} );
 }
 

@@ -2066,7 +2066,7 @@ static ExtNode_i * CreateBlockAndNotNode ( const XQNode_t & tNode, const ISphQwo
 
 
 template <typename T>
-static ExtNode_i * CreatePositionalMultiAnd ( const XQNode_t & tNode, const ISphQwordSetup & tSetup, bool bUseBM25 )
+static ExtNode_i * CreatePositionalMultiAnd ( const XQNode_t & tNode, const ISphQwordSetup & tSetup, bool bUseBM25, int * pMinTermDocFreq=nullptr )
 {
 	if ( !CanUsePositionalMultiAnd(tNode) )
 		return nullptr;
@@ -2119,6 +2119,13 @@ static ExtNode_i * CreatePositionalMultiAnd ( const XQNode_t & tNode, const ISph
 			SafeDelete ( tTerm.m_pQword );
 
 		return nullptr;
+	}
+
+	if ( pMinTermDocFreq )
+	{
+		*pMinTermDocFreq = INT_MAX;
+		for ( const auto & tTerm : dTerms )
+			*pMinTermDocFreq = Min ( *pMinTermDocFreq, tTerm.m_pQword->m_iDocs );
 	}
 
 	ExtNode_i * pAnd = CreateMultiAndTerms ( dTerms, tSetup, bUseBM25, true );
@@ -2360,7 +2367,7 @@ int ExtOr_c::Matcher_c::ReadDocs ( ExtDoc_t * pDocs )
 }
 
 
-// Intersect a verified phrase with a dense posting cursor.
+// Intersect a phrase and a term, using the selective operand to drive the search.
 class ExtMixedAnd_c final : public ExtWindowRoot_c
 {
 public:
@@ -2370,7 +2377,7 @@ public:
 	CountWindow_t *		NextWindow() override;
 	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
 
-	bool				Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, const RowIdBoundaries_t * pBounds );
+	bool				Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, bool bTermLead, const RowIdBoundaries_t * pBounds );
 	void				Reset ( const ISphQwordSetup & tSetup ) override;
 	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override;
 	void				HintRowID ( RowID_t tRow ) override { m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow ); }
@@ -2385,8 +2392,11 @@ public:
 private:
 	std::unique_ptr<ExtNode_i>	m_dChildren[2];
 	int							m_iPhrase = 0;
+	bool						m_bTermLead = false;
 
 	bool				BindChildren();
+	CountWindow_t *		NextPhraseWindow ( ExtNode_i & tPhrase, ExtNode_i & tTerm );
+	CountWindow_t *		NextTermWindow ( ExtNode_i & tTerm, ExtNode_i & tPhrase );
 };
 
 
@@ -2400,8 +2410,13 @@ bool ExtMixedAnd_c::BindChildren()
 }
 
 
-bool ExtMixedAnd_c::Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, const RowIdBoundaries_t * pBounds )
+bool ExtMixedAnd_c::Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, bool bTermLead, const RowIdBoundaries_t * pBounds )
 {
+	const auto tContext = CursorContext();
+	if ( bTermLead && ( !pPhrase->GetMatchCapabilities(tContext).m_bNativeProbe || !pTerm->GetMatchCapabilities(tContext).m_bNativeRows ) )
+		return false;
+
+	m_bTermLead = bTermLead;
 	m_iPhrase = iPhrase;
 	m_dChildren[iPhrase] = std::move(pPhrase);
 	m_dChildren[1-iPhrase] = std::move(pTerm);
@@ -2479,7 +2494,60 @@ CountWindow_t * ExtMixedAnd_c::NextWindow()
 {
 	auto & tPhrase = *m_dChildren[m_iPhrase];
 	auto & tTerm = *m_dChildren[1-m_iPhrase];
+	return m_bTermLead ? NextTermWindow ( tTerm, tPhrase ) : NextPhraseWindow ( tPhrase, tTerm );
+}
 
+
+CountWindow_t * ExtMixedAnd_c::NextTermWindow ( ExtNode_i & tTerm, ExtNode_i & tPhrase )
+{
+	while ( m_tBounds.m_tMinRowID!=INVALID_ROWID && m_tBounds.m_tMinRowID<=m_tBounds.m_tMaxRowID && CheckInterrupted() )
+	{
+		const auto tLead = tTerm.AdvanceTo(m_tBounds.m_tMinRowID);
+		m_bStopped |= tLead.m_bStopped;
+		if ( m_bStopped || tLead.m_tNext==INVALID_ROWID || tLead.m_tNext>m_tBounds.m_tMaxRowID )
+			return nullptr;
+
+		m_tWindow.m_tBase = tLead.m_tNext & ~(RowID_t(CountWindow_t::ROWS)-1);
+		const auto tBatch = tTerm.ReadRows ( WindowRange(), m_dSingleRows, std::size(m_dSingleRows) );
+		m_bStopped |= tBatch.m_bStopped;
+		if ( m_bStopped )
+			return nullptr;
+
+		// A phrase term can overshoot several candidates or even the entire batch.
+		RowID_t tSkipTo = 0;
+		int iMatches = 0;
+		for ( int i=0; i<tBatch.m_iRows; ++i )
+		{
+			RowID_t tRow = m_dSingleRows[i];
+			if ( tRow<tSkipTo )
+				continue;
+
+			const auto tProbe = tPhrase.Probe(tRow);
+			m_bStopped |= tProbe.m_tState.m_bStopped;
+			if ( m_bStopped )
+				return nullptr;
+
+			if ( tProbe.m_bMatch )
+				m_dSingleRows[iMatches++] = tRow;
+			else
+				tSkipTo = tProbe.m_tState.m_tNext;
+		}
+
+		m_tBounds.m_tMinRowID = Max ( tBatch.m_tNext, tSkipTo );
+		if ( iMatches )
+		{
+			m_tWindow.m_pRows = m_dSingleRows;
+			m_tWindow.m_iRows = iMatches;
+			return &m_tWindow;
+		}
+	}
+
+	return nullptr;
+}
+
+
+CountWindow_t * ExtMixedAnd_c::NextPhraseWindow ( ExtNode_i & tPhrase, ExtNode_i & tTerm )
+{
 	while ( m_tBounds.m_tMinRowID!=INVALID_ROWID && m_tBounds.m_tMinRowID<=m_tBounds.m_tMaxRowID && CheckInterrupted() )
 	{
 		// The phrase supplies verified rows. The term may skip ahead to a later window.
@@ -2644,16 +2712,28 @@ WindowNode_i * CreateMixedAndNode ( const XQNode_t * pNode, const ISphQwordSetup
 	if ( tPhrase.GetOp()!=SPH_QUERY_PHRASE || tPhrase.m_iAtomPos!=-1 || tTerm.GetOp()==SPH_QUERY_PHRASE || !IsMixedOperand(tPhrase) || !IsMixedOperand(tTerm) )
 		return nullptr;
 
-	std::unique_ptr<ExtNode_i> pPhrase ( CreatePositionalMultiAnd<ExtPhrase_c> ( tPhrase, tSetup, false ) );
+	int iMinPhraseTermDocFreq = 0;
+	std::unique_ptr<ExtNode_i> pPhrase ( CreatePositionalMultiAnd<ExtPhrase_c> ( tPhrase, tSetup, false, &iMinPhraseTermDocFreq ) );
 	if ( !pPhrase )
 		return nullptr;
 
 	std::unique_ptr<ExtNode_i> pTerm ( ExtNode_i::Create ( tTerm.dWord(0), &tTerm, tSetup, false ) );
-	if ( !pTerm || pTerm->GotHitless() || IsSparseWindowTerm ( pTerm->GetDocsCount(), tSetup ) )
+	if ( !pTerm || pTerm->GotHitless() )
 		return nullptr;
 
+	const int64_t iTermDocs = pTerm->GetDocsCount();
+	const bool bTermLead = IsSparseWindowTerm ( iTermDocs, tSetup );
+	if ( bTermLead )
+	{
+		// Compare against the rarest phrase word. Two-term phrases have a cheaper
+		// batch matcher, so require a larger selectivity advantage before probing.
+		const int iWords = tPhrase.dWords().GetLength() + tPhrase.dChildren().GetLength();
+		if ( iTermDocs*3>int64_t(iMinPhraseTermDocFreq)*( iWords==2 ? 1 : 2 ) )
+			return nullptr;
+	}
+
 	auto pRoot = std::make_unique<ExtMixedAnd_c>(tSetup);
-	if ( !pRoot->Bind ( std::move(pPhrase), std::move(pTerm), iPhrase, pBounds ) )
+	if ( !pRoot->Bind ( std::move(pPhrase), std::move(pTerm), iPhrase, bTermLead, pBounds ) )
 		return nullptr;
 
 	return pRoot.release();

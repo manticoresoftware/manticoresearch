@@ -1,9 +1,9 @@
 # Moving Buddy into the daemon
 
-Status: phase 1 is done; phase 0 (test baseline) and the ports of phases 2 to 8 are in progress. Branch: `feature/buddy-to-daemon`, based on `d6b1f607f`.
+Status: phases 0 to 8 are done and committed, except sharded tables in a cluster (phase 7), which are in their last tests. Phase 9, the removal of Buddy, is written and being tested; it is merged after phase 7. Branch: `feature/buddy-to-daemon`, based on `e16fcfed1` of `origin/main`; most checks before 2026-12-24 ran on `d6b1f607f`.
 Sources: `src/` of this repo, `../manticoresearch-buddy` at `81fe3065` (version 4.4.16), and test runs on dev2 against `manticoresearch/manticore:dev` 32.2.27.
 
-Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process, the PHP runtime (`manticore-executor`) and the bridge between them can be removed.
+Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process and the bridge between them can be removed. The PHP runtime (`manticore-executor`) stays a package for now, because `manticore-backup` and `manticore-load` run on it (section 12).
 
 **How to write the code: [rules.md](rules.md).** It collects what the core team accepts and rejects in review, with links, and lessons from the first attempt to port a Buddy plugin. Read it before each change.
 
@@ -208,7 +208,7 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 
 ### Phase 1. Statements and grammar
 
-- [x] Fix the `PUT /<table>` data loss, with a new test (`test_549`).
+- [x] Fix the `PUT /<table>` data loss, with a new test (`test_553`).
 - [x] DDL: accept `manticore.` like the main grammar does (`DdlParser_c::AddTableOfDb`, tests in `test_429`).
 - [x] The logic of `EmptyString`: the statements it accepts for MySQL clients work through the grammars. Its prefix matching is not moved: a statement with something wrong after a known beginning is an error now. Tests in `test_429`.
 - [x] `CREATE CLUSTER IF NOT EXISTS`: the check is made in `ClusterCreate` under the lock of cluster operations. Test: `replication/test-create-cluster-if-not-exists.rec`.
@@ -284,7 +284,7 @@ Starts only when the whole work list passes without Buddy.
 
 - [ ] Delete `searchdbuddy.*`, all `HasBuddy` branches, session flags, the `system.buddy` user and token, the extra HTTPS listener (`src/searchd.cpp:17084`) and `--with-buddy`.
 - [ ] Decide whether `buddy_path` becomes an error or an ignored setting.
-- [ ] Packaging: `deps.txt`, `cmake/builds/CommonRpm.cmake`, `CommonDeb.cmake`, `dist/`, the installer, the Windows installer (no more Docker), CI workflows. Check whether `manticore-executor` is still needed by `manticore-backup` and `manticore-load`.
+- [ ] Packaging: `deps.txt`, `cmake/builds/CommonRpm.cmake`, `CommonDeb.cmake`, `dist/`, the installer, the Windows installer (no more Docker), CI workflows. `manticore-executor` stays: `manticore-backup` and `manticore-load` need it (section 12).
 - [ ] Documentation: 43 pages in `manual/english` mention Buddy, the changelog aside.
 - [x] Before anything is removed: go through every branch of every Buddy plugin (`hasMatch`, `matchError`, the handlers) and compare the reply with that of the daemon. List each branch with its test, or with the reason why it is dropped. Done in seven comparisons with about 800 rows; those with a difference were checked again after the last merges. What stays different is in section 9.
 - [ ] `system.sharding_*`: while Buddy exists, its own tables hide the views of the daemon, because Buddy reads them. After the removal the views always win. Test it with a node that has such tables from before the upgrade.
@@ -501,3 +501,10 @@ Nothing is open.
 - Tests which need something that the test server does not have, so they must run in CI: `integrations/kafka/test-integration-kafka-version` (images of seven Kafka versions), `indexer/indexer-latest-mysql-postgres` and `indexing-error/test-id-attribute-error-during-indexing` (an image from `ghcr.io`), and `integrations/filebeat/test-integrations-check-filebeat-versions` (the manual as a mounted directory). The two Logstash version tests and `mysqldump/maria/pq-table-mysqldump` end there with a broken pipe or at the time limit, with the original daemon and Buddy too.
 
 **Upgrade from Buddy.** The original daemon with Buddy wrote the data, then the new daemon started on the same directory. Kafka sources, views, their paused state and the position in the consumer group are taken over, and new messages arrive once. Chat models, saved objects and aliases of Kibana, templates and automatic tables give the same replies as before. A table whose name starts with a dot, which Kibana creates with `PUT /.kibana_1`, is not loaded: the original daemon does not load it after a restart either. The saved objects are in `system.kibana_entities` and are not affected.
+
+## 12. After the migration
+
+Work that is not part of this plan and comes next:
+
+- [ ] **Decide whether PHP should leave Manticore completely.** After this plan the server needs no PHP, but installations with `manticore-backup` or `manticore-load` do: both tools are written in PHP and run on `manticore-executor`. To drop the runtime, both have to be rewritten. The daemon already has the `BACKUP` statement, so check first how much of `manticore-backup` can use it.
+- [ ] **Release notes:** say that the server no longer needs PHP or Buddy. Do not promise "no more PHP" or a much smaller installation while the two tools ship with the runtime.

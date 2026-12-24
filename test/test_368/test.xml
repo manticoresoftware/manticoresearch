@@ -65,7 +65,7 @@ index rt2
     charset_table = non_cjk, U+00AB, U+00BB
 }
 
-// Regression for forum #3235: the same column selected and filtered by REGEX().
+# Regression for forum #3235: the same column selected and filtered by REGEX().
 index rt_regex_proj_col
 {
 	type = rt

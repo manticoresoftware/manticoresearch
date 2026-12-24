@@ -1572,7 +1572,8 @@ static bool ExecuteSqlQuery ( SqlRowBufferTraits_t * pRows, BYTE uMysqlCmd, Str_
 	myinfo::SetDescription ( CSphString ( tSrcQueryReference ), tSrcQueryReference.second ); // OPTIMIZE? could be huge, but string is hazard.
 	AT_SCOPE_EXIT ( []() { myinfo::SetDescription ( {}, 0 ); } );
 
-	sphLogDebugv ( "ExecuteSqlQuery command %d, '%s'", uMysqlCmd, myinfo::UnsafeDescription().first );
+	CSphString sHidden;
+	sphLogDebugv ( "ExecuteSqlQuery command %d, '%s'", uMysqlCmd, HideApiKeys ( myinfo::UnsafeDescription(), sHidden ).first );
 	tSess.SetTaskState ( TaskState_e::QUERY );
 
 	tSess.m_pSqlRowBuffer = pRows;

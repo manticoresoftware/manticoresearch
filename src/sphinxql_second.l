@@ -60,6 +60,11 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 %x ccomment
 %x QSTR
 %x BACKTICK
+%x DQSTR
+%x CHATVAL
+
+/* an unquoted value of a chat statement: up to a comma or a closing bracket which is not inside brackets */
+CHAT_BARE			[^'" \t\r\n,()/;]([^,()]|"("[^()]*")"|"["[^\[\]]*"]"|"{"[^{}]*"}")*
 
 %%
 
@@ -70,9 +75,39 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 <ccomment>"\n"
 
 '	                { Q_START; BEGIN (QSTR); }
-<QSTR>[^'\n\\]+
+<QSTR>[^'\\]+
 <QSTR>\\[^\n]
 <QSTR>'             {  Q_END; BEGIN(INITIAL); return TOK_QUOTED_STRING; }
+
+\"	                {
+						if ( pParser->m_eChatValues==ChatValues_e::NONE )
+							return yytext[0];
+						Q_START; BEGIN (DQSTR);
+					}
+<DQSTR>[^"\\]+
+<DQSTR>\\[^\n]
+<DQSTR>\"           {  Q_END; BEGIN(INITIAL); return TOK_QUOTED_STRING; }
+
+"="					{
+						if ( pParser->m_eChatValues==ChatValues_e::OPTIONS )
+							BEGIN(CHATVAL);
+						return yytext[0];
+					}
+"("|","				{
+						if ( pParser->m_eChatValues==ChatValues_e::ARGUMENTS )
+							BEGIN(CHATVAL);
+						return yytext[0];
+					}
+<CHATVAL>{SPACE}+
+<CHATVAL>"/*"		{ BEGIN(ccomment); }
+<CHATVAL>{CHAT_BARE}	{
+						STORE_BOUNDS;
+						while ( isspace ( (BYTE)pParser->m_pBuf[lvalp->m_iEnd-1] ) )
+							--lvalp->m_iEnd;
+						BEGIN(INITIAL);
+						return TOK_CHAT_BARE;
+					}
+<CHATVAL>.|\n		{ yyless(0); BEGIN(INITIAL); }
 
 \.{SPACE}*`	           	{ Q_START; BEGIN (BACKTICK); }
 <BACKTICK>[^\n\\`]+		/* eat everything except \n, \, ` */
@@ -94,17 +129,24 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "AUTH"    			{ STORE_BOUNDS; return TOK_AUTH; }
 "BACKUP"			{ STORE_BOUNDS; return TOK_BACKUP; }
 "CACHE"				{ STORE_BOUNDS; return TOK_CACHE; }
+"CALL"				{ STORE_BOUNDS; return TOK_CALL; }
+"CHAT"				{ STORE_BOUNDS; return TOK_CHAT; }
 "CLUSTER"			{ STORE_BOUNDS; return TOK_CLUSTER; }
 "COMMITTED"         { STORE_BOUNDS; return TOK_COMMITTED; }
 "COMPRESS"			{ STORE_BOUNDS; return TOK_COMPRESS; }
+"CREATE"			{ STORE_BOUNDS; return TOK_CREATE; }
 "DELETE"			{ STORE_BOUNDS; return TOK_DELETE; }
+"DESC"				{ STORE_BOUNDS; return TOK_DESC; }
+"DESCRIBE"			{ STORE_BOUNDS; return TOK_DESCRIBE; }
 "DROP"				{ STORE_BOUNDS; return TOK_DROP; }
+"EXISTS"			{ STORE_BOUNDS; return TOK_EXISTS; }
 "EXIT"				{ STORE_BOUNDS; return TOK_EXIT; }
 "FLUSH"             { STORE_BOUNDS; return TOK_FLUSH; }
 "FREEZE"			{ STORE_BOUNDS; return TOK_FREEZE; }
 "FROM"              { STORE_BOUNDS; return TOK_FROM; }
 "GLOBAL"			{ STORE_BOUNDS; return TOK_GLOBAL; }
 "HOSTNAMES"         { STORE_BOUNDS; return TOK_HOSTNAMES; }
+"IF"				{ STORE_BOUNDS; return TOK_IF; }
 "INDEX"				{ STORE_BOUNDS; return TOK_INDEX; }
 "INDEXES"	    	{ STORE_BOUNDS; return TOK_INDEXES; }
 "ISOLATION"			{ STORE_BOUNDS; return TOK_ISOLATION; }
@@ -112,6 +154,8 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "LEVEL"				{ STORE_BOUNDS; return TOK_LEVEL; }
 "LIKE"				{ STORE_BOUNDS; return TOK_LIKE; }
 "LOGS"              { STORE_BOUNDS; return TOK_LOGS; }
+"MODEL"				{ STORE_BOUNDS; return TOK_MODEL; }
+"MODELS"			{ STORE_BOUNDS; return TOK_MODELS; }
 "OFF"				{ STORE_BOUNDS; return TOK_OFF; }
 "ON"				{ STORE_BOUNDS; return TOK_ON; }
 "ONLY"				{ STORE_BOUNDS; return TOK_ONLY; }
@@ -129,6 +173,7 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "SERIALIZABLE"      { STORE_BOUNDS; return TOK_SERIALIZABLE; }
 "SESSION"			{ STORE_BOUNDS; return TOK_SESSION; }
 "SET"	    		{ STORE_BOUNDS; return TOK_SET; }
+"SHOW"				{ STORE_BOUNDS; return TOK_SHOW; }
 "SONAME"            { STORE_BOUNDS; return TOK_SONAME; }
 "TABLE"				{ STORE_BOUNDS; return TOK_TABLE; }
 "TABLES"			{ STORE_BOUNDS; return TOK_TABLES; }

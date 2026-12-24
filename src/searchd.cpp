@@ -74,6 +74,7 @@
 #include "daemon/distr_maintenance.h"
 #include "daemon/partial_replace.h"
 #include "daemon/backup.h"
+#include "daemon/chat.h"
 #include "api_reply_stream.h"
 
 // services
@@ -13473,6 +13474,8 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	// reset per query buddy auth fallback
 	m_bAuthAllowBuddy = false;
 	m_bAuthErrorSkipBuddy = false;
+	// Buddy never runs a chat statement, not even one which does not parse
+	m_bSkipBuddy = IsChatStatement ( sQuery );
 
 	// set on query guard
 	tSess.SetTaskState ( TaskState_e::QUERY );
@@ -13525,6 +13528,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		else
 			CanonicalizeIndexName ( tStmt.m_sIndex );
 		tStmt.m_bShardPhysicalUpdate = m_bShardPhysicalUpdate;
+		PrepareChatStmt ( tStmt );
 	}
 	SqlStmt_t * pStmt = dStmt.Begin();
 	assert ( !bParsedOK || pStmt );
@@ -13717,7 +13721,9 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		} else if ( pStmt->m_sCallProc=="UUID_SHORT" )
 		{
 			HandleMysqlCallUuid ( tOut, *pStmt );
-		} else
+		} else if ( pStmt->m_sCallProc=="CHAT" )
+			HandleCallChat ( tOut, *pStmt );
+		else
 		{
 			m_sError.SetSprintf ( "no such built-in procedure %s", pStmt->m_sCallProc.cstr() );
 			tOut.Error ( m_sError.cstr() );
@@ -13970,6 +13976,13 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_SHOW_PLUGINS:
 		HandleMysqlShowPlugins ( tOut, *pStmt );
+		return true;
+
+	case STMT_CREATE_CHAT_MODEL:
+	case STMT_SHOW_CHAT_MODELS:
+	case STMT_DESCRIBE_CHAT_MODEL:
+	case STMT_DROP_CHAT_MODEL:
+		HandleChatModel ( tOut, *pStmt );
 		return true;
 
 	case STMT_SHOW_THREADS:

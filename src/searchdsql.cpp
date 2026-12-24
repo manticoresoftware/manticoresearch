@@ -226,6 +226,128 @@ CSphString SqlParserTraits_c::ToStringUnescape ( const SqlNode_t & tNode ) const
 
 static bool RouteToUser ( const char * szMessage, const char * pLastTokenStart );
 
+// the next word of a statement, after spaces and comments
+static Str_t NextWord ( const char *& sFrom, const char * sEnd )
+{
+	while ( sFrom<sEnd )
+	{
+		if ( isspace ( (BYTE)*sFrom ) )
+			++sFrom;
+		else if ( sEnd-sFrom>1 && sFrom[0]=='/' && sFrom[1]=='*' )
+		{
+			sFrom += 2;
+			while ( sEnd-sFrom>1 && ( sFrom[0]!='*' || sFrom[1]!='/' ) )
+				++sFrom;
+			sFrom = Min ( sFrom+2, sEnd );
+		} else
+			break;
+	}
+
+	const char * sWord = sFrom;
+	while ( sFrom<sEnd && ( isalnum ( (BYTE)*sFrom ) || *sFrom=='_' ) )
+		++sFrom;
+	return { sWord, int ( sFrom-sWord ) };
+}
+
+bool IsChatStatement ( Str_t sText )
+{
+	const char * sFrom = sText.first;
+	const char * sEnd = sFrom + sText.second;
+	auto fnIs = [] ( Str_t sWord, const char * szKeyword ) { return sWord.second==(int)strlen ( szKeyword ) && !strncasecmp ( sWord.first, szKeyword, sWord.second ); };
+
+	const Str_t sVerb = NextWord ( sFrom, sEnd );
+	const bool bCall = fnIs ( sVerb, "CALL" );
+	if ( !bCall && !fnIs ( sVerb, "CREATE" ) && !fnIs ( sVerb, "DROP" ) && !fnIs ( sVerb, "DESCRIBE" ) && !fnIs ( sVerb, "DESC" ) && !fnIs ( sVerb, "SHOW" ) )
+		return false;
+
+	if ( !fnIs ( NextWord ( sFrom, sEnd ), "CHAT" ) )
+		return false;
+
+	if ( bCall )
+		return true;
+
+	const Str_t sObject = NextWord ( sFrom, sEnd );
+	return fnIs ( sObject, "MODEL" ) || fnIs ( sObject, "MODELS" );
+}
+
+Str_t HideKeyedData ( Str_t sData )
+{
+	constexpr Str_t KEY { FROMS ( "api_key" ) };
+	for ( int i=0; i+KEY.second<=sData.second; ++i )
+		if ( !strncasecmp ( sData.first+i, KEY.first, KEY.second ) )
+			return { FROMS ( "(hidden: names api_key)" ) };
+
+	return sData;
+}
+
+Str_t HideApiKeys ( Str_t sText, CSphString & sBuffer )
+{
+	constexpr Str_t KEY { FROMS ( "api_key" ) };
+	const char * szText = sText.first;
+	const int iLen = sText.second;
+	// spaces and comments
+	auto fnSkipSpaces = [szText, iLen] ( int i )
+	{
+		while ( i<iLen )
+		{
+			if ( isspace ( (BYTE)szText[i] ) )
+				++i;
+			else if ( i+1<iLen && szText[i]=='/' && szText[i+1]=='*' )
+			{
+				i += 2;
+				while ( i+1<iLen && ( szText[i]!='*' || szText[i+1]!='/' ) )
+					++i;
+				i = Min ( i+2, iLen );
+			} else
+				break;
+		}
+		return i;
+	};
+
+	const bool bChat = IsChatStatement ( sText );
+	char * szCopy = nullptr;
+	for ( int i=0; i+KEY.second<=iLen; ++i )
+	{
+		if ( strncasecmp ( szText+i, KEY.first, KEY.second ) )
+			continue;
+
+		auto fnIsSeparator = [&] ( int iAt ) { return iAt<iLen && ( szText[iAt]=='=' || szText[iAt]==':' ); };
+		int iName = i+KEY.second;
+		// the closing quote of a quoted name, as in "api_key": value
+		if ( iName<iLen && strchr ( "'\"`", szText[iName] ) && fnIsSeparator ( fnSkipSpaces ( iName+1 ) ) )
+			++iName;
+
+		int iValue = fnSkipSpaces ( iName );
+		if ( fnIsSeparator ( iValue ) )
+			iValue = fnSkipSpaces ( iValue+1 );
+		else if ( iValue==iName || iValue>=iLen || ( !bChat && szText[iValue]!='\'' && szText[iValue]!='"' ) )
+			continue; // without a separator only a quoted value is one, outside of chat statements
+
+		const char cQuote = ( iValue<iLen && ( szText[iValue]=='\'' || szText[iValue]=='"' ) ) ? szText[iValue++] : '\0';
+		int iEnd = iValue;
+		if ( cQuote )
+			while ( iEnd<iLen && szText[iEnd]!=cQuote )
+				iEnd += szText[iEnd]=='\\' ? 2 : 1;
+		else
+			while ( iEnd<iLen && !strchr ( " \t\r\n,);", szText[iEnd] ) )
+				++iEnd;
+		iEnd = Min ( iEnd, iLen );
+
+		if ( iEnd>iValue )
+		{
+			if ( !szCopy )
+			{
+				sBuffer.SetBinary ( szText, iLen );
+				szCopy = const_cast<char *> ( sBuffer.cstr() );
+			}
+			memset ( szCopy+iValue, '*', iEnd-iValue );
+		}
+		i = iEnd;
+	}
+
+	return szCopy ? Str_t { szCopy, iLen } : sText;
+}
+
 void SqlParserTraits_c::ProcessParsingError ( const char* szMessage )
 {
 	// 'wrong parser' is quite empiric - we fire it when from very beginning parser sees syntax error
@@ -234,8 +356,17 @@ void SqlParserTraits_c::ProcessParsingError ( const char* szMessage )
 		&& ( m_pBuf == m_pLastTokenStart || RouteToUser ( szMessage, m_pLastTokenStart ) ) )
 		m_bWrongParserSyntaxError = true;
 
+	// the key may start before the place of the error, so the whole query is masked, not only its tail
+	CSphString sBuffer;
+	const char * szNear = m_pLastTokenStart;
+	if ( szNear )
+	{
+		const Str_t sQuery = HideApiKeys ( FromSz ( m_pBuf ), sBuffer );
+		szNear = ( szNear>=m_pBuf && szNear<=m_pBuf+sQuery.second ) ? sQuery.first + ( szNear-m_pBuf ) : HideApiKeys ( FromSz ( szNear ), sBuffer ).first;
+	}
+
 	StringBuilder_c sError;
-	sError << m_sErrorHeader << ' ' << szMessage << " near '" << ( m_pLastTokenStart ? m_pLastTokenStart : "(null)" ) << '\'';
+	sError << m_sErrorHeader << ' ' << szMessage << " near '" << ( szNear ? szNear : "(null)" ) << '\'';
 	*m_pParseError = sError.cstr();
 
 	// fixup TOK_xxx thingies

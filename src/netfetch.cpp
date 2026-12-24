@@ -475,10 +475,19 @@ struct CurlConn_t
 	CSphVector<BYTE> m_dData;
 	Threads::Coro::Waker_c m_tWaker;
 	CurlConnListHook_t	m_tHook;
+	std::shared_ptr<CurlConn_t*> m_pPending; // reset on completion, so that the abort watcher stops
+
+	int m_iMaxReply = 0; // 0 is no limit
+	bool m_bReplyTooLong = false;
 
 	int WriteCb ( ByteBlob_t dData )
 	{
 		CONN_DEBUG << "received " << dData.second << " bytes";
+		if ( m_iMaxReply && m_dData.GetLength()+(int64_t)dData.second>m_iMaxReply )
+		{
+			m_bReplyTooLong = true;
+			return 0; // curl ends the request with an error
+		}
 		m_dData.Append(dData);
 		return dData.second;
 	}
@@ -570,6 +579,8 @@ void CurlConn_t::Done ( CURLcode uResult ) REQUIRES ( CurlStrand() )
 	g_tCurlConnections.remove ( *this ); // this op requires operator==
 	assert ( m_pCurlMulti );
 	m_uReturnCode = uResult;
+	if ( m_pPending )
+		*m_pPending = nullptr;
 	CONN_INFO << "DONE: (" << uResult << ") " << m_sError;
 	sph_curl_multi_remove_handle ( m_pCurlMulti->GetMultiPtr(), m_pCurlEasy );
 	m_pCurlMulti = nullptr;
@@ -672,7 +683,25 @@ using CurlOpt_t = std::pair<CURLoption, intptr_t>;
 static std::atomic<bool> g_bCurlShutdown { false };
 static const char * szCurlShutdownMsg = "Interrupted due to shutdown";
 
-std::pair<bool, CSphString> InvokeCurl ( CSphString sUrl, const VecTraits_T<CurlOpt_t>& dParams )
+static constexpr int CURL_ABORT_POLL_MS = 100;
+static const char * szCurlAbortMsg = "Interrupted by the caller";
+
+// takes everything by value: the caller resumes, and its stack goes away, as soon as the request is done
+static void AbortRequestWhen ( std::shared_ptr<CurlConn_t*> pPending, std::function<bool()> fnAbort ) REQUIRES ( CurlStrand() )
+{
+	while ( *pPending )
+	{
+		if ( fnAbort() )
+		{
+			strcpy ( (*pPending)->m_sError, szCurlAbortMsg );
+			(*pPending)->Done ( CURLE_ABORTED_BY_CALLBACK );
+			return;
+		}
+		Threads::Coro::SleepMsec ( CURL_ABORT_POLL_MS );
+	}
+}
+
+static std::pair<bool, CSphString> InvokeCurl ( CSphString sUrl, const VecTraits_T<CurlOpt_t>& dParams, std::function<bool()> fnAbort=nullptr, long * pStatus=nullptr, int iMaxReply=0 )
 {
 	if ( !IsCurlAvailable() )
 		return { false, szNoCurlMsg };
@@ -691,7 +720,14 @@ std::pair<bool, CSphString> InvokeCurl ( CSphString sUrl, const VecTraits_T<Curl
 			}
 			pRequest = std::make_unique<CurlConn_t> ( std::move ( sUrl ), pWorker );
 			dParams.for_each ( [&pRequest] ( const auto tParam ) { pRequest->SetCurlOpt ( tParam.first, tParam.second ); } );
+			pRequest->m_iMaxReply = iMaxReply;
 			pRequest->RunQuery();
+			if ( fnAbort )
+			{
+				auto pPending = std::make_shared<CurlConn_t*> ( pRequest.get() );
+				pRequest->m_pPending = pPending;
+				AbortRequestWhen ( std::move ( pPending ), std::move ( fnAbort ) );
+			}
 		},
 			CurlStrand() );
 	} );
@@ -699,8 +735,14 @@ std::pair<bool, CSphString> InvokeCurl ( CSphString sUrl, const VecTraits_T<Curl
 	if ( !pRequest )
 		return { false, szCurlShutdownMsg };
 
+	if ( pRequest->m_bReplyTooLong )
+		return { false, SphSprintf ( "reply is larger than %d bytes", iMaxReply ) };
+
 	if ( pRequest->m_uReturnCode != CURLE_OK )
 		return { false, pRequest->m_sError };
+
+	if ( pStatus )
+		sph_curl_easy_getinfo ( pRequest->m_pCurlEasy, CURLINFO_RESPONSE_CODE, pStatus );
 
 	return { true, CSphString ( pRequest->m_dData ) };
 }
@@ -714,9 +756,15 @@ CSphString FetchUrl ( const CSphString& sUrl )
 	return sResult;
 }
 
-static std::pair<bool, CSphString> PostWithHeaders ( CSphString sUrl, Str_t sQuery, const CurlHttpHeaders_c& tHeaders, int iTimeoutS )
+static std::pair<bool, CSphString> PostWithHeaders ( CSphString sUrl, Str_t sQuery, const CurlHttpHeaders_c& tHeaders, int iTimeoutS, std::function<bool()> fnAbort=nullptr, long * pStatus=nullptr, int iMaxReply=0 )
 {
 	CSphVector<CurlOpt_t> dOptions;
+	if ( iMaxReply ) // a bounded request may carry a secret header, and its address is the client's choice
+	{
+		dOptions.Add ( { CURLOPT_FOLLOWLOCATION, 0 } );
+		// CURLOPT_PROTOCOLS by number: every libcurl has it, and newer headers call it deprecated
+		dOptions.Add ( { (CURLoption)181, CURLPROTO_HTTP | CURLPROTO_HTTPS } );
+	}
 	dOptions.Add ( { CURLOPT_POST, 1 } );
 	dOptions.Add ( { CURLOPT_POSTFIELDSIZE, sQuery.second } );
 	dOptions.Add ( { CURLOPT_POSTFIELDS, (intptr_t)sQuery.first } );
@@ -725,7 +773,7 @@ static std::pair<bool, CSphString> PostWithHeaders ( CSphString sUrl, Str_t sQue
 	if ( iTimeoutS )
 		dOptions.Add ( { CURLOPT_TIMEOUT, iTimeoutS } );
 
-	return InvokeCurl ( std::move ( sUrl ), dOptions );
+	return InvokeCurl ( std::move ( sUrl ), dOptions, std::move ( fnAbort ), pStatus, iMaxReply );
 }
 
 std::pair<bool, CSphString> PostToHelperUrl ( CSphString sUrl, Str_t sQuery, const VecTraits_T<CSphString>& dHeaders )
@@ -741,6 +789,13 @@ std::pair<bool, CSphString> PostUrl ( CSphString sUrl, Str_t sBody, const VecTra
 	CurlHttpHeaders_c tHeaders;
 	dHeaders.for_each ( [&tHeaders] ( const auto& sHeader ) { tHeaders.Append ( sHeader.cstr() ); } );
 	return PostWithHeaders ( std::move ( sUrl ), sBody, tHeaders, iTimeoutS );
+}
+
+std::pair<bool, CSphString> PostUrlAbortable ( CSphString sUrl, Str_t sBody, const VecTraits_T<CSphString>& dHeaders, int iTimeoutS, std::function<bool()> fnAbort, int iMaxReply, long & iStatus )
+{
+	CurlHttpHeaders_c tHeaders;
+	dHeaders.for_each ( [&tHeaders] ( const auto& sHeader ) { tHeaders.Append ( sHeader.cstr() ); } );
+	return PostWithHeaders ( std::move ( sUrl ), sBody, tHeaders, iTimeoutS, std::move ( fnAbort ), &iStatus, iMaxReply );
 }
 
 void ShutdownCurl()
@@ -779,6 +834,11 @@ std::pair<bool, CSphString> PostToHelperUrl ( CSphString sUrl, Str_t sQuery, con
 }
 
 std::pair<bool, CSphString> PostUrl ( CSphString sUrl, Str_t sBody, const VecTraits_T<CSphString>& dHeaders, int iTimeoutS )
+{
+	return { false, szNoCurlMsg };
+}
+
+std::pair<bool, CSphString> PostUrlAbortable ( CSphString sUrl, Str_t sBody, const VecTraits_T<CSphString>& dHeaders, int iTimeoutS, std::function<bool()> fnAbort, int iMaxReply, long & iStatus )
 {
 	return { false, szNoCurlMsg };
 }

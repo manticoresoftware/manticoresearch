@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>chat models and CALL CHAT without a language model</name>
+
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+}
+</config>
+
+<queries>
+<sphinxql>
+create table docs ( title text );
+
+<!-- options of CREATE CHAT MODEL -->
+create chat model m ( description='openai' );
+create chat model m ( unsupported='openai' );
+create chat model m ( model='gpt' );
+create chat model m ( model='openai:' );
+create chat model m ( model='openai:gpt', timeout=0 );
+create chat model m ( model='openai:gpt', timeout=65537 );
+create chat model m ( model='openai:gpt', timeout='NaN' );
+create chat model m ( model='openai:gpt', retrieval_limit=-1 );
+create chat model m ( model='openai:gpt', retrieval_limit=51 );
+create chat model m ( model='openai:gpt', retrieval_limit=5.72 );
+create chat model m ( model='openai:gpt', max_document_length=99 );
+create chat model m ( model='openai:gpt', max_document_length=-50 );
+create chat model m ( model='openai:gpt', max_document_length=90990438589382393829473742987897189237 );
+create chat model m ( model='openai:gpt', custom_prompt='  ' );
+create chat model '1m' ( model='openai:gpt' );
+show chat models;
+
+<!-- limits which are accepted, names are case insensitive -->
+create chat model Edge ( model='openai:gpt', timeout=65536, retrieval_limit=50, max_document_length=0 );
+create chat model edge ( model='openai:gpt' );
+describe chat model missing;
+desc chat model 'bad-name';
+drop chat model missing;
+drop chat model if exists missing;
+
+<!-- arguments of CALL CHAT -->
+call chat ( 'q', 'docs' );
+call chat ( 'q', 'docs', 'edge', '', '', 'knn', 'x' );
+call chat ( 'q', 'docs', 1 );
+call chat ( 'q', 'docs', 'edge', '', '', 'full' );
+call chat ( 'q', 'bad-table', 'edge' );
+call chat ( 'q', 'missing', 'edge' );
+call chat ( 'q', 'docs', 'missing' );
+call chat ( 'q', 'docs', 'bad-name' );
+
+<!-- a provider which is not supported fails before anything is searched or stored -->
+create chat model other ( model='someone:model', api_key='secret-key' );
+call chat ( 'q', 'manticore.docs', 'other', 'c1' );
+select count(*) from system.chat_history_other;
+
+<!-- without a key nothing is sent to the provider's own address -->
+create chat model nokey ( model='openai:gpt' );
+call chat ( 'q', 'docs', 'nokey' );
+create chat model norouter ( model='openrouter:some/model' );
+call chat ( 'q', 'docs', 'norouter' );
+drop chat model norouter;
+
+<!-- damaged settings are an error, and are not read as the defaults -->
+delete from system.chat_model_nokey where id>0;
+insert into system.chat_model_nokey ( name, model, settings ) values ( 'nokey', 'openai:gpt', '' );
+describe chat model nokey;
+call chat ( 'q', 'docs', 'nokey' );
+delete from system.chat_model_nokey where id>0;
+insert into system.chat_model_nokey ( name, model, settings ) values ( 'nokey', 'openai:gpt', '{"timeout":"soon"}' );
+describe chat model nokey;
+drop chat model nokey;
+
+<!-- a taken history table: nothing new is left, and the table stays as it was -->
+create table system.chat_history_taken ( title text );
+insert into system.chat_history_taken ( id, title ) values ( 1, 'kept' );
+create chat model taken ( model='openai:gpt' );
+show tables from system like '%taken';
+select * from system.chat_history_taken;
+drop table system.chat_history_taken;
+
+<!-- the statements work again inside a transaction, which they don't join -->
+begin;
+create chat model intxn ( model='openai:gpt' );
+rollback;
+drop chat model intxn;
+
+drop chat model edge;
+drop chat model other;
+show chat models;
+show tables from system;
+
+<!-- the words of the statements stay usable as table names -->
+create table chat ( model text );
+describe chat;
+drop table chat;
+drop table docs;
+</sphinxql>
+</queries>
+</test>

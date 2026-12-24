@@ -32,16 +32,24 @@
 %token	TOK_BACKTICKED_SUBKEY
 %token	TOK_BAD_NUMERIC
 %token	TOK_CACHE
+%token	TOK_CALL
+%token	TOK_CHAT
+%token	TOK_CHAT_BARE "value"
 %token	TOK_CLUSTER
 %token	TOK_COMMITTED
 %token	TOK_COMPRESS
+%token	TOK_CREATE
 %token	TOK_DELETE
+%token	TOK_DESC
+%token	TOK_DESCRIBE
 %token	TOK_DROP
+%token	TOK_EXISTS
 %token	TOK_EXIT
 %token	TOK_FLUSH
 %token	TOK_FREEZE
 %token	TOK_GLOBAL
 %token	TOK_HOSTNAMES
+%token	TOK_IF
 %token	TOK_INDEX "index"
 %token	TOK_INDEXES "indexes"
 %token	TOK_ISOLATION
@@ -49,6 +57,8 @@
 %token	TOK_LEVEL
 %token	TOK_LIKE
 %token	TOK_LOGS
+%token	TOK_MODEL
+%token	TOK_MODELS
 %token	TOK_ONLY
 %token	TOK_OPTION
 %token	TOK_QUERY
@@ -60,6 +70,7 @@
 %token	TOK_SERIALIZABLE
 %token	TOK_SESSION
 %token	TOK_SET
+%token	TOK_SHOW
 %token	TOK_SYSVAR "@@sysvar"
 %token	TOK_TABLE "table"
 %token	TOK_TABLES "tables"
@@ -116,17 +127,23 @@ statement:
   	| kill_connid
 	| reload_auth
 	| purge
+	| create_chat_model opt_chat_semicolon
+	| show_chat_models opt_chat_semicolon
+	| describe_chat_model opt_chat_semicolon
+	| drop_chat_model opt_chat_semicolon
+	| call_chat opt_chat_semicolon
 	;
 
 //////////////////////////////////////////////////////////////////////////
 
 ident_no_option:
-	TOK_ATTACH | TOK_ATTRIBUTES | TOK_BACKUP | TOK_CLUSTER | TOK_COMMITTED | TOK_COMPRESS | TOK_FLUSH | TOK_FREEZE | TOK_GLOBAL
+	TOK_ATTACH | TOK_ATTRIBUTES | TOK_BACKUP | TOK_CALL | TOK_CLUSTER | TOK_COMMITTED | TOK_COMPRESS | TOK_FLUSH | TOK_FREEZE | TOK_GLOBAL
 	| TOK_HOSTNAMES | TOK_INDEX | TOK_INDEXES | TOK_ISOLATION | TOK_KILL | TOK_LEVEL | TOK_LIKE | TOK_LOGS | TOK_OFF
 	| TOK_ON | TOK_QUERY | TOK_RAMCHUNK | TOK_READ | TOK_RECONFIGURE | TOK_REPEATABLE | TOK_DELETE | TOK_EXIT
 	| TOK_RTINDEX | TOK_SERIALIZABLE | TOK_SESSION | TOK_SET | TOK_TABLE | TOK_TABLES | TOK_TO
 	| TOK_UNCOMMITTED | TOK_UNFREEZE | TOK_WAIT | TOK_WITH | TOK_FROM | TOK_PLUGINS | TOK_RELOAD | TOK_SONAME
 	| TOK_TRUNCATE | TOK_PURGE | TOK_ONLY | TOK_WRITE | TOK_IDENT
+	| TOK_CHAT | TOK_CREATE | TOK_DESC | TOK_DESCRIBE | TOK_EXISTS | TOK_IF | TOK_MODEL | TOK_MODELS | TOK_SHOW
 	;
 
 ident:
@@ -646,6 +663,119 @@ option_item:
 		{
 			if ( !pParser->AddOption ( $1, $3 ) )
 				YYERROR;
+		}
+	;
+
+//////////////////////////////////////////////////////////////////////////
+
+create_chat_model:
+	TOK_CREATE chat_model_keywords chat_model_name '(' chat_options ')'
+		{
+			pParser->m_pStmt->m_eStmt = STMT_CREATE_CHAT_MODEL;
+		}
+	;
+
+show_chat_models:
+	TOK_SHOW TOK_CHAT TOK_MODELS
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_CHAT_MODELS;
+		}
+	;
+
+describe_chat_model:
+	describe_tok chat_model_keywords chat_model_name
+		{
+			pParser->m_pStmt->m_eStmt = STMT_DESCRIBE_CHAT_MODEL;
+		}
+	;
+
+drop_chat_model:
+	TOK_DROP chat_model_keywords chat_model_name
+		{
+			pParser->m_pStmt->m_eStmt = STMT_DROP_CHAT_MODEL;
+		}
+	// not an optional rule: 'if' is also a possible name
+	| TOK_DROP chat_model_keywords TOK_IF TOK_EXISTS chat_model_name
+		{
+			pParser->m_pStmt->m_eStmt = STMT_DROP_CHAT_MODEL;
+			pParser->m_pStmt->m_bIfExists = true;
+		}
+	;
+
+// reduced before the next token is read, so the lexer already knows that a chat statement follows
+chat_model_keywords:
+	TOK_CHAT TOK_MODEL		{ pParser->m_eChatValues = ChatValues_e::OPTIONS; }
+	;
+
+chat_call_keyword:
+	TOK_CHAT				{ pParser->m_eChatValues = ChatValues_e::ARGUMENTS; }
+	;
+
+opt_chat_semicolon:
+	// empty
+	| ';'
+	;
+
+// the daemon's main parser takes CALL CHAT with plain strings, this one takes the other forms
+call_chat:
+	TOK_CALL chat_call_keyword '(' chat_arguments ')'
+		{
+			pParser->FinishChatCall();
+		}
+	;
+
+chat_arguments:
+	chat_argument
+	| chat_arguments ',' chat_argument
+	;
+
+chat_argument:
+	// empty
+		{
+			pParser->AddChatArgument ( nullptr );
+		}
+	| chat_value
+		{
+			pParser->AddChatArgument ( &$1 );
+		}
+	;
+
+chat_value:
+	TOK_QUOTED_STRING
+	| TOK_CHAT_BARE
+	;
+
+describe_tok:
+	TOK_DESCRIBE
+	| TOK_DESC
+	;
+
+chat_model_name:
+	ident_all
+		{
+			pParser->ToString ( pParser->m_pStmt->m_sStringParam, $1 );
+		}
+	| TOK_QUOTED_STRING
+		{
+			pParser->m_pStmt->m_sStringParam = pParser->ToStringUnescape ( $1 );
+		}
+	;
+
+chat_options:
+	chat_option
+	| chat_options ',' chat_option
+	;
+
+// empty items make a trailing comma and '()' valid
+chat_option:
+	// empty
+	| ident_all '=' chat_value
+		{
+			pParser->AddChatOption ( $1, &$3 );
+		}
+	| ident_all '='
+		{
+			pParser->AddChatOption ( $1, nullptr );
 		}
 	;
 

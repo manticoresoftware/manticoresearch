@@ -63,7 +63,23 @@ static bool HasUnrestrictedPerms ( const UserPerms_t & dPerms, AuthAction_e eAct
 	return bHasGlobalAllow;
 }
 
-static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
+bool IsChatModelTable ( const CSphString & sTable )
+{
+	CSphString sLower = sTable;
+	return strstr ( sLower.ToLower().scstr(), CHAT_MODEL_TABLE_PREFIX )!=nullptr;
+}
+
+// reading or writing one table. Direct access to a table with the key of a provider takes the admin permission on top
+static bool AllowsName ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sName, bool bAllowEmpty, bool bDirect )
+{
+	if ( bDirect && ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE ) && IsChatModelTable ( sName )
+		&& !ProcessPerms ( pPerms, AuthAction_e::ADMIN, "", true ) )
+		return false;
+
+	return ProcessPerms ( pPerms, eAction, sName, bAllowEmpty );
+}
+
+static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, bool bDirect=true )
 {
 	assert ( IsAuthEnabled() );
 
@@ -85,16 +101,29 @@ static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSp
 	}
 
 	if ( dTables.IsEmpty() )
-		return ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+		return AllowsName ( pPerms, eAction, sTarget, bAllowEmpty, bDirect );
 
 	for ( CSphString & sTable : dTables )
 	{
 		CanonicalizeIndexName ( sTable );
 		// users and their password hashes are changed by statements like CREATE USER only, and are never shown
-		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || !ProcessPerms ( pPerms, eAction, sTable, bAllowEmpty ) )
+		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || !AllowsName ( pPerms, eAction, sTable, bAllowEmpty, bDirect ) )
 			return false;
 	}
 	return true;
+}
+
+static bool Deny ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, CSphString & sError )
+{
+	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
+	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTarget );
+	return false;
+}
+
+bool CheckChatModelPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTable, CSphString & sError )
+{
+	assert ( IsAuthEnabled() );
+	return HasPerms ( sUser, eAction, sTable, false, false ) || Deny ( sUser, eAction, sTable, sError );
 }
 
 
@@ -102,13 +131,7 @@ bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphStri
 {
 	assert ( IsAuthEnabled() );
 
-	if ( HasPerms ( sUser, eAction, sTarget, bAllowEmpty ) )
-		return true;
-
-	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
-	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTarget );
-
-	return false;
+	return HasPerms ( sUser, eAction, sTarget, bAllowEmpty ) || Deny ( sUser, eAction, sTarget, sError );
 }
 
 

@@ -1,0 +1,437 @@
+––– comment –––
+CREATE, SHOW, DESCRIBE, DROP CHAT MODEL and CALL CHAT in the daemon. A local server plays the language model.
+––– comment –––
+Debug messages log the queries, so they are on to see that no key gets there
+––– input –––
+export SEARCHD_ARGS=--logdebugv MANTICORE_LOG_HTTP=1
+––– output –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/llm.py <<'PY'
+import json, re, select, socket, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def log(line):
+    with open('/tmp/llm.log', 'a') as f:
+        f.write(line + '\n')
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body, deep=False):
+        data = json.dumps(body)
+        if deep:
+            data = data[:-1] + ', "extra": ' + '[' * 900 + ']' * 900 + '}'
+        data = data.encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        log('a redirect was followed')
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        responses = self.path.endswith('/responses')
+        prompt = request['input' if responses else 'messages'][0]['content']
+        question = re.findall(r'(?:<Question>\n  |<query>|<message>)(.*?)</(?:Question|query|message)>', prompt, re.S)[-1]
+        routing = 'tools' in request
+        retry = prompt.startswith('Previous tool call') or prompt.startswith('Repair')
+        log('%s %s %s "%s" %s' % (self.path, 'route' if routing else 'answer', request['model'], question, self.headers.get('Authorization')))
+        if 'redirect' in question:
+            self.send_response(302)
+            self.send_header('Location', '/v1/elsewhere')
+            self.send_header('Content-Length', '0')
+            return self.end_headers()
+        if 'huge' in question:
+            return self.reply(200, {'extra': 'x' * (17 << 20)})
+        if 'fail' in question:
+            return self.reply(401, {'error': {'message': 'Incorrect API key: ' + self.headers['Authorization'][7:]}})
+        broken = {'html502': (502, b'<html>Bad gateway</html>'), 'empty404': (404, b''), 'strerror': (500, b'{"error":"boom"}')}
+        if question in broken:
+            status, data = broken[question]
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
+        deep = 'deep' in question
+        if 'slow' in question:
+            while not select.select([self.connection], [], [], 0.1)[0] or self.connection.recv(1, socket.MSG_PEEK):
+                time.sleep(0.1)
+            log('the daemon closed the connection')
+            return
+        if routing:
+            chat = 'hello' in question or ('badroute' in question and not retry)
+            args = {'route': 'CHAT' if chat else 'SEARCH', 'standalone_question': '' if 'hello' in question else question,
+                    'exclude_query': '', 'reason': 'test'}
+            if 'lexical_terms' in json.dumps(request['tools']):
+                args['lexical_terms'] = [] if chat else ['vector', 'embeddings']
+            arguments = json.dumps(args)
+            if deep:
+                arguments = arguments[:-1] + ', "extra": ' + '[' * 900 + ']' * 900 + '}'
+            call = {'name': 'route_conversation', 'arguments': arguments}
+            if responses:
+                return self.reply(200, {'error': None, 'output': [dict(call, type='function_call')]}, deep)
+            return self.reply(200, {'choices': [{'message': {'content': None, 'tool_calls': [{'type': 'function', 'function': call}]}}]}, deep)
+        with open('/tmp/llm.prompt', 'w') as f:
+            f.write(prompt)
+        answer = 'answer to ' + question
+        if responses:
+            return self.reply(200, {'error': None, 'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': answer}]}]}, deep)
+        self.reply(200, {'choices': [{'message': {'content': answer}}]})
+
+ThreadingHTTPServer(('127.0.0.1', 18087), Model).serve_forever()
+PY
+rm -f /tmp/llm.log; python3 /tmp/llm.py > /tmp/llm.out 2>&1 & for i in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/18087) 2>/dev/null && break; sleep 0.1; done; echo started
+––– output –––
+started
+––– input –––
+M="mysql --no-defaults -h0 -P9306 -N -B"
+$M -e "CREATE TABLE docs (title TEXT, content TEXT, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title,content')"
+$M -e "INSERT INTO docs (id, title, content) VALUES (1, 'Vector search', 'Vector search uses embeddings to find similar documents'), (2, 'Cooking', 'A recipe of tomato soup')"
+$M -e "CREATE CHAT MODEL local (model='openai:gpt-test', api_key='secret-key-123', base_url='http://127.0.0.1:18087/v1/responses', max_document_length=100)"
+––– output –––
+local
+––– input –––
+$M -e "SHOW CHAT MODELS" | cut -f1,2; $M -e "DESCRIBE CHAT MODEL local" | grep -v -e '^id' -e _at
+––– output –––
+local	openai:gpt-test
+description	
+model	openai:gpt-test
+name	local
+settings.api_key	HIDDEN
+settings.base_url	http://127.0.0.1:18087/v1/responses
+settings.max_document_length	100
+––– comment –––
+A search turn: the question is routed, documents are retrieved, the answer and the turn are stored
+––– input –––
+chat() { $M --raw -e "CALL CHAT($1)" | awk -F'\t' '{ ids=""; s=$5; while (match(s, /"id":[0-9]+/)) { ids = ids " " substr(s, RSTART+5, RLENGTH-5); s = substr(s, RSTART+RLENGTH) } printf "%s | %s | %s | ids:%s\n", $1, $3, $4, ids }'; }
+chat "'what is vector search', 'docs', 'local', 'c1'"
+cat /tmp/llm.log
+grep -o '<context>.*</context>' /tmp/llm.prompt; grep -c '"user"' /tmp/llm.prompt || true
+––– output –––
+c1 | what is vector search | answer to what is vector search | ids: 1
+/v1/responses route gpt-test "what is vector search" Bearer secret-key-123
+/v1/responses answer gpt-test "what is vector search" Bearer secret-key-123
+<context>[{"id":"1","title":"Vector search","content":"Vector search uses embeddings to find similar docu..."}]</context>
+0
+––– comment –––
+The sources keep the columns of the table without the vector
+––– input –––
+$M --raw -e "CALL CHAT('what is vector search', 'docs', 'local', 'c2')" | cut -f5 | sed -E 's/"knn_dist":[0-9.]+/"knn_dist":D/'
+––– output –––
+[{"id":1,"title":"Vector search","content":"Vector search uses embeddings to find similar documents","knn_dist":D}]
+––– comment –––
+Small talk searches nothing; the history of the conversation goes into the prompt
+––– input –––
+chat "'hello', 'docs', 'local', 'c1'"; grep -c '"user":"what is vector search","assistant":"answer to what is vector search"' /tmp/llm.prompt
+$M -e "SELECT role, message FROM system.chat_history_local WHERE conversation_uuid='c1' ORDER BY created_at ASC, id ASC"
+––– output –––
+c1 |  | answer to hello | ids:
+1
+user	what is vector search
+assistant	answer to what is vector search
+user	hello
+assistant	answer to hello
+––– comment –––
+A long conversation: only the last 10 exchanges go into the prompt, in their order
+––– input –––
+rows=""; for i in $(seq 60); do rows="$rows('long', 'local', $((i*2)), 'user', 'question $i', 0), ('long', 'local', $((i*2+1)), 'assistant', 'reply $i', 0),"; done
+$M -e "INSERT INTO system.chat_history_local (conversation_uuid, model_name, created_at, role, message, ttl) VALUES ${rows%,}"
+$M -e "SELECT COUNT(*) FROM system.chat_history_local WHERE conversation_uuid='long'"
+chat "'hello', 'docs', 'local', 'long'"
+grep -o '"user":"question [0-9]*","assistant":"reply [0-9]*"' /tmp/llm.prompt | sed -E 's/[^0-9,]//g' | tr '\n' ' '; echo
+––– output –––
+120
+long |  | answer to hello | ids:
+51,51 52,52 53,53 54,54 55,55 56,56 57,57 58,58 59,59 60,60 
+––– comment –––
+A conversation id is made when none is given
+––– input –––
+$M -e "CALL CHAT('hello', 'manticore.docs', 'local')" | cut -f1 | grep -cE '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+––– output –––
+1
+––– comment –––
+A route which fails the check is asked for again
+––– input –––
+> /tmp/llm.log; chat "'badroute vector', 'docs', 'local', 'c3', 'embedding'"; cut -d' ' -f2 /tmp/llm.log
+––– output –––
+c3 | badroute vector | answer to badroute vector | ids:
+route
+route
+answer
+––– comment –––
+Hybrid search, and the OpenRouter request format
+––– input –––
+$M -e "CREATE CHAT MODEL router (model='openrouter:some/model', api_key='secret-key-456', base_url='http://127.0.0.1:18087/v1/chat/completions')"
+> /tmp/llm.log; chat "'vector', 'docs', 'router', 'h1', '', 'hybrid'"; cat /tmp/llm.log
+$M --raw -e "CALL CHAT('vector', 'docs', 'router', 'h2', '', 'hybrid')" | grep -c hybrid_score
+––– output –––
+router
+h1 | vector | answer to vector | ids: 1 2
+/v1/chat/completions route some/model "vector" Bearer secret-key-456
+/v1/chat/completions answer some/model "vector" Bearer secret-key-456
+1
+––– comment –––
+The three calls of buddy-plugins/test-conversational-basic.rec, on its documents, answered by the local server
+––– input –––
+$M -e "CREATE TABLE guide (content TEXT, title TEXT, embedding_vector FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='content,title')"
+$M -e "INSERT INTO guide (id, content, title) VALUES (1, 'Vector search uses embeddings to find semantically similar documents', 'Vector Search Guide'), (2, 'Full-text search and KNN capabilities for efficient retrieval', 'Manticore Features'), (3, 'Retrieval-Augmented Generation combines search with LLM for intelligent responses', 'RAG Introduction')"
+call() { mysql --no-defaults -h0 -P9306 -e "CALL CHAT($1)\G" | grep -v '\*\*\*' | sed -E 's/^ +//; s/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/UUID/' | awk '/^sources:/ { ids=""; s=$0; while (match(s, /"id":[0-9]+/)) { ids = ids " " substr(s, RSTART+5, RLENGTH-5); s = substr(s, RSTART+RLENGTH) } if (ids != "") { print "sources: documents" ids; next } } { print }'; }
+call "'What is vector search?', 'guide', 'local'"
+call "'Tell me about RAG', 'guide', 'local'"
+call "'Can you explain more?', 'guide', 'local', 'test-conv-12345678-1234-1234-1234-123456789abc'"
+––– output –––
+conversation_uuid: UUID
+user_query: What is vector search?
+search_query: What is vector search?
+response: answer to What is vector search?
+sources: documents 1 2 3
+conversation_uuid: UUID
+user_query: Tell me about RAG
+search_query: Tell me about RAG
+response: answer to Tell me about RAG
+sources: documents 3
+conversation_uuid: test-conv-UUID
+user_query: Can you explain more?
+search_query: Can you explain more?
+response: answer to Can you explain more?
+sources: []
+––– comment –––
+HTTP /search
+––– input –––
+search() { curl -s localhost:9308/search -d "$1"; echo; }
+search '{"chat":{"query":"hello","table":"docs","model_name":"local","conversation_uuid":"w1"}}'
+search '{"chat":{"table":"docs","model_name":"local"}}'
+search '{"chat":{"query":"q","table":"docs","model_name":"local","unknown":"v"}}'
+search '{"chat":{"query":"q","table":"docs","model_name":"local","conversation_uuid":1}}'
+search '{"chat":{"query":"q","table":"docs","model_name":"local","fields":"a","vector_field":"b"}}'
+search '{"chat":{"query":"q","table":"docs","model_name":"local","search_strategy":"x"}}'
+search '{"chat":{"query":"q","table":"missing","model_name":"local"}}'
+––– output –––
+[{
+"columns":[{"conversation_uuid":{"type":"string"}},{"user_query":{"type":"string"}},{"search_query":{"type":"string"}},{"response":{"type":"string"}},{"sources":{"type":"string"}}],
+"data":[
+{"conversation_uuid":"w1","user_query":"hello","search_query":"","response":"answer to hello","sources":"[]"}
+],
+"total":1,
+"error":"",
+"warning":""
+}]
+{"error":"query must be a non-empty string"}
+{"error":"Unknown chat JSON field: unknown"}
+{"error":"conversation_uuid must be a string"}
+{"error":"Use either vector_field or fields, not both"}
+{"error":"search_strategy must be knn or hybrid"}
+{"error":"Table 'missing' not found"}
+––– comment –––
+A model with its own address is asked there; without an address and a key nothing is sent
+––– input –––
+$M -e "CREATE CHAT MODEL probe (model='openai:gpt', base_url='http://127.0.0.1:18087/configured/v1/responses')"
+> /tmp/llm.log; chat "'hello', 'docs', 'probe', 'p1'"; cat /tmp/llm.log
+$M -e "CREATE CHAT MODEL nokey (model='openai:gpt')"
+$M -e "CALL CHAT('hello', 'docs', 'nokey')" 2>&1
+––– output –––
+probe
+p1 |  | answer to hello | ids:
+/configured/v1/responses route gpt "hello" None
+/configured/v1/responses answer gpt "hello" None
+nokey
+ERROR 1064 (42000) at line 1: openai API key is not set: use api_key or the environment variable OPENAI_API_KEY
+––– comment –––
+Errors of the table, the field and the model server
+––– input –––
+$M -e "CREATE TABLE plain_text (title TEXT); CREATE TABLE dist type='distributed' local='docs'"
+for args in "'q', 'plain_text', 'local'" "'q', 'dist', 'local'" "'q', 'docs', 'local', '', 'title'" "'q', 'docs', 'local', '', 'a b'" "'fail', 'docs', 'local'"; do $M -e "CALL CHAT($args)" 2>&1; done
+––– output –––
+ERROR 1064 (42000) at line 1: Table 'plain_text' has no FLOAT_VECTOR field
+ERROR 1064 (42000) at line 1: Table 'dist' has no FLOAT_VECTOR field
+ERROR 1064 (42000) at line 1: FLOAT_VECTOR field 'title' not found in table 'docs'
+ERROR 1064 (42000) at line 1: Invalid vector field 'a b'
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: openai API error 401: Incorrect API key: HIDDEN
+––– comment –––
+The timeout of the model limits the request
+––– input –––
+$M -e "CREATE CHAT MODEL quick (model='openai:gpt', base_url='http://127.0.0.1:18087/v1/responses', timeout=1)"
+$M -e "CALL CHAT('slow', 'docs', 'quick')" 2>&1 | grep -o -i 'timed out\|timeout' | head -1
+––– output –––
+quick
+timed out
+––– comment –––
+Error replies without a message, and with a plain string
+––– input –––
+for q in html502 empty404 strerror; do $M -e "CALL CHAT('$q', 'docs', 'local')" 2>&1; done
+––– output –––
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: openai API error 502
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: openai API error 404
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: openai API error 500: boom
+––– comment –––
+A reply nested 900 levels deep is parsed
+––– input –––
+chat "'deep question', 'guide', 'local', 'deep1'"
+––– output –––
+deep1 | deep question | answer to deep question | ids:
+––– comment –––
+A history row written by hand: only document ids are taken from it
+––– input –––
+$M -e "INSERT INTO system.chat_history_local (conversation_uuid, model_name, created_at, role, message, ttl) VALUES ('ids1', 'local', 1, 'excluded_ids:guide', '[1,\"2\",null,{\"a\":3},\"x\",\"\"]', 0), ('ids2', 'local', 1, 'excluded_ids:guide', '{\"a\":1}', 0)"
+chat "'What is vector search?', 'guide', 'local', 'ids1'"
+chat "'What is vector search?', 'manticore.GUIDE', 'local', 'ids2'"
+––– output –––
+ids1 | What is vector search? | answer to What is vector search? | ids: 3
+ids2 | What is vector search? | answer to What is vector search? | ids: 1 2 3
+––– comment –––
+SHOW CHAT MODELS leaves broken models out
+––– input –––
+for m in emptied damaged; do $M -e "CREATE CHAT MODEL $m (model='openai:gpt')"; $M -e "DELETE FROM system.chat_model_$m WHERE id>0"; done
+$M -e "INSERT INTO system.chat_model_damaged (name, model, settings) VALUES ('damaged', 'openai:gpt', '')"
+$M -e "SHOW CHAT MODELS" | cut -f1 | sort
+grep -o 'SHOW CHAT MODELS left out a model: .*' /var/log/manticore/searchd.log | sort -u
+for m in emptied damaged; do $M -e "DROP CHAT MODEL $m"; done
+––– output –––
+emptied
+damaged
+local
+nokey
+probe
+quick
+router
+SHOW CHAT MODELS left out a model: chat model 'damaged' has unreadable settings
+SHOW CHAT MODELS left out a model: chat model 'emptied' not found
+––– comment –––
+The value of api_key is in no error text and no log, also when the statement has a syntax error
+––– input –––
+$M -e "CREATE CHAT MODEL leak (model='openai:gpt', api_key=\"secret-dq-1\") oops" 2>&1
+$M -e "CREATE CHAT MODEL leak (API_KEY = secret-raw-2, model='openai:gpt') oops" 2>&1
+$M -e "CREATE CHAT MODEL leak (api_key='secret-open-3" 2>&1
+$M -e "CREATE TABLE leak2 (title TEXT, v FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='l2' model_name='openai/text-embedding-ada-002' from='title' API_KEY=\"secret-ddl-4\")" 2>&1
+grep -h -c 'secret-' /var/log/manticore/searchd.log /var/log/manticore/query.log
+––– output –––
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (model='openai:gpt', api_key="***********") oops'
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (API_KEY = ************, model='openai:gpt') oops'
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key='*************'
+ERROR 1064 (42000) at line 1: P03: syntax error, unexpected $undefined, expecting string near '"************")'
+0
+0
+––– comment –––
+Closing the client connection ends the request long before its timeout of 60 seconds
+––– input –––
+> /tmp/llm.log; timeout 3 $M -e "CALL CHAT('slow', 'docs', 'local')"; for i in $(seq 50); do grep -q closed /tmp/llm.log && break; sleep 0.1; done; grep closed /tmp/llm.log
+––– output –––
+the daemon closed the connection
+––– comment –––
+The keys are in no log
+––– input –––
+$M -e "CREATE CHAT MODEL local (model='openai:gpt', api_key='secret-key-789')" 2>&1; grep -l secret-key /var/log/manticore/*.log | wc -l; grep -c "api_key='\*\*\*\*" /var/log/manticore/query.log | grep -qv '^0$' && echo masked
+––– output –––
+ERROR 1064 (42000) at line 1: chat model 'local' already exists
+0
+masked
+––– comment –––
+The forms of the statements which Buddy took: double quotes, bare values, a trailing comma and semicolon
+––– input –––
+$M -e 'CREATE CHAT MODEL "forms" (model=openai:gpt-4o, description="two words", base_url = http://127.0.0.1:18087/v1/responses , timeout=5,)' 2>&1
+$M -e 'DESCRIBE CHAT MODEL forms' 2>&1 | grep -v -e '^id' -e _at
+$M -e 'CALL CHAT("hello", docs, forms, forms-1,)' 2>&1 | cut -f1,2,4
+$M --delimiter=// -e 'SHOW CHAT MODELS;//' 2>&1 | cut -f1 | grep -c forms
+curl -s 'localhost:9308/sql?mode=raw' --data-urlencode "query=DROP CHAT MODEL 'forms';"; echo
+––– output –––
+forms
+description	two words
+model	openai:gpt-4o
+name	forms
+settings.base_url	http://127.0.0.1:18087/v1/responses
+settings.timeout	5
+settings.max_document_length	2000
+forms-1	hello	answer to hello
+1
+[{"total":0,"error":"","warning":""}]
+––– comment –––
+A redirect is not followed, and a reply over 16 MiB is refused
+––– input –––
+> /tmp/llm.log; for q in redirect huge; do $M -e "CALL CHAT('$q', 'docs', 'local')" 2>&1; done; grep -c followed /tmp/llm.log
+––– output –––
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: openai API error 302
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: reply is larger than 16777216 bytes
+0
+––– comment –––
+KILL ends the request to the model, and the turn is not stored
+––– input –––
+> /tmp/llm.log; $M -n -e "SELECT CONNECTION_ID(); CALL CHAT('slow', 'docs', 'local', 'killed1')" > /tmp/slow.out 2>&1 & for i in $(seq 100); do grep -q route /tmp/llm.log && break; sleep 0.1; done
+ID=$(head -1 /tmp/slow.out); $M -e "KILL $ID"; for i in $(seq 50); do grep -q closed /tmp/llm.log && break; sleep 0.1; done; grep -c closed /tmp/llm.log
+wait $!; tail -n +2 /tmp/slow.out; $M -e "SELECT count(*) FROM system.chat_history_local WHERE conversation_uuid='killed1'"
+––– output –––
+1
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: Interrupted by the caller
+0
+––– comment –––
+A key without =, and a key in the address of an HTTP request, reach neither replies nor logs
+––– input –––
+$M -e "CREATE CHAT MODEL leak (api_key 'secret-nosep-5')" 2>&1
+$M -e "CREATE CHAT MODEL leak (api_key: secret-colon-6)" 2>&1
+$M -e "CREATE CHAT MODEL leak (api_key secret-bare-7)" 2>&1
+curl -s "localhost:9308/sql?mode=raw&query=CREATE%20CHAT%20MODEL%20leak%20(api_key%3D%27secret-url-8%27" > /dev/null
+grep -h -c 'secret-' /var/log/manticore/searchd.log /var/log/manticore/query.log
+––– output –––
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key '**************')'
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key: **************)'
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key *************)'
+0
+0
+––– comment –––
+A query of 600 kB with the key still works after the key is taken out of the thread list
+––– input –––
+{ printf "CREATE CHAT MODEL big (/*"; head -c 600000 /dev/zero | tr '\0' x; printf "*/ model='openai:gpt', api_key='secret-big-9')"; } > /tmp/big.sql
+$M --comments < /tmp/big.sql 2>&1; $M --comments < /tmp/big.sql 2>&1; $M -e "DROP CHAT MODEL big"; rm /tmp/big.sql
+––– output –––
+big
+ERROR 1064 (42000) at line 1: chat model 'big' already exists
+––– comment –––
+A history table left without its model is removed by DROP CHAT MODEL
+––– input –––
+$M -e "CREATE CHAT MODEL half (model='openai:gpt')" > /dev/null; $M -e "DROP TABLE system.chat_model_half" 2>&1
+$M -e "CREATE CHAT MODEL half (model='openai:gpt')" 2>&1
+$M -e "DROP CHAT MODEL half" 2>&1; $M -e "DROP CHAT MODEL half" 2>&1
+$M -e "CREATE CHAT MODEL half (model='openai:gpt')"; $M -e "DROP CHAT MODEL half"
+––– output –––
+ERROR 1064 (42000) at line 1: Failed to create model: table 'system.chat_history_half' already exists; DROP CHAT MODEL half removes it
+ERROR 1064 (42000) at line 1: chat model 'half' not found
+half
+––– comment –––
+A numeric conversation id, spaces around the model name, and an address which is not http or https
+––– input –––
+$M -e "CREATE CHAT MODEL num (model=' openai:gpt ', base_url='http://127.0.0.1:18087/v1/responses')"
+$M -e "CALL CHAT('hello', 'docs', 'num', 42)" 2>&1 | cut -f1,4
+$M -e "DESCRIBE CHAT MODEL num" | grep ^model
+for u in gopher://127.0.0.1:18087/x file:///etc/passwd ftp://127.0.0.1/x; do $M -e "CREATE CHAT MODEL bad (model='openai:gpt', base_url='$u', api_key='k')" 2>&1; done
+––– output –––
+num
+42	answer to hello
+model	openai:gpt
+ERROR 1064 (42000) at line 1: base_url must be an http or https address
+ERROR 1064 (42000) at line 1: base_url must be an http or https address
+ERROR 1064 (42000) at line 1: base_url must be an http or https address
+––– comment –––
+A comment between = and the key does not show it
+––– input –––
+$M --comments -e "CREATE CHAT MODEL leak (api_key= /* c */ 'secret-comment-10') oops" 2>&1
+$M --comments -e "CREATE CHAT MODEL leak (api_key /* = */ = /* c */ secret-comment-11) oops" 2>&1
+grep -h -c 'secret-comment' /var/log/manticore/searchd.log /var/log/manticore/query.log
+––– output –––
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key= /* c */ '*****************') oops'
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key /* = */ = /* c */ *****************) oops'
+0
+0
+––– comment –––
+Shutdown does not wait for the model
+––– input –––
+> /tmp/llm.log; $M -e "CALL CHAT('slow', 'docs', 'local')" > /tmp/slow.out 2>&1 & for i in $(seq 100); do grep -q route /tmp/llm.log && break; sleep 0.1; done; timeout 20 searchd --stopwait > /dev/null; echo $?; for i in $(seq 50); do grep -q closed /tmp/llm.log && break; sleep 0.1; done; grep -c closed /tmp/llm.log
+––– output –––
+0
+1
+––– input –––
+pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.prompt /tmp/llm.out /tmp/slow.out
+––– output –––

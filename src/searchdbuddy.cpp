@@ -48,7 +48,7 @@ static CSphString g_sUrlBuddy;
 static CSphString g_sStartArgs;
 
 // plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
-static const char * g_dReplacedPlugins[] = { "alter-column", "autocomplete", "backup", "cli-table", "create-cluster", "drop", "empty-string",
+static const char * g_dReplacedPlugins[] = { "alter-column", "autocomplete", "backup", "cli-table", "conversational-search", "create-cluster", "drop", "empty-string",
 	"flush", "fuzzy", "insert", "knn", "metrics", "modify-table", "optimize", "replace", "replace-select", "select", "show", "test", "truncate", "update" };
 
 static const int PIPE_BUF_SIZE = 2048;

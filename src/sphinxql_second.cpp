@@ -20,6 +20,9 @@ struct BlobLocator_t
 };
 
 
+// what the lexer reads as an unquoted value: nothing, or what follows '=' of an option, or '(' and ',' of CALL CHAT
+enum class ChatValues_e { NONE, OPTIONS, ARGUMENTS };
+
 class SqlSecondParser_c : public SqlParserTraits_c
 {
 public:
@@ -44,7 +47,61 @@ public:
 	void SetStatement ( const SqlNode_t & tName, SqlSet_e eSet, int iValuesIdx );
 	bool SetPurge ( const SqlNode_t & tTarget, const SqlNode_t & tTable, CSphString & sError );
 	bool SetBackupOption ( const SqlNode_t & tName, const SqlNode_t & tValue, CSphString & sError );
+	void AddChatOption ( const SqlNode_t & tName, const SqlNode_t * pValue );
+	void AddChatArgument ( const SqlNode_t * pValue );
+	void FinishChatCall();
+
+	ChatValues_e m_eChatValues = ChatValues_e::NONE;
+
+private:
+	bool m_bEmptyChatArgument = false;
+
+	bool IsQuoted ( const SqlNode_t & tValue ) const { return m_pBuf[tValue.m_iStart]=='\'' || m_pBuf[tValue.m_iStart]=='"'; }
+	CSphString ToChatValue ( const SqlNode_t & tValue ) const;
 };
+
+CSphString SqlSecondParser_c::ToChatValue ( const SqlNode_t & tValue ) const
+{
+	if ( IsQuoted ( tValue ) )
+		return ToStringUnescape ( tValue );
+
+	CSphString sValue;
+	ToString ( sValue, tValue );
+	return sValue;
+}
+
+void SqlSecondParser_c::AddChatOption ( const SqlNode_t & tName, const SqlNode_t * pValue )
+{
+	CSphString & sName = m_pStmt->m_dCallOptNames.Add();
+	ToString ( sName, tName );
+	sName.ToLower();
+	m_pStmt->m_dCallStrings.Add() = pValue ? ToChatValue ( *pValue ) : CSphString ( "" );
+
+	// the key is taken out of the query text, so that no log, thread list or crash dump gets it
+	if ( pValue && sName=="api_key" )
+	{
+		const int iQuote = IsQuoted ( *pValue ) ? 1 : 0;
+		memset ( const_cast<char *> ( m_pBuf ) + pValue->m_iStart + iQuote, '*', pValue->m_iEnd - pValue->m_iStart - 2*iQuote );
+	}
+}
+
+void SqlSecondParser_c::AddChatArgument ( const SqlNode_t * pValue )
+{
+	SqlInsert_t & tValue = m_pStmt->m_dInsertValues.Add();
+	tValue.m_iType = SqlInsert_t::QUOTED_STRING;
+	tValue.m_sVal = pValue ? ToChatValue ( *pValue ) : CSphString ( "" );
+	m_bEmptyChatArgument = !pValue;
+}
+
+void SqlSecondParser_c::FinishChatCall()
+{
+	// nothing between the last comma and the bracket is not an argument
+	if ( m_bEmptyChatArgument )
+		m_pStmt->m_dInsertValues.Pop();
+
+	m_pStmt->m_eStmt = STMT_CALL;
+	m_pStmt->m_sCallProc = "CHAT";
+}
 
 void SqlSecondParser_c::SetStatement ( const SqlNode_t& tName, SqlSet_e eSet )
 {

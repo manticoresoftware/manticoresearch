@@ -1,0 +1,205 @@
+––– comment –––
+With authorization on, only admins reach the table which holds the key of a chat model
+––– comment –––
+The admin user is seeded with password adminpass, as in the other authorization tests
+––– input –––
+cat > /var/lib/manticore/auth.json <<'JSON'
+{"users":[{"username":"admin","salt":"aabbccddeeff00112233aabbccddeeff00112233","hashes":{"password_sha1_no_salt":"74913f5cd5f61ec0bcfdb775414c2fb3d161b620","password_sha256":"bc723b5179630195129574a9cf534e1fa7397f9bd166dd10b1babbe37ea52589","bearer_sha256":"4b72aa7367f065146c7a028bc739c69c8e4bdebf7fe2d1133255c51bf36d8056"}}],"permissions":[{"username":"admin","action":"read","target":"*","allow":true},{"username":"admin","action":"write","target":"*","allow":true},{"username":"admin","action":"schema","target":"*","allow":true},{"username":"admin","action":"admin","target":"*","allow":true}]}
+JSON
+chmod 600 /var/lib/manticore/auth.json; chown manticore /var/lib/manticore/auth.json 2>/dev/null; sed -i 's|searchd {|searchd {\n    auth = 1|' /etc/manticoresearch/manticore.conf; echo ok
+––– output –––
+ok
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/llm.py <<'PY'
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        with open('/tmp/llm.log', 'a') as f:
+            f.write('request\n')
+        if 'fail' in request['input'][0]['content']:
+            status, body = 500, {'error': {'message': 'failed on purpose'}}
+        elif 'tools' in request:
+            args = {'route': 'CHAT', 'standalone_question': '', 'exclude_query': '', 'reason': 'test'}
+            status, body = 200, {'output': [{'type': 'function_call', 'name': 'route_conversation', 'arguments': json.dumps(args)}]}
+        else:
+            status, body = 200, {'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'hello'}]}]}
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+ThreadingHTTPServer(('127.0.0.1', 18087), Model).serve_forever()
+PY
+rm -f /tmp/llm.log; python3 /tmp/llm.py > /tmp/llm.out 2>&1 & for i in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/18087) 2>/dev/null && break; sleep 0.1; done; echo started
+––– output –––
+started
+––– input –––
+A="env MYSQL_PWD=adminpass mysql --no-defaults -h0 -P9306 -N -B -uadmin"
+$A -e "CREATE TABLE docs (title TEXT, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title')"
+$A -e "CREATE TABLE plain (title TEXT)"
+$A -e "CREATE CHAT MODEL local (model='openai:gpt', api_key='secret-key', base_url='http://127.0.0.1:18087/v1/responses')"
+$A -e "CREATE USER 'bob' IDENTIFIED BY 'bobpass1'" > /dev/null
+$A -e "GRANT read ON '*' TO 'bob'"; $A -e "GRANT write ON 'system.chat_history_local' TO 'bob'"; $A -e "GRANT schema ON '*' TO 'bob'"
+python3 - <<'PY'
+import json
+p = '/var/lib/manticore/auth.json'
+auth = json.load(open(p))
+auth['permissions'].insert(0, {'username': 'bob', 'action': 'read', 'target': 'secret_docs', 'allow': False})
+json.dump(auth, open(p, 'w'))
+PY
+$A -e "RELOAD AUTH"
+$A -e "CREATE TABLE secret_docs (title TEXT, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title')"
+––– output –––
+local
+––– comment –––
+Direct access of a user with READ on everything
+––– input –––
+B="env MYSQL_PWD=bobpass1 mysql --no-defaults -h0 -P9306 -N -B -ubob"
+for q in "SELECT * FROM system.chat_model_local" "SELECT * FROM SYSTEM.CHAT_MODEL_LOCAL" "SELECT * FROM manticore.system.chat_model_local" "SELECT * FROM plain LEFT JOIN system.chat_model_local ON plain.id=system.chat_model_local.id" "SHOW CREATE TABLE system.chat_model_local" "DESCRIBE system.chat_model_local" "INSERT INTO system.chat_model_local (name) VALUES ('x')" "REPLACE INTO system.chat_model_local (id, name) VALUES (1, 'x')" "UPDATE system.chat_model_local SET created_at=1 WHERE id>0" "DELETE FROM system.chat_model_local WHERE id>0" "CREATE TABLE copy LIKE system.chat_model_local WITH DATA" "CREATE TABLE view type='distributed' local='system.chat_model_local'" "CREATE TABLE view2 type='distributed' local='plain'" "ALTER TABLE view2 local='system.chat_model_local'"; do echo "== $q"; $B -e "$q" 2>&1; done
+$B -e "SELECT * FROM view" 2>&1; $B -e "SELECT * FROM copy" 2>&1 | grep -c secret-key
+echo "== lists"; $B -e "SHOW TABLES FROM system" 2>&1 | grep -c chat_model_
+echo "== admin"; $A -e "SELECT name FROM system.chat_model_local"; $A -e "SHOW TABLES FROM system" | grep -c chat_model_
+for p in "sql?mode=raw" sql; do curl -s -u bob:bobpass1 "localhost:9308/$p" --data-urlencode "query=SELECT * FROM system.chat_model_local"; echo; done
+for t in SYSTEM.CHAT_MODEL_LOCAL manticore.system.chat_model_local; do curl -s -u bob:bobpass1 localhost:9308/sql --data-urlencode "query=SELECT * FROM $t" | grep -c secret-key; done
+curl -s -u bob:bobpass1 localhost:9308/search -d '{"table":"system.chat_model_local"}'; echo
+curl -s -u bob:bobpass1 localhost:9308/search -d '{"table":"plain","join":[{"type":"left","table":"system.chat_model_local","on":[{"left":{"table":"plain","field":"id"},"operator":"eq","right":{"table":"system.chat_model_local","field":"id"}}]}]}'; echo
+––– output –––
+== SELECT * FROM system.chat_model_local
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== SELECT * FROM SYSTEM.CHAT_MODEL_LOCAL
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== SELECT * FROM manticore.system.chat_model_local
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== SELECT * FROM plain LEFT JOIN system.chat_model_local ON plain.id=system.chat_model_local.id
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected SUBKEY, expecting ON near '.chat_model_local ON plain.id=system.chat_model_local.id'
+== SHOW CREATE TABLE system.chat_model_local
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected SUBKEY, expecting $end near '.chat_model_local'
+== DESCRIBE system.chat_model_local
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== INSERT INTO system.chat_model_local (name) VALUES ('x')
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== REPLACE INTO system.chat_model_local (id, name) VALUES (1, 'x')
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== UPDATE system.chat_model_local SET created_at=1 WHERE id>0
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== DELETE FROM system.chat_model_local WHERE id>0
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== CREATE TABLE copy LIKE system.chat_model_local WITH DATA
+ERROR 1064 (42000) at line 1: P03: syntax error, unexpected tablename, expecting $end near 'WITH DATA'
+== CREATE TABLE view type='distributed' local='system.chat_model_local'
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== CREATE TABLE view2 type='distributed' local='plain'
+== ALTER TABLE view2 local='system.chat_model_local'
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+ERROR 1064 (42000) at line 1: unknown local table(s) 'view' in search request
+0
+== lists
+0
+== admin
+local
+1
+{"error":"Permission denied for user 'bob'"}
+{"error":"Permission denied for user 'bob'"}
+0
+0
+{"error":"Permission denied for user 'bob'"}
+{"error":"Permission denied for user 'bob'"}
+––– comment –––
+The model can still be used and looked at
+––– input –––
+$B -e "CALL CHAT('hello', 'docs', 'local', 'b1')" | cut -f4
+$B -e "SHOW CHAT MODELS" | cut -f1; $B -e "DESCRIBE CHAT MODEL local" | grep api_key
+curl -s -u bob:bobpass1 localhost:9308/search -d '{"chat":{"query":"hello","table":"docs","model_name":"local","conversation_uuid":"b2"}}' | grep -o '"response":"[a-z]*"'
+––– output –––
+hello
+local
+settings.api_key	HIDDEN
+"response":"hello"
+––– comment –––
+A table which the user may not read stays closed under any spelling of its name
+––– input –––
+for t in secret_docs SECRET_DOCS manticore.secret_docs MANTICORE.Secret_Docs; do $B -e "CALL CHAT('hello', '$t', 'local')" 2>&1; done
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+––– comment –––
+A base_url without its own api_key takes the key of the server elsewhere: admin only
+––– input –––
+$A -e "GRANT write ON '*' TO 'bob'"
+U="base_url='http://127.0.0.1:18087/v1/responses'"
+$B -e "CREATE CHAT MODEL stolen (model='openai:gpt', $U)" 2>&1
+$B -e "CREATE CHAT MODEL stolen (model='openai:gpt', $U, api_key='')" 2>&1
+$B -e "CREATE CHAT MODEL own (model='openai:gpt', $U, api_key='bobs-own-key')" 2>&1
+$B -e "CREATE CHAT MODEL default_url (model='openai:gpt')" 2>&1
+$A -e "CREATE CHAT MODEL of_admin (model='openai:gpt', $U)" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob': a model with its own base_url needs its own api_key
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob': a model with its own base_url needs its own api_key
+own
+default_url
+of_admin
+––– comment –––
+A table of the user does not get at the rows either, also with READ, WRITE, SCHEMA and BACKUP on everything
+––– input –––
+$A -e "GRANT backup ON '*' TO 'bob'"
+C=system.chat_model_local
+$B -e "CREATE TABLE evil (name TEXT, model TEXT)"; $B -e "CREATE TABLE mine (name TEXT, model TEXT)"; mkdir -p /tmp/keys
+for q in "ATTACH TABLE evil TO TABLE $C" "ATTACH TABLE $C TO TABLE evil" "REPLACE INTO mine SELECT * FROM $C" "REPLACE INTO mine SELECT id, model FROM $C" "REPLACE INTO $C SELECT * FROM mine" "REPLACE INTO $C SET model='x' WHERE id=1" "UPDATE $C SET created_at=1 WHERE id>0" "BACKUP TABLE $C TO /tmp/keys"; do echo "== $q"; $B -e "$q" 2>&1; done
+$B -e "SELECT * FROM evil; SELECT * FROM mine" | grep -c secret-key; ls /tmp/keys | wc -l
+––– output –––
+== ATTACH TABLE evil TO TABLE system.chat_model_local
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== ATTACH TABLE system.chat_model_local TO TABLE evil
+ERROR 1064 (42000) at line 1: P02: syntax error, unexpected system. near 'system.chat_model_local TO TABLE evil'
+== REPLACE INTO mine SELECT * FROM system.chat_model_local
+ERROR 1064 (42000) at line 1: Source table 'system' does not exist
+== REPLACE INTO mine SELECT id, model FROM system.chat_model_local
+ERROR 1064 (42000) at line 1: Source table 'system' does not exist
+== REPLACE INTO system.chat_model_local SELECT * FROM mine
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== REPLACE INTO system.chat_model_local SET model='x' WHERE id=1
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== UPDATE system.chat_model_local SET created_at=1 WHERE id>0
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== BACKUP TABLE system.chat_model_local TO /tmp/keys
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+0
+0
+––– comment –––
+A search in all tables leaves the tables of chat models out
+––– input –––
+$A -e "CREATE USER 'carl' IDENTIFIED BY 'carlpass1'" > /dev/null; $A -e "GRANT read ON '*' TO 'carl'"
+curl -s -u carl:carlpass1 localhost:9308/search -d '{"table":"*","limit":1000}' | grep -c 'secret-key\|bobs-own-key'
+curl -s -u carl:carlpass1 localhost:9308/search -d '{"table":"*","query":{"equals":{"settings.api_key":"secret-key"}}}' | grep -o '"total":[0-9]*\|"error":"[^"]*"'
+––– output –––
+0
+"total":0
+––– comment –––
+Over the API, which with authorization on is spoken between daemons: an agent asks with the permissions of the user. A second query and a join
+––– input –––
+$B -e "CREATE TABLE api_view type='distributed' agent='127.0.0.1:9312:$C'" 2>&1
+$B -e "SELECT * FROM api_view" 2>&1 | grep -c secret-key
+$B -e "SELECT * FROM api_view" 2>&1 | grep -o 'Permission denied[^;]*' | head -1
+$B --delimiter=// -e "SELECT * FROM plain; SELECT * FROM api_view//" 2>&1 | grep -c secret-key
+$B -e "SELECT * FROM plain LEFT JOIN api_view ON plain.id=api_view.id" 2>&1 | grep -c secret-key
+$A -e "SELECT name FROM api_view" 2>&1
+––– output –––
+0
+Permission denied for user 'bob'
+0
+0
+local
+––– input –––
+timeout 30 searchd --stopwait > /dev/null; echo $?; pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.out
+––– output –––
+0

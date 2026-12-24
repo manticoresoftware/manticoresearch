@@ -11,6 +11,7 @@
 //
 
 #include "searchdhttp.h"
+#include "sphinxql_debug.h"
 #include "jsonqueryfilter.h"
 #include "attribute.h"
 #include "sphinxpq.h"
@@ -25,6 +26,7 @@
 #include "tracer.h"
 #include "searchdbuddy.h"
 #include "compressed_http.h"
+#include "daemon/chat.h"
 #include "daemon/cli_table.h"
 #include "daemon/logger.h"
 #include "daemon/metrics.h"
@@ -52,8 +54,15 @@ static bool LOG_LEVEL_HTTP = env_exists ( "MANTICORE_LOG_HTTP" ); // verbose log
 extern CSphString g_sStatusVersion;
 
 static const Str_t g_sDataDisabled = FROMS("-");
-Str_t Data2Log ( Str_t tMsg ) { return ( g_iLogHttpData ? Str_t ( tMsg.first, Min ( tMsg.second, g_iLogHttpData ) ) : g_sDataDisabled ); }
-Str_t Data2Log ( ByteBlob_t tMsg ) { return ( g_iLogHttpData ? Str_t ( (const char *)tMsg.first, Min ( tMsg.second, g_iLogHttpData ) ) : g_sDataDisabled ); }
+Str_t Data2Log ( Str_t tMsg )
+{
+	if ( !g_iLogHttpData )
+		return g_sDataDisabled;
+
+	const Str_t sShown = HideKeyedData ( tMsg );
+	return { sShown.first, Min ( sShown.second, g_iLogHttpData ) };
+}
+Str_t Data2Log ( ByteBlob_t tMsg ) { return Data2Log ( Str_t ( (const char *)tMsg.first, tMsg.second ) ); }
 
 int HttpGetStatusCodes ( EHTTP_STATUS eStatus ) noexcept
 {
@@ -734,7 +743,7 @@ void HttpRequestParser_c::ParseList ( Str_t sData, OptionsHash_t & hOptions )
 
 inline int HttpRequestParser_c::ParserUrl ( Str_t sData )
 {
-	HTTPINFO << "ParseUrl with " << sData.second << " bytes '" << sData << "'";
+	HTTPINFO << "ParseUrl with " << sData.second << " bytes '" << HideKeyedData ( sData ) << "'";
 
 	m_sUrl << sData;
 	return 0;
@@ -1256,7 +1265,7 @@ struct HttpOptionTrait_t
 class HttpSearchHandler_c : public HttpHandler_c, public HttpOptionTrait_t
 {
 public:
-	bool Process () final
+	bool Process () override
 	{
 		TRACE_CONN ( "conn", "HttpSearchHandler_c::Process" );
 		CSphString sWarning;
@@ -1373,6 +1382,9 @@ protected:
 			ReportError ( "query missing", EHTTP_STATUS::_400 );
 			return nullptr;
 		}
+
+		if ( IsChatStatement ( FromStr ( *pRawQl ) ) )
+			SkipBuddyForChat();
 
 		if ( !sphParseSqlQuery ( FromStr ( *pRawQl ), m_dStmt, m_sError, SPH_COLLATION_DEFAULT ) )
 		{
@@ -1955,6 +1967,7 @@ public:
 class HttpHandler_JsonSearch_c : public HttpSearchHandler_c
 {
 	Str_t m_sQuery;
+	JsonObj_c m_tRoot;
 
 public:
 	explicit HttpHandler_JsonSearch_c ( Str_t sQuery, const OptionsHash_t &	tOptions )
@@ -1962,12 +1975,23 @@ public:
 		, m_sQuery ( sQuery )
 	{}
 
+	bool Process () final
+	{
+		m_tRoot = JsonObj_c ( m_sQuery );
+		JsonObj_c tChat = m_tRoot ? m_tRoot.GetItem ( "chat" ) : JsonNull;
+		if ( tChat && tChat.IsObj() )
+			return ReplyChat ( tChat );
+
+		return HttpSearchHandler_c::Process();
+	}
+
 	std::unique_ptr<QueryParser_i> PreParseQuery() override
 	{
 		// TODO!!! add parsing collation from the query
 		m_tParsed.m_tQuery.m_eCollation = session::GetCollation();
+		m_tParsed.m_tQuery.m_sRawQuery = m_sQuery;
 
-		if ( !sphParseJsonQuery ( m_sQuery, m_tParsed ) )
+		if ( !sphParseJsonQuery ( m_tRoot, m_tParsed ) )
 		{
 			ReportError ( TlsMsg::szError(), EHTTP_STATUS::_400 );
 			return nullptr;
@@ -1975,6 +1999,36 @@ public:
 
 		m_eQueryType = QUERY_JSON;
 		return sphCreateJsonQueryParser();
+	}
+
+private:
+	// {"chat":{...}} is CALL CHAT and is answered as /sql?mode=raw answers it
+	bool ReplyChat ( const JsonObj_c & tChat )
+	{
+		SkipBuddyForChat();
+		CSphVector<SqlStmt_t> dStmt;
+		SqlStmt_t & tStmt = dStmt.Add();
+		if ( !ParseChatRequest ( tChat, tStmt, m_sError ) )
+		{
+			ReportError ( m_sError.cstr(), EHTTP_STATUS::_400 );
+			return false;
+		}
+
+		if ( !SqlCheckPerms ( session::GetUser(), dStmt, m_sError ) )
+		{
+			ReportError ( m_sError.cstr(), EHTTP_STATUS::_403 );
+			return false;
+		}
+
+		JsonRowBuffer_c tOut;
+		HandleCallChat ( tOut, tStmt );
+		if ( tOut.IsError() )
+		{
+			ReportError ( tOut.GetError().scstr(), GetHttpStatusForSqlError ( tOut.m_eError ) );
+			return false;
+		}
+		BuildReply ( tOut.Finish(), EHTTP_STATUS::_200 );
+		return true;
 	}
 };
 
@@ -3123,6 +3177,7 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 
 	// should set client user to pass it further into distributed index
 	session::SetUser ( sUser );
+	session::GetClientSession()->m_bSkipBuddy = false; // the connection may be reused
 
 	// Keeps the decoded /bulk blob stream alive while the handler reads it.
 	std::unique_ptr<CharStream_c> pDecodedSource;
@@ -3176,7 +3231,8 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 	tRes.m_eReplyHttpCode = pHandler->GetStatusCode();
 	// error with status code 403 Forbidden should not route into buddy
 	// bulk can not be procesed by buddy due to buddy unsupported Transfer-Encoding: chunked
-	tRes.m_bSkipBuddy = ( tRes.m_eReplyHttpCode==EHTTP_STATUS::_403 || tRes.m_eEndpoint==EHTTP_ENDPOINT::JSON_BULK );
+	tRes.m_bSkipBuddy = ( tRes.m_eReplyHttpCode==EHTTP_STATUS::_403 || tRes.m_eEndpoint==EHTTP_ENDPOINT::JSON_BULK
+		|| session::GetClientSession()->m_bSkipBuddy );
 	dResult = std::move ( pHandler->GetResult() );
 
 	return tRes;
@@ -3999,7 +4055,7 @@ void HttpHandlerEsBulk_c::ReportLogError ( const char * sError, HttpErrorType_e 
 	}
 
 	const CSphString * pUrl = GetOptions() ( "full_url" );
-	HTTPINFO << sError << "\n" << ( pUrl ? pUrl->scstr() : "" ) << "\n" << GetBody().first;
+	HTTPINFO << sError << "\n" << ( pUrl ? HideKeyedData ( FromStr ( *pUrl ) ).first : "" ) << "\n" << HideKeyedData ( GetBody() ).first;
 }
 
 bool HttpHandlerEsBulk_c::Validate()

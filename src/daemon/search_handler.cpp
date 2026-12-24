@@ -31,6 +31,7 @@
 
 #include "auth/auth.h"
 #include "auth/auth_common.h"
+#include "auth/auth_perms.h"
 
 static const bool LOG_LEVEL_LOCAL_SEARCH = env_exists ( "MANTICORE_LOG_LOCAL_SEARCH" ); // verbose logging local search events, ruled by this env variable
 #define LOG_COMPONENT_LOCSEARCHINFO __LINE__ << " "
@@ -1840,6 +1841,9 @@ static CSphVector<LocalIndex_t> CollectAllLocalIndexes ( const CSphVector<CSphNa
 	for ( auto& tIt : *hLocal )
 	{
 		if ( !tIt.second ) // fixme! should never be...
+			continue;
+		// the keys of chat models are for admins only, who name such a table to read it
+		if ( IsAuthEnabled() && tIt.first.Begins ( CHAT_MODEL_TABLE_PREFIX ) )
 			continue;
 		auto & dLocal = dIndexes.Add ();
 		dLocal.m_sName = tIt.first;

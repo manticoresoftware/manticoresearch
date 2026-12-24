@@ -10325,14 +10325,12 @@ bool RtIndex_c::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD
 
 void RtIndex_c::AlterSave ( bool bSaveRam )
 {
-	if ( bSaveRam )
-	{
-		Verify ( SaveRamChunk () );
-	}
-
-	bool bMetaSaved = SaveMeta ();
+	// A frozen table refuses both saves: SaveMeta() counts that, and they are made up for later.
+	// After a failed write the old meta stays, as a new one does not fit the old RAM chunk
+	const bool bRamFits = !bSaveRam || SaveRamChunk() || !IsSaveEnabled();
+	const bool bMetaSaved = bRamFits && SaveMeta();
 	if ( !bMetaSaved )
-		sphWarning ( "rt: table %s: metadata save FAILED after alter: %s; keeping binlog for recovery", GetName(), m_sLastError.cstr() );
+		sphWarning ( "rt: table %s: metadata save FAILED after alter: %s; keeping binlog for recovery", GetName(), m_sLastError.scstr() );
 
 	// fixme: notify that it was ALTER that caused the flush
 	if ( bMetaSaved )
@@ -10811,7 +10809,7 @@ bool RtIndex_c::Truncate ( CSphString & sError, Truncate_e eAction )
 	if ( eAction==TRUNCATE && ( !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) || !SaveMeta ( m_iTID, { nullptr, 0 } ) ) )
 	{
 		m_tStats = tOldStats;
-		sError.SetSprintf ( "failed to save metadata for table '%s': %s; keeping binlog for recovery", GetName(), m_sLastError.cstr() );
+		sError.SetSprintf ( "failed to save metadata for table '%s': %s; keeping binlog for recovery", GetName(), m_sLastError.scstr() );
 		return false;
 	}
 

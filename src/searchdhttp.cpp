@@ -3857,7 +3857,7 @@ static void SetEsBulkNumericDocid ( BulkDoc_t & tDoc, DocID_t tDocid )
 static bool ParseMetaLine ( const char * sLine, const CSphString & sPathIndex, BulkDoc_t & tDoc, CSphString & sError )
 {
 	JsonObj_c tLineMeta ( sLine );
-	if ( !tLineMeta.IsObj() || tLineMeta.Size()!=1 )
+	if ( !tLineMeta || !tLineMeta.IsObj() || tLineMeta.Size()!=1 )
 	{
 		sError = "action metadata line should contain exactly one action";
 		return false;

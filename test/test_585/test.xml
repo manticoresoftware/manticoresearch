@@ -104,6 +104,7 @@ searchd
 <query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"months":{"date_histogram":{"field":"ts","calendar_interval":"month"},"aggs":{"low":{"min":{"field":"price"}},"ranges":{"range":{"field":"price","ranges":[{"to":100},{"from":100}]}}}}}}</query>
 <query endpoint="sales/_search" verb="post">{"query":{"range":{"price":{"lt":100}}},"size":1,"aggs":{"colors":{"terms":{"field":"color"},"aggs":{"brands":{"terms":{"field":"brand"}}}}}}</query>
 <query endpoint="search" verb="post">{"table":"sales","limit":0,"aggs":{"brands":{"terms":{"field":"brand","size":10},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"same":{"terms":{"field":"brand"}}}}}}</query>
 <query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"bad":{"terms":{"field":"absent"}}}}}}</query>
 <query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"s":{"sum":{"field":"price"},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
 <query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"p":{"percentiles":{"field":"price"}}}}}}</query>

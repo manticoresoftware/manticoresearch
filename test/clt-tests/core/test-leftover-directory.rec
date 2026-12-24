@@ -1,0 +1,26 @@
+––– comment –––
+A directory marked for removal which is no table does not block its name. One without the mark is never touched.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+d=/var/lib/manticore; mkdir $d/b $d/keep && echo x > $d/b/b.meta && touch $d/b/discard.marker && echo x > $d/keep/keep.meta && chown -R $(stat -c %U:%G $d) $d/b $d/keep
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(f text); INSERT INTO a VALUES (1,'one'); ALTER TABLE a RENAME b" 2>&1
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM b" 2>&1; ls /var/lib/manticore/b | grep -c marker
+––– output –––
+1
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "ALTER TABLE b RENAME keep" 2>&1 | grep -c "directory is not empty"; cat /var/lib/manticore/keep/keep.meta
+––– output –––
+1
+x
+––– input –––
+touch /var/lib/manticore/b/discard.marker; stdbuf -oL searchd --stopwait >/dev/null; stdbuf -oL searchd $SEARCHD_FLAGS >/dev/null; sleep 5; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM b; CREATE TABLE b(f text)" 2>&1 | grep -c "already exists"; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM b; DROP TABLE b; CREATE TABLE b(f text)" 2>&1; ls /var/lib/manticore/b | grep -c marker
+––– output –––
+1
+1
+0

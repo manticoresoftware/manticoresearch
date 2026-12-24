@@ -1,0 +1,60 @@
+––– comment –––
+CREATE TABLE ... WITH DATA of percolate, cluster and sharded tables, and a copy which fails leaves nothing. RENAME and ALTER of a sharded table are refused.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { timeout 60 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+d=/var/lib/manticore
+# the wordforms file of a table becomes a pipe: whoever copies the table waits there until the file is fed
+slow_table() {
+  echo 'foo => bar' >/tmp/wf
+  q "CREATE TABLE $1(f text) wordforms='/tmp/wf'; INSERT INTO $1 VALUES (1,'foo'),(2,'baz')"
+  f=$(ls $d/$1/*.txt | head -1); cp $f /tmp/wf.keep; rm $f; mkfifo $f; chmod 666 $f; echo $f >/tmp/pipe
+}
+start() { rm -f /tmp/st.rc; ( q "$1" >/tmp/st.out; echo $? >/tmp/st.rc ) & sleep 1; }
+running() { test -e /tmp/st.rc || echo "still runs"; }
+finish() {
+  f=$(cat /tmp/pipe)
+  for i in $(seq 100); do [ -e /tmp/st.rc ] && break; [ -p $f ] && timeout 1 sh -c "cat /tmp/wf.keep >$f"; sleep 0.1; done
+  cat /tmp/st.out; echo "rc=$(cat /tmp/st.rc)"
+}
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; sed -i '/^searchd *{/a\    binlog_path =' /etc/manticoresearch/manticore.conf; stdbuf -oL searchd --stopwait >/dev/null; stdbuf -oL searchd $SEARCHD_FLAGS >/dev/null; sleep 3; q "CREATE TABLE p(f text) type='pq'; INSERT INTO p(query) VALUES ('apple'); CREATE TABLE p2 LIKE p WITH DATA; SELECT query FROM p2"
+––– output –––
+apple
+––– input –––
+. /tmp/lib.sh; q "FREEZE p" >/dev/null; q "INSERT INTO p(query) VALUES ('pear')"; q "CREATE TABLE p3 LIKE p WITH DATA" | sed 's/.*: //'; q "UNFREEZE p"; q "CREATE TABLE p3 LIKE p WITH DATA; SELECT query FROM p3 ORDER BY query ASC"
+––– output –––
+table 'p' is frozen, can not copy
+apple
+pear
+––– input –––
+. /tmp/lib.sh; q "CREATE CLUSTER cl; CREATE TABLE r(f text); INSERT INTO r VALUES (1,'one'); ALTER CLUSTER cl ADD r; CREATE TABLE r2 LIKE r WITH DATA; SELECT f FROM r2; INSERT INTO r2 VALUES (2,'two'); SELECT count(*) FROM r2"
+––– output –––
+one
+2
+––– input –––
+. /tmp/lib.sh; slow_table a; start "CREATE TABLE b LIKE a WITH DATA"; q "ALTER TABLE a ADD COLUMN n int"; echo "rc=$?"; finish | sed 's/.*: //'; ls /var/lib/manticore | grep -cx b; q "SHOW TABLES LIKE 'b'"
+––– output –––
+rc=0
+table 'a' was dropped or changed during the copy
+rc=1
+0
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE s(f text) shards='2' rf='1'; INSERT INTO s VALUES (1,'one'),(2,'two'),(3,'three')"; q "SHOW CREATE TABLE s" >/tmp/layout
+––– output –––
+––– input –––
+. /tmp/lib.sh; for st in "ALTER TABLE s RENAME s2" "CREATE TABLE s3 LIKE s WITH DATA" "ALTER TABLE s local='r'"; do q "$st" | sed 's/.*: //'; done
+––– output –––
+table s is sharded, can not issue RENAME
+Source table s is sharded, can not copy it with data
+table 's' is sharded, ALTER of local and agent is not supported
+––– input –––
+. /tmp/lib.sh; q "SHOW CREATE TABLE s" | diff - /tmp/layout && echo same; q "SELECT count(*) FROM s"; ls /var/lib/manticore | grep -cx "s[23]"
+––– output –––
+same
+3
+0

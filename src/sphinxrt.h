@@ -166,6 +166,7 @@ struct FileLock_t
 	bool	m_bFilesCurrent = true;	// the files hold every committed change
 	int		m_iFullUnlocks = 0;		// see GetFullUnlocks()
 	int		m_iRefusedSaves = 0;	// see GetRefusedSaves()
+	bool	m_bLocked = true;		// false, and nothing is locked, when RENAME is taking the table away
 };
 
 class RtIndex_i : public CSphIndexStub
@@ -283,6 +284,10 @@ public:
 	virtual void EnableSave() = 0;
 	virtual bool IsSaveEnabled() const { return true; }
 	virtual FileLock_t LockFileState ( CSphVector<CSphString> & dFiles ) = 0;
+	/// false when the files have another lock holder, or the caller's lock was released meanwhile. Else no new lock is
+	/// taken from now on, until UnsealFiles()
+	virtual bool SealFiles ( int iFullUnlocks ) { return false; }
+	virtual void UnsealFiles () {}
 	/// number of times the last lock of the files was released
 	virtual int GetFullUnlocks () const noexcept { return 0; }
 	/// number of changes which could not be saved as the files were locked; ALTER and ATTACH do not wait for the unlock

@@ -1782,6 +1782,8 @@ public:
 	FileLock_t			LockFileState ( CSphVector<CSphString> & dFiles ) final;
 	int					GetFullUnlocks () const noexcept final { return m_tSaving.GetFullUnlocks(); }
 	int					GetRefusedSaves () const noexcept final { return m_iRefusedSaves; }
+	bool				SealFiles ( int iFullUnlocks ) final;
+	void				UnsealFiles () final { m_bFilesSealed = false; }
 	void				InterruptLockWait () noexcept final { m_tSaving.NotifyWaiters(); }
 
 	void				WaitLockEnabledState () noexcept final;
@@ -1847,6 +1849,7 @@ private:
 	std::atomic<int>			m_iRefusedSaves { 0 };
 	Coro::RWLock_c				m_tCommitGate;				// shared by writes, exclusive to lock the files
 	Coro::Mutex_c				m_tFileLockMutex;			// one LockFileState at a time
+	std::atomic<bool>			m_bFilesSealed { false };	// see SealFiles()
 	int64_t						m_tmSaved;
 	mutable DWORD				m_uDiskAttrStatus = 0;
 	std::atomic<int64_t>		m_tmDataWriten { 0 };
@@ -12702,6 +12705,13 @@ FileLock_t RtIndex_c::LockFileState ( CSphVector<CSphString>& dFiles )
 	// writes which wait for the unlock hold it shared, and a queued exclusive request stops all the writes behind them
 	ScopedCoroMutex_t tOneLock ( m_tFileLockMutex );
 	FileLock_t tLock;
+	if ( m_bFilesSealed )
+	{
+		tLock.m_bLocked = false;
+		tLock.m_bFilesCurrent = false;
+		return tLock;
+	}
+
 	int iBusyRounds = 0;
 	while ( true )
 	{
@@ -12753,6 +12763,18 @@ FileLock_t RtIndex_c::LockFileState ( CSphVector<CSphString>& dFiles )
 
 	GetIndexFiles ( dFiles, dFiles );
 	return tLock;
+}
+
+bool RtIndex_c::SealFiles ( int iFullUnlocks )
+{
+	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
+	// with it no LockFileState() is between its check and its lock
+	ScopedCoroMutex_t tOneLock ( m_tFileLockMutex );
+	if ( m_tSaving.GetFullUnlocks()!=iFullUnlocks || m_tSaving.GetNumOfLocks()!=1 )
+		return false;
+
+	m_bFilesSealed = true;
+	return true;
 }
 
 void RtIndex_c::WaitLockEnabledState () noexcept

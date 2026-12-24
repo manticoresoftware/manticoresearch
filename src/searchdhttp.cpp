@@ -1271,7 +1271,7 @@ public:
 		CSphString sWarning;
 		std::unique_ptr<QueryParser_i> pQueryParser = PreParseQuery();
 		if ( !pQueryParser )
-			return false;
+			return m_eHttpCode==EHTTP_STATUS::_200; // there is no query to run: it is either refused or already answered
 
 		if ( IsBuddyQuery ( m_tOptions ) )
 			m_tParsed.m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
@@ -1392,6 +1392,14 @@ protected:
 			return nullptr;
 		}
 
+		// the one statement besides SELECT that this endpoint takes: clients rename tables through it,
+		// and get the reply of mode=raw
+		if ( m_dStmt.GetLength()==1 && m_dStmt[0].m_eStmt==STMT_RENAME_TABLE )
+		{
+			ReplyAsRawSql ( FromStr ( *pRawQl ) );
+			return nullptr;
+		}
+
 		for ( auto & tStmt : m_dStmt )
 		{
 			tStmt.m_sStmt = pRawQl->cstr();
@@ -1424,6 +1432,8 @@ protected:
 
 		return sphCreatePlainQueryParser();
 	}
+
+	void ReplyAsRawSql ( Str_t sQuery );
 
 	// same statement rules as over MySQL, e.g. server-wide diagnostics need more than READ on @@system
 	bool CheckReadPerms() final
@@ -1962,6 +1972,17 @@ public:
 		return true;
 	}
 };
+
+
+void HttpSearchHandler_SQL_c::ReplyAsRawSql ( Str_t sQuery )
+{
+	HttpRawSqlHandler_c tRaw ( sQuery, m_tOptions );
+	tRaw.SetErrorFormat ( m_bNeedHttpResponse );
+	tRaw.Process();
+	m_dData = std::move ( tRaw.GetResult() );
+	m_sError = tRaw.GetError();
+	m_eHttpCode = tRaw.GetStatusCode();
+}
 
 
 class HttpHandler_JsonSearch_c : public HttpSearchHandler_c

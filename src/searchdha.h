@@ -740,6 +740,9 @@ ShardIndex_c * AsShard ( DistributedIndex_t * pIndex );
 using DistributedIndexRefPtr_t = CSphRefcountedPtr<DistributedIndex_t>;
 using cDistributedIndexRefPtr_t = CSphRefcountedPtr<const DistributedIndex_t>;
 
+// configures a distributed table without serving it; returns null and fills sError on failure
+DistributedIndexRefPtr_t MakeDistributedIndex ( const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings );
+
 using ReadOnlyDistrHash_c = ReadOnlyHash_T<DistributedIndex_t>;
 using WriteableDistrHash_c = WriteableHash_T<DistributedIndex_t>;
 extern std::unique_ptr<ReadOnlyDistrHash_c> g_pDistIndexes; // distributed indexes hash

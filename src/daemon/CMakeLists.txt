@@ -70,6 +70,10 @@ add_library ( daemon OBJECT
 		mysql_vars.h
 		show_mysql.cpp
 		show_mysql.h
+		table_ops.cpp
+		table_ops.h
+		frozen_table.cpp
+		frozen_table.h
 		winservice.cpp
 		winservice.h
 		api_commands.h

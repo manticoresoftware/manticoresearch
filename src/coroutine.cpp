@@ -1218,6 +1218,21 @@ bool ReadTableLock_c::TryWriteAllowReaders() noexcept
 	return true;
 }
 
+bool ReadTableLock_c::TryBlockWrites() noexcept
+{
+	sph::Spinlock_lock tLock { m_tInternalMutex };
+	if ( m_uReads || m_bWriteAllowReaders || m_bFreezeTransition )
+		return false;
+	m_bWriteAllowReaders = true;
+	return true;
+}
+
+bool ReadTableLock_c::HasWrites() const noexcept
+{
+	sph::Spinlock_lock tLock { m_tInternalMutex };
+	return m_uWrites>0;
+}
+
 bool ReadTableLock_c::TryFreezeTransition() noexcept
 {
 	sph::Spinlock_lock tLock { m_tInternalMutex };

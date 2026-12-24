@@ -1991,54 +1991,11 @@ bool SqlParser_c::AddGroupConcatItem ( SqlNode_t * pExpr, const SqlNode_t & tLim
 	return true;
 }
 
-static bool HasTableAliasAt ( const char * sValue, int iValueLen, const char * sAlias, int iAliasLen, int iOffset )
-{
-	return iValueLen>=iOffset+iAliasLen && !strncmp ( sValue+iOffset, sAlias, iAliasLen );
-}
-
-static bool StripTableAliasPrefix ( CSphString & sValue, const CSphString & sAlias )
-{
-	if ( !sValue.Length() || !sAlias.Length() )
-		return false;
-
-	const char * sValuePtr = sValue.cstr();
-	const char * sAliasPtr = sAlias.cstr();
-	const int iValueLen = sValue.Length();
-	const int iAliasLen = sAlias.Length();
-	int iPrefixLen = 0;
-
-	if ( iValueLen>iAliasLen && sValuePtr[iAliasLen]=='.'
-		&& HasTableAliasAt ( sValuePtr, iValueLen, sAliasPtr, iAliasLen, 0 ) )
-		iPrefixLen = iAliasLen+1;
-	else if ( iValueLen>iAliasLen+2 && sValuePtr[0]=='`'
-		&& sValuePtr[iAliasLen+1]=='`' && sValuePtr[iAliasLen+2]=='.'
-		&& HasTableAliasAt ( sValuePtr, iValueLen, sAliasPtr, iAliasLen, 1 ) )
-		iPrefixLen = iAliasLen+3;
-	else if ( iValueLen>iAliasLen+1
-		&& sValuePtr[iAliasLen]=='`' && sValuePtr[iAliasLen+1]=='.'
-		&& HasTableAliasAt ( sValuePtr, iValueLen, sAliasPtr, iAliasLen, 0 ) )
-		iPrefixLen = iAliasLen+2;
-	else
-		return false;
-
-	CSphString sStripped;
-	sStripped.SetBinary ( sValuePtr+iPrefixLen, iValueLen-iPrefixLen );
-	sValue = sStripped;
-	return true;
-}
-
+// the columns are resolved once the whole statement is parsed: a FROM alias is known before the clauses that use it
 void SqlParser_c::SetTableAlias ( const SqlNode_t & tAlias )
 {
-	CSphString sAlias;
-	ToString ( sAlias, tAlias );
-	sAlias.ToLower();
-
-	for ( auto & tItem : m_pQuery->m_dItems )
-	{
-		bool bAutoAlias = tItem.m_sAlias==tItem.m_sExpr;
-		if ( StripTableAliasPrefix ( tItem.m_sExpr, sAlias ) && bAutoAlias )
-			tItem.m_sAlias = tItem.m_sExpr;
-	}
+	ToString ( m_pStmt->m_sTableAlias, tAlias );
+	m_pStmt->m_sTableAlias.ToLower();
 }
 
 bool SqlParser_c::AddExtendedAggrItem ( SqlNode_t * pExpr, ESphAggrFunc eAggrFunc, SqlNode_t * pStart, SqlNode_t * pEnd, const CSphVector<CSphNamedVariant> * pOpts )
@@ -2332,6 +2289,8 @@ bool SqlParser_c::AddMatch ( const SqlNode_t & tValue, const SqlNode_t & tIndex 
 	ParseIndexList ( m_pQuery->m_sIndexes, dQueryIndexes );
 	CSphString sMatchIndex;
 	ToString ( sMatchIndex, tIndex );
+	if ( !m_pStmt->m_sTableAlias.IsEmpty() && !strcasecmp ( sMatchIndex.scstr(), m_pStmt->m_sTableAlias.cstr() ) )
+		sMatchIndex = m_pQuery->m_sIndexes;
 
 	CSphString sError;
 	if ( dQueryIndexes.any_of ( [&sMatchIndex]( const CSphString & sIndex ){ return sIndex==sMatchIndex; } ) )
@@ -3663,6 +3622,154 @@ static ParseResult_e ParseNext ( Str_t sQuery, CSphVector<SqlStmt_t>& dStmt, CSp
 }
 
 
+// replaces "alias." of column references in an expression by sTable, which is empty outside of a JOIN.
+// String literals and keys of JSON paths are left as they are
+static void ResolveTableAlias ( CSphString & sExpr, const CSphString & sAlias, const CSphString & sTable )
+{
+	const char * szExpr = sExpr.cstr();
+	if ( !szExpr )
+		return;
+
+	auto fnIsName = [] ( char c ) { return sphIsAttr(c) || c=='@' || (BYTE)c>=0x80; };
+
+	StringBuilder_c sResolved;
+	const char * pCopied = szExpr;
+	const char * p = szExpr;
+	while ( *p )
+	{
+		if ( *p=='\'' || *p=='"' )
+		{
+			const char cQuote = *p++;
+			while ( *p && *p!=cQuote )
+				p += ( *p=='\\' && p[1] ) ? 2 : 1;
+			if ( *p )
+				++p;
+			continue;
+		}
+
+		const char * pName = *p=='`' ? p+1 : p;
+		const char * pNameEnd = pName;
+		while ( fnIsName ( *pNameEnd ) )
+			++pNameEnd;
+
+		if ( pNameEnd==pName )
+		{
+			++p;
+			continue;
+		}
+
+		// the closing backtick; the outer pair of a whole quoted reference is cut off by the lexer
+		const char * pDot = *pNameEnd=='`' ? pNameEnd+1 : pNameEnd;
+		if ( *pDot=='.' && ( p==szExpr || p[-1]!='.' ) && pNameEnd-pName==sAlias.Length() && !strncasecmp ( pName, sAlias.cstr(), sAlias.Length() ) )
+		{
+			sResolved.AppendRawChunk ( { pCopied, int ( p-pCopied ) } );
+			// "alias.*" stays a plain star: a JOIN has no "table.*"
+			if ( !sTable.IsEmpty() && pDot[1]!='*' )
+			{
+				sResolved.AppendRawChunk ( FromStr ( sTable ) );
+				sResolved.AppendRawChunk ( FROMS ( "." ) );
+			}
+			p = pCopied = pDot+1;
+			continue;
+		}
+
+		p = pNameEnd;
+	}
+
+	if ( pCopied==szExpr )
+		return;
+
+	sResolved.AppendRawChunk ( { pCopied, int ( p-pCopied ) } );
+	sResolved.MoveTo ( sExpr );
+}
+
+
+// the lexer cuts the backticks of a quoted column, but not those of the column in alias.`column`
+static void UnquoteColumnName ( CSphString & sName )
+{
+	const int iLen = sName.Length();
+	if ( iLen<2 || sName.cstr()[0]!='`' || strchr ( sName.cstr()+1, '`' )!=sName.cstr()+iLen-1 )
+		return;
+
+	const CSphString sQuoted = sName;
+	sName.SetBinary ( sQuoted.cstr()+1, iLen-2 );
+}
+
+
+static void ResolveQueryAlias ( CSphQuery & tQuery, const CSphString & sAlias, const CSphString & sTable )
+{
+	auto fnResolve = [&sAlias, &sTable] ( CSphString & sExpr ) { ResolveTableAlias ( sExpr, sAlias, sTable ); };
+
+	for ( CSphQueryItem & tItem : tQuery.m_dItems )
+	{
+		// a column without its own name is named without the table alias, in a JOIN too
+		if ( tItem.m_sAlias==tItem.m_sExpr )
+		{
+			ResolveTableAlias ( tItem.m_sAlias, sAlias, CSphString() );
+			UnquoteColumnName ( tItem.m_sAlias );
+		}
+		fnResolve ( tItem.m_sExpr );
+
+		fnResolve ( tItem.m_tAggrSettings.m_tGroupConcat.m_sOrderBy );
+		for ( auto & tOrder : tItem.m_tAggrSettings.m_tGroupConcat.m_dOrder )
+			fnResolve ( tOrder.m_sExpr );
+	}
+
+	for ( CSphFilterSettings & tFilter : tQuery.m_dFilters )
+		fnResolve ( tFilter.m_sAttrName );
+
+	for ( CSphFilterSettings & tFilter : tQuery.m_dOnValueFilters )
+		fnResolve ( tFilter.m_sAttrName );
+
+	for ( auto & tOn : tQuery.m_dOnFilters )
+	{
+		if ( tOn.m_sIdx1==sAlias )
+			tOn.m_sIdx1 = sTable;
+		if ( tOn.m_sIdx2==sAlias )
+			tOn.m_sIdx2 = sTable;
+	}
+
+	for ( auto & tKnn : tQuery.m_dKnnSettings )
+		fnResolve ( tKnn.m_sAttr );
+
+	for ( CSphString & sItem : tQuery.m_dOrderByItems )
+		fnResolve ( sItem );
+
+	fnResolve ( tQuery.m_tHaving.m_sAttrName );
+	fnResolve ( tQuery.m_sGroupBy );
+	fnResolve ( tQuery.m_sFacetBy );
+	fnResolve ( tQuery.m_sGroupDistinct );
+	fnResolve ( tQuery.m_sOrderBy );
+	fnResolve ( tQuery.m_sSortBy );
+	fnResolve ( tQuery.m_sGroupSortBy );
+	// remote agents parse the select list again
+	fnResolve ( tQuery.m_sSelect );
+}
+
+
+// FACET statements follow their SELECT and use the alias of its table
+static void ResolveTableAliases ( CSphVector<SqlStmt_t> & dStmt )
+{
+	const SqlStmt_t * pHead = nullptr;
+	for ( SqlStmt_t & tStmt : dStmt )
+	{
+		if ( tStmt.m_eStmt!=STMT_FACET )
+			pHead = &tStmt;
+
+		if ( !pHead || pHead->m_sTableAlias.IsEmpty() )
+			continue;
+
+		const CSphQuery & tHeadQuery = pHead->m_tQuery;
+		const CSphString sTable = tHeadQuery.m_sJoinIdx.IsEmpty() ? CSphString() : tHeadQuery.m_sIndexes;
+		ResolveQueryAlias ( tStmt.m_tQuery, pHead->m_sTableAlias, sTable );
+
+		if ( tStmt.m_eStmt==STMT_UPDATE )
+			for ( auto & tAttr : tStmt.AttrUpdate().m_dAttributes )
+				ResolveTableAlias ( tAttr.m_sName, pHead->m_sTableAlias, sTable );
+	}
+}
+
+
 static bool SetupFacets ( CSphVector<SqlStmt_t> & dStmt, CSphString & sError )
 {
 	bool bGotFacet = false;
@@ -4096,6 +4203,8 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 			sphLogDebug ( "%s", sError.cstr () );
 		return eNext == ParseResult_e::PARSE_OK;
 	}
+
+	ResolveTableAliases ( dStmt );
 
 	int iFilterStart = 0;
 	int iFilterCount = 0;

@@ -2316,7 +2316,7 @@ describe_tok:
 
 update:
 	TOK_UPDATE { pParser->m_pStmt->m_eStmt = STMT_UPDATE; }
-		target_in_update TOK_SET update_items_list where_clause opt_option_clause opt_hint_clause
+		target_in_update opt_table_alias TOK_SET update_items_list where_clause opt_option_clause opt_hint_clause
 			{
 				pParser->GenericStatement ( &$3 );
 			}

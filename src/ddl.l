@@ -111,6 +111,7 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "QUANTIZATION"		{ YYSTOREBOUNDS; return TOK_QUANTIZATION; }
 "REBUILD"			{ YYSTOREBOUNDS; return TOK_REBUILD; }
 "RECONFIGURE"		{ YYSTOREBOUNDS; return TOK_RECONFIGURE; }
+"RENAME"			{ YYSTOREBOUNDS; return TOK_RENAME; }
 "RETURNS"			{ YYSTOREBOUNDS; return TOK_RETURNS; }
 "RTINDEX"			{ YYSTOREBOUNDS; return TOK_RTINDEX; }
 "SECONDARY"			{ YYSTOREBOUNDS; return TOK_SECONDARY; }
@@ -121,11 +122,16 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "TABLE"				{ YYSTOREBOUNDS; return TOK_TABLE; }
 "TEXT"				{ YYSTOREBOUNDS; return TOK_TEXT; }
 "TIMESTAMP"			{ YYSTOREBOUNDS; return TOK_TIMESTAMP; }
+"TO"				{ YYSTOREBOUNDS; return TOK_TO; }
 "TYPE"				{ YYSTOREBOUNDS; return TOK_TYPE; }
 "USER"				{ YYSTOREBOUNDS; return TOK_USER; }
 "UINT"				{ YYSTOREBOUNDS; return TOK_UINT; }
 "UPDATE"			{ YYSTOREBOUNDS; return TOK_UPDATE; }
 "USE_GPU"			{ YYSTOREBOUNDS; return TOK_USE_GPU; }
+
+ /* WITH DATA is a clause only at the end of a statement; otherwise the longer match below gives WITH back as a name */
+"WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*				{ YYSTOREBOUNDS; return TOK_WITH_DATA; }
+"WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*[^ \t\n\r;]	{ yyless ( 4 ); YYSTOREBOUNDS; return TOK_TABLEIDENT; }
 
 '([^'\\]|\\.|\\\\)*' { YYSTOREBOUNDS; pParser->m_pLastTokenStart = yytext; lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) ); return TOK_QUOTED_STRING; }
 

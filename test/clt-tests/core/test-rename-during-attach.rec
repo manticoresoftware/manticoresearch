@@ -1,0 +1,44 @@
+––– comment –––
+A column added or a table attached while the target is renamed is in the renamed table, or the statement fails.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { timeout 30 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+n() { q "SELECT COUNT(*) FROM $1" | tr -dc '0-9'; }
+fill() { q "CREATE TABLE $1(f text)" >/dev/null; q "INSERT INTO $1 VALUES (1,'a'),(2,'b'),(3,'c')" >/dev/null; q "FLUSH RAMCHUNK $1" >/dev/null; }
+race() { ( sleep 0.0$((RANDOM % 4))$((RANDOM % 10)); q "$1" >/tmp/one.out; echo $? >/tmp/one.rc ) & ( sleep 0.0$((RANDOM % 4))$((RANDOM % 10)); q "$2" >/tmp/two.out; echo $? >/tmp/two.rc ) & wait; one=$(cat /tmp/one.rc); two=$(cat /tmp/two.rc); }
+stuck() { [ $one = 124 ] || [ $two = 124 ]; }
+EOF
+echo ok
+––– output –––
+ok
+––– input –––
+cat > /tmp/test.sh <<'EOF'
+. /tmp/lib.sh
+bad=0; hang=0
+for i in $(seq 1 60); do
+fill a$i
+if [ $((i % 2)) = 0 ]; then
+  race "ALTER TABLE a$i RENAME r$i" "ALTER TABLE a$i ADD COLUMN extra int"
+else
+  q "CREATE TABLE s$i(f text)" >/dev/null; q "INSERT INTO s$i VALUES (9,'z')" >/dev/null
+  race "ALTER TABLE a$i RENAME r$i" "ATTACH TABLE s$i TO TABLE a$i"
+fi
+stuck && { echo "round $i: hung $one $two"; hang=1; break; }
+t=a$i; [ $one = 0 ] && t=r$i
+want=3
+if [ $((i % 2)) = 0 ]; then
+  [ $two = 0 ] && ! q "DESC $t" | grep -q extra && { bad=$((bad+1)); echo "round $i: column lost"; }
+else
+  [ $two = 0 ] && want=4
+  [ $two != 0 ] && [ "$(n s$i)" != 1 ] && { bad=$((bad+1)); echo "round $i: source of a failed ATTACH changed"; }
+fi
+[ "$(n $t)" = $want ] || { bad=$((bad+1)); echo "round $i: rows $(n $t), want $want"; }
+q "DROP TABLE $t" >/dev/null; q "DROP TABLE IF EXISTS s$i" >/dev/null
+done
+echo "lost=$bad hung=$hang"
+EOF
+bash /tmp/test.sh
+––– output –––
+lost=0 hung=0

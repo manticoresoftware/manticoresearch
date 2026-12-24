@@ -9,6 +9,7 @@
 //
 
 #include "searchdconfig.h"
+#include "daemon/frozen_table.h"
 #include "sphinxjson.h"
 #include "searchdaemon.h"
 #include "searchdha.h"
@@ -26,6 +27,7 @@
 using namespace Threads;
 
 static Coro::Mutex_c g_tSaveInProgress;
+Coro::Mutex_c g_tClusterAssignLock;
 static Coro::RWLock_c g_tCfgIndexesLock;
 
 // description of clusters and indexes loaded from internal config
@@ -853,6 +855,31 @@ bool SaveConfigInt ( CSphString & sError )
 
 //////////////////////////////////////////////////////////////////////////
 
+// a directory with this file is thrown away if the daemon dies before it has removed the file or the directory itself:
+// the next table of that name may delete its files, unless the config has such a table
+static CSphString GetDiscardMarker ( const CSphString & sDir )
+{
+	return SphSprintf ( "%s/discard.marker", sDir.cstr() );
+}
+
+
+static bool MarkForDiscard ( const CSphString & sDir, CSphString & sError )
+{
+	CSphAutofile tMarker;
+	if ( tMarker.Open ( GetDiscardMarker ( sDir ), SPH_O_NEW, sError )<0 )
+		return false;
+
+	tMarker.SetPersistent();
+	return true;
+}
+
+
+static void UnmarkForDiscard ( const CSphString & sDir )
+{
+	::unlink ( GetDiscardMarker ( sDir ).cstr() );
+}
+
+
 static bool PrepareDirForNewIndex ( CSphString & sPath, CSphString & sIndexPath, const CSphString & sIndexName, CSphString & sError )
 {
 	CSphString sNewPath = GetPathForNewIndex(sIndexName);
@@ -874,6 +901,14 @@ static bool PrepareDirForNewIndex ( CSphString & sPath, CSphString & sIndexPath,
 
 	StringBuilder_c sRes;
 	sRes << sNewPath;
+
+	// what is left of a RENAME or a copy which the daemon did not survive
+	if ( sphIsReadable ( GetDiscardMarker ( sNewPath ) ) && IndexIsServed ( sIndexName )==NOTSERVED && !HasConfigLocal ( sIndexName ) )
+	{
+		CSphString sWhy;
+		if ( !DeleteTableDirFiles ( sNewPath, sWhy ) )
+			sphWarning ( "table '%s': %s", sIndexName.cstr(), sWhy.cstr() );
+	}
 
 	if ( sphDirExists ( sRes.cstr() ) )
 	{
@@ -905,7 +940,11 @@ static bool PrepareDirForNewIndex ( CSphString & sPath, CSphString & sIndexPath,
 }
 
 using OptInt_t = std::optional<int>;
-using CopiedFiles = SmallStringHash_T<CSphSavedFile>;
+// the files already copied, by the name the source had them under
+struct CopiedFiles : SmallStringHash_T<CSphSavedFile>
+{
+	bool m_bChunkNames = false; // RENAME names the files the way CREATE TABLE and ATTACH do
+};
 
 static bool CopyExternalFile ( const CSphString & sSrcPath, const CSphString & sDstPath, const char * sDstName, OptInt_t iPostfix, OptInt_t iChunk, CSphSavedFile & tExternal, CopiedFiles & hCopied, CSphString & sError )
 {
@@ -920,12 +959,22 @@ static bool CopyExternalFile ( const CSphString & sSrcPath, const CSphString & s
 	assert ( sDstName && !sSrcPath.IsEmpty() && !sDstPath.IsEmpty() && !tExternal.m_sFilename.IsEmpty() );
 
 	StringBuilder_c sFile;
-	sFile << sDstName;
-	if ( iPostfix.has_value() )
-		sFile.Appendf ( "_chunk%d", iPostfix.value() );
-	if ( iChunk.has_value() )
-		sFile.Appendf ( "_%d", iChunk.value() );
-	sFile << ".txt";
+	if ( hCopied.m_bChunkNames )
+	{
+		// the first name of chunk 0 is the one a new table takes, so ATTACH, which renamed tables before, started at 1
+		const int iSuffix = iPostfix.value_or ( 0 );
+		int iFile = iSuffix ? 0 : 1;
+		CSphString sName = GetExternalName ( sDstPath.SubString ( 0, sDstPath.Length()-1 ), sDstName, iSuffix, iFile );
+		sFile << StripPath ( sName ).cstr();
+	} else
+	{
+		sFile << sDstName;
+		if ( iPostfix.has_value() )
+			sFile.Appendf ( "_chunk%d", iPostfix.value() );
+		if ( iChunk.has_value() )
+			sFile.Appendf ( "_%d", iChunk.value() );
+		sFile << ".txt";
+	}
 
 	CSphString sDst;
 	sDst.SetSprintf ( "%s%s", sDstPath.cstr(), sFile.cstr() );
@@ -1241,7 +1290,7 @@ static bool CopyExternal ( const CSphString & sSrcPath, const CSphString & sDstI
 }
 
 // remove index_id from the .meta to prevent duplicate of active indexes
-static bool CleanupHeader ( const CSphString & sHeaderName, bool & bPQ, CSphString & sError )
+static bool CleanupHeader ( const CSphString & sHeaderName, const CSphString & sIndex, bool & bPQ, CSphString & sError )
 {
 	std::optional<JsonObj_c> tRes = ReadJsonHeader ( sHeaderName, sError );
 	if ( !tRes )
@@ -1253,13 +1302,30 @@ static bool CleanupHeader ( const CSphString & sHeaderName, bool & bPQ, CSphStri
 
 	bPQ = tMeta.HasItem ( "pqs" );
 
+	// else the binlog of a dropped table with the same name is replayed into this one
+	// a negative one stands for binlog='0'
+	if ( tMeta.HasItem ( "tid" ) && tMeta.GetItem ( "tid" ).IntVal()>=0 )
+	{
+		tMeta.DelItem ( "tid" );
+		tMeta.AddInt ( "tid", Binlog::LastTidFor ( sIndex ) );
+	}
+
 	if ( !WriteJsonHeader ( sHeaderName, tMeta, sError ) )
 		return false;
 
 	return true;
 }
 
-bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError )
+static bool LinkFile ( const CSphString & sFrom, const CSphString & sTo )
+{
+#if _WIN32
+	return false;
+#else
+	return ::link ( sFrom.cstr(), sTo.cstr() )==0;
+#endif
+}
+
+bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError, bool bLink )
 {
 	CSphString sPath, sNewIndexPath;
 	if ( !PrepareDirForNewIndex ( sPath, sNewIndexPath, sIndex, sError ) )
@@ -1267,20 +1333,27 @@ bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex
 
 	StrVec_t dWipe;
 	CopiedFiles hCopied;
+	hCopied.m_bChunkNames = bLink;
 	auto tCleanup = AtScopeExit ( [&dWipe, &hCopied, &sNewIndexPath]
 	{
 			dWipe.for_each ( [] ( const auto& i ) { unlink ( i.cstr() ); } );
 			for  ( const auto & tItem : hCopied )
 			{
 				CSphString sName;
-				sName.SetSprintf ( "%s%s", sNewIndexPath.cstr(), tItem.second.m_sFilename.cstr() );
+				sName.SetSprintf ( "%s%s", GetPathOnly ( sNewIndexPath ).cstr(), tItem.second.m_sFilename.cstr() );
 				unlink ( sName.cstr() );
 			};
+			::rmdir ( GetPathOnly ( sNewIndexPath ).cstr() ); // stays when it holds anything
 	});
 
 	CSphString sFind;
 	sFind.SetSprintf ( "%s.*", sPathToIndex.cstr() );
 	StrVec_t dFoundFiles = FindFiles ( sFind.cstr(), false );
+
+	// removed by the caller once the table is in the config
+	if ( !MarkForDiscard ( GetPathOnly ( sNewIndexPath ), sError ) )
+		return false;
+	dWipe.Add ( GetDiscardMarker ( GetPathOnly ( sNewIndexPath ) ) );
 
 	// checks for source index
 	if ( !dFoundFiles.GetLength() )
@@ -1303,10 +1376,13 @@ bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex
 			continue;
 
 		sDest.SetSprintf ( "%s.%s", sNewIndexPath.cstr(), sExt );
+		dWipe.Add(sDest);
+		// the headers are rewritten below, through a link this would change the source
+		if ( bLink && !StrEq ( sExt, "meta" ) && !StrEq ( sExt, "sph" ) && LinkFile ( i, sDest ) )
+			continue;
+
 		if ( !CopyFile ( i, sDest, sError ) )
 			return false;
-
-		dWipe.Add(sDest);
 	}
 
 	CSphString sMetaName;
@@ -1314,7 +1390,7 @@ bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex
 	if ( !CopyExternal ( sPathToIndex, sNewIndexPath, sMetaName, std::nullopt, hCopied, sError ) )
 		return false;
 
-	if ( !CleanupHeader ( sMetaName, bPQ, sError ) )
+	if ( !CleanupHeader ( sMetaName, sIndex, bPQ, sError ) )
 		return false;
 
 	dWipe.Reset();
@@ -1323,7 +1399,7 @@ bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex
 }
 
 
-static bool CheckCreateTableSettings ( const CreateTableSettings_t & tCreateTable, CSphString & sError )
+bool CheckCreateTableSettings ( const CreateTableSettings_t & tCreateTable, CSphString & sError )
 {
 	static const char * dForbidden[] = { "path", "stored_fields", "stored_only_fields", "columnar_attrs", "columnar_no_fast_fetch", "rowwise_attrs", "rt_field", "embedded_limit", "knn", "json_secondary_indexes" };
 	static const char * dTypes[] = { "rt", "pq", "percolate", "distributed", "shard" };
@@ -1577,10 +1653,14 @@ bool DeleteTableDirFiles ( const CSphString & sDir, CSphString & sError )
 
 	CSphString sMask = SphSprintf ( "%s/*", sDir.cstr() );
 	StrVec_t dFiles = FindFiles ( sMask.cstr(), false );
-	// the meta goes last: while anything else is left, it tells what the directory is
-	int iMeta = dFiles.GetFirst ( [&sMeta] ( const CSphString & sFile ) { return sFile==sMeta; } );
-	if ( iMeta>=0 )
-		Swap ( dFiles[iMeta], dFiles.Last() );
+	// the meta goes last: while anything else is left, it tells what the directory is. The discard mark goes after it:
+	// with the mark gone first, dying in between would leave files which block the name
+	for ( const CSphString & sLast : { sMeta, GetDiscardMarker ( sDir ) } )
+	{
+		int iFile = dFiles.GetFirst ( [&sLast] ( const CSphString & sFile ) { return sFile==sLast; } );
+		if ( iFile>=0 )
+			Swap ( dFiles[iFile], dFiles.Last() );
+	}
 
 	for ( const auto & sFile : dFiles )
 	{
@@ -1775,6 +1855,7 @@ bool AddExistingIndexConfigless ( const CSphString & sIndex, IndexType_e eType, 
 		return false;
 
 	tCleanup.Ok();
+	UnmarkForDiscard ( sDir );
 	return true;
 }
 
@@ -1964,7 +2045,7 @@ static bool DropLocalIndexWithCb ( const CSphString & sIndex, CSphString & sErro
 	// scope for index removal on exit
 	{
 		WIdx_T<RtIndex_i*> pRt { pServed };
-		if ( !pRt )
+		if ( !pRt || !IsStillServed ( sIndex, pServed ) )
 		{
 			sError.SetSprintf ( "DROP TABLE failed: unknown local table '%s'", sIndex.cstr() );
 			return false;
@@ -1976,6 +2057,8 @@ static bool DropLocalIndexWithCb ( const CSphString & sIndex, CSphString & sErro
 		RemoveConfigIndex ( sIndex );
 	}
 
+	// left by a RENAME which died right after its commit
+	UnmarkForDiscard ( GetPathForExistingIndex ( sIndex ) );
 	ReportEmptyDir ( sIndex, pWarning );
 	return true;
 }
@@ -2033,6 +2116,221 @@ IndexType_e GetDaemonConfigType ( const CSphString & sIndex )
 	SccRL_t tCfgRLock { g_tCfgIndexesLock };
 	int iIdx = g_dCfgIndexes.GetFirst ( [&] ( const IndexDesc_t & tIdx ) { return tIdx.m_sName==sIndex; } );
 	return iIdx>=0 ? g_dCfgIndexes[iIdx].m_eType : IndexType_e::ERROR_;
+}
+
+
+static CSphString GetNewTablePath ( const CSphString & sIndex )
+{
+	CSphString sDir = GetPathForNewIndex ( sIndex );
+	CSphString sPhysicalName = sDir;
+	StripPath ( sPhysicalName );
+	CSphString sPath;
+	sPath.SetSprintf ( "%s/%s", sDir.cstr(), sPhysicalName.cstr() );
+	return sPath;
+}
+
+
+static void DeleteUnservedTableDir ( const CSphString & sIndex )
+{
+	CSphString sError;
+	if ( !DeleteTableDirFiles ( GetPathForExistingIndex ( sIndex ), sError ) )
+		sphWarning ( "table '%s': %s", sIndex.cstr(), sError.cstr() );
+}
+
+
+bool CopyTableFiles ( FrozenTable_c & tFrom, const CSphString & sTo, StrVec_t & dWarnings, CSphString & sError )
+{
+	// no lock of the source: writes and searches go on, and Release() tells whether a change went past the freeze
+	bool bPQ = false;
+	CSphString sCopyError;
+	const bool bCopied = CopyIndexFiles ( sTo, tFrom.GetFilebase(), bPQ, dWarnings, sCopyError );
+	if ( !tFrom.Release ( sError ) )
+	{
+		if ( bCopied )
+			DeleteUnservedTableDir ( sTo );
+		return false;
+	}
+
+	if ( !bCopied )
+	{
+		sError = sCopyError;
+		return false;
+	}
+
+	if ( AddExistingIndexConfigless ( sTo, bPQ ? IndexType_e::PERCOLATE : IndexType_e::RT, dWarnings, sError ) )
+		return true;
+
+	DeleteUnservedTableDir ( sTo );
+	return false;
+}
+
+
+// loads the table from the files in the directory of its name, without serving it
+static ServedIndexRefPtr_c PreloadUnservedRt ( const CSphString & sIndex, StrVec_t & dWarnings, CSphString & sError )
+{
+	IndexDesc_t tDesc;
+	tDesc.m_eType = IndexType_e::RT;
+	tDesc.m_sName = sIndex;
+	tDesc.m_sPath = GetNewTablePath ( sIndex );
+	CSphConfigSection hIndex;
+	tDesc.Save ( hIndex );
+
+	auto [eAdd, pDesc] = AddIndex ( sIndex.cstr(), hIndex, true, false, true, nullptr, sError );
+	if ( eAdd!=ADD_NEEDLOAD )
+		return ServedIndexRefPtr_c();
+
+	if ( !PreallocNewIndex ( *pDesc, &hIndex, sIndex.cstr(), dWarnings, sError ) )
+	{
+		UnlockedHazardIdxFromServed ( *pDesc )->Unlock();
+		return ServedIndexRefPtr_c();
+	}
+
+	if ( !pDesc->m_sGlobalIDFPath.IsEmpty() && !sph::PrereadGlobalIDF ( pDesc->m_sGlobalIDFPath, sError ) )
+		dWarnings.Add ( "global IDF unavailable - IGNORING" );
+
+	return pDesc;
+}
+
+
+// one write of the config turns sFrom into sTo: before it a restart brings the old table, after it the new one.
+// No config has both names, as their files are the same
+static bool CommitRename ( const CSphString & sFrom, const CSphString & sTo, const ServedIndexRefPtr_c & pTo, CSphString & sError )
+{
+	return Threads::CallCoroutineRes ( [&]
+	{
+		ScopedCoroMutex_t tSaving ( g_tSaveInProgress );
+		ScopedCoroMutex_t tNoClusterChange ( g_tClusterAssignLock );
+
+		// ALTER CLUSTER ADD does not take the lock of the table
+		if ( auto sCluster = IsPartOfCluster ( GetServed ( sFrom ) ) )
+		{
+			sError.SetSprintf ( "table %s is part of cluster %s, can not issue RENAME", sFrom.cstr(), sCluster->cstr() );
+			return false;
+		}
+
+		CSphVector<IndexDesc_t> dIndexes;
+		CollectLocalIndexesInt ( dIndexes );
+		CollectDistIndexesInt ( dIndexes );
+		for ( auto & tDesc : dIndexes )
+			if ( tDesc.m_sName==sFrom )
+			{
+				tDesc.m_sName = sTo;
+				tDesc.m_sPath = pTo->m_sIndexPath;
+			}
+
+		if ( !ConfigWrite ( g_sConfigPath, ReplicationCollectClusters(), dIndexes, sError ) )
+			return false;
+
+		g_pLocalIndexes->Add ( pTo, sTo );
+		RemoveConfigIndex ( sFrom );
+		return true;
+	});
+}
+
+
+// copies the files of the frozen table under its new name and makes that the table
+static bool SwitchToNewName ( const CSphString & sFrom, const RtIndex_i & tFrom, FrozenTable_c & tFrozen, const CSphString & sTo, StrVec_t & dWarnings, CSphString & sError )
+{
+	if ( !RemoveIndexerRtBulkRoot ( sFrom, GetIndexerRtBulkRoot ( tFrom ), sError ) )
+		return false;
+
+	bool bPQ = false;
+	if ( !CopyIndexFiles ( sTo, tFrom.GetFilebase(), bPQ, dWarnings, sError, true ) )
+		return false;
+
+	// a restart before the commit throws the new directory away (it is marked by the copy), after it the old one
+	const CSphString sOldDir = GetPathForExistingIndex ( sFrom );
+	ServedIndexRefPtr_c pTo = PreloadUnservedRt ( sTo, dWarnings, sError );
+	// sealed last: a FREEZE or a BACKUP which came during the copy wins, and none can come after
+	if ( pTo && tFrozen.Seal ( sError ) && MarkForDiscard ( sOldDir, sError ) && CommitRename ( sFrom, sTo, pTo, sError ) )
+	{
+		UnmarkForDiscard ( GetPathForExistingIndex ( sTo ) );
+		return true;
+	}
+
+	UnmarkForDiscard ( sOldDir );
+
+	if ( pTo )
+		static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pTo ) )->ProhibitSave();
+	pTo = nullptr;
+	DeleteUnservedTableDir ( sTo );
+	return false;
+}
+
+
+// writes wait this long for the ones already running before RENAME gives up
+static const int64_t RENAME_WRITES_TIMEOUT_US = 3000000;
+
+
+// The order of the locks, which every step keeps to:
+// 1. the write reservation (the one of LOCK TABLES): no new writes start and the running ones finish. It comes before
+//    the index lock, as an UPDATE of a frozen table waits for the unfreeze before it takes that lock. Held to the end.
+// 2. the write lock of the index: running ALTER, ATTACH and TRUNCATE end first. The table is not frozen yet, which
+//    matters, as they wait for saving to be enabled while holding this lock. Searches and the periodic flush wait.
+//    OPTIMIZE runs without this lock, the freeze stops it.
+// 3. under both: flush and freeze, the files of the new table, the seal of the freeze, the commit in manticore.json,
+//    the old object is marked as deleted. Who waited for the lock finds with IsStillServed() that the table is gone.
+// 4. without the index lock: wait for the old object to go, delete its files. It has its own links to the data.
+bool MoveTableFiles ( const CSphString & sFrom, cServedIndexRefPtr_c & pFrom, const CSphString & sTo, StrVec_t & dWarnings, CSphString & sError )
+{
+	ServedIndexWriteReservation_c tNoWrites;
+	if ( !tNoWrites.AcquireAfterWrites ( pFrom, RENAME_WRITES_TIMEOUT_US ) )
+	{
+		sError.SetSprintf ( "table '%s' is locked", sFrom.cstr() );
+		return false;
+	}
+
+	auto pDestroyed = std::make_shared<Coro::Waitable_T<bool>> ( false );
+	CSphString sFiles;
+	{
+		WIdx_T<RtIndex_i *> pRt { pFrom };
+		if ( !IsStillServed ( sFrom, pFrom ) )
+		{
+			sError.SetSprintf ( "Source table %s not exists", sFrom.cstr() );
+			return false;
+		}
+
+		if ( !pRt->IsSaveEnabled() )
+		{
+			sError.SetSprintf ( "table '%s' is frozen, can not issue RENAME", sFrom.cstr() );
+			return false;
+		}
+
+		FrozenTable_c tFrozen ( sFrom, pFrom, "RENAME" );
+		tFrozen.Freeze();
+		if ( !tFrozen.AreFilesCurrent() )
+		{
+			sError.SetSprintf ( "can not save table '%s', see the daemon log", sFrom.cstr() );
+			return false;
+		}
+
+		if ( !SwitchToNewName ( sFrom, *pRt.Ptr(), tFrozen, sTo, dWarnings, sError ) )
+			return false;
+
+		// the old table must never write again, its files are shared with the new one
+		pRt->ProhibitSave();
+		tFrozen.Forget();
+		sFiles.SetSprintf ( "%s.*", pRt->GetFilebase() );
+		StrVec_t dIndexFiles, dExtFiles;
+		pRt->GetIndexFiles ( dIndexFiles, dExtFiles );
+		DeleteRtIndex ( pRt, &dExtFiles, [pDestroyed] { pDestroyed->SetValueAndNotifyOne ( true ); } );
+	}
+
+	pFrom = nullptr;
+	pDestroyed->Wait ( [] ( bool bVal ) { return bVal; } );
+
+	for ( const auto & sFile : FindFiles ( sFiles.cstr(), false ) )
+		if ( ::unlink ( sFile.cstr() ) )
+			sphWarning ( "table '%s': failed to remove '%s': %s", sFrom.cstr(), sFile.cstr(), strerrorm ( errno ) );
+
+	UnmarkForDiscard ( GetPathForExistingIndex ( sFrom ) );
+	// an empty directory is not an error, the next table of that name can use it
+	CSphString sWarning;
+	if ( ReportEmptyDir ( sFrom, &sWarning ) )
+		::rmdir ( GetPathForExistingIndex ( sFrom ).cstr() );
+	if ( !sWarning.IsEmpty() )
+		dWarnings.Add ( sWarning );
+	return true;
 }
 
 //////////////////////////////////////////////////////////////////////////

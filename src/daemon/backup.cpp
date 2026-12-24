@@ -17,6 +17,7 @@
 #include "dict/dict_base.h"
 #include "fileio.h"
 #include "fileutils.h"
+#include "frozen_table.h"
 #include "knnlib.h"
 #include "searchdconfig.h"
 #include "searchdha.h"
@@ -60,13 +61,6 @@ void ShutdownBackups()
 	}
 }
 
-// a rewritten file gets a new inode, a removed one has none; in-place updates such as kills keep it
-static int64_t FileIdentity ( const CSphString & sFile )
-{
-	struct_stat tStat;
-	return stat ( sFile.cstr(), &tStat ) ? -1 : (int64_t)tStat.st_ino;
-}
-
 static CSphMutex g_tHeldTablesLock;
 static StrVec_t g_dHeldTables GUARDED_BY ( g_tHeldTablesLock ); // one entry per backup which holds the table
 
@@ -85,112 +79,11 @@ static void SetTableHeld ( const CSphString & sName, bool bHeld )
 		g_dHeldTables.RemoveValue ( sName );
 }
 
-/// local table which stays frozen until its files are copied
-/// the reference is dropped together with the freeze, as DROP TABLE waits for it
-class BackupTable_c : ISphNoncopyable
-{
-public:
-	BackupTable_c ( CSphString sName, cServedIndexRefPtr_c pIndex )
-		: m_sName { std::move ( sName ) }
-		, m_pIndex { std::move ( pIndex ) }
-	{}
-
-	~BackupTable_c() { Unfreeze(); }
-
-	const CSphString & GetName() const { return m_sName; }
-
-	bool Freeze()
-	{
-		SetTableHeld ( m_sName, true ); // before the lock, so that whoever meets the lock finds its holder
-		m_bFrozen = FreezeServedIndex ( m_pIndex, m_dFiles, &m_tLock );
-		if ( m_bFrozen )
-		{
-			// no table lock while anything is frozen: ATTACH holds the write lock while it waits for the unlock
-			m_sDir = GetPathOnly ( UnlockedHazardIdxFromServed ( *m_pIndex )->GetFilebase() );
-		} else
-			SetTableHeld ( m_sName, false );
-		for ( const CSphString & sFile : m_dFiles )
-			m_dIdentities.Add ( FileIdentity ( sFile ) );
-		return m_bFrozen;
-	}
-
-	// false for a table which the user has frozen and written to afterwards
-	bool AreFilesCurrent() const { return m_tLock.m_bFilesCurrent; }
-
-	const StrVec_t & GetFiles() const { return m_dFiles; }
-	const CSphString & GetDir() const { return m_sDir; }
-
-	void AddFile() { ++m_iFilesLeft; }
-
-	bool FileCopied ( CSphString & sError )
-	{
-		return --m_iFilesLeft || Release ( sError );
-	}
-
-private:
-	CSphString				m_sName;
-	cServedIndexRefPtr_c	m_pIndex;
-	StrVec_t				m_dFiles;
-	CSphVector<int64_t>		m_dIdentities;
-	std::atomic<int>		m_iFilesLeft { 0 };
-	CSphString				m_sDir;
-	FileLock_t				m_tLock;
-	bool					m_bFrozen = false;
-
-	int CountRefusedSaves() const
-	{
-		return ServedDesc_t::IsMutable ( m_pIndex ) ? static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *m_pIndex ) )->GetRefusedSaves() : 0;
-	}
-
-	int CountFullUnlocks() const
-	{
-		return ServedDesc_t::IsMutable ( m_pIndex ) ? static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *m_pIndex ) )->GetFullUnlocks() : 0;
-	}
-
-	// DROP, TRUNCATE, ALTER and ATTACH do not wait for a freeze: check that the copied files were the whole table all the time
-	bool Release ( CSphString & sError )
-	{
-		// checked before the unlock, which lets waiting saves replace files after the copy.
-		// A change which has saved during the copy or earlier in the freeze has replaced a file or was refused
-		const bool bServed = GetServed ( m_sName )==m_pIndex;
-		bool bFilesKept = true;
-		ARRAY_FOREACH ( i, m_dFiles )
-			bFilesKept &= FileIdentity ( m_dFiles[i] )==m_dIdentities[i];
-		bFilesKept &= CountRefusedSaves()==m_tLock.m_iRefusedSaves;
-		const bool bStayedFrozen = CountFullUnlocks()==m_tLock.m_iFullUnlocks;
-
-		Unfreeze();
-		m_pIndex = nullptr;
-
-		if ( !bStayedFrozen )
-		{
-			sError.SetSprintf ( "table '%s' was unfrozen during the backup", m_sName.cstr() );
-			return false;
-		}
-
-		if ( bFilesKept && bServed )
-			return true;
-
-		sError.SetSprintf ( "table '%s' was dropped or changed during the backup", m_sName.cstr() );
-		return false;
-	}
-
-	void Unfreeze()
-	{
-		// a user's UNFREEZE may have released the last lock, which was ours: then nothing is left to release
-		if ( m_bFrozen && CountFullUnlocks()==m_tLock.m_iFullUnlocks )
-			UnfreezeServedIndex ( m_pIndex );
-		if ( m_bFrozen )
-			SetTableHeld ( m_sName, false );
-		m_bFrozen = false;
-	}
-};
-
 struct BackupFile_t
 {
 	CSphString		m_sSource;
 	CSphString		m_sTarget;	// relative to the backup directory
-	BackupTable_c *	m_pTable = nullptr;
+	FrozenTable_c *	m_pTable = nullptr;
 };
 
 // by name, as keeping the copied files open would take a descriptor per file
@@ -257,7 +150,7 @@ private:
 	bool		m_bCompress = false;
 	bool		m_bFull = false;
 	CSphString	m_sDir;
-	CSphVector<std::unique_ptr<BackupTable_c>> m_dTables;
+	CSphVector<std::unique_ptr<FrozenTable_c>> m_dTables;
 	CSphVector<BackupFile_t> m_dTableFiles;
 	SmallStringHash_T<CSphString> m_hShardedDirs;	// sharded tables and the directories of their definitions
 	StrVec_t	m_dManifest;
@@ -267,7 +160,7 @@ private:
 	bool StoreFiles ( CSphString & sError );
 	bool WriteVersions ( CSphString & sError );
 	bool CollectSettings ( CSphVector<BackupFile_t> & dFiles, CSphString & sError ) const;
-	void AddFile ( CSphVector<BackupFile_t> & dFiles, const CSphString & sSource, const CSphString & sTarget, BackupTable_c * pTable ) const;
+	void AddFile ( CSphVector<BackupFile_t> & dFiles, const CSphString & sSource, const CSphString & sTarget, FrozenTable_c * pTable ) const;
 	bool FreezeTables ( CSphString & sError );
 	bool CopyFiles ( const CSphVector<BackupFile_t> & dFiles, CSphString & sError );
 	bool CopyOne ( const BackupFile_t & tFile, CSphString & sError ) const;
@@ -428,7 +321,7 @@ bool Backup_c::SelectTables ( const StrVec_t & dNames, CSphString & sError )
 
 		// templates have no files
 		if ( pIndex->m_eType!=IndexType_e::TEMPLATE )
-			m_dTables.Add ( std::make_unique<BackupTable_c> ( sName, std::move ( pIndex ) ) );
+			m_dTables.Add ( std::make_unique<FrozenTable_c> ( sName, std::move ( pIndex ), "backup", [sName] ( bool bHeld ) { SetTableHeld ( sName, bHeld ); } ) );
 	}
 	return true;
 }
@@ -489,7 +382,7 @@ bool Backup_c::WriteVersions ( CSphString & sError )
 	return WriteFile ( "versions.json", tVersions.AsString(), sError );
 }
 
-void Backup_c::AddFile ( CSphVector<BackupFile_t> & dFiles, const CSphString & sSource, const CSphString & sTarget, BackupTable_c * pTable ) const
+void Backup_c::AddFile ( CSphVector<BackupFile_t> & dFiles, const CSphString & sSource, const CSphString & sTarget, FrozenTable_c * pTable ) const
 {
 	BackupFile_t & tFile = dFiles.Add();
 	tFile.m_sSource = sSource;
@@ -602,7 +495,7 @@ bool Backup_c::CopyFiles ( const CSphVector<BackupFile_t> & dFiles, CSphString &
 
 	return ForEachInParallel ( dFiles.GetLength(), sError, [this, &dFiles] ( int i, CSphString & sCopyError )
 	{
-		BackupTable_c * pTable = dFiles[i].m_pTable;
+		FrozenTable_c * pTable = dFiles[i].m_pTable;
 		if ( CopyOne ( dFiles[i], sCopyError ) )
 			return !pTable || pTable->FileCopied ( sCopyError );
 

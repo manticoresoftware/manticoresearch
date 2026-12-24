@@ -251,7 +251,7 @@ You can create a copy of a real-time table, with or without its data. Please not
 CREATE TABLE [IF NOT EXISTS] table_name LIKE old_table_name [WITH DATA]
 ```
 
-> NOTE: Copying a table requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+`WITH DATA` also works for a percolate table. It needs the permission to read the source table. Writes and searches of the source go on during the copy, and the copy has every row written before the statement. A table that was written to after `FREEZE` cannot be copied: the statement fails with `table 'old_table_name' is frozen, can not copy`. A sharded table cannot be copied with data.
 
 <!-- intro -->
 ##### Example:

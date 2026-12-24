@@ -527,6 +527,7 @@ struct CreateTableSettings_t
 	CSphString						m_sLike;
 	bool							m_bIfNotExists = false;
 	bool							m_bNameQuoted = false;
+	bool							m_bWithData = false;
 	CSphVector<CreateTableAttr_t>	m_dAttrs;
 	CSphVector<CSphColumnInfo>		m_dFields;
 	CSphVector<NameValueStr_t>		m_dOpts;
@@ -556,6 +557,8 @@ public:
 };
 
 IndexSettingsContainer_i * CreateIndexSettingsContainer ();
+// a free name <path>/<key>_chunk<suffix>_<n>.txt for an external file of a table, n counted from iFile
+CSphString GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile );
 
 class ISphTokenizer;
 class CSphDict;

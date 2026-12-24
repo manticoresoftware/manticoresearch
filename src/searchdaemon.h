@@ -807,6 +807,8 @@ public:
 	~ServedIndexWriteReservation_c();
 
 	[[nodiscard]] bool TryAcquire ( const cServedIndexRefPtr_c& pServed );
+	// refuses new writes at once and waits for the running ones to finish
+	[[nodiscard]] bool AcquireAfterWrites ( const cServedIndexRefPtr_c& pServed, int64_t tmTimeoutUs );
 	void Reset() noexcept;
 	[[nodiscard]] bool IsActive() const noexcept;
 	[[nodiscard]] bool Matches ( const cServedIndexRefPtr_c& pServed ) const noexcept;
@@ -967,7 +969,8 @@ public:
 	void SetAddOrReplaceHook ( AddOrReplaceHookFn pHook ) { m_pHook = std::move ( pHook ); }
 	bool Add ( RefCountedRefPtr_t pEntry, const CSphString & sKey );
 	void AddOrReplace ( RefCountedRefPtr_t pValue, const CSphString & sKey );
-	bool Replace ( RefCountedRefPtr_t pValue, const CSphString & sKey );
+	// with pExpected only the entry which is still that object is replaced
+	bool Replace ( RefCountedRefPtr_t pValue, const CSphString & sKey, const ISphRefcountedMT * pExpected=nullptr );
 	void Delete ( const CSphString &sKey );
 	void ReleaseAndClear ();
 	void Hook ( const CSphString & sName ) { if ( m_pHook ) m_pHook ( sName ); }
@@ -1090,7 +1093,7 @@ void ReadOnlyHash_T<T>::AddOrReplace ( RefCountedRefPtr_t pValue, const CSphStri
 }
 
 template<typename T>
-bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& sKey )
+bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& sKey, const ISphRefcountedMT * pExpected )
 {
 	if ( !Contains ( sKey ) ) // short circuit check, will also check in clone later.
 		return false;
@@ -1099,7 +1102,7 @@ bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& s
 	do {
 		tChanger.CopyOwnerHash();
 		auto* pEntry = ( *tChanger.m_pNewHash ) ( sKey );
-		if ( !pEntry )
+		if ( !pEntry || ( pExpected && pEntry->Ptr()!=pExpected ) )
 		{
 			tChanger.ResetChanges();
 			return false;
@@ -1137,6 +1140,14 @@ extern std::unique_ptr<ReadOnlyServedHash_c> g_pLocalIndexes;    // served (loca
 inline cServedIndexRefPtr_c GetServed ( const CSphString &sName )
 {
 	return g_pLocalIndexes->Get ( sName );
+}
+
+// ask after taking the lock of pServed: RENAME or DROP may have removed the table while the statement waited for it
+// The index is compared, as ALTER CLUSTER serves the same one in a new object
+inline bool IsStillServed ( const CSphString &sName, const cServedIndexRefPtr_c &pServed )
+{
+	auto pCurrent = GetServed ( sName );
+	return pCurrent && pCurrent->m_pIndex.Ptr()==pServed->m_pIndex.Ptr();
 }
 
 void CanonicalizeIndexName ( CSphString & sName ) noexcept;

@@ -82,6 +82,7 @@
 %token	TOK_QUANTIZATION
 %token	TOK_REBUILD
 %token	TOK_RECONFIGURE
+%token	TOK_RENAME
 %token	TOK_RETURNS
 %token	TOK_RTINDEX
 %token	TOK_SECONDARY
@@ -92,11 +93,13 @@
 %token	TOK_TABLE
 %token	TOK_TEXT
 %token	TOK_TIMESTAMP
+%token	TOK_TO
 %token	TOK_TYPE
 %token	TOK_USER
 %token	TOK_UINT
 %token	TOK_UPDATE
 %token	TOK_USE_GPU
+%token	TOK_WITH_DATA
 
 %%
 
@@ -116,6 +119,7 @@ statement:
 	| create_cluster
 	| join_cluster
 	| import_table
+	| rename_table
 	;
 
 tableident:
@@ -126,6 +130,8 @@ tableident:
     | TOK_MVA
     | TOK_MVA64
     | TOK_USER
+    | TOK_RENAME
+    | TOK_TO
 	;
 
 ident:
@@ -345,7 +351,14 @@ alter:
 			tStmt.m_eStmt = STMT_ALTER_KLIST_TARGET;
 			pParser->ToString ( tStmt.m_sAlterOption, $4 ).Unquote();
 		}
-	| alter_table_name create_table_option_list
+	| alter_table_name TOK_RENAME rename_to
+	| alter_table_name TOK_RENAME TOK_TO rename_to
+	// options are not an empty-able list here: RENAME may also start an option name
+	| alter_table_name
+		{
+			pParser->m_pStmt->m_eStmt = STMT_ALTER_INDEX_SETTINGS;
+		}
+	| alter_table_name create_table_option create_table_option_list
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_ALTER_INDEX_SETTINGS;
@@ -663,14 +676,37 @@ create_table:
 		}
 	;
 
+_with_data:
+	// empty
+	| TOK_WITH_DATA			{ pParser->m_pStmt->m_tCreateTable.m_bWithData = true; }
+	;
+
 create_table_like:
-	TOK_CREATE TOK_TABLE _if_not_exists tablename TOK_LIKE tablename
+	TOK_CREATE TOK_TABLE _if_not_exists tablename TOK_LIKE tablename _with_data
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_CREATE_TABLE_LIKE;
 			tStmt.m_sIndex = tStmt.m_dStringSubkeys.First();
 			tStmt.m_tCreateTable.m_sLike = tStmt.m_dStringSubkeys.Last();
 			tStmt.m_tCreateTable.m_bNameQuoted = pParser->IsBacktickQuoted ( $4 );
+		}
+	;
+
+rename_to:
+	tablename
+		{
+			SqlStmt_t & tStmt = *pParser->m_pStmt;
+			tStmt.m_eStmt = STMT_RENAME_TABLE;
+			tStmt.m_sStringParam = tStmt.m_dStringSubkeys.Last();
+			tStmt.m_tCreateTable.m_bNameQuoted = pParser->IsBacktickQuoted ( $1 );
+		}
+	;
+
+rename_table:
+	TOK_RENAME TOK_TABLE tablename TOK_TO rename_to
+		{
+			SqlStmt_t & tStmt = *pParser->m_pStmt;
+			tStmt.m_sIndex = tStmt.m_dStringSubkeys.First();
 		}
 	;
 

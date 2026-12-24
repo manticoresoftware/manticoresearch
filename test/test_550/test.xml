@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>table operations: alias, ALTER of a distributed table, RENAME, CREATE TABLE LIKE WITH DATA</name>
+
+<requires>
+<force-rt/>
+<http/>
+</requires>
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	auto_optimize = 0
+	data_dir = <data_path/>
+}
+</config>
+
+<queries>
+<!-- table alias -->
+<sphinxql>CREATE TABLE products ( title text, price int, gid int, j json )</sphinxql>
+<sphinxql>INSERT INTO products VALUES (1,'red apple',10,1,'{"t":{"price":1},"name":"a"}'), (2,'green apple',20,1,'{"t":{"price":2},"name":"t.price"}'), (3,'red pear',30,2,'{"t":{"price":3},"name":"b"}')</sphinxql>
+<sphinxql>SELECT t.id, t.price FROM products t WHERE t.price=20</sphinxql>
+<sphinxql>SELECT `t`.`price`, t.price*2 AS twice FROM products AS t WHERE t.price IN (10,20,30) AND `t`.`gid`&gt;0 ORDER BY t.price DESC, t.id ASC</sphinxql>
+<sphinxql>SELECT alias.gid, count(distinct alias.price), sum(alias.price*2) FROM products alias GROUP BY alias.gid ORDER BY alias.gid ASC</sphinxql>
+<sphinxql>SELECT t.gid, t.price, count(*) c FROM products t GROUP BY t.gid WITHIN GROUP ORDER BY t.price DESC HAVING c&gt;1</sphinxql>
+<sphinxql>SELECT t.gid, avg(t.price) a FROM products t GROUP BY t.gid HAVING a&gt;20 ORDER BY t.gid ASC</sphinxql>
+<sphinxql>SELECT t.id FROM products t ORDER BY t.id ASC FACET t.gid ORDER BY t.gid ASC;</sphinxql>
+<sphinxql>SELECT t.id, t.j.name FROM products t WHERE t.j.name='t.price'</sphinxql>
+<!-- a key of a JSON path named like the alias is not an alias -->
+<sphinxql>SELECT t.id FROM products t WHERE t.j.t.price=3</sphinxql>
+<!-- the alias wins over a column of the same name -->
+<sphinxql>SELECT j.price FROM products j WHERE j.price&gt;15 ORDER BY j.price ASC</sphinxql>
+<sphinxql>CREATE TABLE groups ( name string )</sphinxql>
+<sphinxql>INSERT INTO groups VALUES (1,'fruit'), (2,'other')</sphinxql>
+<sphinxql>SELECT t.id, groups.name FROM products t INNER JOIN groups ON t.gid=groups.id WHERE t.price&gt;10 ORDER BY t.id ASC</sphinxql>
+<sphinxql>UPDATE products t SET price=11 WHERE t.id=1</sphinxql>
+<sphinxql>UPDATE products AS t SET t.gid=3 WHERE t.price=11</sphinxql>
+<sphinxql>SELECT id, price, gid FROM products ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT t.id FROM products t WHERE u.price=11</sphinxql>
+<sphinxql>SELECT t.price FROM products t WHERE match('pear', t)</sphinxql>
+<!-- in a JOIN the column names stay as before and * means the table of the alias -->
+<sphinxql>SELECT t.id, t.price FROM products t INNER JOIN groups ON t.gid=groups.id ORDER BY t.id ASC</sphinxql>
+<sphinxql>SELECT t.* FROM products t INNER JOIN groups ON t.gid=groups.id WHERE groups.id=1</sphinxql>
+<!-- quoted names are printed without backticks, alias or not -->
+<sphinxql>SELECT `price` FROM products WHERE id=1</sphinxql>
+<sphinxql>SELECT `t`.`price`, t.`gid` FROM products t WHERE `t`.`gid`&gt;1 ORDER BY `t`.`price` DESC</sphinxql>
+<!-- ALTER of a distributed table -->
+<sphinxql>CREATE TABLE l1 ( f text )</sphinxql>
+<sphinxql>CREATE TABLE l2 ( f text )</sphinxql>
+<sphinxql>CREATE TABLE dist type='distributed' local='l1'</sphinxql>
+<sphinxql>ALTER TABLE dist local='l1' local='l2'</sphinxql>
+<sphinxql>DESC dist</sphinxql>
+<sphinxql>ALTER TABLE dist agent='127.0.0.1:9312:remote_index' local='l2' agent_query_timeout='1234'</sphinxql>
+<sphinxql>SHOW CREATE TABLE dist</sphinxql>
+<sphinxql>ALTER TABLE dist local='nothing'</sphinxql>
+<sphinxql>ALTER TABLE dist local=''</sphinxql>
+<sphinxql>ALTER TABLE dist local='l1' path='/tmp/x'</sphinxql>
+<sphinxql>SHOW CREATE TABLE dist</sphinxql>
+<sphinxql>ALTER TABLE dist ha_strategy='random' local='l1'</sphinxql>
+<sphinxql>CREATE TABLE pq1 ( title text ) type='pq'</sphinxql>
+<sphinxql>ALTER TABLE pq1 local='l1'</sphinxql>
+<sphinxql>ALTER TABLE nothing local='l1'</sphinxql>
+<!-- a real-time table accepts the statement and does not change, as the existing CLT test expects -->
+<sphinxql>SHOW CREATE TABLE l1</sphinxql>
+<sphinxql>ALTER TABLE l1 local='l2'</sphinxql>
+<sphinxql>SHOW CREATE TABLE l1</sphinxql>
+<!-- RENAME -->
+<sphinxql>ALTER TABLE l1 RENAME l3</sphinxql>
+<sphinxql>ALTER TABLE l3 RENAME TO l4</sphinxql>
+<sphinxql>RENAME TABLE l4 TO l1</sphinxql>
+<sphinxql>INSERT INTO l1 VALUES (1,'one')</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME to</sphinxql>
+<sphinxql>INSERT INTO l1 VALUES (2,'two')</sphinxql>
+<sphinxql>ALTER TABLE to RENAME TO rename</sphinxql>
+<sphinxql>INSERT INTO rename VALUES (2,'two')</sphinxql>
+<sphinxql>RENAME TABLE rename TO l1</sphinxql>
+<sphinxql>SELECT * FROM l1 ORDER BY id ASC</sphinxql>
+<sphinxql>ALTER TABLE nothing RENAME l5</sphinxql>
+<sphinxql>ALTER TABLE dist RENAME l5</sphinxql>
+<sphinxql>ALTER TABLE pq1 RENAME l5</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME l2</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME l1</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME dist</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME `select`</sphinxql>
+<sphinxql>RENAME TABLE `select` TO l1</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME invalid-name</sphinxql>
+<sphinxql>RENAME TABLE l1 l5</sphinxql>
+<!-- a row of an open transaction does not reach a renamed table -->
+<sphinxql>CREATE TABLE txn ( f text )</sphinxql>
+<sphinxql>BEGIN</sphinxql>
+<sphinxql>INSERT INTO txn VALUES (3,'three')</sphinxql>
+<sphinxql>ALTER TABLE txn RENAME txn2</sphinxql>
+<sphinxql>COMMIT</sphinxql>
+<sphinxql>SELECT * FROM txn2</sphinxql>
+<!-- CREATE TABLE LIKE WITH DATA -->
+<sphinxql>CREATE TABLE copy1 LIKE l1 WITH DATA</sphinxql>
+<sphinxql>SELECT * FROM copy1 ORDER BY id ASC</sphinxql>
+<sphinxql>INSERT INTO copy1 VALUES (7,'seven')</sphinxql>
+<sphinxql>DELETE FROM l1 WHERE id=1</sphinxql>
+<sphinxql>SELECT * FROM copy1 ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT * FROM l1 ORDER BY id ASC</sphinxql>
+<sphinxql>CREATE TABLE copy1 LIKE l1 WITH DATA</sphinxql>
+<sphinxql>CREATE TABLE IF NOT EXISTS copy1 LIKE l1 with data</sphinxql>
+<sphinxql>CREATE TABLE copy2 LIKE nothing WITH DATA</sphinxql>
+<sphinxql>CREATE TABLE copy2 LIKE dist WITH DATA</sphinxql>
+<sphinxql>CREATE TABLE copy2 LIKE l1 WITH DATA abs</sphinxql>
+<sphinxql>INSERT INTO pq1 (query) VALUES ('apple')</sphinxql>
+<sphinxql>CREATE TABLE pq2 LIKE pq1 WITH DATA</sphinxql>
+<sphinxql>SELECT query FROM pq2</sphinxql>
+<!-- a frozen table can be neither copied nor renamed, and stays frozen -->
+<sphinxql>FREEZE l1 LIKE 'nothing'</sphinxql>
+<sphinxql>INSERT INTO l1 VALUES (9,'nine')</sphinxql>
+<sphinxql>CREATE TABLE copy3 LIKE l1 WITH DATA</sphinxql>
+<sphinxql>SELECT * FROM copy3 ORDER BY id ASC</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME l6</sphinxql>
+<sphinxql>UNFREEZE l1</sphinxql>
+<sphinxql>DELETE FROM l1 WHERE id=9</sphinxql>
+<sphinxql>ALTER TABLE l1 RENAME l6</sphinxql>
+<sphinxql>SELECT * FROM l6 ORDER BY id ASC</sphinxql>
+<sphinxql>CREATE TABLE with ( f text )</sphinxql>
+<sphinxql>CREATE TABLE copy4 LIKE with</sphinxql>
+<!-- several disk chunks, killed documents, columnar attributes and vectors -->
+<sphinxql>CREATE TABLE big ( title text, price int engine='columnar', tag string engine='columnar', gid int, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2' )</sphinxql>
+<sphinxql>INSERT INTO big VALUES (1,'red apple',10,'a',1,(0.1,0.1,0.1,0.1)), (2,'green apple',20,'b',1,(0.2,0.2,0.2,0.2)), (3,'red pear',30,'c',2,(0.3,0.3,0.3,0.3))</sphinxql>
+<sphinxql>FLUSH RAMCHUNK big</sphinxql>
+<sphinxql>INSERT INTO big VALUES (4,'red plum',40,'d',2,(0.4,0.4,0.4,0.4)), (5,'green plum',50,'e',3,(0.5,0.5,0.5,0.5))</sphinxql>
+<sphinxql>FLUSH RAMCHUNK big</sphinxql>
+<sphinxql>INSERT INTO big VALUES (6,'red cherry',60,'f',3,(0.6,0.6,0.6,0.6))</sphinxql>
+<sphinxql>DELETE FROM big WHERE id=2</sphinxql>
+<sphinxql>REPLACE INTO big VALUES (4,'yellow plum',41,'dd',2,(0.9,0.9,0.9,0.9))</sphinxql>
+<sphinxql>UPDATE big SET gid=7 WHERE id=5</sphinxql>
+<sphinxql>CREATE TABLE bigcopy LIKE big WITH DATA</sphinxql>
+<sphinxql>SHOW TABLE big STATUS LIKE 'disk_chunks'</sphinxql>
+<sphinxql>SHOW TABLE bigcopy STATUS LIKE 'disk_chunks'</sphinxql>
+<sphinxql>SELECT id, price, tag, gid FROM big ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT id, price, tag, gid FROM bigcopy ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT id, price FROM big WHERE match('red | plum') ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT id, price FROM bigcopy WHERE match('red | plum') ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT id, knn_dist() FROM big WHERE knn ( vec, 3, (0.3,0.3,0.3,0.3) )</sphinxql>
+<sphinxql>SELECT id, knn_dist() FROM bigcopy WHERE knn ( vec, 3, (0.3,0.3,0.3,0.3) )</sphinxql>
+<sphinxql>ALTER TABLE bigcopy RENAME bigmoved</sphinxql>
+<sphinxql>SHOW TABLE bigmoved STATUS LIKE 'disk_chunks'</sphinxql>
+<sphinxql>SELECT id, price, tag, gid FROM bigmoved ORDER BY id ASC</sphinxql>
+<sphinxql>SELECT id, knn_dist() FROM bigmoved WHERE knn ( vec, 3, (0.3,0.3,0.3,0.3) )</sphinxql>
+<sphinxql>SHOW TABLES</sphinxql>
+
+<!-- RENAME is the one statement besides SELECT that /sql takes -->
+<query endpoint="sql" method="post">query=ALTER TABLE nonexistent RENAME other</query>
+<query endpoint="sql" method="post">query=ALTER TABLE l6 RENAME viahttp</query>
+<sphinxql>SHOW TABLES LIKE 'viahttp'</sphinxql>
+<query endpoint="sql" method="post">query=SELECT * FROM viahttp; ALTER TABLE viahttp RENAME l6</query>
+<query endpoint="sql" method="post">query=ALTER TABLE viahttp local%3D'l2'</query>
+<query endpoint="sql" method="post">query=ALTER TABLE viahttp ADD COLUMN n int</query>
+<query endpoint="sql" method="post">query=CREATE TABLE copy5 LIKE viahttp WITH DATA</query>
+<query endpoint="sql" method="post">query=SHOW TABLES</query>
+<sphinxql>SHOW TABLES LIKE 'viahttp'</sphinxql>
+</queries>
+
+</test>

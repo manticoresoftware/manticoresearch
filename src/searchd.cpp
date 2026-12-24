@@ -59,6 +59,7 @@
 #include "daemon/show_mysql.h"
 #include "daemon/mysql_vars.h"
 #include "daemon/information_schema.h"
+#include "daemon/table_ops.h"
 #include "daemon/api_commands.h"
 #include "dict/stem/sphinxstem.h"
 #include "tdigest_aggr_utils.h"
@@ -5094,6 +5095,35 @@ static bool CheckAccIndex ( CSphSessionAccum & tSession, CSphString & sError, bo
 	return true;
 }
 
+// commits the rows pending in the session, guarded like a single write: not while the table is locked or renamed.
+// Counts the deleted rows, and the statement, for COMMIT only
+static bool CommitPendingRows ( RtAccum_t * pAccum, CSphString & sError, int * pDeleted=nullptr )
+{
+	auto pServed = GetServed ( pAccum->GetIndexName() );
+	if ( !pServed )
+	{
+		CleanupAcc ( true, pAccum, sError );
+		return false;
+	}
+
+	Threads::Coro::ScopedDmlWriteTable_c tWriting { pServed->Locker() };
+	if ( !tWriting.CanWrite() )
+	{
+		sError.SetSprintf ( "table '%s' is locked", pAccum->GetIndexName().cstr() );
+		pAccum->Cleanup();
+		return false;
+	}
+
+	if ( pDeleted )
+		StatCountCommand ( SEARCHD_COMMAND_COMMIT );
+
+	if ( pDeleted ? HandleCmdReplicateDelete ( *pAccum, *pDeleted ) : HandleCmdReplicate ( *pAccum ) )
+		return true;
+
+	TlsMsg::MoveError ( sError );
+	return false;
+}
+
 void sphHandleMysqlBegin ( StmtErrorReporter_i& tOut, Str_t sQuery )
 {
 	auto* pSession = session::GetClientSession();
@@ -5122,11 +5152,8 @@ void sphHandleMysqlBegin ( StmtErrorReporter_i& tOut, Str_t sQuery )
 		if ( !CheckAccIndex ( tAcc, sError, false ) )
 			return tOut.Error ( "%s", sError.cstr() );
 
-		if ( !HandleCmdReplicate ( *tAcc.GetAcc() ) )
-		{
-			TlsMsg::MoveError ( sError );
+		if ( !CommitPendingRows ( tAcc.GetAcc(), sError ) )
 			return tOut.Error ( "%s", sError.cstr() );
-		}
 	}
 	pSession->m_bInTransaction = true;
 	tOut.Ok ( 0 );
@@ -5184,27 +5211,8 @@ void sphHandleMysqlCommitRollback ( StmtErrorReporter_i& tOut, Str_t sQuery, boo
 
 		if ( bCommit )
 		{
-			auto pServed = GetServed ( pAccum->GetIndexName() );
-			if ( !pServed )
+			if ( !CommitPendingRows ( pAccum, sError, &iDeleted ) )
 			{
-				CleanupAcc ( true, pAccum, sError );
-				tOut.Error ( "%s", sError.cstr() );
-				return;
-			}
-
-			Threads::Coro::ScopedDmlWriteTable_c tWriting { pServed->Locker() };
-			if ( !tWriting.CanWrite() )
-			{
-				sError.SetSprintf ( "table '%s' is locked", pAccum->GetIndexName().cstr() );
-				pAccum->Cleanup();
-				tOut.Error ( "%s", sError.cstr() );
-				return;
-			}
-
-			StatCountCommand ( SEARCHD_COMMAND_COMMIT );
-			if ( !HandleCmdReplicateDelete ( *pAccum, iDeleted ) )
-			{
-				TlsMsg::MoveError(sError);
 				tOut.Error ( "%s", sError.cstr() );
 				return;
 			}
@@ -7021,7 +7029,7 @@ static bool CheckAttrs ( const VecTraits_T<T> & dAttrs, GETNAME && fnGetName, CS
 }
 
 
-static bool CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bNameQuoted, CSphString & sError )
+bool CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bNameQuoted, CSphString & sError )
 {
 	if ( !sphValidateTableName ( sIndex.cstr(), bNameQuoted ? IdentifierValidation_e::ALLOW_LEADING_DIGIT : IdentifierValidation_e::ALLOW_NONE, sError ) )
 		return false;
@@ -7414,6 +7422,12 @@ static void HandleMysqlCreateTableLike ( RowBuffer_i & tOut, const SqlStmt_t & t
 	{
 		sError = "CREATE TABLE requires data_dir to be set in the config file";
 		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	if ( tStmt.m_tCreateTable.m_bWithData )
+	{
+		HandleMysqlCopyTable ( tOut, tStmt, sWarning );
 		return;
 	}
 
@@ -9906,25 +9920,23 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 		}
 
 		bool bAutoCommit = ( iSetValue != 0 );
-		pSession->m_bAutoCommit = bAutoCommit;
 		pSession->m_bInTransaction = false;
 
-		// commit all pending changes
+		// commit all pending changes; the mode stays as it is when that fails, the error is in sError
 		if ( bAutoCommit && pSession->m_tShardTxn.HasPendingData() )
 		{
 			CSphVector<int64_t> dCommittedDocIDs;
 			if ( !CommitShardTxn ( *pSession, sError, &dCommittedDocIDs ) )
 			{
 				pSession->m_dLastIds.SwapData ( dCommittedDocIDs );
-				return false;
+				return true;
 			}
 		}
 
-		if ( bAutoCommit && tAcc.GetIndex() && !HandleCmdReplicate ( *tAcc.GetAcc() ) )
-		{
-			TlsMsg::MoveError(sError);
-			return false;
-		}
+		if ( bAutoCommit && tAcc.GetIndex() && !CommitPendingRows ( tAcc.GetAcc(), sError ) )
+			return true;
+
+		pSession->m_bAutoCommit = bAutoCommit;
 		return true;
 	}
 
@@ -10495,11 +10507,22 @@ void HandleMysqlAttach ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString
 	bool bAttached = false;
 	CSphString sError;
 	WIdx_T<RtIndex_i *> pTo { pServedTo };
+	if ( !IsStillServed ( sTo, pServedTo ) )
+	{
+		tOut.ErrorEx ( "no such table '%s'", sTo.cstr() );
+		return;
+	}
 
 	if ( pServedFrom->m_eType==IndexType_e::PLAIN )
 	{
 		bool bFatal = false;
 		WIdx_c pPlainFrom { pServedFrom };
+		if ( !IsStillServed ( sFrom, pServedFrom ) )
+		{
+			tOut.ErrorEx ( "no such table '%s'", sFrom.cstr() );
+			return;
+		}
+
 		bAttached = pTo->AttachDiskIndex ( pPlainFrom, bTruncate, bFatal, sError );
 
 		if ( bAttached || bFatal )
@@ -10511,6 +10534,12 @@ void HandleMysqlAttach ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString
 	} else
 	{
 		WIdx_T<RtIndex_i*> pFrom { pServedFrom };
+		if ( !IsStillServed ( sFrom, pServedFrom ) )
+		{
+			tOut.ErrorEx ( "no such table '%s'", sFrom.cstr() );
+			return;
+		}
+
 		AttachArgs_t tArgs { pFrom };
 		tArgs.m_bTruncate = bTruncate;
 		tArgs.m_bConfigless = IsConfigless();
@@ -10725,6 +10754,12 @@ static bool FlushLocalRamchunk ( const CSphString & sIndex, CSphString & sError 
 	}
 
 	RIdx_T<RtIndex_i*> pRt { pIndex };
+	if ( !IsStillServed ( sIndex, pIndex ) )
+	{
+		sError = "FLUSH RAMCHUNK requires an existing RT table";
+		return false;
+	}
+
 	auto eFlushResult = pRt->ForceDiskChunkResult();
 	if ( eFlushResult!=RtActionResult_e::OK )
 	{
@@ -12435,6 +12470,14 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 		}
 
 		CSphString sAlterError;
+		auto fnChange = [&] ( auto && fnAlter )
+		{
+			WIdx_c tIdx { pServed };
+			if ( IsStillServed ( sName, pServed ) )
+				fnAlter ( tIdx );
+			else
+				sAlterError = "unknown local table in ALTER request";
+		};
 
 		switch ( eAction )
 		{
@@ -12463,7 +12506,7 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 					dErrors.SubmitEx ( sName, nullptr, "is locked, ALTER is not supported for locked tables" );
 					break;
 				}
-				AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sAlterError, true );
+				fnChange ( [&] ( auto & tIdx ) { AddAttrToIndex ( tStmt, tIdx, sAlterError, true ); } );
 				break;
 			}
 
@@ -12475,16 +12518,16 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 					dErrors.SubmitEx ( sName, nullptr, "is locked, ALTER is not supported for locked tables" );
 					break;
 				}
-				RemoveAttrFromIndex ( tStmt, WIdx_c ( pServed ), sAlterError );
+				fnChange ( [&] ( auto & tIdx ) { RemoveAttrFromIndex ( tStmt, tIdx, sAlterError ); } );
 				break;
 			}
 
 		case Alter_e::RebuildSI:
-			WIdx_c(pServed)->AlterSI(sAlterError);
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterSI ( sAlterError ); } );
 			break;
 
 		case Alter_e::RebuildKNN:
-			WIdx_c(pServed)->AlterKNN(sAlterError);
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterKNN ( sAlterError ); } );
 			break;
 
 		case Alter_e::RebuildEmbeddings:
@@ -12505,18 +12548,18 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 			}
 
 		case Alter_e::ApiKey:
-			WIdx_c(pServed)->AlterApiKey ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError );
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterApiKey ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError ); } );
 			break;
 
 		case Alter_e::ApiUrl:
-			WIdx_c(pServed)->AlterApiUrl ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError );
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterApiUrl ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError ); } );
 			break;
 
 		case Alter_e::ApiTimeout:
 			{
 				int iTimeout = 0;
 				if ( ValidateEmbeddingsAPITimeout ( tStmt.m_sAlterOption, iTimeout, sAlterError ) )
-					WIdx_c(pServed)->AlterApiTimeout ( tStmt.m_sAlterAttr, iTimeout, sAlterError );
+					fnChange ( [&] ( auto & tIdx ) { tIdx->AlterApiTimeout ( tStmt.m_sAlterAttr, iTimeout, sAlterError ); } );
 			}
 			break;
 
@@ -12524,7 +12567,7 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 			{
 				int iMaxInputTokens = 0;
 				if ( ValidateEmbeddingsMaxInputTokens ( tStmt.m_sAlterOption, iMaxInputTokens, sAlterError ) )
-					WIdx_c(pServed)->AlterMaxInputTokens ( tStmt.m_sAlterAttr, iMaxInputTokens, sAlterError );
+					fnChange ( [&] ( auto & tIdx ) { tIdx->AlterMaxInputTokens ( tStmt.m_sAlterAttr, iMaxInputTokens, sAlterError ); } );
 			}
 			break;
 		}
@@ -12786,6 +12829,12 @@ static void HandleMysqlAlterIndexSettings ( RowBuffer_i & tOut, const SqlStmt_t 
 	}
 
 	auto pServed = GetServed ( tStmt.m_sIndex.cstr() );
+	if ( IsDistrDefinitionAlter ( tStmt ) && !( pServed && pServed->m_eType==IndexType_e::RT ) )
+	{
+		HandleMysqlAlterDistributed ( tOut, tStmt, sWarning );
+		return;
+	}
+
 	if ( !pServed || pServed->m_eType != IndexType_e::RT )
 	{
 		tOut.ErrorEx ( "table '%s' is not found, or not real-time", tStmt.m_sIndex.cstr() );
@@ -12801,6 +12850,11 @@ static void HandleMysqlAlterIndexSettings ( RowBuffer_i & tOut, const SqlStmt_t 
 	}
 
 	WIdx_T<RtIndex_i*> pRtIndex { pServed };
+	if ( !IsStillServed ( tStmt.m_sIndex, pServed ) )
+	{
+		tOut.ErrorEx ( "table '%s' is not found, or not real-time", tStmt.m_sIndex.cstr() );
+		return;
+	}
 
 	// get all table settings as a string
 	CSphString sCreateTable = BuildCreateTable ( pRtIndex->GetName(), pRtIndex, pRtIndex->GetInternalSchema(), ExtFilesFormat_e::FILE );
@@ -13182,7 +13236,7 @@ bool FreezeServedIndex ( const cServedIndexRefPtr_c & pIndex, StrVec_t & dFiles,
 		const FileLock_t tLock = pRt->LockFileState ( dFiles );
 		if ( pLock )
 			*pLock = tLock;
-		return true;
+		return tLock.m_bLocked;
 	}
 
 	Threads::Coro::ScopedFreezeTransition_c tFreezing { pIndex->Locker() };
@@ -14002,6 +14056,11 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	case STMT_ALTER_INDEX_SETTINGS: // ALTER TABLE <idx> create_table_option_list
 		FreezeLastMeta();
 		HandleMysqlAlterIndexSettings ( tOut, *pStmt, m_tLastMeta.m_sWarning );
+		return true;
+
+	case STMT_RENAME_TABLE:
+		m_tLastMeta.m_sWarning = "";
+		HandleMysqlRenameTable ( tOut, *pStmt, m_tLastMeta.m_sWarning );
 		return true;
 
 	case STMT_FLUSH_INDEX:
@@ -15342,11 +15401,7 @@ bool ConfigureDistributedIndex ( std::function<bool(const CSphString&)>&& fnChec
 	return true;
 }
 
-//////////////////////////////////////////////////
-/// configure distributed index and add it to hash
-//////////////////////////////////////////////////
-// AddIndex -> AddDistributedIndex
-static ResultAndIndex_t AddDistributedIndex ( const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings=nullptr )
+DistributedIndexRefPtr_t MakeDistributedIndex ( const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings )
 {
 	DistributedIndexRefPtr_t pIdx ( new DistributedIndex_t );
 	bool bOk = ConfigureDistributedIndex ( [] ( const auto& sIdx ) { return g_pLocalIndexes->Contains ( sIdx ); }, *pIdx, szIndexName, hIndex, sError, pWarnings );
@@ -15357,8 +15412,21 @@ static ResultAndIndex_t AddDistributedIndex ( const char * szIndexName, const CS
 			sError.SetSprintf ( "table '%s': %s", szIndexName, sError.cstr() );
 		else
 			sError.SetSprintf ( "table '%s': no valid local/remote tables in distributed table", szIndexName );
-		return { ADD_ERROR, nullptr };
+		return {};
 	}
+
+	return pIdx;
+}
+
+//////////////////////////////////////////////////
+/// configure distributed index and add it to hash
+//////////////////////////////////////////////////
+// AddIndex -> AddDistributedIndex
+static ResultAndIndex_t AddDistributedIndex ( const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings=nullptr )
+{
+	DistributedIndexRefPtr_t pIdx = MakeDistributedIndex ( szIndexName, hIndex, sError, pWarnings );
+	if ( !pIdx )
+		return { ADD_ERROR, nullptr };
 
 	// finally, check and add distributed index to global table
 	if ( !g_pDistIndexes->Add ( pIdx, szIndexName ) )

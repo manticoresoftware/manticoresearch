@@ -228,10 +228,11 @@ mysql> show meta;
 
 You can change the name of a real-time table in RT mode.
 ```sql
-ALTER TABLE table_name RENAME new_table_name;
+ALTER TABLE table_name RENAME [TO] new_table_name;
+RENAME TABLE table_name TO new_table_name;
 ```
 
-> NOTE: Renaming a real-time table requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+A table that belongs to a cluster, is frozen or is sharded cannot be renamed. `FREEZE`, `UNFREEZE` or `BACKUP` of the table during the rename makes the rename fail. No data is copied or moved: the new table uses the same files. New writes fail with `table 'table_name' is locked` while the rename runs; writes already running are finished first, for up to 3 seconds, after which the rename fails with the same error. Permissions granted on the old name do not apply to the new one.
 
 <!-- request Example -->
 ```sql
@@ -425,7 +426,7 @@ To change the list of local or remote nodes in a distributed table, follow the s
 ALTER TABLE `distr_table_name` [[local='local_table_name'], [agent='host:port:remote_table'] ... ]
 ```
 
-> NOTE: Changing the schema of a distributed table online requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+The new definition replaces the old one: tables, agents and options that the statement does not list are removed. `local` or `agent` must be the first option. A distributed table that belongs to a cluster cannot be changed.
 
 <!-- request Example -->
 ```sql

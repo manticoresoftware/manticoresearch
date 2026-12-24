@@ -14,7 +14,47 @@ Conversation calls are also available through the HTTP JSON `/search` endpoint. 
 
 ## Before you start
 
-You need a vectorized table and an LLM provider. The supported providers are `openai` and `openrouter`. The table requirements are covered below. Provider credentials can be set in `CREATE CHAT MODEL` with `api_key`, or supplied through the matching environment variable of `searchd`: `OPENAI_API_KEY` or `OPENROUTER_API_KEY`. Chat models are stored in `system` tables, so `searchd` must run with `data_dir`.
+You need a vectorized table and an LLM provider (see [Supported providers](#Supported-providers)). The table requirements are covered below. Provider credentials can be set in `CREATE CHAT MODEL` with `api_key`, or supplied through the provider's environment variable of `searchd`. Chat models are stored in `system` tables, so `searchd` must run with `data_dir`.
+
+### Supported providers
+
+A model is written as `provider:model`. The provider name is not case sensitive. `searchd` reads the key and the address from its environment variables; `base_url` of a model overrides the address.
+
+| Provider | Key variable | Address variable |
+| --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | `OPENAI_API_URL` |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_API_URL` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_API_URL` |
+| `alibaba` | `ALIBABA_API_KEY` | `ALIBABA_API_URL` |
+| `byteplus` | `BYTEPLUS_API_KEY` | `BYTEPLUS_API_URL` |
+| `cerebras` | `CEREBRAS_API_KEY` | `CEREBRAS_API_URL` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `DEEPSEEK_API_URL` |
+| `featherless` | `FEATHERLESS_API_KEY` | `FEATHERLESS_API_URL` |
+| `fireworks` | `FIREWORKS_API_KEY` | `FIREWORKS_API_URL` |
+| `google-studio` | `GOOGLE_STUDIO_API_KEY` | `GOOGLE_STUDIO_API_URL` |
+| `groq` | `GROQ_API_KEY` | `GROQ_API_URL` |
+| `hetzner` | `HETZNER_API_KEY` | `HETZNER_API_URL` |
+| `inception` | `INCEPTION_API_KEY` | `INCEPTION_API_URL` |
+| `isoquant` | `ISOQUANT_API_KEY` | `ISOQUANT_API_URL` |
+| `local` | `LOCAL_API_KEY` (optional) | `LOCAL_API_URL` |
+| `meta` | `META_API_KEY` or `MODEL_API_KEY` | `META_API_URL` |
+| `minimax` | `MINIMAX_API_KEY` | `MINIMAX_API_URL` |
+| `moonshot` or `kimi` | `MOONSHOT_API_KEY` | `MOONSHOT_API_URL` |
+| `nvidia` | `NVIDIA_API_KEY` | `NVIDIA_API_URL` |
+| `ollama` | `OLLAMA_API_KEY` (optional) | `OLLAMA_API_URL` |
+| `opencode-go` | `OPENCODE_API_KEY` | `OPENCODE_GO_API_URL` |
+| `opencode-zen` | `OPENCODE_API_KEY` | `OPENCODE_ZEN_API_URL` |
+| `reflection` | `REFLECTION_API_KEY` | `REFLECTION_API_URL` |
+| `tinker` | `TINKER_API_KEY` | `TINKER_API_URL` |
+| `together` | `TOGETHER_API_KEY` | `TOGETHER_API_URL` |
+| `webwright` | `WEBWRIGHT_API_KEY` | `WEBWRIGHT_API_URL` |
+| `xai` | `XAI_API_KEY` | `XAI_API_URL` |
+| `xiaomi` | `XIAOMI_API_KEY` | `XIAOMI_API_URL` |
+| `zai` | `ZAI_API_KEY` | `ZAI_API_URL` |
+
+Requests to `anthropic` and `minimax` use the Anthropic Messages format, requests to `openai` and `xai` the OpenAI Responses format, and all others the Chat Completions format. `local` asks `http://localhost:11434/v1/chat/completions` unless another address is set. Providers that need request signing or a login, such as `amazon`, `google-vertex`, `cloudflare` and `chatgpt`, are not supported.
+
+Sampling settings are not sent to models which refuse them, such as `openai:gpt-5*` and the `o1`-`o4` series. A reply with status 429 or 5xx is retried up to 3 times with growing pauses, within the `timeout` of the model.
 
 ## How it works
 
@@ -137,7 +177,7 @@ Common options:
 | `description` | No | Stored description. |
 | `custom_prompt` | No | Prompt instructions used to build the answer from the retrieved context and conversation history. If set, it must be non-empty and at most 32768 bytes. |
 | `api_key` | No | Provider API key. It is shown as `HIDDEN` and masked in the logged statement. |
-| `base_url` | No | The full address that requests are sent to. The defaults are `https://api.openai.com/v1/responses` and `https://openrouter.ai/api/v1/chat/completions`. |
+| `base_url` | No | The full address that requests are sent to. The default is the value of the provider's address variable, or else the public address of the provider. |
 | `timeout` | No | LLM request timeout in seconds, `1..65536` (default `60`). |
 | `retrieval_limit` | No | Maximum number of retrieved documents, `1..50` (default `5`). |
 | `max_document_length` | No | Per-document context limit. `0` disables truncation; `100..65536` truncates; default is `2000`. |

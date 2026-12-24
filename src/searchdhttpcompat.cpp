@@ -1894,6 +1894,13 @@ static bool IsInsertDocRequest ( int iReqType, const StrVec_t & dUrlParts )
 	return dUrlParts[1]=="_doc" || ( dUrlParts[1]=="_create" && dUrlParts.GetLength()==3 );
 }
 
+// POST of <table>/_update/<id>, with the same rule for names
+static bool IsPartialReplaceRequest ( int iReqType, const StrVec_t & dUrlParts )
+{
+	return iReqType==HTTP_POST && dUrlParts.GetLength()==3 && dUrlParts[1]=="_update"
+		&& !dUrlParts[0].Begins ( "." ) && !dUrlParts[0].Begins ( "_" );
+}
+
 bool HttpCompatHandler_c::ProcessInsertDoc()
 {
 	const CSphString & sTable = GetUrlParts()[0];
@@ -2666,7 +2673,14 @@ std::unique_ptr<HttpHandler_c> CreateCompatHandler ( Str_t sBody, int iReqType, 
 {
 	// writing a document does not depend on log management
 	const CSphString * pEndpoint = hOpts ( "endpoint" );
-	if ( IsLogManagementEnabled() || ( pEndpoint && IsInsertDocRequest ( iReqType, SplitURL ( *pEndpoint ) ) ) )
+	bool bDocument = false;
+	if ( pEndpoint )
+	{
+		const StrVec_t dUrlParts = SplitURL ( *pEndpoint );
+		bDocument = IsInsertDocRequest ( iReqType, dUrlParts ) || IsPartialReplaceRequest ( iReqType, dUrlParts );
+	}
+
+	if ( IsLogManagementEnabled() || bDocument )
 		return std::make_unique<HttpCompatHandler_c>( sBody, iReqType, hOpts );
 
 	return nullptr;

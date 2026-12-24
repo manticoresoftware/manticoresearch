@@ -708,7 +708,7 @@ chat_model_keywords:
 	;
 
 chat_call_keyword:
-	TOK_CHAT				{ pParser->m_eChatValues = ChatValues_e::ARGUMENTS; }
+	TOK_CHAT				{ pParser->StartChatCall(); }
 	;
 
 opt_chat_semicolon:
@@ -750,8 +750,16 @@ describe_tok:
 	| TOK_DESC
 	;
 
-chat_model_name:
+// keywords which 'ident' doesn't list are names too
+chat_model_keyword_name:
 	ident_all
+	| TOK_AUTH
+	| TOK_CACHE
+	| TOK_DROP
+	;
+
+chat_model_name:
+	chat_model_keyword_name
 		{
 			pParser->ToString ( pParser->m_pStmt->m_sStringParam, $1 );
 		}

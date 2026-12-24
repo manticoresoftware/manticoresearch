@@ -326,8 +326,9 @@ Str_t HideApiKeys ( Str_t sText, CSphString & sBuffer )
 		const char cQuote = ( iValue<iLen && ( szText[iValue]=='\'' || szText[iValue]=='"' ) ) ? szText[iValue++] : '\0';
 		int iEnd = iValue;
 		if ( cQuote )
-			while ( iEnd<iLen && szText[iEnd]!=cQuote )
-				iEnd += szText[iEnd]=='\\' ? 2 : 1;
+			// a doubled quote does not end the value
+			while ( iEnd<iLen && ( szText[iEnd]!=cQuote || ( iEnd+1<iLen && szText[iEnd+1]==cQuote ) ) )
+				iEnd += ( szText[iEnd]=='\\' || szText[iEnd]==cQuote ) ? 2 : 1;
 		else
 			while ( iEnd<iLen && !strchr ( " \t\r\n,);", szText[iEnd] ) )
 				++iEnd;

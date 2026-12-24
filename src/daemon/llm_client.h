@@ -37,7 +37,7 @@ struct LlmRequest_t
 	CSphString			m_sPrompt;
 	float				m_fTemperature = 0.0f;
 	int					m_iMaxTokens = 0;
-	bool				m_bSampling = false;	///< send top_p and no penalties
+	bool				m_bSampling = false;	///< send top_p, if the model takes it
 	const LlmTool_t *	m_pTool = nullptr;
 };
 

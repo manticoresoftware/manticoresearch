@@ -220,6 +220,40 @@ void SetSearch ( ChatSelect_c & tSelect, const ChatVectorField_t & tField, const
 	tFilter.m_dValues.Uniq();
 }
 
+// values have the type which the reply of /sql?mode=raw gives them: clients parse this JSON, and Buddy made it from that reply
+static void AddSourceValue ( JsonEscapedBuilder & sJson, const CSphColumnInfo & tColumn, const CSphMatch & tMatch )
+{
+	const char * szName = tColumn.m_sName.cstr();
+	switch ( tColumn.m_eAttrType )
+	{
+	case SPH_ATTR_BOOL:
+		sJson.NamedVal ( szName, (int)tMatch.GetAttr ( tColumn.m_tLocator ) );
+		break;
+
+	case SPH_ATTR_UINT32SET_PTR:
+	case SPH_ATTR_INT64SET_PTR:
+	{
+		StringBuilder_c sValues;
+		sphPackedMVA2Str ( (const BYTE *)tMatch.GetAttr ( tColumn.m_tLocator ), tColumn.m_eAttrType==SPH_ATTR_INT64SET_PTR, sValues );
+		sJson.NamedString ( szName, sValues.cstr() );
+		break;
+	}
+
+	case SPH_ATTR_JSON_PTR:
+	{
+		JsonEscapedBuilder sValue;
+		const auto * pJson = (const BYTE *)tMatch.GetAttr ( tColumn.m_tLocator );
+		if ( pJson )
+			sphJsonFormat ( sValue, sphUnpackPtrAttr ( pJson ).first );
+		sJson.NamedString ( szName, sValue.cstr() );
+		break;
+	}
+
+	default:
+		JsonObjAddAttr ( sJson, tColumn.m_eAttrType, szName, tMatch, tColumn.m_tLocator );
+	}
+}
+
 // found documents as the reply returns them
 CSphString FormatSources ( ChatSelect_c & tSelect, const StrVec_t & dVectors )
 {
@@ -236,7 +270,7 @@ CSphString FormatSources ( ChatSelect_c & tSelect, const StrVec_t & dVectors )
 				const CSphColumnInfo & tColumn = tSchema.GetAttr(i);
 				// '@' marks the daemon's own names, such as '@knn_dist' next to the column which the query asks for
 				if ( !sphIsInternalAttr ( tColumn ) && !tColumn.m_sName.Begins ( "@" ) && !dVectors.Contains ( tColumn.m_sName ) )
-					JsonObjAddAttr ( sJson, tColumn.m_eAttrType, tColumn.m_sName.cstr(), tMatch, tColumn.m_tLocator );
+					AddSourceValue ( sJson, tColumn, tMatch );
 			}
 		}
 	}

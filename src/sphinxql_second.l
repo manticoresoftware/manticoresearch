@@ -77,6 +77,14 @@ CHAT_BARE			[^'" \t\r\n,()/;]([^,()]|"("[^()]*")"|"["[^\[\]]*"]"|"{"[^{}]*"}")*
 '	                { Q_START; BEGIN (QSTR); }
 <QSTR>[^'\\]+
 <QSTR>\\[^\n]
+<QSTR>''            {
+						/* a doubled quote is a character only in a value of a chat statement */
+						if ( pParser->m_eChatValues==ChatValues_e::NONE )
+						{
+							yyless(1);
+							Q_END; BEGIN(INITIAL); return TOK_QUOTED_STRING;
+						}
+					}
 <QSTR>'             {  Q_END; BEGIN(INITIAL); return TOK_QUOTED_STRING; }
 
 \"	                {
@@ -86,6 +94,7 @@ CHAT_BARE			[^'" \t\r\n,()/;]([^,()]|"("[^()]*")"|"["[^\[\]]*"]"|"{"[^{}]*"}")*
 					}
 <DQSTR>[^"\\]+
 <DQSTR>\\[^\n]
+<DQSTR>\"\"
 <DQSTR>\"           {  Q_END; BEGIN(INITIAL); return TOK_QUOTED_STRING; }
 
 "="					{

@@ -12,6 +12,7 @@
 
 
 #include "sphinxql_second.h"
+#include "sphinxint.h"
 
 struct BlobLocator_t
 {
@@ -49,6 +50,7 @@ public:
 	bool SetBackupOption ( const SqlNode_t & tName, const SqlNode_t & tValue, CSphString & sError );
 	void AddChatOption ( const SqlNode_t & tName, const SqlNode_t * pValue );
 	void AddChatArgument ( const SqlNode_t * pValue );
+	void StartChatCall();
 	void FinishChatCall();
 
 	ChatValues_e m_eChatValues = ChatValues_e::NONE;
@@ -62,12 +64,22 @@ private:
 
 CSphString SqlSecondParser_c::ToChatValue ( const SqlNode_t & tValue ) const
 {
-	if ( IsQuoted ( tValue ) )
-		return ToStringUnescape ( tValue );
-
 	CSphString sValue;
 	ToString ( sValue, tValue );
-	return sValue;
+	if ( !IsQuoted ( tValue ) )
+		return sValue;
+
+	// a doubled quote stands for one, the same as an escaped quote
+	char * szValue = const_cast<char *> ( sValue.cstr() );
+	const int iLen = tValue.m_iEnd - tValue.m_iStart;
+	for ( int i=1; i<iLen-1; ++i )
+	{
+		if ( szValue[i]==szValue[0] )
+			szValue[i] = '\\';
+		if ( szValue[i]=='\\' )
+			++i;
+	}
+	return SqlUnescape ( szValue, iLen );
 }
 
 void SqlSecondParser_c::AddChatOption ( const SqlNode_t & tName, const SqlNode_t * pValue )
@@ -91,6 +103,15 @@ void SqlSecondParser_c::AddChatArgument ( const SqlNode_t * pValue )
 	tValue.m_iType = SqlInsert_t::QUOTED_STRING;
 	tValue.m_sVal = pValue ? ToChatValue ( *pValue ) : CSphString ( "" );
 	m_bEmptyChatArgument = !pValue;
+}
+
+// the main parser may have taken some arguments before it gave up, so they are read again from the first
+void SqlSecondParser_c::StartChatCall()
+{
+	m_eChatValues = ChatValues_e::ARGUMENTS;
+	m_pStmt->m_dInsertValues.Reset();
+	m_pStmt->m_dCallOptNames.Reset();
+	m_pStmt->m_dCallOptValues.Reset();
 }
 
 void SqlSecondParser_c::FinishChatCall()

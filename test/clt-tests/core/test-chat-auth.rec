@@ -9,6 +9,9 @@ JSON
 chmod 600 /var/lib/manticore/auth.json; chown manticore /var/lib/manticore/auth.json 2>/dev/null; sed -i 's|searchd {|searchd {\n    auth = 1|' /etc/manticoresearch/manticore.conf; echo ok
 ––– output –––
 ok
+––– input –––
+export OPENAI_API_URL=http://127.0.0.1:18087/env/responses OPENAI_API_KEY=key-of-the-server
+––– output –––
 ––– block: ../base/start-searchd –––
 ––– input –––
 cat > /tmp/llm.py <<'PY'
@@ -148,6 +151,12 @@ ERROR 1045 (42000) at line 1: Permission denied for user 'bob': a model with its
 own
 default_url
 of_admin
+––– comment –––
+An address from the variable of the server is its own setting: no admin permission is needed
+––– input –––
+$B -e "CALL CHAT('hi', 'docs', 'default_url')" 2>&1 | cut -f4
+––– output –––
+hello
 ––– comment –––
 A table of the user does not get at the rows either, also with READ, WRITE, SCHEMA and BACKUP on everything
 ––– input –––

@@ -1384,8 +1384,14 @@ protected:
 			return nullptr;
 		}
 
+		// clients talk to chat models through this endpoint and get the reply of mode=raw.
+		// The text goes there unparsed, as the parser masks the api_key in it
 		if ( IsChatStatement ( FromStr ( *pRawQl ) ) )
+		{
 			SkipBuddyForChat();
+			ReplyAsRawSql ( FromStr ( *pRawQl ) );
+			return nullptr;
+		}
 
 		if ( !sphParseSqlQuery ( FromStr ( *pRawQl ), m_dStmt, m_sError, SPH_COLLATION_DEFAULT ) )
 		{
@@ -1393,8 +1399,7 @@ protected:
 			return nullptr;
 		}
 
-		// the statements besides SELECT that this endpoint takes: clients rename and copy tables through it,
-		// and get the reply of mode=raw
+		// clients rename and copy tables through this endpoint too, and get the reply of mode=raw
 		if ( m_dStmt.GetLength()==1 && ( m_dStmt[0].m_eStmt==STMT_RENAME_TABLE || ( m_dStmt[0].m_eStmt==STMT_CREATE_TABLE_LIKE && m_dStmt[0].m_tCreateTable.m_bWithData ) ) )
 		{
 			ReplyAsRawSql ( FromStr ( *pRawQl ) );

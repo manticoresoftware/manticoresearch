@@ -12,23 +12,15 @@ docker run -it --privileged --network=test_network --entrypoint=docker-entrypoin
 ––– output –––
 0
 ––– input –––
-apk add yarn > /dev/null 2>&1; echo $?
-––– output –––
-0
-––– input –––
 docker exec manticore apt-get install jq -y > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-yarn config set registry https://registry.npmjs.org > /dev/null 2>&1; echo $?
+docker run --rm -d --name elasticdump --network host -v "$(pwd):$(pwd)" -w "$(pwd)" node:22-alpine sleep infinity > /tmp/elasticdump-container.log 2>&1; status=$?; if [ "$status" -ne 0 ]; then cat /tmp/elasticdump-container.log; fi; echo "$status"
 ––– output –––
 0
 ––– input –––
-timeout 600 yarn global add elasticdump > /tmp/elasticdump-install.log 2>&1; status=$?; if [ "$status" -ne 0 ]; then cat /tmp/elasticdump-install.log; fi; echo "$status"
-––– output –––
-0
-––– input –––
-export PATH="$(yarn global bin):$PATH"; echo $?
+timeout 600 docker exec elasticdump npm install --global --engine-strict --registry=https://registry.npmjs.org elasticdump > /tmp/elasticdump-install.log 2>&1; status=$?; if [ "$status" -ne 0 ]; then cat /tmp/elasticdump-install.log; fi; echo "$status"
 ––– output –––
 0
 ––– input –––
@@ -54,7 +46,7 @@ docker exec manticore bash -c "page=1; while true; do result=\$(curl -s \"https:
 6
 latest
 ––– input –––
-NODE_OPTIONS="--no-warnings" elasticdump --version
+docker exec -e NODE_OPTIONS=--no-warnings elasticdump elasticdump --version
 ––– output –––
 6.#!/[0-9]{3}.[0-9]{1,2}/!#
 ––– input –––
@@ -64,7 +56,7 @@ Archive:  ./test/clt-tests/migration-es-ms/index.zip
   inflating: index_mapping.json
   inflating: index_data.json
 ––– input –––
-NODE_OPTIONS="--no-warnings" timeout 300 elasticdump --input=./test/clt-tests/migration-es-ms/index_mapping.json --output=http://localhost:9200/es-index --type=mapping
+timeout 300 docker exec -e NODE_OPTIONS=--no-warnings elasticdump elasticdump --input=./test/clt-tests/migration-es-ms/index_mapping.json --output=http://localhost:9200/es-index --type=mapping
 ––– output –––
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | starting dump
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | got 1 objects from source file (offset: 0)
@@ -73,7 +65,7 @@ NODE_OPTIONS="--no-warnings" timeout 300 elasticdump --input=./test/clt-tests/mi
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | Total Writes: 2
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | dump complete
 ––– input –––
-NODE_OPTIONS="--no-warnings" timeout 300 elasticdump --input=./test/clt-tests/migration-es-ms/index_data.json --output=http://localhost:9200/es-index --type=data
+timeout 300 docker exec -e NODE_OPTIONS=--no-warnings elasticdump elasticdump --input=./test/clt-tests/migration-es-ms/index_data.json --output=http://localhost:9200/es-index --type=data
 ––– output –––
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | starting dump
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | got 100 objects from source file (offset: 0)
@@ -90,7 +82,7 @@ NODE_OPTIONS="--no-warnings" timeout 300 elasticdump --input=./test/clt-tests/mi
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | Total Writes: 464
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | dump complete
 ––– input –––
-NODE_OPTIONS="--no-warnings" timeout 300 elasticdump --input=http://localhost:9200/es-index --output=http://localhost:9308/ms_index  --type=mapping
+timeout 300 docker exec -e NODE_OPTIONS=--no-warnings elasticdump elasticdump --input=http://localhost:9200/es-index --output=http://localhost:9308/ms_index  --type=mapping
 ––– output –––
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | starting dump
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | got 1 objects from source elasticsearch (offset: 0)
@@ -99,7 +91,7 @@ NODE_OPTIONS="--no-warnings" timeout 300 elasticdump --input=http://localhost:92
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | Total Writes: 2
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | dump complete
 ––– input –––
-NODE_OPTIONS="--no-warnings" timeout 300 elasticdump --input=http://localhost:9200/es-index   --output=http://localhost:9308/ms_index --type=data
+timeout 300 docker exec -e NODE_OPTIONS=--no-warnings elasticdump elasticdump --input=http://localhost:9200/es-index   --output=http://localhost:9308/ms_index --type=data
 ––– output –––
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | starting dump
 #!/[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT/!# | got 100 objects from source elasticsearch (offset: 0)

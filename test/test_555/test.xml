@@ -216,6 +216,10 @@ searchd
 { "num": 100 }
 </query>
 
+<query endpoint="r/_update/1" mode="raw">
+not a json
+</query>
+
 <query endpoint="r/_update/abc" mode="raw">
 { "doc": { "num": 100 } }
 </query>

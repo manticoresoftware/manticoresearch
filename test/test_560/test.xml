@@ -240,6 +240,7 @@ select id from ct where contains(extra, 'NEAR((alpha, beta), 3)') and id &gt; 0;
 select id from ct where contains(name, 'NEAR((alpha, beta), 3)');
 create table emptyct (body text);
 select id from emptyct where contains(nofield, 'NEAR((alpha, beta), 3)');
+select id from emptyct where contains(nofield, 'NEAR((alpha, beta), 3)') facet id;
 select id from emptyct where contains(body, 'NEAR((alpha, beta), 3)');
 drop table emptyct;
 select id from ct where contains(body, 'NEAR((alpha, beta), 3)') and match('alpha');

@@ -3007,6 +3007,11 @@ ISphMatchSorter * QueueCreator_c::SpawnQueue()
 
 bool QueueCreator_c::SetupComputeQueue ()
 {
+	// the full-text query checks its fields only when there are documents to search
+	const char * szContains = m_tQuery.m_sContainsField.cstr();
+	if ( szContains && m_tSettings.m_tSchema.GetFieldIndex ( szContains )<0 )
+		return Err ( "no field '%s' found in schema", szContains );
+
 	return AddJoinAttrs()
 		&& AddJoinFilterAttrs()
 		&& MaybeAddGeodistColumn ()
@@ -3022,10 +3027,12 @@ bool QueueCreator_c::SetupComputeQueue ()
 
 bool QueueCreator_c::SetupGroupQueue ()
 {
+	// facets do not scroll
 	return AddGroupbyStuff ()
 		&& SetupMatchesSortingFunc ()
 		&& SetGroupSorting ()
-		&& SetupGroupConcatHelperStorage();
+		&& SetupGroupConcatHelperStorage()
+		&& ( m_tQuery.m_bFacet || CheckScroll ( m_bMulti, *m_pSorterSchema, m_tQuery.m_tScrollSettings, m_sError ) );
 }
 
 bool QueueCreator_c::ConvertColumnarToDocstore()
@@ -3109,11 +3116,6 @@ bool QueueCreator_c::ConvertColumnarToDocstore()
 
 bool QueueCreator_c::SetupQueue ()
 {
-	// the full-text query checks its fields only when there are documents to search
-	const char * szContains = m_tQuery.m_sContainsField.cstr();
-	if ( szContains && m_tSettings.m_tSchema.GetFieldIndex ( szContains )<0 )
-		return Err ( "no field '%s' found in schema", szContains );
-
 	return SetupComputeQueue ()
 		&& SetupGroupQueue ()
 		&& ConvertColumnarToDocstore();
@@ -3128,10 +3130,6 @@ ISphMatchSorter * QueueCreator_c::CreateQueue ()
 		m_tGroupSorterSettings.m_bImplicit = false;
 		m_bGotGroupby = false;
 	}
-
-	// facets do not scroll
-	if ( !m_tQuery.m_bFacet && !CheckScroll ( m_bMulti, *m_pSorterSchema, m_tQuery.m_tScrollSettings, m_sError ) )
-		return nullptr;
 
 	///////////////////
 	// spawn the queue

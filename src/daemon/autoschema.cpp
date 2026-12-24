@@ -183,7 +183,7 @@ static AutoType_e DetectSqlType ( const SqlInsert_t & tValue )
 {
 	switch ( tValue.m_iType )
 	{
-	case SqlInsert_t::CONST_INT: return DetectIntType ( tValue.IsNegativeInt(), tValue.GetValueUint() );
+	case SqlInsert_t::CONST_INT: return DetectIntType ( tValue.IsNegativeInt(), tValue.IsNegativeInt() ? 0 : tValue.GetValueUint() );
 	case SqlInsert_t::CONST_FLOAT: return AutoType_e::FLOAT;
 	case SqlInsert_t::QUOTED_STRING:
 		if ( IsJsonText ( tValue.m_sVal ) )

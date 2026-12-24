@@ -2116,9 +2116,9 @@ bool HttpCompatHandler_c::ProcessPartialReplace()
 	}
 
 	const JsonObj_c tRoot ( GetBody() );
-	const JsonObj_c tDoc = tRoot.GetItem ( "doc" );
+	const JsonObj_c tDoc = tRoot ? tRoot.GetItem ( "doc" ) : JsonNull;
 	CSphString sError;
-	if ( !tDoc.IsObj() )
+	if ( !tDoc || !tDoc.IsObj() )
 		sError = R"("doc" object is required)";
 
 	if ( !sError.IsEmpty() || !ParseJsonInsertSource ( tDoc, tStmt, true, sError ) )

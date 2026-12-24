@@ -2236,7 +2236,7 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 			tSetup.m_dCharge.push_back ( { i, i==127 ? 1U : 2U, 1, 0 } );
 
 		tSetup.m_dPhraseRows.insert ( tSetup.m_dPhraseRows.end(), { 4096, 70000, INVALID_ROWID-1 } );
-		for ( RowID_t tRow : { 4096u, 4097u, 5000u, 8192u, 69999u, 70000u, INVALID_ROWID-1 } )
+		for ( RowID_t tRow : { RowID_t(4096), RowID_t(4097), RowID_t(5000), RowID_t(8192), RowID_t(69999), RowID_t(70000), INVALID_ROWID-1 } )
 			tSetup.m_dCharge.push_back ( { tRow, 2, 1, 0 } );
 
 		for ( int i=0; i<2; ++i )

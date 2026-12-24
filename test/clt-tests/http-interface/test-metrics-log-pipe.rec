@@ -11,7 +11,7 @@ sed -i 's|^\( *log *=\).*|\1 /dev/stdout|' /etc/manticoresearch/manticore.conf; 
 ––– output –––
 1
 ––– input –––
-searchd --stopwait > /dev/null 2>&1; (searchd --nodetach 2>&1 | cat > /tmp/searchd.out &) ; if timeout 10 grep -qm1 'accepting connections' <(tail -f -n 1000 /tmp/searchd.out); then echo started; else echo timeout; fi
+searchd --stopwait > /dev/null 2>&1; touch /tmp/searchd.out; (searchd --nodetach 2>&1 | cat > /tmp/searchd.out &) ; if timeout 10 grep -qm1 'accepting connections' <(tail -f -n 1000 /tmp/searchd.out); then echo started; else echo timeout; fi
 ––– output –––
 started
 ––– input –––

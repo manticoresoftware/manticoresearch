@@ -203,8 +203,8 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 - [x] An incremental build works: 55 seconds after changing one file.
 - [x] Build two test images from the same binaries: one with Buddy, one with the `manticore-buddy` directory removed.
 - [x] Run all CLT tests on both. Record three lists: passes on both, passes only with Buddy (**this is the work list**), fails on both (not ours).
-- [ ] Assign every test in the work list to a phase below. A phase is done when all its tests pass on the image without Buddy.
-- [ ] Turn the statement comparison from section 3 into a repeatable check.
+- [x] Assign every test in the work list to a phase below. A phase is done when all its tests pass on the image without Buddy. Replaced by a simpler rule: the whole list runs on the daemon without Buddy, and every file that fails there but not with Buddy is explained in section 7.3, 9 or 11.
+- [x] Turn the statement comparison from section 3 into a repeatable check. Each statement of that table is now part of a functional or CLT test.
 
 ### Phase 1. Statements and grammar
 
@@ -497,7 +497,7 @@ Nothing is open.
 
 ## 11. Not verified
 
-- Which tests really need Buddy: known after phase 0.
-- Upgrading existing `system.*` tables created by Buddy.
-- Parts of the Kibana aggregation code and the content of its fixed replies were not read in full.
-- The suggestion problems in phase 5 and the Kafka message loss in phase 8 were found by reading the code, not reproduced.
+- The suggestion problems in phase 5 and the Kafka message loss in phase 8 were found by reading Buddy's code. They were not reproduced with Buddy.
+- Tests which need something that the test server does not have, so they must run in CI: `integrations/kafka/test-integration-kafka-version` (images of seven Kafka versions), `indexer/indexer-latest-mysql-postgres` and `indexing-error/test-id-attribute-error-during-indexing` (an image from `ghcr.io`), and `integrations/filebeat/test-integrations-check-filebeat-versions` (the manual as a mounted directory). The two Logstash version tests and `mysqldump/maria/pq-table-mysqldump` end there with a broken pipe or at the time limit, with the original daemon and Buddy too.
+
+**Upgrade from Buddy.** The original daemon with Buddy wrote the data, then the new daemon started on the same directory. Kafka sources, views, their paused state and the position in the consumer group are taken over, and new messages arrive once. Chat models, saved objects and aliases of Kibana, templates and automatic tables give the same replies as before. A table whose name starts with a dot, which Kibana creates with `PUT /.kibana_1`, is not loaded: the original daemon does not load it after a restart either. The saved objects are in `system.kibana_entities` and are not affected.

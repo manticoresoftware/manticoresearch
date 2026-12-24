@@ -1325,19 +1325,46 @@ static bool FillQueryVec ( KnnSearchSettings_t & tKNN, const JsonObj_c & tQueryV
 }
 
 
+// some clients send 64-bit ids as strings, because their numbers would lose digits
+static bool FetchIntOrDigits ( const JsonObj_c & tJson, const char * szName, int64_t & iValue, bool & bFound, CSphString & sError )
+{
+	JsonObj_c tItem = tJson.GetItem ( szName );
+	if ( tItem && tItem.IsStr() && *tItem.SzVal() && strspn ( tItem.SzVal(), "0123456789" )==strlen ( tItem.SzVal() ) )
+	{
+		errno = 0;
+		iValue = (int64_t)strtoull ( tItem.SzVal(), nullptr, 10 );
+		bFound = !errno;
+		if ( !bFound )
+			sError.SetSprintf ( "%s out of bounds (%s=%s)", szName, szName, tItem.SzVal() );
+		return bFound;
+	}
+
+	tItem = tJson.GetIntItem ( szName, sError, true );
+	bFound = (bool)tItem;
+	if ( bFound )
+		iValue = tItem.IntVal();
+	return sError.IsEmpty();
+}
+
+
 static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN, CSphQuery & tQuery, CSphString & sError )
 {
 	if ( !tJson.FetchStrItem ( tKNN.m_sAttr, "field", sError, true ) )	return false;
 
-	JsonObj_c tK = tJson.GetIntItem ( "k", sError, true );
-	if ( !sError.IsEmpty() )
+	int64_t iK = -1;
+	bool bHasK = false;
+	if ( !FetchIntOrDigits ( tJson, "k", iK, bHasK, sError ) )
 		return false;
 
-	if ( tK )
+	if ( bHasK )
 	{
-		if ( !GetIntLimit ( tK, tKNN.m_iK, sError ) )
+		if ( iK<INT_MIN || iK>INT_MAX )
+		{
+			sError.SetSprintf ( "k out of bounds (k=" INT64_FMT ")", iK );
 			return false;
+		}
 
+		tKNN.m_iK = (int)iK;
 		if ( tKNN.m_iK <= 0 )
 		{
 			sError = "k parameter must be positive";
@@ -1370,12 +1397,13 @@ static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN
 
 	if ( !tJson.FetchStrItem ( tKNN.m_sAlias, "name", sError, true ) )	return false;
 
-	JsonObj_c tDocId = tJson.GetIntItem ( "doc_id", sError, true );
-	if ( !sError.IsEmpty() )
+	int64_t iDocId = 0;
+	bool bHasDocId = false;
+	if ( !FetchIntOrDigits ( tJson, "doc_id", iDocId, bHasDocId, sError ) )
 		return false;
 
 	JsonObj_c tQueryVec = tJson.GetArrayItem ( "query_vector", sError, true );
-	if ( tDocId )
+	if ( bHasDocId )
 	{
 		if ( tQueryVec || tJson.GetItem("query") )
 		{
@@ -1383,7 +1411,7 @@ static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN
 			return false;
 		}
 
-		tKNN.m_tDocId = tDocId.IntVal();
+		tKNN.m_tDocId = iDocId;
 	}
 	else if ( tQueryVec )
 	{

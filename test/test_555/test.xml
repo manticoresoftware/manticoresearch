@@ -165,6 +165,22 @@ searchd
 </query>
 
 <query endpoint="json/search">
+{ "table": "kd", "_source": ["title"], "knn": { "field": "vec", "doc_id": "1", "k": "5" } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "r", "knn": { "field": "vec", "doc_id": "2x", "k": 5 } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "r", "knn": { "field": "vec", "doc_id": "99999999999999999999", "k": 5 } }
+</query>
+
+<query endpoint="json/search">
+{ "table": "r", "knn": { "field": "vec", "doc_id": 2, "k": "99999999999" } }
+</query>
+
+<query endpoint="json/search">
 { "table": "r", "knn": { "field": "vec", "doc_id": 100, "k": 5 } }
 </query>
 

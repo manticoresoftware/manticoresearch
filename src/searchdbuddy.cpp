@@ -47,6 +47,10 @@ static CSphString g_sListener4Buddy;
 static CSphString g_sUrlBuddy;
 static CSphString g_sStartArgs;
 
+// plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
+static const char * g_dReplacedPlugins[] = { "alter-column", "autocomplete", "cli-table", "create-cluster", "drop", "empty-string",
+	"flush", "fuzzy", "knn", "metrics", "modify-table", "optimize", "replace", "test", "truncate", "update" };
+
 static const int PIPE_BUF_SIZE = 2048;
 static std::unique_ptr<boost::asio::io_context> g_pIOS;
 static std::vector<char> g_dPipeBuf ( PIPE_BUF_SIZE );
@@ -513,12 +517,19 @@ void BuddyStart ( const std::optional<CSphString>& sConfigPath, const CSphString
 
 	CSphString sLogLevel = GetLogLevel();
 
-	g_sStartArgs.SetSprintf ( "%s --listen=%s %s %s --threads=%d %s",
-		g_sPath.cstr(),
-		g_sListener4Buddy.cstr(),
-		g_sBuddyBind.scstr(),
-		( bTelemetry ? "" : "--disable-telemetry" ),
-		iThreads, sLogLevel.scstr() );
+	StringBuilder_c sArgs ( " " );
+	sArgs << sPath;
+	sArgs.Appendf ( "--listen=%s", g_sListener4Buddy.cstr() );
+	if ( !g_sBuddyBind.IsEmpty() )
+		sArgs << g_sBuddyBind;
+	if ( !bTelemetry )
+		sArgs << "--disable-telemetry";
+	sArgs.Appendf ( "--threads=%d", iThreads );
+	if ( !sLogLevel.IsEmpty() )
+		sArgs << sLogLevel;
+	for ( const char * szPlugin : g_dReplacedPlugins )
+		sArgs.Appendf ( "--skip=manticoresoftware/buddy-plugin-%s", szPlugin );
+	g_sStartArgs = sArgs.cstr();
 
 	sphLogDebug ( "[BUDDY] start args: %s", g_sStartArgs.cstr() );
 

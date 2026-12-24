@@ -66,7 +66,7 @@ public:
 
 	bool m_bHasFulltext = false;
 	bool m_bHasFilter = false;
-	void ResetNodesFlags() { m_bHasFulltext = m_bHasFilter = false; } 
+	void ResetNodesFlags() { m_bHasFulltext = m_bHasFilter = false; }
 
 	QueryTreeBuilder_c CreateCollectPath ( const CSphSchema * pSchema );
 	void ErrorPrintPath ( QueryTreeBuilder_c & tOrig );
@@ -524,7 +524,7 @@ static float GetBoost ( const JsonObj_c & tFields )
  	JsonObj_c tBoost = tFields.GetItem ( "boost" );
 	if ( !tBoost || !tBoost.IsNum() )
 		return fBoostDefault;
-	
+
 	return tBoost.FltVal();
 }
 
@@ -817,7 +817,7 @@ XQNode_t * QueryParserJson_c::ConstructBoolNode ( const JsonObj_c & tJson, Query
 	{
 		pResultNode = pMustNode ? pMustNode : pMustNotNode;
 		assert ( pResultNode );
-		
+
 		// combine 'must' and 'must_not' with AND
 		if ( pMustNode && pMustNotNode )
 		{
@@ -1190,7 +1190,7 @@ static bool ParseLimits ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphStrin
 static bool ParseOptions ( const JsonObj_c & tOptions, CSphQuery & tQuery, CSphString & sError )
 {
 	if ( !tOptions.IsObj() )
-	{	
+	{
 		sError = "\"options\" property value should be an object";
 		return false;
 	}
@@ -1603,7 +1603,7 @@ static bool ParseJoin ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphString 
 		else if ( sJoinType=="left" )
 			tQuery.m_eJoinType = JoinType_e::LEFT;
 		else
-		{	
+		{
 			sError.SetSprintf ( "unknown join type '%s'", sJoinType.cstr() );
 			return false;
 		}
@@ -1622,10 +1622,10 @@ static bool ParseJoin ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphString 
 				sError = "only fulltext is allowed in joined queries; place filters in the main query";
 				return false;
 			}
-			
+
 			tQuery.m_sJoinQuery = tMatchQuery.AsString();
 		}
-		
+
 		JsonObj_c tOn = tJoinItem.GetArrayItem ( "on", sError );
 		if ( !tOn )
 			return false;
@@ -1984,7 +1984,7 @@ bool sphParseJsonInsert ( Str_t sInsert, SqlStmt_t & tStmt, DocID_t & tDocId, bo
 
 
 static bool ParseUpdateDeleteQueries ( const JsonObj_c & tRoot, bool bDelete, SqlStmt_t & tStmt, DocID_t & tDocId, CSphString & sError )
-{	
+{
 	tStmt.m_tQuery.m_sSelect = "id";
 	if ( !ParseIndex ( tRoot, tStmt, sError ) )
 		return false;
@@ -2886,7 +2886,8 @@ static void PrintKey ( const AggrKeyTrait_t & tKey, Aggr_e eAggrFunc, const Rang
 		JsonObjAddAttr ( tBuf, tKey.m_pKey->m_eAttrType, tMatch, tKey.m_pKey->m_tLocator, iMulti );
 		tOut.Sprintf ( R"("key":%s)", tBuf.cstr() );
 
-		if ( tKey.m_pKey->m_eAttrType==SPH_ATTR_STRINGPTR )
+		// a string, also one from a JSON field, is printed with its quotes already
+		if ( tBuf.cstr()[0]=='"' )
 			tOut.Sprintf ( R"("key_as_string":%s)", tBuf.cstr() );
 		else
 			tOut.Sprintf ( R"("key_as_string":"%s")", tBuf.cstr() );
@@ -3074,7 +3075,49 @@ static const CSphColumnInfo * GetJsonFacetStatusAttr ( const JsonAggr_t & tAggr,
 	return tKey.m_pKey;
 }
 
-static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const AggrResult_t & tRes, ResultSetFormat_e eFormat, const sph::StringSet & hDatetime, int iNow, const CSphString & sDistinctName, facet::FacetStatusSources_t tStatus, JsonEscapedBuilder & tOut )
+// the bucket a nested aggregation is encoded for: the keys of this bucket and of the ones above it
+struct AggrParentBucket_t
+{
+	StrVec_t	m_dKeyAttrs;
+	CSphString	m_sKey;
+};
+
+static CSphString RenderBucketKey ( const StrVec_t & dKeyAttrs, const CSphSchema & tSchema, const CSphMatch & tMatch )
+{
+	JsonEscapedBuilder tKey;
+	for ( const CSphString & sAttr : dKeyAttrs )
+	{
+		const CSphColumnInfo * pAttr = tSchema.GetAttr ( sAttr.cstr() );
+		assert ( pAttr );
+		JsonObjAddAttr ( tKey, pAttr->m_eAttrType, "k", tMatch, pAttr->m_tLocator );
+	}
+	return tKey.cstr();
+}
+
+// checks an aggregation with nested ones and everything below it
+static bool CheckNestedResults ( const JsonAggr_t & tAggr, const VecTraits_T<AggrResult_t> & dRes, CSphString & sError )
+{
+	const AggrResult_t & tRes = dRes[tAggr.m_iResult];
+	if ( !tRes.m_iSuccesses )
+	{
+		sError = tRes.m_sError;
+		return false;
+	}
+
+	if ( tRes.m_iTotalMatches>MAX_NESTED_BUCKETS )
+	{
+		sError.SetSprintf ( "too many buckets in aggregation '%s', the limit is %d", tAggr.m_sBucketName.cstr(), MAX_NESTED_BUCKETS );
+		return false;
+	}
+
+	for ( const JsonAggr_t & tNested : tAggr.m_dNested )
+		if ( !CheckNestedResults ( tNested, dRes, sError ) )
+			return false;
+
+	return true;
+}
+
+static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const VecTraits_T<AggrResult_t> & dRes, const AggrResult_t & tRes, ResultSetFormat_e eFormat, const sph::StringSet & hDatetime, int iNow, const CSphString & sDistinctName, facet::FacetStatusSources_t tStatus, const AggrParentBucket_t * pParent, JsonEscapedBuilder & tOut )
 {
 	if ( tAggr.m_eAggrFunc==Aggr_e::COUNT )
 		return;
@@ -3093,6 +3136,12 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const AggrResu
 
 	// might be null for empty result set
 	auto dMatches = GetResultMatches ( tRes.m_dResults.First().m_dMatches, tRes.m_tSchema, tRes.m_iOffset, tRes.m_iCount, tAggr );
+
+	// a nested result holds the buckets of all parents in sort order; "size" counts within one parent
+	auto fnInParent = [&tRes, pParent] ( const CSphMatch & tMatch ) { return !pParent || RenderBucketKey ( pParent->m_dKeyAttrs, tRes.m_tSchema, tMatch )==pParent->m_sKey; };
+	int iLeft = INT_MAX;
+	if ( pParent && tAggr.m_eAggrFunc==Aggr_e::NONE )
+		iLeft = tAggr.m_iSize ? tAggr.m_iSize : DEFAULT_TERMS_SIZE;
 
 	CSphString sBucketName;
 	sBucketName.SetSprintf ( R"("%s":{)", tAggr.m_sBucketName.cstr() );
@@ -3133,6 +3182,11 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const AggrResu
 
 			for ( const CSphMatch & tMatch : dMatches )
 			{
+				if ( !fnInParent ( tMatch ) )
+					continue;
+				if ( iLeft--<=0 )
+					break;
+
 				RangeKeyDesc_t * pRange = nullptr;
 				if ( tAggr.m_eAggrFunc==Aggr_e::RANGE || tAggr.m_eAggrFunc==Aggr_e::DATE_RANGE )
 				{
@@ -3159,16 +3213,35 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const AggrResu
 				}
 				if ( pDistinct )
 					JsonObjAddAttr ( tOut, pDistinct->m_eAttrType, pDistinct->m_sName.cstr(), tMatch, pDistinct->m_tLocator );
+
+				if ( !tAggr.m_dNested.empty() && tKey.m_pKey )
+				{
+					AggrParentBucket_t tBucket;
+					if ( pParent )
+						tBucket.m_dKeyAttrs.Append ( pParent->m_dKeyAttrs );
+					tBucket.m_dKeyAttrs.Add ( tKey.m_pKey->m_sName );
+					tBucket.m_sKey = RenderBucketKey ( tBucket.m_dKeyAttrs, tRes.m_tSchema, tMatch );
+					for ( const JsonAggr_t & tNested : tAggr.m_dNested )
+						EncodeAggr ( tNested, tNested.m_iAggrId, dRes, dRes[tNested.m_iResult], eFormat, hDatetime, iNow, CSphString(), {}, &tBucket, tOut );
+				}
 			}
 		}
-	
+
 		tOut.FinishBlock ( false ); // buckets array
 
 	} else
 	{
-		if ( bHasKey && dMatches.GetLength() && tKey.m_pKey )
+		const CSphMatch * pFirst = nullptr;
+		for ( const CSphMatch & tMatch : dMatches )
+			if ( fnInParent ( tMatch ) )
+			{
+				pFirst = &tMatch;
+				break;
+			}
+
+		if ( bHasKey && pFirst && tKey.m_pKey )
 		{
-			const CSphMatch & tMatch = dMatches[0];
+			const CSphMatch & tMatch = *pFirst;
 			switch ( tAggr.m_eAggrFunc )
 			{
 			case Aggr_e::PERCENTILES:
@@ -3441,6 +3514,11 @@ CSphString sphEncodeResultJson ( const VecTraits_T<AggrResult_t>& dRes, const Js
 	if ( !tRes.m_iSuccesses )
 		return JsonEncodeResultError ( tRes.m_sError );
 
+	CSphString sNestedError;
+	for ( const JsonAggr_t & tAggr : tQuery.m_dAggs )
+		if ( !tAggr.m_dNested.empty() && !CheckNestedResults ( tAggr, dRes, sNestedError ) )
+			return JsonEncodeResultError ( sNestedError );
+
 	JsonEscapedBuilder tOut;
 	CSphString sResult;
 
@@ -3638,7 +3716,7 @@ CSphString sphEncodeResultJson ( const VecTraits_T<AggrResult_t>& dRes, const Js
 				tStatus.m_bEmitStatus = true;
 				tStatus.m_pSelectedFilters = facet::CollectSelectedFiltersForAttr ( tQuery.m_dFilters, tQuery.m_dAggs[0].m_sCol, dSelectedFilters );
 			}
-			EncodeAggr ( tQuery.m_dAggs[0], 1, dRes[0], eFormat, hDatetime, tQuery.m_iNow, sDistinctName, tStatus, tOut );
+			EncodeAggr ( tQuery.m_dAggs[0], 1, dRes, dRes[0], eFormat, hDatetime, tQuery.m_iNow, sDistinctName, tStatus, nullptr, tOut );
 			tOut.FinishBlock ( false ); // aggregations obj
 
 		} else
@@ -3685,7 +3763,7 @@ CSphString sphEncodeResultJson ( const VecTraits_T<AggrResult_t>& dRes, const Js
 					}
 				}
 
-				EncodeAggr ( tAggr, i, dRes[iResultSet], eFormat, hDatetime, tQuery.m_iNow, sDistinctName, tStatus, tOut );
+				EncodeAggr ( tAggr, i, dRes, dRes[iResultSet], eFormat, hDatetime, tQuery.m_iNow, sDistinctName, tStatus, nullptr, tOut );
 			}
 			tOut.FinishBlock ( false ); // aggregations obj
 		}
@@ -4093,7 +4171,7 @@ static bool ParseSnippet ( const JsonObj_c & tSnip, CSphQuery & tQuery, CSphStri
 	// elastic-style options
 	if ( !ParseSnippetOptsElastic ( tSnip, sQuery, tSettings, sError ) )
 		return false;
-	
+
 	// sphinx-style options
 	if ( !ParseSnippetOptsSphinx ( tSnip, tSettings, sError ) )
 		return false;
@@ -5212,7 +5290,7 @@ static bool ParseAggsNode ( const JsonObj_c & tBucket, const JsonObj_c & tJsonIt
 			return false;
 		tItem.m_iSize = 1;
 		break;
-			
+
 	default: break;
 	}
 
@@ -5288,7 +5366,36 @@ static bool ParseAggsNodeSort ( const JsonObj_c & tJsonItem, bool bOrder, JsonAg
 	return true;
 }
 
-static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, CSphVector<JsonAggr_t> & dParentItems, CSphString & sError )
+static bool IsBucketAggr ( Aggr_e eFunc )
+{
+	return eFunc==Aggr_e::NONE || eFunc==Aggr_e::HISTOGRAM || eFunc==Aggr_e::DATE_HISTOGRAM || eFunc==Aggr_e::RANGE || eFunc==Aggr_e::DATE_RANGE;
+}
+
+static bool CheckNestedAggr ( const JsonAggr_t & tParent, const JsonAggr_t & tNested, CSphString & sError )
+{
+	if ( !IsBucketAggr ( tParent.m_eAggrFunc ) )
+	{
+		sError.SetSprintf ( R"(aggregation '%s' cannot contain nested "aggs")", tParent.m_sBucketName.cstr() );
+		return false;
+	}
+
+	const bool bMetric = tNested.m_eAggrFunc==Aggr_e::MIN || tNested.m_eAggrFunc==Aggr_e::MAX || tNested.m_eAggrFunc==Aggr_e::SUM || tNested.m_eAggrFunc==Aggr_e::AVG;
+	if ( !bMetric && !IsBucketAggr ( tNested.m_eAggrFunc ) )
+	{
+		sError.SetSprintf ( R"(aggregation '%s' cannot be nested)", tNested.m_sBucketName.cstr() );
+		return false;
+	}
+
+	if ( tNested.m_tFacetFilter.m_eClause!=FacetFilterClause_e::None || tNested.m_tFacetFilter.m_bZeroes || facet::HasLocalFilterMode ( tNested.m_tFacetFilter ) )
+	{
+		sError.SetSprintf ( R"(filter options are not supported in nested aggregation '%s')", tNested.m_sBucketName.cstr() );
+		return false;
+	}
+
+	return true;
+}
+
+static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, int iDepth, CSphVector<JsonAggr_t> & dParentItems, CSphString & sError )
 {
 	if ( bRoot && tAggs.begin().Empty() )
 	{
@@ -5368,9 +5475,31 @@ static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, CSphVector<Js
 				continue;
 			}
 
-			if ( StrEq ( tAggsItem.Name(), "aggs" ) ||  tAggsItem.HasItem ( "aggs" ) )
+			if ( StrEq ( tAggsItem.Name(), "aggs" ) )
 			{
-				sError = R"(nested "aggs" is not supported)";
+				const int MAX_AGGR_DEPTH = 5;
+				if ( iDepth==MAX_AGGR_DEPTH )
+				{
+					sError.SetSprintf ( R"(nested "aggs" are limited to %d levels)", MAX_AGGR_DEPTH );
+					return false;
+				}
+				if ( !tAggsItem.IsObj() )
+				{
+					sError = R"("aggs" property should be an object)";
+					return false;
+				}
+
+				CSphVector<JsonAggr_t> dNested;
+				if ( !tAggsItem.begin().Empty() && !AddSubAggregate ( tAggsItem, bRoot, iDepth+1, dNested, sError ) )
+					return false;
+				for ( const JsonAggr_t & tNested : dNested )
+					tItem.m_dNested.push_back ( tNested );
+				continue;
+			}
+
+			if ( tAggsItem.HasItem ( "aggs" ) )
+			{
+				sError = R"(nested "aggs" should be next to the aggregation of its bucket)";
 				return false;
 			}
 			if ( tAggsItem==tAggsItem.end() )
@@ -5407,6 +5536,10 @@ static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, CSphVector<Js
 				return false;
 			}
 
+		for ( const JsonAggr_t & tNested : tItem.m_dNested )
+			if ( !CheckNestedAggr ( tItem, tNested, sError ) )
+				return false;
+
 		dParentItems.Add ( tItem );
 	}
 
@@ -5421,7 +5554,7 @@ bool ParseAggregates ( const JsonObj_c & tAggs, JsonQuery_c & tQuery, CSphString
 		return false;
 	}
 
-	if ( !AddSubAggregate ( tAggs, true, tQuery.m_dAggs, sError ) )
+	if ( !AddSubAggregate ( tAggs, true, 1, tQuery.m_dAggs, sError ) )
 		return false;
 
 	// set query now for any date aggregate to make sure they will have the same now timestamp

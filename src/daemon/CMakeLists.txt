@@ -32,6 +32,9 @@ add_library ( daemon OBJECT
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp
+		es_compat.h
+		es_entities.cpp
+		es_meta.cpp
 		distr_maintenance.cpp
 		distr_maintenance.h
 		failures_log.cpp
@@ -85,4 +88,4 @@ add_library ( daemon OBJECT
 		daemon_ipc.h
 )
 target_include_directories ( daemon PRIVATE "${MANTICORE_SOURCE_DIR}/src" )
-target_link_libraries ( daemon PRIVATE lextra )
+target_link_libraries ( daemon PRIVATE lextra nlohmann_json::nlohmann_json )

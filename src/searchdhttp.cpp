@@ -42,6 +42,7 @@
 #include "netfetch.h"
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
+#include "daemon/es_compat.h"
 #include "coro_stack.h"
 
 static bool g_bLogBadHttpReq = env_exists ( "MANTICORE_LOG_HTTP_BAD_REQ" ); // log content of bad http requests, ruled by this env variable
@@ -168,7 +169,7 @@ void HttpErrorReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, const char *
 	JsonObj_c tErr;
 	tErr.AddStr ( "error", szError );
 	CSphString sJsonError = tErr.AsString();
-	
+
 	HttpReplyTrait_t tReply { eCode, FromStr ( sJsonError ) };
 	HttpBuildReply ( tReply, dData );
 }
@@ -779,7 +780,7 @@ inline void HttpRequestParser_c::FinishParserUrl ()
 			--iPathLen;
 		}
 
-		// URL should be split fully to point to proper endpoint 
+		// URL should be split fully to point to proper endpoint
 		m_sEndpoint.SetBinary ( sPath, iPathLen );
 	} else
 	{
@@ -809,7 +810,7 @@ inline void HttpRequestParser_c::FinishParserUrl ()
 		const char * sPath = sData.first + tUri.field_data[UF_PATH].off;
 		int iPathLen = tUri.field_data[UF_PATH].len;
 
-		// URL should be split fully to point to proper endpoint 
+		// URL should be split fully to point to proper endpoint
 		sFullURL.SetBinary ( sPath, iPathLen );
 		m_hOptions.Add ( sFullURL, "full_url" );
 	} else
@@ -1257,7 +1258,7 @@ bool HttpHandler_c::CheckValid ( const ServedIndex_c* pServed, const CSphString&
 struct HttpOptionTrait_t
 {
 	const OptionsHash_t & m_tOptions;
-	explicit HttpOptionTrait_t ( const OptionsHash_t & tOptions ) 
+	explicit HttpOptionTrait_t ( const OptionsHash_t & tOptions )
 		: m_tOptions ( tOptions )
 	{}
 };
@@ -1573,7 +1574,7 @@ public:
 		AddDataColumn();
 		m_dBuf << iVal;
 	}
-	
+
 	void PutNumAsString ( DWORD uVal ) override
 	{
 		AddDataColumn();
@@ -2315,7 +2316,7 @@ public:
 		}
 
 		SetQueryOptions ( m_tOptions, tStmt );
-		
+
 		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::WRITE, tStmt.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
 			return false;
 
@@ -3266,7 +3267,7 @@ void ProcessHttpJsonQuery ( const CSphString & sQuery, OptionsHash_t & hOptions,
 
 	BlobStream_c tQuery ( sQuery );
 	Str_t sSrcQuery;
-	// no need to issue authentification as it checked at the API interface 
+	// no need to issue authentification as it checked at the API interface
 	HttpProcessResult_t tRes = ProcessHttpQuery ( tQuery, sSrcQuery, hOptions, dResult, false, eReqType, true, false );
 	ProcessHttpQueryBuddy ( tRes, sSrcQuery, hOptions, dResult, false, eReqType );
 }
@@ -3955,7 +3956,7 @@ static bool AddDocid ( SqlStmt_t & tStmt, BulkDoc_t & tDoc, CSphString & sError 
 			sError = "id has already been specified";
 			return false;
 		}
-		
+
 		SetEsBulkNumericDocid ( tDoc, tSrcDocid );
 		return true;
 	}
@@ -4119,6 +4120,23 @@ bool HttpHandlerEsBulk_c::Validate()
 	return true;
 }
 
+// saved objects go to the Kibana storage unless somebody has made a table of this name
+static bool IsKibanaImport ( const BulkDoc_t & tDoc )
+{
+	return ( tDoc.m_sAction=="index" || tDoc.m_sAction=="create" ) && tDoc.m_sIndex.Begins ( ".kibana" )
+		&& !GetServed ( tDoc.m_sIndex ) && !GetDistr ( tDoc.m_sIndex );
+}
+
+// the reply does not name the objects; Kibana counts the items
+static void AddKibanaImportReply ( JsonObj_c & tRoot )
+{
+	JsonObj_c tRes ( "{ \"_index\": \"kibana\", \"_primary_term\": 1, \"_seq_no\": 0, \"_shards\": { \"failed\": 0, \"successful\": 1, \"total\": 1 },"
+		" \"_type\": \"doc\", \"_version\": 1, \"result\": \"created\", \"status\": 201 }" );
+	JsonObj_c tAction;
+	tAction.AddItem ( "index", tRes );
+	tRoot.AddItem ( tAction );
+}
+
 bool HttpHandlerEsBulk_c::Process()
 {
 	if ( !Validate() )
@@ -4139,7 +4157,7 @@ bool HttpHandlerEsBulk_c::Process()
 
 	CSphVector<Str_t> dLines;
 	SplitNdJson ( sBody, [&] ( const char * sLine, int iLen ) { dLines.Add ( Str_t ( sLine, iLen ) ); } );
-	
+
 	CSphString sError;
 	CSphVector<BulkDoc_t> dDocs;
 	dDocs.Reserve ( dLines.GetLength() / 2 );
@@ -4177,7 +4195,7 @@ bool HttpHandlerEsBulk_c::Process()
 
 			// as in CreateMissingTables, these actions create a missing table
 			CSphString sTable = tDoc.m_sIndex;
-			if ( ( tDoc.m_sAction=="index" || tDoc.m_sAction=="create" ) && !strchr ( sTable.cstr(), ':' ) && NeedsAutoSchema ( sTable )
+			if ( ( tDoc.m_sAction=="index" || tDoc.m_sAction=="create" ) && !IsKibanaImport ( tDoc ) && !strchr ( sTable.cstr(), ':' ) && NeedsAutoSchema ( sTable )
 				&& !HttpCheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sTable, m_eHttpCode, m_sError, m_dData ) )
 				return false;
 		}
@@ -4197,6 +4215,36 @@ bool HttpHandlerEsBulk_c::Process()
 			ReportLogError ( sError.cstr(), HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );
 			return false;
 		}
+	}
+
+	// saved objects of Kibana are imported one by one, the other documents are written below
+	CSphVector<Str_t> dKibana;
+	int iDocs = 0;
+	for ( const BulkDoc_t & tDoc : dDocs )
+		if ( IsKibanaImport ( tDoc ) )
+			dKibana.Add ( tDoc.m_tDocLine );
+		else
+			dDocs[iDocs++] = tDoc;
+	dDocs.Resize ( iDocs );
+
+	int iImported = 0;
+	if ( !dKibana.IsEmpty() && !ImportEsObjects ( dKibana, iImported, sError ) )
+	{
+		ReportLogError ( sError.cstr(), HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );
+		return true;
+	}
+
+	if ( dDocs.IsEmpty() )
+	{
+		JsonObj_c tItems ( true );
+		for ( int i = 0; i<iImported; ++i )
+			AddKibanaImportReply ( tItems );
+
+		JsonObj_c tRoot;
+		tRoot.AddBool ( "errors", false );
+		tRoot.AddItem ( "items", tItems );
+		BuildReply ( tRoot.AsString(), EHTTP_STATUS::_200 );
+		return true;
 	}
 
 	CSphVector<BulkTnx_t> dTnx;
@@ -4225,6 +4273,8 @@ bool HttpHandlerEsBulk_c::Process()
 
 	JsonObj_c tItems ( true );
 	bool bOk = ProcessTnx ( dTnx, dDocs, hCreated, hCreateErrors, tItems );
+	for ( int i = 0; i<iImported; ++i )
+		AddKibanaImportReply ( tItems );
 
 	JsonObj_c tRoot;
 	tRoot.AddItem ( "items", tItems );
@@ -4538,7 +4588,7 @@ bool HttpSetLogVerbosity ( const CSphString & sVal )
 		return false;
 
 	bool bOn = ( sVal.Ends ( "_1" ) || sVal.Ends ( "_on" ) );
-	
+
 	if ( sVal.Begins ( "http_bad_req" ) )
 		g_bLogBadHttpReq = bOn;
 	else
@@ -4585,7 +4635,7 @@ bool HttpTokenHandler_c::Process ()
 		sphHttpErrorReply ( m_dData, m_eHttpCode, m_sError.cstr() );
 		return false;
 	}
-	
+
 	StringBuilder_c tOut;
 	tOut.Sprintf ( R"( {"token":"%s"} )", sToken.cstr() );
 

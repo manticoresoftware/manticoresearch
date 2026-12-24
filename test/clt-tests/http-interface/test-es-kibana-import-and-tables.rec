@@ -1,0 +1,184 @@
+––– comment –––
+Saved objects imported through /_bulk, PUT /<table> with a wrong body or an existing table,
+and the Elasticsearch-compatible requests with es_compat off and on.
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "SHOW TABLES;"
+––– output –––
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"mappings":{"properties":{"type":{"type":"keyword"}}}}' 'localhost:9308/.kibana_1'
+––– output –––
+{"acknowledged":true,"index":".kibana_1","shards_acknowledged":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"actions":[{"add":{"index":".kibana_1","alias":".kibana"}}]}' 'localhost:9308/_aliases'
+––– output –––
+{"acknowledged":"true"} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"type":"index-pattern","index-pattern":{"title":"logs-*"},"references":[]}' 'localhost:9308/.kibana/_create/index-pattern%3Ap1'
+––– output –––
+{"_id":"index-pattern:p1","_index":".kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"_doc","_version":1,"result":"created"} 200
+––– input –––
+printf '%s\n' '{"index":{"_index":".kibana","_id":"a"}}' '{"type":"index-pattern","id":"p2","attributes":{"title":"logs-*"},"references":[]}' '{"index":{"_index":".kibana","_id":"b"}}' '{"type":"visualization","id":"v1","attributes":{"title":"chart"},"references":[{"id":"p2","name":"r","type":"index-pattern"}]}' '{"index":{"_index":".kibana","_id":"c"}}' '{"type":"search","id":"s1","attributes":{}}' '{"index":{"_index":".kibana","_id":"d"}}' '{"type":"dashboard","id":"d1","attributes":{"title":"board"},"references":[{"id":"v1","name":"r","type":"visualization"}]}' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_bulk'
+––– output –––
+{"errors":false,"items":[{"index":{"_index":"kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"doc","_version":1,"result":"created","status":201}},{"index":{"_index":"kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"doc","_version":1,"result":"created","status":201}},{"index":{"_index":"kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"doc","_version":1,"result":"created","status":201}}]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana/_doc/visualization%3Av1'
+––– output –––
+{"_id":"visualization:v1","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"visualization","id":"v1","references":[{"id":"p1","name":"r","type":"index-pattern"}],"visualization":{"title":"chart"}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana/_doc/index-pattern%3Ap2'
+––– output –––
+{"_id":"index-pattern:p2","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"index-pattern","id":"p2","references":[],"index-pattern":{"title":"logs-*"}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana/_doc/search%3As1'
+––– output –––
+{"_id":"search:s1","_index":".kibana","_type":"_doc","found":false} 200
+––– input –––
+printf '%s\n' '{"index":{"_index":".kibana","_id":"d"}}' '{"type":"dashboard","id":"d1","attributes":{"title":"renamed"},"references":[]}' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_bulk'
+––– output –––
+{"errors":false,"items":[{"index":{"_index":"kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"doc","_version":1,"result":"created","status":201}}]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana/_doc/dashboard%3Ad1'
+––– output –––
+{"_id":"dashboard:d1","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"dashboard","id":"d1","references":[],"dashboard":{"title":"renamed"}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+printf '%s\n' '{"index":{"_index":"plain_logs","_id":"1"}}' '{"msg":"hello"}' '{"index":{"_index":".kibana","_id":"e"}}' '{"type":"dashboard","id":"d2","attributes":{},"references":[]}' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_bulk'
+––– output –––
+{"items":[{"index":{"_index":"plain_logs","_type":"doc","_id":"1","_version":1,"result":"created","_shards":{"total":1,"successful":1,"failed":0},"_seq_no":0,"_primary_term":1,"status":201}},{"index":{"_index":"kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"doc","_version":1,"result":"created","status":201}}],"errors":false,"took":1} 200
+––– input –––
+printf '%s\n' '{"index":{"_index":".kibana","_id":"f"}}' 'not json' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_bulk'
+––– output –––
+{"error":{"type":"action_request_validation_exception","reason":"Cannot parse request"},"status":400} 400
+––– input –––
+mysql -h0 -P9306 -e "SHOW TABLES;"
+––– output –––
++------------+------+
+| Table      | Type |
++------------+------+
+| .kibana_1  | rt   |
+| plain_logs | rt   |
++------------+------+
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"mappings":{"properties":{"a":{"type":"keyword"}}}}' 'localhost:9308/mapped'
+––– output –––
+{"acknowledged":true,"index":"mapped","shards_acknowledged":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"mappings":{"properties":{"a":{"type":"keyword"}}}}' 'localhost:9308/mapped'
+––– output –––
+{"error":{"type":"resource_already_exists_exception","reason":"index [mapped] already exists","table":"mapped"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"mappings":{"properties":{"a":{"type":"keyword"}}}}' 'localhost:9308/plain_logs'
+––– output –––
+{"error":{"type":"resource_already_exists_exception","reason":"index [plain_logs] already exists","table":"plain_logs"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT 'localhost:9308/nobody'
+––– output –––
+{"error":{"type":"parse_exception","reason":"request body or source parameter is required"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d 'not json' 'localhost:9308/notjson'
+––– output –––
+{"error":{"type":"parse_exception","reason":"request body or source parameter is required"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"settings":{}}' 'localhost:9308/nomappings'
+––– output –––
+{"error":{"type":"parse_exception","reason":"request body mappings is required"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"mappings":{"properties":{"id":{"type":"keyword"}}}}' 'localhost:9308/id'
+––– output –––
+{"acknowledged":true,"index":"id","shards_acknowledged":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"mappings":{"properties":{"a":{"type":"keyword"}}}}' 'localhost:9308/select'
+––– output –––
+{"acknowledged":true,"index":"select","shards_acknowledged":true} 200
+––– input –––
+mysql -h0 -P9306 -e "SHOW TABLES;"
+––– output –––
++------------+------+
+| Table      | Type |
++------------+------+
+| .kibana_1  | rt   |
+| id         | rt   |
+| mapped     | rt   |
+| plain_logs | rt   |
+| select     | rt   |
++------------+------+
+––– input –––
+mysql -h0 -P9306 -e "SET GLOBAL es_compat = 0;"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "SHOW TABLES;"
+––– output –––
++------------+------+
+| Table      | Type |
++------------+------+
+| id         | rt   |
+| mapped     | rt   |
+| plain_logs | rt   |
+| select     | rt   |
++------------+------+
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_license'
+––– output –––
+{"error":"/_license - unsupported endpoint"} 501
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana'
+––– output –––
+{"error":"/.kibana - unsupported endpoint"} 501
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana/_doc/dashboard%3Ad1'
+––– output –––
+{"error":"/.kibana/_doc/dashboard%3Ad1 - unsupported endpoint"} 501
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_cat/indices?format=json'
+––– output –––
+{"error":"/_cat/indices - unsupported endpoint"} 501
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"actions":[{"add":{"index":"mapped","alias":"x"}}]}' 'localhost:9308/_aliases'
+––– output –––
+{"error":"/_aliases - unsupported endpoint"} 501
+––– input –––
+printf '%s\n' '{"index":{"_index":".kibana","_id":"g"}}' '{"type":"dashboard","id":"d3","attributes":{},"references":[]}' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_bulk'
+––– output –––
+{"errors":false,"items":[{"index":{"_index":"kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"doc","_version":1,"result":"created","status":201}}]} 200
+––– input –––
+mysql -h0 -P9306 -e "SET GLOBAL es_compat = 'on';"
+––– output –––
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_license'
+––– output –––
+{"license":{"status":"active","uid":"no_license","type":"basic","issue_date":"2023-01-01T00:00:000.000Z","issue_date_in_millis":0,"max_nodes":1000,"issued_to":"docker-cluster","issuer":"elasticsearch","start_date_in_millis":-1}} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana/_doc/dashboard%3Ad3'
+––– output –––
+{"_id":"dashboard:d3","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"dashboard","id":"d3","references":[],"dashboard":{}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_cat/indices?format=json'
+––– output –––
+[{"docs.count":"0","docs.deleted":"0","health":"green","index":"id","pri":"1","rep":"1","status":"open"},{"docs.count":"0","docs.deleted":"0","health":"green","index":"mapped","pri":"1","rep":"1","status":"open"},{"docs.count":"1","docs.deleted":"0","health":"green","index":"plain_logs","pri":"1","rep":"1","status":"open"},{"docs.count":"0","docs.deleted":"0","health":"green","index":"select","pri":"1","rep":"1","status":"open"}] 200
+––– input –––
+mysql -h0 -P9306 -e "SHOW TABLES;"
+––– output –––
++------------+------+
+| Table      | Type |
++------------+------+
+| id         | rt   |
+| mapped     | rt   |
+| plain_logs | rt   |
+| select     | rt   |
++------------+------+
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/.kibana/ui-metric'
+––– output –––
+[] 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_plugins/_query/_datasources'
+––– output –––
+[] 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_cat/plugins'
+––– output –––
+[] 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_plugins/_ism/policies'
+––– output –––
+[] 200

@@ -1,0 +1,88 @@
+––– comment –––
+Nested terms aggregations and terms ordered by _key, _count and a nested metric over distributed tables
+with local parts, remote agents and divide_remote_ranges. Every part holds more brands than the default
+max_matches, and the overall top brand is the top of no part.
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE p1 (brand string, price int); CREATE TABLE p2 (brand string, price int);"
+––– output –––
+––– input –––
+(echo -n "INSERT INTO p1 (brand,price) VALUES "; for i in $(seq 1500); do echo -n "('n$i',1),"; done; echo "('x',5),('x',5),('x',5),('y',10),('y',10);") | mysql -h0 -P9306
+––– output –––
+––– input –––
+(echo -n "INSERT INTO p2 (brand,price) VALUES "; for i in $(seq 1500); do echo -n "('m$i',1),"; done; echo "('z',5),('z',5),('z',5),('y',10),('y',10);") | mysql -h0 -P9306
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE d_local type='distributed' local='p1' local='p2'; CREATE TABLE d_remote type='distributed' local='p1' agent='127.0.0.1:9312:p2';"
+––– output –––
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/p1/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3},"aggs":{"prices":{"terms":{"field":"price","size":1},"aggs":{"total":{"sum":{"field":"price"}}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3,"total":{"value":15}}]}},{"key":"y","key_as_string":"y","doc_count":2,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":2,"total":{"value":20}}]}},{"key":"n1","key_as_string":"n1","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1,"total":{"value":1}}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":1},"aggs":{"prices":{"terms":{"field":"price","size":1},"aggs":{"total":{"sum":{"field":"price"}}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4,"total":{"value":40}}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3},"aggs":{"prices":{"terms":{"field":"price","size":1},"aggs":{"total":{"sum":{"field":"price"}}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4,"total":{"value":40}}]}},{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3,"total":{"value":15}}]}},{"key":"z","key_as_string":"z","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3,"total":{"value":15}}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":1},"aggs":{"prices":{"terms":{"field":"price","size":1},"aggs":{"total":{"sum":{"field":"price"}}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4,"total":{"value":40}}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3},"aggs":{"prices":{"terms":{"field":"price","size":1},"aggs":{"total":{"sum":{"field":"price"}}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4,"total":{"value":40}}]}},{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3,"total":{"value":15}}]}},{"key":"z","key_as_string":"z","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3,"total":{"value":15}}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"bad":{"terms":{"field":"absent"}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+{"error":{"type":"parse_exception","reason":"index d_local: parse error: unknown column: absent"},"status":400}
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE p0 (brand string, price int); INSERT INTO p0 (brand,price) VALUES ('y',10); CREATE TABLE d_divided type='distributed' local='p0' agent='127.0.0.1:9312:p1' agent='127.0.0.1:9312:p2' divide_remote_ranges='1';"
+––– output –––
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_divided/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3},"aggs":{"prices":{"terms":{"field":"price","size":1},"aggs":{"total":{"sum":{"field":"price"}}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"y","key_as_string":"y","doc_count":5,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":5,"total":{"value":50}}]}},{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3,"total":{"value":15}}]}},{"key":"z","key_as_string":"z","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3,"total":{"value":15}}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_key":"asc"}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"m1","key_as_string":"m1","doc_count":1},{"key":"m10","key_as_string":"m10","doc_count":1},{"key":"m100","key_as_string":"m100","doc_count":1}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_key":"desc"}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"z","key_as_string":"z","doc_count":3},{"key":"y","key_as_string":"y","doc_count":4},{"key":"x","key_as_string":"x","doc_count":3}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_key":"desc"}},"aggs":{"total":{"sum":{"field":"price"}},"prices":{"terms":{"field":"price","size":1,"order":{"_key":"desc"}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"z","key_as_string":"z","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}},{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4}]},"total":{"value":40}},{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"total":"desc"}},"aggs":{"total":{"sum":{"field":"price"}},"prices":{"terms":{"field":"price","size":1,"order":{"_key":"desc"}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4}]},"total":{"value":40}},{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}},{"key":"z","key_as_string":"z","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_local/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_count":"asc"}},"aggs":{"total":{"sum":{"field":"price"}},"prices":{"terms":{"field":"price","size":1,"order":{"_key":"desc"}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"m1","key_as_string":"m1","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}},{"key":"m10","key_as_string":"m10","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}},{"key":"m100","key_as_string":"m100","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_key":"asc"}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"m1","key_as_string":"m1","doc_count":1},{"key":"m10","key_as_string":"m10","doc_count":1},{"key":"m100","key_as_string":"m100","doc_count":1}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_key":"desc"}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"z","key_as_string":"z","doc_count":3},{"key":"y","key_as_string":"y","doc_count":4},{"key":"x","key_as_string":"x","doc_count":3}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_key":"desc"}},"aggs":{"total":{"sum":{"field":"price"}},"prices":{"terms":{"field":"price","size":1,"order":{"_key":"desc"}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"z","key_as_string":"z","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}},{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4}]},"total":{"value":40}},{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"total":"desc"}},"aggs":{"total":{"sum":{"field":"price"}},"prices":{"terms":{"field":"price","size":1,"order":{"_key":"desc"}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"y","key_as_string":"y","doc_count":4,"prices":{"buckets":[{"key":10,"key_as_string":"10","doc_count":4}]},"total":{"value":40}},{"key":"x","key_as_string":"x","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}},{"key":"z","key_as_string":"z","doc_count":3,"prices":{"buckets":[{"key":5,"key_as_string":"5","doc_count":3}]},"total":{"value":15}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_count":"asc"}},"aggs":{"total":{"sum":{"field":"price"}},"prices":{"terms":{"field":"price","size":1,"order":{"_key":"desc"}}}}}}}' | sed 's/.*"hits":\[\]},//'
+––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"m1","key_as_string":"m1","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}},{"key":"m10","key_as_string":"m10","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}},{"key":"m100","key_as_string":"m100","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}}]}},"status": 200}

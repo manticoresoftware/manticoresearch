@@ -76,6 +76,7 @@
 #include "daemon/partial_replace.h"
 #include "daemon/backup.h"
 #include "daemon/chat.h"
+#include "daemon/es_compat.h"
 #include "api_reply_stream.h"
 
 // services
@@ -195,7 +196,6 @@ static bool				g_bTelemetry = env_bool ( "MANTICORE_TELEMETRY" ).value_or ( true
 static bool				g_bAutoSchema = true;
 static bool				g_bNoChangeCwd = env_exists ( "MANTICORE_NO_CHANGE_CWD" );
 static bool				g_bCwdChanged = false;
-static CSphString		g_sKbnVersion;
 static bool				g_bAttrAutoconvStrict = false;
 
 // for CLang thread-safety analysis
@@ -787,6 +787,7 @@ bool AddGlobalListener ( const ListenerDesc_t& tDesc ) REQUIRES ( MainThread )
 #endif
 		tListener.m_iSock = sphCreateInetSocket ( tDesc );
 
+	AddEsNodeListener ( tDesc );
 	g_dListeners.Add ( tListener );
 	return true;
 }
@@ -16733,7 +16734,7 @@ void ConfigureSearchd ( const CSphConfig & hConf, bool bNeedPIDFile, bool bTestM
 
 	g_sMySQLVersion = hSearchd.GetStr ( "mysql_version_string", g_sMySQLVersion.cstr() );
 	sphinxexpr::MySQLVersion() = g_sMySQLVersion;
-	g_sKbnVersion = hSearchd.GetStr ( "kibana_version_string" );
+	SetKibanaVersion ( hSearchd.GetStr ( "kibana_version_string" ) );
 
 	AllowOnlyNot ( hSearchd.GetInt ( "not_terms_only_allowed", 0 )!=0 );
 	SetBooleanSimplify ( hSearchd.GetBool ( "boolean_simplify", CSphQuery::m_bDefaultSimplify ) );

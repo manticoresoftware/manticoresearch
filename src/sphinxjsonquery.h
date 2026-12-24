@@ -16,6 +16,8 @@
 #include "aggrexpr.h"
 #include "std/tdigest.h"
 
+#include <vector>
+
 class QueryParser_i;
 class StmtErrorReporter_i;
 class QueryProfile_c;
@@ -52,7 +54,15 @@ struct JsonAggr_t : public AggrSettings_t
 	mutable CSphVector<MadDeviationEntry_t> m_dMadDeviationScratch;
 
 	CSphString GetAliasName () const;
+
+	std::vector<JsonAggr_t> m_dNested;	///< aggregations computed inside every bucket of this one
+	int m_iAggrId = -1;					///< unique over all levels, names the expression of a bucket key
 };
+
+/// limit on the buckets of all parents which one nested aggregation may return
+static const int MAX_NESTED_BUCKETS = 65536;
+/// "size" of a terms aggregation which has nested ones, or is nested, and sets none
+static const int DEFAULT_TERMS_SIZE = 10;
 
 struct JsonDocField_t
 {

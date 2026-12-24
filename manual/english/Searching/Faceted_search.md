@@ -765,6 +765,37 @@ res, _, _ := apiClient.SearchAPI.Search(context.Background()).SearchRequest(*sea
 
 <!-- example Another_attribute -->
 
+### Nested aggregations
+
+In HTTP JSON requests an aggregation can contain other aggregations in its own `aggs` object. They are computed separately for every bucket of the outer one.
+
+* The outer aggregation and any nested one that has its own `aggs` must be `terms`, `histogram`, `date_histogram`, `range` or `date_range`.
+* The innermost ones can also be `min`, `max`, `sum` or `avg`.
+* Up to 5 levels are allowed.
+* One aggregation can return up to 65536 buckets counted over all of its parents. A request that needs more gets an error instead of partial results.
+* A `terms` aggregation with nested ones returns 10 buckets unless `size` says otherwise, ordered by the number of documents and then by key. Nested `terms` follow the same rules.
+* `filters`, `exclude_filters`, `zeroes` and `mode` cannot be used in nested aggregations.
+* `order` of a `terms` aggregation can name `_count`, `_key` (the value of the bucket) or a nested `min`, `max`, `sum` or `avg` aggregation, for example `"order": { "total": "desc" }`. `_key` can be used without nested aggregations too.
+
+```json
+POST /search
+{
+  "table": "products",
+  "limit": 0,
+  "aggs": {
+    "brands": {
+      "terms": { "field": "brand", "size": 5 },
+      "aggs": {
+        "colors": {
+          "terms": { "field": "color", "size": 2 },
+          "aggs": { "total": { "sum": { "field": "price" } } }
+        }
+      }
+    }
+  }
+}
+```
+
 ### Faceting by aggregation over another attribute
 
 Data can be faceted by aggregating another attribute or expression. For example if the documents contain both the brand id and name, we can return in facet the brand names, but aggregate the brand ids. This can be done by using `FACET {expr1} BY {expr2}`
@@ -780,7 +811,7 @@ INSERT INTO facetdemo(price, brand_id, title, brand_name, property, j, categorie
 (400, 10, 'Product Three One', 'Brand Ten', 'Four_Three', '{"prop1":69,"prop2":19,"prop3":"One"}', (13,14)),
 (855, 1, 'Product Seven Two', 'Brand One', 'Eight_Seven', '{"prop1":63,"prop2":78,"prop3":"One"}', (10,11,12)),
 (31, 9, 'Product Four One', 'Brand Nine', 'Ten_Four', '{"prop1":79,"prop2":42,"prop3":"One"}', (12,13,14));
---> 
+-->
 
 <!-- intro -->
 ##### SQL:

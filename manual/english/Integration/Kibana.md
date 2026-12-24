@@ -46,6 +46,9 @@
 ### Management
 - Go to **Management > Kibana** to customize settings like default time zones and visualization preferences.
 
+### Importing saved objects
+`/_bulk` actions whose index name starts with `.kibana`, and for which no table of that name exists, import saved objects: `index-pattern`, `visualization` and `dashboard`. Other object types are skipped.
+
 ## Limitations
 - Currently, Kibana version 7.6.0 is tested and recommended. Other 7.x versions may work but could cause issues. Versions 8.x are not supported.
 - The following Elasticsearch-specific field types are not supported:

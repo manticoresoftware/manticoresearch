@@ -729,6 +729,7 @@ struct CSphQuery
 
 	bool			m_bFacet = false;			///< whether this a facet query
 	bool			m_bFacetHead = false;
+	bool			m_bExactGroups = false;	///< nested aggregations need every group of every part
 	QueryRole_e		m_eQueryRole = QueryRole_e::NONE;	///< serialized physical-query role
 	FacetFilterTrait_t m_tFacetFilter;
 	int				m_iFacetResultOffset = -1;	///< internal deferred facet paging: restore requested offset after zero-bucket merge/order

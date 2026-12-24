@@ -522,20 +522,32 @@ static bool GetFields ( const FieldRequest_t & tReq, FieldBlob_t & tRes, DocHash
 }
 
 
-FieldRequest_t ParseAPICommandGetfield ( InputBuffer_c & tReq )
+bool ParseAPICommandGetfield ( InputBuffer_c & tReq, ISphOutputBuffer & tOut, FieldRequest_t & tArgs )
 {
-	FieldRequest_t tArgs;
 	// parse remote request
 	tArgs.m_sIndexes = tReq.GetString ();
 
-	tArgs.m_dFieldNames.Reset ( tReq.GetDword () );
+	DWORD uFields = tReq.GetDword ();
+	if ( uFields>INT_MAX || int64_t ( uFields )*sizeof(DWORD)>tReq.HasBytes() )
+	{
+		SendErrorReply ( tOut, "invalid field count %u", uFields );
+		return false;
+	}
+	tArgs.m_dFieldNames.Reset ( uFields );
 	for ( auto & sName : tArgs.m_dFieldNames )
 		sName = tReq.GetString ();
 
-	tArgs.m_dDocs.Resize ( tReq.GetDword () );
-	for ( auto & tDocID : tArgs.m_dDocs )
-		tDocID = tReq.GetUint64 ();
-	return tArgs;
+	// DocID_t is int64_t, same as SphAttr_t: GetQwords() already rejects a
+	// count whose 8-bytes-per-entry size exceeds what is left in the packet
+	// (and any earlier read failure, via its own tReq.GetError() check),
+	// same helper api_search.cpp and searchd_shard.cpp use for this shape.
+	int iDocs = 0;
+	if ( !tReq.GetQwords ( tArgs.m_dDocs, iDocs, tReq.HasBytes() / (int)sizeof(DocID_t) ) )
+	{
+		SendErrorReply ( tOut, "invalid or truncated request" );
+		return false;
+	}
+	return true;
 }
 
 void SendAPICommandGetfieldAnswer ( ISphOutputBuffer & tOut, FieldRequest_t& tRequest,
@@ -863,7 +875,9 @@ void HandleCommandGetField ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c &
 		return;
 
 	// parse request
-	auto tRequest = ParseAPICommandGetfield ( tReq );
+	FieldRequest_t tRequest;
+	if ( !ParseAPICommandGetfield ( tReq, tOut, tRequest ) )
+		return;
 
 	if ( tReq.GetError() )
 	{

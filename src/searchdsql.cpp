@@ -2137,11 +2137,36 @@ bool SqlParser_c::SetGroupbyLimit ( int64_t iLimit )
 	return true;
 }
 
+static void ResolveTableAlias ( CSphString & sExpr, const CSphString & sAlias, const CSphString & sTable );
+
+// for names of one column: in alias.`column` the lexer keeps the backticks, or some of them
+static void RemoveBackticks ( CSphString & sName )
+{
+	if ( !sName.cstr() || !strchr ( sName.cstr(), '`' ) )
+		return;
+
+	StringBuilder_c sResult;
+	for ( const char * p = sName.cstr(); *p; ++p )
+		if ( *p!='`' )
+			sResult.AppendRawChunk ( { p, 1 } );
+	sName = sResult.cstr();
+}
+
+
 bool SqlParser_c::AddDistinct ( SqlNode_t * pNewExpr, SqlNode_t * pStart, SqlNode_t * pEnd )
 {
 	CSphString sDistinct;
 	ToString ( sDistinct, *pNewExpr );
-	if ( !m_pQuery->m_sGroupDistinct.IsEmpty() && m_pQuery->m_sGroupDistinct!=sDistinct )
+	RemoveBackticks ( sDistinct );
+
+	// ORDER BY may name the column with the table alias and the select list without it, or the other way round
+	CSphString sNew = sDistinct, sPrevious = m_pQuery->m_sGroupDistinct;
+	if ( !m_pStmt->m_sTableAlias.IsEmpty() )
+	{
+		ResolveTableAlias ( sNew, m_pStmt->m_sTableAlias, CSphString() );
+		ResolveTableAlias ( sPrevious, m_pStmt->m_sTableAlias, CSphString() );
+	}
+	if ( !sPrevious.IsEmpty() && sPrevious!=sNew )
 	{
 		yyerror ( this, "too many COUNT(DISTINCT) clauses" );
 		return false;
@@ -3333,6 +3358,9 @@ bool SqlParser_c::AddOnFilter ( const SqlNode_t & tAttr1, const SqlNode_t & tAtt
 	ToString ( sAttr1, tAttr1 );
 	ToString ( sAttr2, tAttr2 );
 
+	RemoveBackticks ( sAttr1 );
+	RemoveBackticks ( sAttr2 );
+
 	if ( !SplitJoinedAttrName ( sAttr1, tOn.m_sIdx1, tOn.m_sAttr1, m_pParseError ) )
 		return false;
 
@@ -3673,6 +3701,18 @@ static void ResolveTableAlias ( CSphString & sExpr, const CSphString & sAlias, c
 				sResolved.AppendRawChunk ( FROMS ( "." ) );
 			}
 			p = pCopied = pDot+1;
+			if ( *p!='`' )
+				continue;
+
+			// alias.`column` names the column the way a plain `column` does, whose backticks the lexer cuts
+			const char * pColumnEnd = p+1;
+			while ( fnIsName ( *pColumnEnd ) )
+				++pColumnEnd;
+			if ( *pColumnEnd=='`' || !*pColumnEnd )
+			{
+				sResolved.AppendRawChunk ( { p+1, int ( pColumnEnd-p-1 ) } );
+				p = pCopied = *pColumnEnd ? pColumnEnd+1 : pColumnEnd;
+			}
 			continue;
 		}
 
@@ -3687,18 +3727,6 @@ static void ResolveTableAlias ( CSphString & sExpr, const CSphString & sAlias, c
 }
 
 
-// the lexer cuts the backticks of a quoted column, but not those of the column in alias.`column`
-static void UnquoteColumnName ( CSphString & sName )
-{
-	const int iLen = sName.Length();
-	if ( iLen<2 || sName.cstr()[0]!='`' || strchr ( sName.cstr()+1, '`' )!=sName.cstr()+iLen-1 )
-		return;
-
-	const CSphString sQuoted = sName;
-	sName.SetBinary ( sQuoted.cstr()+1, iLen-2 );
-}
-
-
 static void ResolveQueryAlias ( CSphQuery & tQuery, const CSphString & sAlias, const CSphString & sTable )
 {
 	auto fnResolve = [&sAlias, &sTable] ( CSphString & sExpr ) { ResolveTableAlias ( sExpr, sAlias, sTable ); };
@@ -3709,7 +3737,6 @@ static void ResolveQueryAlias ( CSphQuery & tQuery, const CSphString & sAlias, c
 		if ( tItem.m_sAlias==tItem.m_sExpr )
 		{
 			ResolveTableAlias ( tItem.m_sAlias, sAlias, CSphString() );
-			UnquoteColumnName ( tItem.m_sAlias );
 		}
 		fnResolve ( tItem.m_sExpr );
 
@@ -3726,9 +3753,9 @@ static void ResolveQueryAlias ( CSphQuery & tQuery, const CSphString & sAlias, c
 
 	for ( auto & tOn : tQuery.m_dOnFilters )
 	{
-		if ( tOn.m_sIdx1==sAlias )
+		if ( !strcasecmp ( tOn.m_sIdx1.scstr(), sAlias.cstr() ) )
 			tOn.m_sIdx1 = sTable;
-		if ( tOn.m_sIdx2==sAlias )
+		if ( !strcasecmp ( tOn.m_sIdx2.scstr(), sAlias.cstr() ) )
 			tOn.m_sIdx2 = sTable;
 	}
 
@@ -3763,7 +3790,9 @@ static void ResolveTableAliases ( CSphVector<SqlStmt_t> & dStmt )
 			continue;
 
 		const CSphQuery & tHeadQuery = pHead->m_tQuery;
-		const CSphString sTable = tHeadQuery.m_sJoinIdx.IsEmpty() ? CSphString() : tHeadQuery.m_sIndexes;
+		// lower case as the search makes the list of tables
+		CSphString sTable = tHeadQuery.m_sJoinIdx.IsEmpty() ? CSphString() : tHeadQuery.m_sIndexes;
+		sTable.ToLower();
 		ResolveQueryAlias ( tStmt.m_tQuery, pHead->m_sTableAlias, sTable );
 
 		if ( tStmt.m_eStmt==STMT_UPDATE )
@@ -4207,8 +4236,6 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 		return eNext == ParseResult_e::PARSE_OK;
 	}
 
-	ResolveTableAliases ( dStmt );
-
 	int iFilterStart = 0;
 	int iFilterCount = 0;
 	ARRAY_FOREACH ( iStmt, dStmt )
@@ -4316,6 +4343,9 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 
 	if ( !tParser.SetupScroll(sError) )
 		return false;
+
+	// only now is the text of the select list stored
+	ResolveTableAliases ( dStmt );
 
 	bool bGotFacet = SetupFacets ( dStmt, sError );
 	if ( !sError.IsEmpty() )

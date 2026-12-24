@@ -24,3 +24,12 @@ touch /var/lib/manticore/b/discard.marker; stdbuf -oL searchd --stopwait >/dev/n
 1
 1
 0
+––– comment –––
+The same at a start of the daemon: a name with a dot has an encoded directory, which is still the one of the table
+––– input –––
+d=/var/lib/manticore; mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE system.odd(f text); INSERT INTO system.odd VALUES (1,'one')" 2>&1; D=$(ls -d $d/@manticore_u_*); echo $D | wc -w; touch $D/discard.marker; mkdir $d/left; touch $d/left/left.meta $d/left/discard.marker; chown -R $(stat -c %U:%G $d) $d/left; stdbuf -oL searchd --stopwait >/dev/null; stdbuf -oL searchd $SEARCHD_FLAGS >/dev/null; sleep 5; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM system.odd" 2>&1; ls $D | grep -c marker; ls $d | grep -c '^left$'
+––– output –––
+1
+1
+0
+0

@@ -25,7 +25,15 @@ searchd
 <sphinxql>SELECT `t`.`price`, t.price*2 AS twice FROM products AS t WHERE t.price IN (10,20,30) AND `t`.`gid`&gt;0 ORDER BY t.price DESC, t.id ASC</sphinxql>
 <sphinxql>SELECT alias.gid, count(distinct alias.price), sum(alias.price*2) FROM products alias GROUP BY alias.gid ORDER BY alias.gid ASC</sphinxql>
 <sphinxql>SELECT t.gid, t.price, count(*) c FROM products t GROUP BY t.gid WITHIN GROUP ORDER BY t.price DESC HAVING c&gt;1</sphinxql>
-<sphinxql>SELECT t.gid, avg(t.price) a FROM products t GROUP BY t.gid HAVING a&gt;20 ORDER BY t.gid ASC</sphinxql>
+<!-- a quoted column after the alias, in every clause -->
+<sphinxql>SELECT `t`.`price`, t.`gid` FROM products t WHERE `t`.`gid`&gt;1 ORDER BY `t`.`price` DESC</sphinxql>
+<sphinxql>SELECT t.price, t.`gid` FROM products t WHERE `t`.`gid`&gt;0 ORDER BY t.`gid` DESC, `t`.`price` ASC</sphinxql>
+<sphinxql>SELECT `t`.`gid`, count(*) c, sum(`t`.`price`) s FROM products t GROUP BY `t`.`gid` WITHIN GROUP ORDER BY `t`.`price` DESC HAVING c&gt;0 ORDER BY `t`.`gid` DESC</sphinxql>
+<sphinxql>SELECT count(distinct `t`.`gid`) FROM products t</sphinxql>
+<sphinxql>SELECT `t`.`gid`, group_concat(`t`.`price`), count(distinct t.`price`) FROM products t GROUP BY t.`gid` ORDER BY count(distinct `t`.`price`) DESC</sphinxql>
+<sphinxql>SELECT `t`.`id` FROM products t ORDER BY `t`.`id` ASC FACET `t`.`gid` ORDER BY `t`.`gid` DESC;</sphinxql>
+<sphinxql>UPDATE products t SET `t`.`price`=30 WHERE `t`.`id`=3</sphinxql>
+<sphinxql>SELECT t.id FROM products t WHERE `t`.`nosuch`&gt;1</sphinxql>
 <sphinxql>SELECT t.id FROM products t ORDER BY t.id ASC FACET t.gid ORDER BY t.gid ASC;</sphinxql>
 <sphinxql>SELECT t.id, t.j.name FROM products t WHERE t.j.name='t.price'</sphinxql>
 <!-- a key of a JSON path named like the alias is not an alias -->
@@ -35,6 +43,8 @@ searchd
 <sphinxql>CREATE TABLE groups ( name string )</sphinxql>
 <sphinxql>INSERT INTO groups VALUES (1,'fruit'), (2,'other')</sphinxql>
 <sphinxql>SELECT t.id, groups.name FROM products t INNER JOIN groups ON t.gid=groups.id WHERE t.price&gt;10 ORDER BY t.id ASC</sphinxql>
+<sphinxql>SELECT p.id FROM Products p INNER JOIN groups ON p.gid=groups.id ORDER BY p.id ASC</sphinxql>
+<sphinxql>SELECT `P`.`id`, groups.name FROM Products P INNER JOIN groups ON `P`.`gid`=`groups`.`id` WHERE `P`.`price`&gt;10 ORDER BY `P`.`id` ASC</sphinxql>
 <sphinxql>UPDATE products t SET price=11 WHERE t.id=1</sphinxql>
 <sphinxql>UPDATE products AS t SET t.gid=3 WHERE t.price=11</sphinxql>
 <sphinxql>SELECT id, price, gid FROM products ORDER BY id ASC</sphinxql>
@@ -156,6 +166,22 @@ searchd
 <query endpoint="sql" method="post">query=CREATE TABLE copy5 LIKE viahttp WITH DATA</query>
 <query endpoint="sql" method="post">query=SHOW TABLES</query>
 <sphinxql>SHOW TABLES LIKE 'viahttp'</sphinxql>
+<!-- the data directory is shared with later tests, which make tables of the same names -->
+<sphinxql>DROP TABLE dist</sphinxql>
+<sphinxql>DROP TABLE big</sphinxql>
+<sphinxql>DROP TABLE bigmoved</sphinxql>
+<sphinxql>DROP TABLE copy1</sphinxql>
+<sphinxql>DROP TABLE copy4</sphinxql>
+<sphinxql>DROP TABLE copy5</sphinxql>
+<sphinxql>DROP TABLE groups</sphinxql>
+<sphinxql>DROP TABLE l2</sphinxql>
+<sphinxql>DROP TABLE pq1</sphinxql>
+<sphinxql>DROP TABLE pq2</sphinxql>
+<sphinxql>DROP TABLE products</sphinxql>
+<sphinxql>DROP TABLE txn2</sphinxql>
+<sphinxql>DROP TABLE viahttp</sphinxql>
+<sphinxql>DROP TABLE with</sphinxql>
+<sphinxql>SHOW TABLES</sphinxql>
 </queries>
 
 </test>

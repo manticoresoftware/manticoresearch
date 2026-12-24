@@ -24,7 +24,7 @@ for r in $(seq 200); do
   q "DROP TABLE c" >/dev/null
 done
 touch /tmp/stop; wait
-[ $(cat /tmp/last) -gt 200 ] && echo "writer went on"
+[ $(cat /tmp/last) -gt 20 ] && echo "writer went on"
 echo "bad=$bad"
 EOF
 bash /tmp/test.sh

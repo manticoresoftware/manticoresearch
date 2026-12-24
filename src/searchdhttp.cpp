@@ -1392,9 +1392,9 @@ protected:
 			return nullptr;
 		}
 
-		// the one statement besides SELECT that this endpoint takes: clients rename tables through it,
+		// the statements besides SELECT that this endpoint takes: clients rename and copy tables through it,
 		// and get the reply of mode=raw
-		if ( m_dStmt.GetLength()==1 && m_dStmt[0].m_eStmt==STMT_RENAME_TABLE )
+		if ( m_dStmt.GetLength()==1 && ( m_dStmt[0].m_eStmt==STMT_RENAME_TABLE || ( m_dStmt[0].m_eStmt==STMT_CREATE_TABLE_LIKE && m_dStmt[0].m_tCreateTable.m_bWithData ) ) )
 		{
 			ReplyAsRawSql ( FromStr ( *pRawQl ) );
 			return nullptr;

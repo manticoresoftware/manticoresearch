@@ -1,0 +1,54 @@
+––– comment –––
+A RENAME beside a BACKUP of the same table: a BACKUP which starts during a RENAME waits for it and fails, a RENAME during a BACKUP is refused, and no row is lost.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { timeout 60 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+d=/var/lib/manticore
+# the wordforms file of a table becomes a pipe: whoever copies the table waits there until the file is fed
+slow_table() {
+  echo 'foo => bar' >/tmp/wf
+  q "CREATE TABLE $1(f text) wordforms='/tmp/wf'; INSERT INTO $1 VALUES (1,'foo'),(2,'baz')"
+  f=$(ls $d/$1/*.txt | head -1); cp $f /tmp/wf.keep; rm $f; mkfifo $f; chmod 666 $f; echo $f >/tmp/pipe.$1
+}
+start() { rm -f /tmp/$1.rc; ( q "$2" >/tmp/$1.out; echo $? >/tmp/$1.rc ) & sleep 1; }
+running() { test -e /tmp/$1.rc || echo "$1 still runs"; }
+# feeds the pipe of the table $2 until the statement $1 ends
+finish() {
+  f=$(cat /tmp/pipe.$2)
+  for i in $(seq 100); do [ -e /tmp/$1.rc ] && break; [ -p $f ] && timeout 1 sh -c "cat /tmp/wf.keep >$f"; sleep 0.1; done
+  sed 's/.*: //' /tmp/$1.out; echo "rc=$(cat /tmp/$1.rc)"
+}
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; slow_table a; mkdir -p /tmp/bk1 /tmp/bk2
+––– output –––
+––– input –––
+. /tmp/lib.sh; start rename "ALTER TABLE a RENAME b"; start backup "BACKUP TABLE a TO /tmp/bk1"; running rename; running backup
+––– output –––
+rename still runs
+backup still runs
+––– input –––
+. /tmp/lib.sh; finish rename a
+––– output –––
+rc=0
+––– input –––
+. /tmp/lib.sh; finish backup a; q "SELECT count(*) FROM b"; ls $d | grep -cx a
+––– output –––
+table 'a' cannot be frozen
+rc=1
+2
+0
+––– input –––
+. /tmp/lib.sh; slow_table z; start backup "BACKUP TABLE z TO /tmp/bk2"; q "ALTER TABLE z RENAME e" | sed 's/.*: //'; running backup
+––– output –––
+table 'z' is frozen, can not issue RENAME
+backup still runs
+––– input –––
+. /tmp/lib.sh; finish backup z | tail -1; ls /tmp/bk2/backup-*/data/z/*.meta | wc -l; rm $(cat /tmp/pipe.z); cp /tmp/wf.keep $(cat /tmp/pipe.z); q "ALTER TABLE z RENAME e"; q "SELECT count(*) FROM e"
+––– output –––
+rc=0
+1
+2

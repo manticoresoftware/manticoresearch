@@ -641,6 +641,48 @@ static ESphAddIndex ConfiglessPreloadIndex ( const IndexDesc_t & tIndex, StrVec_
 }
 
 
+static CSphString GetDiscardMarker ( const CSphString & sDir );
+
+
+// what a RENAME or a copy left when the daemon died. The config says which directories are tables
+static void RemoveUnfinishedTableDirs () REQUIRES_SHARED ( g_tCfgIndexesLock )
+{
+	// not always the name of the table: names with special characters are encoded
+	sph::StringSet hTableDirs;
+	for ( const IndexDesc_t & tIndex : g_dCfgIndexes )
+	{
+		CSphString sDirName = sphGetExistingConfiglessTablePath ( g_sDataDir, tIndex.m_sName );
+		StripPath ( sDirName );
+		hTableDirs.Add ( sDirName );
+	}
+
+	for ( const CSphString & sFound : FindFiles ( SphSprintf ( "%s/*", g_sDataDir.cstr() ).cstr(), true ) )
+	{
+		// directories are found with a slash at the end, which would leave no name to look for
+		if ( !sFound.Ends ( "/" ) )
+			continue;
+
+		const CSphString sDir = sFound.SubString ( 0, sFound.Length()-1 );
+		if ( !sphIsReadable ( GetDiscardMarker ( sDir ) ) )
+			continue;
+
+		CSphString sDirName = sDir;
+		StripPath ( sDirName );
+		if ( hTableDirs[sDirName] )
+		{
+			::unlink ( GetDiscardMarker ( sDir ).cstr() );
+			continue;
+		}
+
+		CSphString sError;
+		if ( DeleteTableDirFiles ( sDir, sError ) )
+			sphInfo ( "removed the directory '%s', left by an unfinished RENAME or copy of a table", sDir.cstr() );
+		else
+			sphWarning ( "failed to remove the directory of an unfinished table: %s", sError.cstr() );
+	}
+}
+
+
 // load indexes got from JSON config on daemon indexes preload (part of ConfigureAndPreload work done here)
 // ServiceMain -> ConfigureAndPreload -> ConfigureAndPreloadConfiglessIndexes
 void ConfigureAndPreloadConfiglessIndexes ( int & iValidIndexes, int & iCounter ) REQUIRES ( MainThread )
@@ -648,6 +690,7 @@ void ConfigureAndPreloadConfiglessIndexes ( int & iValidIndexes, int & iCounter 
 	// assume g_dCfgIndexes has all locals, then all distributed. Otherwise, distr with yet invisible local agents will fail to load!
 	assert ( IsConfigless() );
 	SccRL_t tCfgRLock { g_tCfgIndexesLock };
+	RemoveUnfinishedTableDirs();
 	for ( const IndexDesc_t & tIndex : g_dCfgIndexes )
 	{
 		CSphString sError;
@@ -1355,6 +1398,8 @@ StrVec_t GetTablesOfFiles ( const CSphString & sPathToIndex )
 bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError, bool bLink )
 {
 	CSphString sPath, sNewIndexPath;
+	// should the daemon be killed now, this tells why a directory is there
+	sphInfo ( "copying the files of '%s' into the directory of table '%s'", sPathToIndex.cstr(), sIndex.cstr() );
 	if ( !PrepareDirForNewIndex ( sPath, sNewIndexPath, sIndex, sError ) )
 		return false;
 
@@ -1373,12 +1418,12 @@ bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex
 			::rmdir ( GetPathOnly ( sNewIndexPath ).cstr() ); // stays when it holds anything
 	});
 
-	StrVec_t dFoundFiles = FindImportFiles ( sPathToIndex );
-
 	// removed by the caller once the table is in the config
 	if ( !MarkForDiscard ( GetPathOnly ( sNewIndexPath ), sError ) )
 		return false;
 	dWipe.Add ( GetDiscardMarker ( GetPathOnly ( sNewIndexPath ) ) );
+
+	StrVec_t dFoundFiles = FindImportFiles ( sPathToIndex );
 
 	// checks for source index
 	if ( !dFoundFiles.GetLength() )

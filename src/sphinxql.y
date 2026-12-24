@@ -715,7 +715,9 @@ opt_alias:
 
 distinct_joined_col:
 	TOK_SUBKEY
+	| TOK_BACKTICKED_SUBKEY
 	| distinct_joined_col TOK_SUBKEY	{ $$ = $1; $$.m_iEnd = $2.m_iEnd; }
+	| distinct_joined_col TOK_BACKTICKED_SUBKEY	{ $$ = $1; $$.m_iEnd = $2.m_iEnd; }
 	;
 
 distinct_ident:

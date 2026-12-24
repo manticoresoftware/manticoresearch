@@ -151,7 +151,11 @@ static bool LockAllRows ( const CSphString & sIndex, const cServedIndexRefPtr_c 
 	while ( true )
 	{
 		const bool bWasInBackup = IsTableInBackup ( sIndex );
-		if ( pRt->LockFileState ( dIndexFiles ).m_bFilesCurrent )
+		const FileLock_t tLock = pRt->LockFileState ( dIndexFiles );
+		// nothing was locked: EnableSave() here would release the freeze of RENAME
+		if ( !tLock.m_bLocked )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
+		if ( tLock.m_bFilesCurrent )
 			return true;
 
 		pRt->EnableSave();

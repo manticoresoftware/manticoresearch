@@ -10,6 +10,8 @@
 
 #include "replace_select.h"
 
+#include "partial_replace.h"
+
 #include "search_handler.h"
 #include "attribute.h"
 #include "client_task_info.h"
@@ -37,6 +39,8 @@ struct CopyPlan_t
 {
 	StrVec_t			m_dColumns;
 	CSphVector<int>		m_dSource;
+	CSphVector<ESphAttr>	m_dFrom;
+	CSphVector<ESphAttr>	m_dTo;
 };
 
 }
@@ -192,10 +196,39 @@ static const char * GetTypeName ( ESphAttr eType )
 	case SPH_ATTR_INT64SET: return "mva64";
 	case SPH_ATTR_FLOAT_VECTOR: return "float_vector";
 	case SPH_ATTR_FLOAT_VECTOR_ARRAY: return "float_vector_array";
+	case SPH_ATTR_JSON_FIELD_PTR: return "json";
 	default: return "unsupported";
 	}
 }
 
+static CSphString TypeMismatch ( const CSphString & sColumn, ESphAttr eFrom, ESphAttr eTo )
+{
+	return SphSprintf ( "Column type mismatch: '%s' is %s but target expects %s", sColumn.cstr(), GetTypeName ( eFrom ), GetTypeName ( eTo ) );
+}
+
+// whether the values of a listed column may be tried; each one still has to fit the target without loss
+static bool CanConvert ( ESphAttr eFrom, ESphAttr eTo )
+{
+	switch ( eFrom )
+	{
+	case SPH_ATTR_INTEGER:
+	case SPH_ATTR_BIGINT:
+	case SPH_ATTR_FLOAT:
+	case SPH_ATTR_BOOL:
+	case SPH_ATTR_STRING:
+	case SPH_ATTR_TIMESTAMP:
+	case SPH_ATTR_JSON:
+	case SPH_ATTR_JSON_FIELD_PTR:
+	case SPH_ATTR_UINT32SET:
+	case SPH_ATTR_INT64SET:
+	case SPH_ATTR_FLOAT_VECTOR:
+		return eTo!=SPH_ATTR_FLOAT_VECTOR_ARRAY;
+	default:
+		return eFrom==eTo;
+	}
+}
+
+// for SELECT *, where the columns have to be of the same kind
 static bool CanCopy ( ESphAttr eFrom, ESphAttr eTo )
 {
 	// numbers convert as an INSERT of them would
@@ -267,13 +300,15 @@ static bool MakeCopyPlan ( const SqlStmt_t & tStmt, const ISphSchema & tResult, 
 		int iAttr = bByName ? dResult[iSource] : dResult[i];
 		ESphAttr eFrom = GetStorageType ( tResult.GetAttr(iAttr).m_eAttrType );
 		ESphAttr eTo = dTarget[iTarget].m_eType;
-		if ( !CanCopy ( eFrom, eTo ) )
+		if ( !( SelectsAll ( tStmt.m_tQuery ) ? CanCopy ( eFrom, eTo ) : CanConvert ( eFrom, eTo ) ) )
 		{
-			sError.SetSprintf ( "Column type mismatch: '%s' is %s but target expects %s", sName.cstr(), GetTypeName ( eFrom ), GetTypeName ( eTo ) );
+			sError = TypeMismatch ( sName, eFrom, eTo );
 			return false;
 		}
 
 		tPlan.m_dSource.Add ( iAttr );
+		tPlan.m_dFrom.Add ( eFrom );
+		tPlan.m_dTo.Add ( eTo );
 	}
 
 	return true;
@@ -325,6 +360,25 @@ static SqlInsert_t GetInsertValue ( const CSphMatch & tMatch, const CSphColumnIn
 		return tValue;
 	}
 
+	case SPH_ATTR_JSON_FIELD_PTR:
+	{
+		// a key which the document doesn't have gives NULL
+		const auto * pField = (const BYTE*)tMatch.GetAttr ( tLoc );
+		auto dField = sphUnpackPtrAttr ( pField );
+		const ESphJsonType eType = pField ? ESphJsonType ( *dField.first++ ) : JSON_NULL;
+		if ( eType==JSON_NULL )
+		{
+			tValue.m_iType = SqlInsert_t::TOK_NULL;
+			return tValue;
+		}
+
+		JsonEscapedBuilder sJson;
+		sphJsonFieldFormat ( sJson, dField.first, eType, false, true );
+		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
+		tValue.m_sVal = sJson.cstr();
+		return tValue;
+	}
+
 	case SPH_ATTR_JSON_PTR:
 	{
 		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
@@ -332,7 +386,7 @@ static SqlInsert_t GetInsertValue ( const CSphMatch & tMatch, const CSphColumnIn
 		if ( pJson )
 		{
 			JsonEscapedBuilder sJson;
-			sphJsonFormat ( sJson, sphUnpackPtrAttr ( pJson ).first );
+			sphJsonFormat ( sJson, sphUnpackPtrAttr ( pJson ).first, true );
 			tValue.m_sVal = sJson.cstr();
 		}
 		return tValue;
@@ -387,8 +441,16 @@ static bool WriteRows ( const SqlStmt_t & tStmt, const CopyPlan_t & tPlan, const
 	tReplace.m_dInsertValues.Reserve ( tReplace.m_iRowsAffected*tReplace.m_iSchemaSz );
 	const bool bComputedId = ComputesId ( tStmt.m_tQuery );
 	for ( const CSphMatch & tMatch : dMatches )
-		for ( int iAttr : tPlan.m_dSource )
-			tReplace.m_dInsertValues.Add ( GetInsertValue ( tMatch, tSchema.GetAttr ( iAttr ), bComputedId ) );
+		ARRAY_FOREACH ( i, tPlan.m_dSource )
+		{
+			SqlInsert_t & tValue = tReplace.m_dInsertValues.Add();
+			tValue = GetInsertValue ( tMatch, tSchema.GetAttr ( tPlan.m_dSource[i] ), bComputedId );
+			if ( tPlan.m_dFrom[i]!=tPlan.m_dTo[i] && !ConvertToColumnType ( tValue, tPlan.m_dTo[i], true ) )
+			{
+				sError = TypeMismatch ( tPlan.m_dColumns[i], tPlan.m_dFrom[i], tPlan.m_dTo[i] );
+				return false;
+			}
+		}
 
 	std::unique_ptr<StmtErrorReporter_i> pReporter ( CreateHttpErrorReporter() );
 	sphHandleMysqlInsert ( *pReporter, tReplace );

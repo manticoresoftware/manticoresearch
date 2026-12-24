@@ -554,13 +554,13 @@ If you attempt to INSERT/REPLACE multiple rows with different, incompatible valu
 
 The auto schema mechanism does not support creating tables with vector fields (fields of type `float_vector`) used for [KNN](../../Searching/KNN.md#Configuring-a-table-for-KNN-search) (K-Nearest Neighbors) similarity search. To use vector fields in your table, you must explicitly create the table with a schema that defines these fields. If you need to store vector data in a regular table without KNN search capability, you can store it as a JSON array using the standard JSON syntax, for example: `INSERT INTO table_name (vector_field) VALUES ('[1.0, 2.0, 3.0]')`.
 
-Also, the following formats of dates will be recognized and converted to timestamps while all other date formats will be treated as strings:
-- `%Y-%m-%dT%H:%M:%E*S%Z`
-- `%Y-%m-%d'T'%H:%M:%S%Z`
-- `%Y-%m-%dT%H:%M:%E*S`
-- `%Y-%m-%dT%H:%M:%s`
-- `%Y-%m-%dT%H:%M`
+In JSON requests (`/insert`, `/replace`, `/_bulk` and the Elasticsearch-like endpoints), a string in one of these formats creates a `timestamp` column:
+- `%Y-%m-%d`
 - `%Y-%m-%dT%H`
+- `%Y-%m-%dT%H:%M`
+- `%Y-%m-%dT%H:%M:%S`, with or without milliseconds (`.123`)
+
+Any other string is stored as text. This includes a value with a time zone (`Z` or `+02:00`) and a date and time separated by a space instead of `T`. In SQL `INSERT` and `REPLACE`, a date in quotes creates a `text` column. A column named `@timestamp` is a `timestamp` in both cases.
 
 
 A negative integer creates a `bigint` column, and a list with a negative integer creates a `multi64` column, as `int` and `multi` are unsigned. A JSON `true` or `false` creates a `bool` column. A column which is `null` in every row of the first request is not created.

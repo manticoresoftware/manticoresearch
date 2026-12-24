@@ -3846,6 +3846,8 @@ static bool ParseMetaLine ( const char * sLine, BulkDoc_t & tDoc, CSphString & s
 		return false;
 
 	tDoc.m_sIndex = tIndex.StrVal();
+	if ( !strchr ( tDoc.m_sIndex.cstr(), ':' ) )
+		CanonicalizeIndexName ( tDoc.m_sIndex );
 
 	JsonObj_c tId = tAction.GetItem ( "_id" );
 	if ( tId )

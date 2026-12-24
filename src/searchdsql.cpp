@@ -563,6 +563,8 @@ public:
 	/// (i think there should be a simpler way to track these though)
 	void			SetSelect ( SqlNode_t * pStart, SqlNode_t * pEnd=NULL );
 	bool			AddSchemaItem ( SqlNode_t * pNode );
+	void			AddQuotedSchemaItem ( const SqlNode_t & tNode );
+	bool			HasQuotedColumns() const { return m_bQuotedColumns; }
 	bool			SetPartialReplace ( const SqlNode_t & tSet );
 	void			RejectSet ( const SqlNode_t & tSet );
 	bool			SetMatch ( const SqlNode_t & tValue );
@@ -672,6 +674,7 @@ private:
 	StrVec_t					m_dReplaceSubkeys;	///< the table of a target like system.t
 	CSphString					m_sReplaceCluster;
 	bool						m_bMatchClause = false;
+	bool						m_bQuotedColumns = false;
 	bool						m_bJoinMatchClause = false;
 	int							m_iTextStmt = -1;	///< the statement whose text was begun last
 	BYTE						m_uSyntaxFlags = 0;
@@ -765,6 +768,7 @@ void SqlParser_c::PushQuery ()
 	m_pQuery->m_eCollation = m_eCollation;
 
 	m_bMatchClause = false;
+	m_bQuotedColumns = false;
 	m_bCollectOrderBy = false;
 }
 
@@ -2288,6 +2292,13 @@ bool SqlParser_c::AddSchemaItem ( YYSTYPE * pNode )
 	CSphString sItem;
 	sItem.SetBinary ( m_pBuf + pNode->m_iStart, pNode->m_iEnd - pNode->m_iStart );
 	return m_pStmt->AddSchemaItem ( sItem.cstr() );
+}
+
+
+void SqlParser_c::AddQuotedSchemaItem ( const SqlNode_t & tNode )
+{
+	m_bQuotedColumns = true;
+	m_pStmt->AddSchemaItem ( ToStringUnescape ( tNode ).cstr() );
 }
 
 

@@ -175,6 +175,535 @@ searchd
 <sphinxql ignore="duration_seconds">replace into system.a2(id,gid) select id,gid+1 as gid from system.a1</sphinxql>
 <sphinxql>select * from system.a2 order by id asc</sphinxql>
 <sphinxql ignore="duration_seconds">replace into system.a1(id,gid) select id,gid from system.a1</sphinxql>
+<!-- listed columns: values take the type of the target column when nothing is lost -->
+<sphinxql>create table pair_s(i int, huge bigint, half float, whole float, b bool, ts timestamp, num string, word string, j json, m multi)</sphinxql>
+<sphinxql>insert into pair_s values(1,7,5000000000,2.5,3.0,1,100,'12','abc','{"a":4}',(1,2))</sphinxql>
+<sphinxql>create table pair_t(i int, big bigint, fl float, b bool, ts timestamp, s string, j json, m multi, mb multi64)</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,1 from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,b) select id,1 from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,ts) select id,i from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,floor(half) from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,whole from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,half from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,huge from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,num from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,word from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,j from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,big) select id,ts from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,fl) select id,b from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,fl) select id,num from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,fl) select id,word from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,b) select id,i from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,b) select id,b from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,s) select id,i from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,s) select id,half from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,s) select id,m from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,s) select id,j from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,j) select id,i from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,j) select id,word from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,m) select id,i from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,m) select id,num from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,mb) select id,m from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,m) select id,huge from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,m) select id,word from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,s) select id,j.a from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,j.a from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i) select id,j.nokey from pair_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t</sphinxql>
+<sphinxql>truncate table pair_t</sphinxql>
+<!-- an empty string is zero -->
+<sphinxql>create table empty_s ( s string )</sphinxql>
+<sphinxql>insert into empty_s values ( 1, '' ), ( 2, '1' )</sphinxql>
+<sphinxql ignore="duration_seconds">replace into pair_t(id,i,big,fl,b,ts,s,j) select id,s,s,s,s,s,s,'' from empty_s</sphinxql>
+<sphinxql>select id,i,big,fl,b,ts,s,j,m,mb from pair_t order by id asc</sphinxql>
+
+<!-- the limits of the integer types as numbers, strings and JSON values: a value is stored as it is or refused -->
+<sphinxql>create table lim_s(n bigint, s string, j json)</sphinxql>
+<sphinxql>insert into lim_s values (1,4294967295,'4294967295','{"v":4294967295}'), (2,4294967296,'4294967296','{"v":4294967296}'), (3,-1,'-1','{"v":-1}'), (4,9223372036854775807,'9223372036854775807','{"v":9223372036854775807}'), (5,9223372036854775808,'9223372036854775808','{"v":9223372036854775808}'), (6,-9223372036854775808,'-9223372036854775808','{"v":-9223372036854775808}')</sphinxql>
+<sphinxql>select id,n,s,j from lim_s order by id asc</sphinxql>
+<sphinxql>create table lim_t(i int, big bigint, fl float, b bool, s string, m multi, mb multi64)</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,n from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,n from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,n from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,n from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,n from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,n from lim_s where id=6</sphinxql>
+<sphinxql>select id,i from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,s from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,s from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,s from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,s from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,s from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,s from lim_s where id=6</sphinxql>
+<sphinxql>select id,i from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,j.v from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,j.v from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,j.v from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,j.v from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,j.v from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,i) select id,j.v from lim_s where id=6</sphinxql>
+<sphinxql>select id,i from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,n from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,n from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,n from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,n from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,n from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,n from lim_s where id=6</sphinxql>
+<sphinxql>select id,big from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,s from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,s from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,s from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,s from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,s from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,s from lim_s where id=6</sphinxql>
+<sphinxql>select id,big from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,j.v from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,j.v from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,j.v from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,j.v from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,j.v from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,big) select id,j.v from lim_s where id=6</sphinxql>
+<sphinxql>select id,big from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,n from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,n from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,n from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,n from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,n from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,n from lim_s where id=6</sphinxql>
+<sphinxql>select id,fl from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,s from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,s from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,s from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,s from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,s from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,s from lim_s where id=6</sphinxql>
+<sphinxql>select id,fl from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,j.v from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,j.v from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,j.v from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,j.v from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,j.v from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,fl) select id,j.v from lim_s where id=6</sphinxql>
+<sphinxql>select id,fl from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,n from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,n from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,n from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,n from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,n from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,n from lim_s where id=6</sphinxql>
+<sphinxql>select id,b from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,s from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,s from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,s from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,s from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,s from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,s from lim_s where id=6</sphinxql>
+<sphinxql>select id,b from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,j.v from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,j.v from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,j.v from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,j.v from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,j.v from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,b) select id,j.v from lim_s where id=6</sphinxql>
+<sphinxql>select id,b from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,n from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,n from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,n from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,n from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,n from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,n from lim_s where id=6</sphinxql>
+<sphinxql>select id,s from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,s from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,s from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,s from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,s from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,s from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,s from lim_s where id=6</sphinxql>
+<sphinxql>select id,s from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,j.v from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,j.v from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,j.v from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,j.v from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,j.v from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,s) select id,j.v from lim_s where id=6</sphinxql>
+<sphinxql>select id,s from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,n from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,n from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,n from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,n from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,n from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,n from lim_s where id=6</sphinxql>
+<sphinxql>select id,m from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,s from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,s from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,s from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,s from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,s from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,s from lim_s where id=6</sphinxql>
+<sphinxql>select id,m from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,j.v from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,j.v from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,j.v from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,j.v from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,j.v from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,m) select id,j.v from lim_s where id=6</sphinxql>
+<sphinxql>select id,m from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,n from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,n from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,n from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,n from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,n from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,n from lim_s where id=6</sphinxql>
+<sphinxql>select id,mb from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,s from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,s from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,s from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,s from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,s from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,s from lim_s where id=6</sphinxql>
+<sphinxql>select id,mb from lim_t order by id asc</sphinxql>
+<sphinxql>truncate table lim_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,j.v from lim_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,j.v from lim_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,j.v from lim_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,j.v from lim_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,j.v from lim_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into lim_t(id,mb) select id,j.v from lim_s where id=6</sphinxql>
+<sphinxql>select id,mb from lim_t order by id asc</sphinxql>
+
+<!-- numbers written in strings -->
+<sphinxql>create table str_s(s string)</sphinxql>
+<sphinxql>insert into str_s values (1,' -5'), (2,'\t-5'), (3,'\n-5'), (4,' 5 '), (5,'+5'), (6,'0x10'), (7,'nan'), (8,'inf'), (9,'1e3'), (10,'16777217.0'), (11,'1.00000001'), (12,'1e39'), (13,'1e-50'), (14,'1969-12-31T00:00:00'), (15,'')</sphinxql>
+<sphinxql>create table str_t(i int, big bigint, fl float, b bool, ts timestamp, m multi, v float_vector)</sphinxql>
+<sphinxql>truncate table str_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=9</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=10</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=11</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=12</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=13</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=14</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,i) select id,s from str_s where id=15</sphinxql>
+<sphinxql>select id,i from str_t order by id asc</sphinxql>
+<sphinxql>truncate table str_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=9</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=10</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=11</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=12</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=13</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=14</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,big) select id,s from str_s where id=15</sphinxql>
+<sphinxql>select id,big from str_t order by id asc</sphinxql>
+<sphinxql>truncate table str_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=9</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=10</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=11</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=12</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=13</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=14</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,fl) select id,s from str_s where id=15</sphinxql>
+<sphinxql>select id,fl from str_t order by id asc</sphinxql>
+<sphinxql>truncate table str_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=9</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=10</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=11</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=12</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=13</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=14</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,b) select id,s from str_s where id=15</sphinxql>
+<sphinxql>select id,b from str_t order by id asc</sphinxql>
+<sphinxql>truncate table str_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=9</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=10</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=11</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=12</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=13</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=14</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,ts) select id,s from str_s where id=15</sphinxql>
+<sphinxql>select id,ts from str_t order by id asc</sphinxql>
+<sphinxql>truncate table str_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=9</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=10</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=11</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=12</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=13</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=14</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,m) select id,s from str_s where id=15</sphinxql>
+<sphinxql>select id,m from str_t order by id asc</sphinxql>
+<sphinxql>truncate table str_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=9</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=10</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=11</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=12</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=13</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=14</sphinxql>
+<sphinxql ignore="duration_seconds">replace into str_t(id,v) select id,s from str_s where id=15</sphinxql>
+<sphinxql>select id,v from str_t order by id asc</sphinxql>
+
+<!-- doubles of JSON values keep their digits -->
+<sphinxql>create table dbl_s(j json, f float)</sphinxql>
+<sphinxql>insert into dbl_s values (1,'{"v":1e-7}',1.5), (2,'{"v":16777217.0}',16777216.0), (3,'{"v":1.00000001}',2.0), (4,'{"v":2.0}',1.0), (5,'{"v":1.0}',0.1), (6,'{"v":1e39}',10000000.0), (7,'{"v":0.1}',0.0000001), (8,'{"v":[1e-7,16777216.0]}',-3.25), (9,'{"v":{"d":1e-7}}',100.0)</sphinxql>
+<sphinxql>select id,j,f from dbl_s order by id asc</sphinxql>
+<sphinxql>create table dbl_t(i int, fl float, b bool, s string, v float_vector, j json)</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,j.v from dbl_s where id=9</sphinxql>
+<sphinxql>select id,i from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,fl) select id,j.v from dbl_s where id=9</sphinxql>
+<sphinxql>select id,fl from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,j.v from dbl_s where id=9</sphinxql>
+<sphinxql>select id,b from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,j.v from dbl_s where id=9</sphinxql>
+<sphinxql>select id,s from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,j.v from dbl_s where id=9</sphinxql>
+<sphinxql>select id,v from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j from dbl_s where id=9</sphinxql>
+<sphinxql>select id,j from dbl_t order by id asc</sphinxql>
+<sphinxql>create table dbl_text(s string)</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_text(id,s) select id,j from dbl_t</sphinxql>
+<sphinxql>select id,s from dbl_text order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,j) select id,j.v from dbl_s where id=9</sphinxql>
+<sphinxql>select id,j from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,i) select id,f from dbl_s where id=9</sphinxql>
+<sphinxql>select id,i from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,b) select id,f from dbl_s where id=9</sphinxql>
+<sphinxql>select id,b from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,s) select id,f from dbl_s where id=9</sphinxql>
+<sphinxql>select id,s from dbl_t order by id asc</sphinxql>
+<sphinxql>truncate table dbl_t</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=1</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=2</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=3</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=4</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=5</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=6</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=7</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=8</sphinxql>
+<sphinxql ignore="duration_seconds">replace into dbl_t(id,v) select id,f from dbl_s where id=9</sphinxql>
+<sphinxql>select id,v from dbl_t order by id asc</sphinxql>
+
 </queries>
 
 </test>

@@ -2039,6 +2039,7 @@ bool HttpCompatHandler_c::ProcessPartialReplace()
 	if ( dName.GetLength()==2 )
 		tStmt.m_sCluster = dName[0];
 	tStmt.m_sIndex = dName.Last();
+	CanonicalizeIndexName ( tStmt.m_sIndex );
 
 	if ( !CheckIndexPerms ( AuthAction_e::READ, tStmt.m_sIndex ) || !CheckIndexPerms ( AuthAction_e::WRITE, tStmt.m_sIndex ) )
 		return false;
@@ -2062,6 +2063,23 @@ bool HttpCompatHandler_c::ProcessPartialReplace()
 	{
 		FormatError ( EHTTP_STATUS::_400, "%s", sError.cstr() );
 		return false;
+	}
+
+	// the values are floats; the text keeps the digits of a double for the conversion to the type of the column
+	int iValue = 0;
+	for ( const auto & tItem : tDoc )
+	{
+		SqlInsert_t & tValue = tStmt.m_dInsertValues[iValue++];
+		if ( tValue.m_iType==SqlInsert_t::CONST_FLOAT )
+		{
+			char sNumber[64];
+			sphPrintShortest ( sNumber, sizeof(sNumber), tItem.DblVal(), false );
+			tValue.m_sVal = sNumber;
+		}
+
+		// a number above the largest bigint turns negative in a numeric column, as with INSERT; a string keeps it
+		if ( tItem.IsUint() )
+			tValue.m_sVal.SetSprintf ( UINT64_FMT, (uint64_t)tItem.IntVal() );
 	}
 
 	tStmt.m_eStmt = STMT_REPLACE_SET;
@@ -2577,6 +2595,14 @@ HttpCompatBaseHandler_c::HttpCompatBaseHandler_c ( Str_t sBody, int iReqType, co
 HttpCompatHandler_c::HttpCompatHandler_c ( Str_t sBody, int iReqType, const SmallStringHash_T<CSphString> & hOpts )
 	: HttpCompatBaseHandler_c ( sBody, iReqType, hOpts )
 {
+	// table names are not case sensitive; other names keep their case
+	if ( m_dUrlParts.GetLength()>1 )
+	{
+		CSphString sTable = m_dUrlParts[0];
+		CanonicalizeIndexName ( sTable );
+		if ( GetServed ( sTable ) || GetDistr ( sTable ) )
+			m_dUrlParts[0] = sTable;
+	}
 }
 
 bool HttpCompatHandler_c::Process()

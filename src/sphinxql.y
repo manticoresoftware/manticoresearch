@@ -2109,6 +2109,13 @@ start_transaction:
 
 insert_into:
 	insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_VALUES insert_rows_list opt_option_clause
+		{
+			if ( pParser->HasQuotedColumns() )
+			{
+				yyerror ( pParser, "quoted column names are supported in REPLACE ... SELECT only" );
+				YYERROR;
+			}
+		}
 	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET replace_set_list where_clause
 		{
 			if ( !pParser->SetPartialReplace ( $4 ) )
@@ -2160,6 +2167,8 @@ column_ident:
 column_list:
 	column_ident					{ if ( !pParser->AddSchemaItem ( &$1 ) ) { yyerror ( pParser, "unknown field" ); YYERROR; } }
 	| column_list ',' column_ident	{ if ( !pParser->AddSchemaItem ( &$3 ) ) { yyerror ( pParser, "unknown field" ); YYERROR; } }
+	| TOK_QUOTED_STRING				{ pParser->AddQuotedSchemaItem ( $1 ); }
+	| column_list ',' TOK_QUOTED_STRING	{ pParser->AddQuotedSchemaItem ( $3 ); }
 	;
 
 insert_rows_list:

@@ -206,7 +206,7 @@ ERROR 1064 (42000) at line 1: LLM response generation failed: LLM request failed
 ––– comment –––
 All of it stays within the timeout of the model: the second pause would not fit
 ––– input –––
-$M -e "CREATE CHAT MODEL short (model='groq:llama', timeout=3)"; > /tmp/llm.log; $M -e "CALL CHAT('down all', 'docs', 'short')" 2>&1; cut -d' ' -f2 /tmp/llm.log | uniq -c
+$M -e "CREATE CHAT MODEL short (model='groq:llama', timeout=2)"; > /tmp/llm.log; $M -e "CALL CHAT('down all', 'docs', 'short')" 2>&1; cut -d' ' -f2 /tmp/llm.log | uniq -c
 ––– output –––
 short
 ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: groq API error 503: overloaded

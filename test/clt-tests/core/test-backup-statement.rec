@@ -191,3 +191,47 @@ a	uint
 searchd --stopwait > /dev/null 2>&1; echo $?
 ––– output –––
 0
+––– comment –––
+a sharded table comes back with its definition, its files and its rows
+––– input –––
+rm -rf /var/lib/manticore/*; searchd > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+echo 'foo => bar' > /tmp/wf.txt; chmod 644 /tmp/wf.txt; mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE s(f text, a int) shards='3' rf='1' wordforms='/tmp/wf.txt'; INSERT INTO s(id,f,a) VALUES(1,'foo',1),(2,'two',2),(3,'three',3),(4,'four',4)" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mkdir -p /tmp/sharded; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE s" > /tmp/s.before; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TO /tmp/sharded" > /dev/null 2>&1; echo $?; ls /tmp/sharded/*/data | wc -l; ls /tmp/sharded/*/data/s
+––– output –––
+0
+4
+s.meta
+wordforms_chunk0_0.txt
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manticore/*.pak; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/sharded --restore=$(ls /tmp/sharded) 2>&1 | grep -c 'successfully restored'
+––– output –––
+1
+––– input –––
+searchd > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE s" | diff - /tmp/s.before && echo same; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,f,a FROM s ORDER BY id ASC; SELECT id FROM s WHERE MATCH('bar'); INSERT INTO s(id,f,a) VALUES(5,'five',5); SELECT count(*) FROM s; SHOW TABLES; DROP TABLE s; SHOW TABLES" 2>&1
+––– output –––
+same
+1	foo	1
+2	two	2
+3	three	3
+4	four	4
+1
+5
+s	shard
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0

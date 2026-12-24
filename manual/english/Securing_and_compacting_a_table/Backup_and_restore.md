@@ -289,7 +289,7 @@ You can check if the backup is still running by using `SHOW QUERIES`. Once compl
 
 ### How backup maintains consistency of tables
 
-A backup without the file `manifest.json` is incomplete. A full backup, or a backup which names a sharded table, also stores the shards of that table which are located on this node. With authentication enabled, `auth.json` is not copied.
+A backup without the file `manifest.json` is incomplete. A full backup, or a backup which names a sharded table, also stores the definition of that table and those of its shards which are located on this node. With authentication enabled, `auth.json` is not copied.
 
 To ensure consistency of tables during backup, Manticore Search's backup tools use the innovative [FREEZE and UNFREEZE](../Securing_and_compacting_a_table/Freezing_and_locking_a_table.md) commands. Unlike the traditional lock and unlock tables feature of e.g. MySQL, `FREEZE` stops flushing data to disk while still permitting writing (to some extent) and selecting updated data from the table.
 

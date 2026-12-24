@@ -2106,12 +2106,7 @@ bool WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CS
 	if ( !sphWriteThrottled ( tFile.GetFD(), sContent.cstr(), sContent.Length(), sNew.cstr(), sError ) )
 		return false;
 
-#if _WIN32
-	int iSyncResult = _commit ( tFile.GetFD() );
-#else
-	int iSyncResult = ::fsync ( tFile.GetFD() );
-#endif
-	if ( iSyncResult )
+	if ( !sphFsync ( tFile.GetFD() ) )
 	{
 		sError.SetSprintf ( "failed to sync '%s': %s", sNew.cstr(), strerrorm(errno) );
 		return false;

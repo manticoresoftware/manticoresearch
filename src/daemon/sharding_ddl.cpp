@@ -394,12 +394,17 @@ static bool EraseShardedTable ( ShardedDrop_t & tDrop )
 
 bool DropShardedTable ( RowBuffer_i & tOut, const CSphString & sTable )
 {
+	// a name which is no table must not be reserved: a CREATE of it at this moment would find a table being dropped
+	if ( GetShardsToDrop ( sTable ).IsEmpty() )
+		return false;
+
 	TableNameReservation_c tName;
 	ShardedDrop_t tDrop;
 	// a name that an import holds is not a table yet, which the ordinary DROP says
 	if ( !tName.Reserve ( sTable, NameUse_e::DROP, tDrop.m_sError ) )
 		return false;
 
+	// another DROP may have ended during the wait
 	CSphVector<int> dShards = GetShardsToDrop ( sTable );
 	if ( dShards.IsEmpty() )
 		return false;

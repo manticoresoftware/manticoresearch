@@ -34,11 +34,12 @@ TESTED_VERSIONS="7.17
 9.2
 9.3
 9.4
-9.5"
+9.5
+9.6"
 
 # Check for NEW versions (after latest tested)
 # WARNING: Also update LOGSTASH_LATEST below when changing this!
-LATEST_TESTED_VERSION="9.5"
+LATEST_TESTED_VERSION="9.6"
 NEW_VERSIONS=$(curl -s "https://hub.docker.com/v2/repositories/library/logstash/tags/?page_size=100" \
 | jq -r ".results[].name" \
 | grep "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" \
@@ -73,7 +74,7 @@ echo "Using tested versions:"
 echo "$TESTED_VERSIONS"
 SCRIPT
 ––– output –––
-✅ No new versions found after 9.5
+✅ No new versions found after 9.6
 Using tested versions:
 7.17
 8.0
@@ -102,6 +103,7 @@ Using tested versions:
 9.3
 9.4
 9.5
+9.6
 ––– input –––
 bash << 'SCRIPT'
 # Check documentation versions for Logstash
@@ -109,7 +111,7 @@ echo "Checking Logstash version references in documentation..."
 echo ""
 
 # Must match LATEST_TESTED_VERSION above
-LOGSTASH_LATEST="9.5"
+LOGSTASH_LATEST="9.6"
 
 # 1. Check manual documentation (local file mounted via workflow)
 echo "=== Checking manual documentation ==="
@@ -164,9 +166,9 @@ SCRIPT
 Checking Logstash version references in documentation...
 === Checking manual documentation ===
 ✓ Checking /manual/english/Integration/Logstash.md
-✅ Manual: versions 7.6-9.5 are supported
+✅ Manual: versions 7.6-9.6 are supported
 === Checking website blog post ===
 ✓ Fetching https://manticoresearch.com/blog/integration-of-manticore-with-logstash-filebeat/
-⚠️  WARNING: Blog does NOT contain 9.5 (found: 7.6-9.4 )
+⚠️  WARNING: Blog does NOT contain 9.6 (found: 7.6-9.4 )
    Update: site/content/english/blog/integration-of-manticore-with-logstash-filebeat/index.md
 ✅ Documentation validation complete

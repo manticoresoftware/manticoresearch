@@ -10056,6 +10056,7 @@ int RtIndex_c::CheckThenUpdateAttributes ( AttrUpdateInc_t& tUpd, bool& bCritica
 	// an update waits for the unlock before it gets here; only shutdown lets it through, and it must change nothing
 	if ( sphInterrupted() && !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
 	{
+		tUpd.m_pUpdate->m_bGivenUp = true;
 		sError = "table is frozen and the daemon is shutting down, the update is not confirmed";
 		return -1;
 	}
@@ -10096,6 +10097,7 @@ int RtIndex_c::CheckThenUpdateAttributes ( AttrUpdateInc_t& tUpd, bool& bCritica
 	// not every caller waits for the unlock before: at shutdown the update stops here, unwritten to the binlog
 	if ( !bDiskUpdated && sphInterrupted() && !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
 	{
+		tUpd.m_pUpdate->m_bGivenUp = true;
 		sError = "table is frozen and the daemon is shutting down, the update is not confirmed";
 		return -1;
 	}

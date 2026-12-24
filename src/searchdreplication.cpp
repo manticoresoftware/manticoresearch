@@ -90,12 +90,12 @@ public:
 	std::atomic<int>		m_iRejoinAttempts { 0 }; // rejoin attempts after an IST refusal, reset once synced
 	std::shared_ptr<Threads::Coro::Waitable_T<bool>> m_pOnDestroyed; // set by a rejoin that replaced this object
 	std::atomic<bool>		m_bGaleraStateErased { false }; // Galera files erased by a forced SST and not synced since: Galera here can not ask for IST
-	bool					m_bFilesSeqNoReset = false; // under the index lock: files seqno reset to 0, applied commands keep it 0 until a SST
 
 	// state variables cached from Galera
 	int64_t					m_iConfID = 0;
 	Wsrep::ViewStatus_e		m_eStatus = Wsrep::ViewStatus_e::DISCONNECTED;
 	int						m_iSize = 0;
+	int						m_iPrimarySize = 0; // members of the last primary view
 	int						m_iIdx = 0;
 
 	// error that got reported to main thread
@@ -118,6 +118,7 @@ public:
 		m_tOptions = std::move ( tDesc.m_tOptions );
 		m_iFilesSeqNo = tDesc.m_iFilesSeqNo;
 		m_bSelfBootstrapOnStartup = tDesc.m_bSelfBootstrapOnStartup;
+		m_bLacksRows = tDesc.m_bLacksRows;
 		m_pSstProgress = CreateProgress();
 	}
 
@@ -237,6 +238,11 @@ public:
 	{
 		Threads::SccRL_t tIndexRLock ( m_tIndexLock );
 		return fnVisitor ( m_hIndexes );
+	}
+
+	bool LacksRows() const EXCLUDES ( m_tIndexLock )
+	{
+		return WithRlockedIndexes ( [this] ( const auto & ) { return m_bLacksRows; } );
 	}
 
 	template<typename VISITOR>
@@ -575,9 +581,14 @@ void ReplicationCluster_t::ChangeView ( const Wsrep::ViewInfo_t* pView, const ch
 	m_iSize = pView->m_iNMembers;
 	m_iIdx = pView->m_iIdx;
 	m_eStatus = pView->m_eStatus;
-	m_bSelfBootstrapOnStartup = ( pView->m_eStatus==Wsrep::ViewStatus_e::PRIMARY && pView->m_iNMembers==1 && pView->m_iIdx==0 );
+	// the views of our own leave at shutdown are not primary and say nothing about the cluster
+	if ( IsPrimary() || !sphInterrupted() )
+		m_bSelfBootstrapOnStartup = ( IsPrimary() && pView->m_iNMembers==1 && pView->m_iIdx==0 );
 	if ( IsPrimary() )
+	{
+		m_iPrimarySize = pView->m_iNMembers;
 		UpdateGroupView ( pView );
+	}
 
 	*ppSstReq = nullptr;
 	*pSstReqLen = 0;
@@ -598,7 +609,7 @@ void ReplicationCluster_t::SetSynced()
 	SetState ( ClusterState_e::SYNCED );
 	m_iRejoinAttempts.store ( 0, std::memory_order_release );
 	m_bGaleraStateErased.store ( false, std::memory_order_release );
-	if ( IsPrimary() )
+	if ( IsPrimary() && !LacksRows() )
 		RplBinlog()->OnClusterSynced ( *this );
 
 	sphLogDebugRpl ( "synced cluster '%s', gtid %s", m_sName.cstr(), Wsrep::Gtid2Str ( m_tGtid ).cstr() );
@@ -752,9 +763,12 @@ static StringBuilder_c & operator << ( StringBuilder_c & tBuilder, const Replica
 	return tBuilder;
 }
 
+// local writes from before their certification to the end of their commit; the shutdown waits for them
+static Threads::Coro::Waitable_T<int> g_tCommittingWrites { 0 };
+
 // repl version
 // replicate serialized data into cluster and call commit monitor along
-static bool Replicate ( const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& dQueries, Wsrep::Writeset_i& tWriteSet, CommitMonitor_c&& tMonitor, bool bUpdate, bool bSharedKeys )
+static bool Replicate ( const CSphString & sCluster, const CSphString & sTable, const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& dQueries, Wsrep::Writeset_i& tWriteSet, CommitMonitor_c&& tMonitor, const AttrUpdateSharedPtr_t & pUpdate, bool bUpdate, bool bSharedKeys )
 {
 	TRACE_CONN ( "conn", "Replicate" );
 
@@ -784,6 +798,9 @@ static bool Replicate ( const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& 
 		return false;
 	}
 
+	// the other nodes apply a certified write whatever happens here: DROP or ALTER of its own session must not end its wait
+	session::IgnoreStopLockWait_c tIgnoreStop;
+
 	if ( !tWriteSet.PreCommit() )
 		return false;
 
@@ -795,15 +812,26 @@ static bool Replicate ( const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& 
 	else
 		bOk = tMonitor.UpdateTOI ();
 
+	// Galera has given this write its place and the other nodes apply it, so it is finished as committed even if the
+	// commit failed here: otherwise its seqno stays in the commit monitor and nothing after it is ever committed
+	const CSphString sError = bOk ? "" : TlsMsg::szError();
+	// marked while this write still holds the commit order: once it is released, a later write saves its position,
+	// and a node which dies before the mark is saved would ask only for what follows that one
 	if ( !bOk )
 	{
-		tWriteSet.AbortPreCommit();
-		return false;
+		// a wrong update fails on every node; one which the shutdown stopped fails here only
+		if ( !bUpdate || ( pUpdate && pUpdate->m_bGivenUp ) )
+		{
+			CSphString sWhat;
+			sWhat.SetSprintf ( "a write which the other nodes apply was not committed here (%s)", sError.cstr() );
+			MarkClusterLacksRows ( sCluster, sWhat.cstr(), tWriteSet.LastSeqno() );
+		} else
+			sphWarning ( "cluster '%s': update of table '%s' failed: %s", sCluster.cstr(), sTable.cstr(), sError.cstr() );
 	}
-
 	tWriteSet.InterimCommit();
 	tWriteSet.PostCommit();
-	return true;
+
+	return bOk || TlsMsg::Err ( "%s", sError.cstr() );
 }
 
 // replicate serialized data into cluster in TotalOrderIsolation mode and call commit monitor along
@@ -982,18 +1010,30 @@ bool ReplicateSetOption ( const CSphString& sCluster, const CSphString& sName, c
 void ReplicationServiceShutdown() EXCLUDES ( g_tClustersLock )
 {
 	Threads::CallCoroutine ( [] {
-		Threads::SccWL_t wLock ( g_tClustersLock );
-		if ( g_hClusters.IsEmpty() )
+		// a commit which fails now has to find its cluster to save that, so no lock is held until all commits have ended
+		CSphVector<ReplicationClusterRefPtr_c> dClusters;
+		{
+			Threads::SccRL_t rLock ( g_tClustersLock );
+			for ( auto & tCluster : g_hClusters )
+				dClusters.Add ( tCluster.second );
+		}
+		if ( dClusters.IsEmpty() )
 			return;
 
-		sphLogDebugRpl ( "clusters (%d) delete invoked", g_hClusters.GetLength() );
-		for ( auto & tCluster : g_hClusters )
+		sphLogDebugRpl ( "clusters (%d) delete invoked", dClusters.GetLength() );
+		for ( auto & pCluster : dClusters )
 		{
-			sphLogDebugRpl ( "cluster '%s' delete", tCluster.first.cstr() );
-			tCluster.second->DisconnectAndDeleteProvider();
+			sphLogDebugRpl ( "cluster '%s' delete", pCluster->m_sName.cstr() );
+			pCluster->DisconnectAndDeleteProvider();
+			// the receiver thread may still be committing
+			pCluster->m_bWorkerActive.Wait ( [] ( bool bWorking ) { return !bWorking; } );
 		}
 
+		// after the disconnect, which releases a write that waits for the other nodes
+		g_tCommittingWrites.Wait ( [] ( int iWrites ) { return !iWrites; } );
+
 		sphLogDebugRpl ( "clusters delete done" );
+		Threads::SccWL_t wLock ( g_tClustersLock );
 		g_hClusters.Reset();
 	} );
 }
@@ -1058,6 +1098,7 @@ CSphVector<ClusterDesc_t> ReplicationCollectClusters ()  EXCLUDES ( g_tClustersL
 		pCluster->WithRlockedIndexes ( [&tDesc,pCluster] ( const auto & hIndexes )
 		{
 			tDesc.m_iFilesSeqNo = pCluster->m_iFilesSeqNo;
+			tDesc.m_bLacksRows = pCluster->m_bLacksRows;
 			for ( const auto & tIndex : hIndexes )
 				tDesc.m_hIndexes.Add ( tIndex.first );
 		} );
@@ -1542,6 +1583,12 @@ static bool HandleRealCmdReplicate ( RtAccum_t & tAcc, CommitMonitor_c && tMonit
 	Threads::ScopedCoroMutex_t tClusterLock { pCluster->m_tReplicationMutex };
 	END_CONN ( "conn" );
 
+	g_tCommittingWrites.ModifyValue ( [] ( int & iWrites ) { ++iWrites; } );
+	AT_SCOPE_EXIT ( [] { g_tCommittingWrites.ModifyValueAndNotifyAll ( [] ( int & iWrites ) { --iWrites; } ); } );
+	// nothing is sent yet, so the write can still be refused
+	if ( sphInterrupted() )
+		return TlsMsg::Err ( "cluster '%s': daemon is shutting down", pCluster->m_sName.cstr() );
+
 	tAcc.CleanReplicated();
 	bool bReplicated = false;
 	if ( bTOI )
@@ -1549,7 +1596,9 @@ static bool HandleRealCmdReplicate ( RtAccum_t & tAcc, CommitMonitor_c && tMonit
 		bReplicated = ReplicateTOI ( tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), *tAcc.m_dCmd[0] );
 	} else
 	{
-		bReplicated = Replicate ( tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), bUpdate, tAcc.IsReplace () );
+		const AttrUpdateSharedPtr_t pUpdate = tAcc.m_dCmd[0]->m_pUpdateAPI; // the commit drops the command
+		const CSphString sTable = tAcc.m_dCmd[0]->m_sIndex;
+		bReplicated = Replicate ( pCluster->m_sName, sTable, tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), pUpdate, bUpdate, tAcc.IsReplace () );
 	}
 	if ( bReplicated )
 		pCluster->OnSeqnoCommited ( tAcc.m_tCmdReplicated, pWriteSet->LastSeqno() );
@@ -1623,25 +1672,37 @@ bool HandleCmdReplicateUpdate ( RtAccum_t & tAcc, CSphString & sWarning, int & i
 static void SetFilesSeqNo ( ReplicationCluster_t & tCluster, int64_t iSeqNo )
 {
 	assert ( iSeqNo>0 );
-	if ( !tCluster.m_bFilesSeqNoReset )
-		tCluster.m_iFilesSeqNo = iSeqNo;
+	// also on a node that lacks rows: other nodes compare their number with this one
+	tCluster.m_iFilesSeqNo = iSeqNo;
 }
 
-// a node that could not apply a command needing table files: 0 differs from the cluster value, so the node joins by SST next time;
-// commands applied later do not change it while this object lives, only a received SST sets the donor value
-bool ResetClusterFilesSeqNo ( const CSphString & sCluster )
+// a node which lacks what the other nodes have: it joins by SST next time and donates to nobody until then.
+// On the only node of a cluster nobody else has the failed write, but a node which comes back can still get it by IST:
+// there the files seqno moves to the write, so that node copies the tables of this one
+void MarkClusterLacksRows ( const CSphString & sCluster, const char * szWhat, int64_t iSeqNo )
 {
 	auto pCluster = ClusterByName ( sCluster );
 	if ( !pCluster )
-		return false;
-
-	pCluster->WithWlockedIndexes ( [&pCluster] ( auto &, auto & )
 	{
-		pCluster->m_iFilesSeqNo = 0;
-		pCluster->m_bFilesSeqNoReset = true;
+		sphWarning ( "cluster '%s': %s", sCluster.cstr(), szWhat );
+		return;
+	}
+
+	const bool bOnlyNode = pCluster->m_iPrimarySize==1;
+	sphWarning ( "cluster '%s': %s; %s", sCluster.cstr(), szWhat,
+		bOnlyNode ? "nodes which join later will copy the tables of this node" : "this node will copy the tables of the cluster at its next join" );
+
+	pCluster->WithWlockedIndexes ( [&] ( auto &, auto & )
+	{
+		if ( bOnlyNode )
+			SetFilesSeqNo ( *pCluster, iSeqNo );
+		else
+			pCluster->m_bLacksRows = true;
 	});
-	TLS_MSG_STRING ( sError );
-	return SaveConfigInt ( sError );
+	// not into TlsMsg, which holds the error of the failed command
+	CSphString sError;
+	if ( !SaveConfigInt ( sError ) )
+		sphWarning ( "cluster '%s': failed to save that a write is missing: %s", sCluster.cstr(), sError.cstr() );
 }
 
 bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd )
@@ -1698,7 +1759,8 @@ bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd )
 }
 
 // The bulk_import attach command, the same on every node. A table out of the cluster is skipped everywhere; a local
-// failure leaves files seqno 0 on this node, so it joins by SST next time.
+// failure marks this node and leaves files seqno 0 on it, so it joins by SST next time. The only node of a cluster
+// keeps the command's seqno instead: there the nodes which join later copy its tables.
 bool AttachBulkChunkTOI ( const ReplicationCommand_t & tCmd )
 {
 	assert ( tCmd.m_eCommand==ReplCmd_e::BULK_IMPORT_ATTACH );
@@ -1726,9 +1788,12 @@ bool AttachBulkChunkTOI ( const ReplicationCommand_t & tCmd )
 	CSphString sError;
 	if ( !AttachBulkChunk ( tCmd.m_sCluster, tCmd.m_sIndex, tCmd.m_uBulkChunkId, sError ) )
 	{
-		sphWarning ( "cluster '%s': bulk_import chunk " UINT64_FMT " of table '%s' was not attached on this node, files seqno set to 0: %s", tCmd.m_sCluster.cstr(), tCmd.m_uBulkChunkId, tCmd.m_sIndex.cstr(), sError.cstr() );
-		if ( !ResetClusterFilesSeqNo ( tCmd.m_sCluster ) )
-			sphWarning ( "cluster '%s': failed to save files seqno 0: %s", tCmd.m_sCluster.cstr(), TlsMsg::szError() );
+		CSphString sWhat;
+		sWhat.SetSprintf ( "bulk_import chunk " UINT64_FMT " of table '%s' was not attached on this node (%s)", tCmd.m_uBulkChunkId, tCmd.m_sIndex.cstr(), sError.cstr() );
+		// older daemons know only the files seqno
+		if ( auto pFailed = ClusterByName ( tCmd.m_sCluster ) )
+			pFailed->WithWlockedIndexes ( [&pFailed] ( auto &, auto & ) { pFailed->m_iFilesSeqNo = 0; } );
+		MarkClusterLacksRows ( tCmd.m_sCluster, sWhat.cstr(), tCmd.m_iOrderSeqNo );
 		tResult.m_eResult = BulkChunkAttach_e::FAILED;
 		tResult.m_sError = sError;
 		return TlsMsg::Err ( "%s", sError.cstr() );
@@ -1840,7 +1905,7 @@ static bool ReplicatedIndexes ( const VecTraits_T<CSphString> & dIndexes, const 
 		});
 
 		pCluster->m_iFilesSeqNo = iFilesSeqNo;
-		pCluster->m_bFilesSeqNoReset = false;
+		pCluster->m_bLacksRows = false;
 	});
 
 	TLS_MSG_STRING ( sError );
@@ -1984,6 +2049,11 @@ static bool PrepareNodesAndInitCluster ( ReplicationCluster_t & tCluster, BOOTST
 
 	if ( !tCluster.Init () )
 		return false;
+
+	// the first node of a cluster: its data is the cluster's data from now on
+	// in memory only: the caller may hold the lock which saving the config takes
+	if ( eBootStrap==BOOTSTRAP_E::YES )
+		tCluster.WithWlockedIndexes ( [&tCluster] ( auto &, auto & ) { tCluster.m_bLacksRows = false; } );
 
 	tCluster.SetViewNodes ( std::move ( dNodes ) );
 	if ( !bKeepClusterNodes )
@@ -2166,6 +2236,7 @@ static ClusterDesc_t CopyClusterDesc ( const ReplicationCluster_t & tCluster )
 	tCluster.WithRlockedIndexes ( [&tDesc, &tCluster] ( const auto & hIndexes )
 	{
 		tDesc.m_iFilesSeqNo = tCluster.m_iFilesSeqNo;
+		tDesc.m_bLacksRows = tCluster.m_bLacksRows;
 		for ( const auto & tIndex : hIndexes )
 			tDesc.m_hIndexes.Add ( tIndex.first );
 	} );
@@ -3440,12 +3511,11 @@ bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sN
 	if ( bBypass )
 		return SendClusterSynced ( dDesc, tSyncedRequest, pCluster->m_sUser );
 
-	// a node that did not attach a bulk_import chunk waits for its own rejoin: its tables lack the chunk, so it must not donate them
-	bool bFilesSeqNoReset = pCluster->WithRlockedIndexes ( [&pCluster] ( const auto & ) { return pCluster->m_bFilesSeqNoReset; } );
-	if ( bFilesSeqNoReset )
+	// a marked node waits for its own rejoin: its tables lack rows of the cluster, so it must not donate them
+	if ( pCluster->LacksRows() )
 	{
 		tSyncedRequest.m_bSendFilesSuccess = false;
-		tSyncedRequest.m_sMsg = "the donor did not attach a bulk_import chunk and leaves the cluster, join again";
+		tSyncedRequest.m_sMsg = "the donor lacks rows of the cluster, join again from another node";
 		SendClusterSynced ( dDesc, tSyncedRequest, pCluster->GetUserSnapshot() );
 		return TlsMsg::Err ( "refused to donate SST to '%s': %s", sNode.cstr(), tSyncedRequest.m_sMsg.cstr() );
 	}
@@ -3549,10 +3619,13 @@ bool ClusterSynced ( const ClusterSyncedRequest_t & tCmd, ClusterSyncedReply_t &
 
 		// the node missed a command whose replay needs table files: IST can not bring it, rejoin by full SST
 		int64_t iLocalFilesSeqNo = pCluster->m_iFilesSeqNo;
-		if ( iLocalFilesSeqNo!=tCmd.m_iFilesSeqNo )
+		if ( CheckForceSst ( *pCluster, tCmd.m_iFilesSeqNo ) )
 		{
 			CSphString sReason;
-			sReason.SetSprintf ( "files seqno " INT64_FMT " differs from donor files seqno " INT64_FMT " on IST, rejoining by SST", iLocalFilesSeqNo, tCmd.m_iFilesSeqNo );
+			if ( pCluster->m_bLacksRows )
+				sReason = "this node lacks rows of the cluster, rejoining by SST";
+			else
+				sReason.SetSprintf ( "files seqno " INT64_FMT " differs from donor files seqno " INT64_FMT " on IST, rejoining by SST", iLocalFilesSeqNo, tCmd.m_iFilesSeqNo );
 
 			// mark and refuse before the cancel: the receiver ends right after it and checks the mark
 			pCluster->m_bRejoinNeeded.store ( true, std::memory_order_release );
@@ -3813,7 +3886,9 @@ bool ClusterExitUpdateNodes ( const CSphString & sCluster, const CSphString & sL
 void ReplicationCluster_t::OnSeqnoCommited ( const ReplicatedCommand_t & tCmd, int64_t iSeqNo )
 {
 	m_tGtid.m_iSeqNo = iSeqNo;
-	RplBinlog()->ClusterTnx ( *this );
+	// the saved position stays before the missing write, also when the mark itself could not be saved
+	if ( !LacksRows() )
+		RplBinlog()->ClusterTnx ( *this );
 }
 
 CSphRefcountedPtr<SstProgress_i> GetClusterProgress ( const CSphString & sCluster )
@@ -3851,5 +3926,5 @@ void ForceSst ( ReplicationCluster_t & tCluster )
 
 bool CheckForceSst ( const ReplicationCluster_t & tCluster, int64_t iRemoteFilesSeqNo )
 {
-	return iRemoteFilesSeqNo!=tCluster.m_iFilesSeqNo;
+	return tCluster.m_bLacksRows || iRemoteFilesSeqNo!=tCluster.m_iFilesSeqNo;
 }

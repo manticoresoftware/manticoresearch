@@ -180,13 +180,6 @@ public:
 		return CheckResult ( "PreCommit", true );
 	}
 
-	void AbortPreCommit() final
-	{
-		m_eLastRes = m_pWsrep->AbortPreCommit ( Wsrep::WRONG_SEQNO, m_tHnd.m_uTrx );
-		CheckResult ( "AbortPreCommit" );
-		m_bNeedPostRollBack = true;
-	}
-
 	void InterimCommit() final;
 	[[nodiscard]] bool Replicate() final
 	{

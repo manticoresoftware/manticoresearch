@@ -219,6 +219,7 @@ bool ClusterDesc_t::Parse ( const bson::Bson_c& tBson, const CSphString& sName, 
 
 	m_iFilesSeqNo = Int ( tBson.ChildByName ( "files_seqno" ) );
 	m_bSelfBootstrapOnStartup = Bool ( tBson.ChildByName ( "self_bootstrap_on_startup" ), false );
+	m_bLacksRows = Bool ( tBson.ChildByName ( "lacks_rows" ), false );
 	m_sPath = String ( tBson.ChildByName ( "path" ) );
 	m_sUser = String ( tBson.ChildByName ( "user" ) );
 
@@ -258,6 +259,7 @@ void ClusterDesc_t::Save ( JsonEscapedBuilder& tOut ) const
 	if ( m_iFilesSeqNo > 0 )
 		tOut.NamedVal ( "files_seqno", m_iFilesSeqNo );
 	tOut.NamedValNonDefault ( "self_bootstrap_on_startup", m_bSelfBootstrapOnStartup, false );
+	tOut.NamedValNonDefault ( "lacks_rows", m_bLacksRows, false );
 	tOut.NamedStringNonEmpty ( "path", m_sPath );
 	tOut.NamedStringNonEmpty ( "user", m_sUser );
 }

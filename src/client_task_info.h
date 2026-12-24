@@ -211,6 +211,16 @@ namespace session {
 	inline void SetKilled ( bool bKilled ) { ClientTaskInfo_t::Info().SetKilled(bKilled); }
 	inline const std::atomic<bool> * GetStopLockWait() { return ClientTaskInfo_t::Info().m_pStopLockWait; }
 
+	// for a scope where the session must not give up a write, whatever its stop flag says
+	class IgnoreStopLockWait_c : public ISphNoncopyable
+	{
+		const std::atomic<bool> * m_pStop;
+
+	public:
+		IgnoreStopLockWait_c() : m_pStop ( std::exchange ( ClientTaskInfo_t::Info().m_pStopLockWait, nullptr ) ) {}
+		~IgnoreStopLockWait_c() { ClientTaskInfo_t::Info().m_pStopLockWait = m_pStop; }
+	};
+
 	inline void SetThrottlingPeriodMS ( int iThrottlingPeriodMS ) { ClientTaskInfo_t::Info().SetThrottlingPeriodMS ( iThrottlingPeriodMS ); }
 	inline int GetThrottlingPeriodMS () { return ClientTaskInfo_t::Info().GetThrottlingPeriodMS(); }
 

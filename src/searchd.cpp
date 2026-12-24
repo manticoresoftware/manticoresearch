@@ -8274,6 +8274,13 @@ static void DoUpdate( DocsCollector_c& tCollector, AttrUpdateArgs& tArgs, CSphIn
 {
 	TRACE_CORO ( "rt", "DoUpdate" );
 	AttrUpdateSharedPtr_t& pUpdate = tArgs.m_pUpdate;
+	// at shutdown the dictionary lookup of a full-text WHERE stops early without an error, so its rows may be only a part
+	if ( sphInterrupted() && !tArgs.m_pQuery->m_sQuery.IsEmpty() )
+	{
+		pUpdate->m_bGivenUp = true;
+		*tArgs.m_pError = "daemon is shutting down, the update is not applied";
+		return;
+	}
 	while ( tCollector.GetValuesChunk ( pUpdate->m_dDocids, tArgs.m_pQuery->m_iMaxMatches ) )
 	{
 		int iChanged = 0;

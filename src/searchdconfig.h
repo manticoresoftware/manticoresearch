@@ -47,6 +47,7 @@ struct ClusterDesc_t
 	StrVec_t				m_dClusterNodes;	// string list of nodes (node - address:API_port)
 	ClusterOptions_t		m_tOptions;			// options for Galera
 	int64_t					m_iFilesSeqNo = 0;	// seqno of the last command whose replay needs table files; 0 - none yet
+	bool					m_bLacksRows = false;	// this node lacks rows of the cluster: it joins by SST and donates to nobody
 	bool					m_bSelfBootstrapOnStartup = false;
 	CSphString				m_sUser;			// user that owns that cluster
 

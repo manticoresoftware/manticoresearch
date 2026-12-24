@@ -923,6 +923,7 @@ struct CSphAttrUpdate
 	bool							m_bStrict = false;				///< whether to check for incompatible types first, or just ignore them
 	bool							m_bReusable = true;				///< whether update is standalone and never rewritten, or need deep-copy
 	bool							m_bRebuildEmbeddings = false;	///< internal: allow updating KNN-indexed float_vector during rebuild/backfill
+	bool							m_bGivenUp = false;				///< set when the daemon stops before the update ends: it failed here only, not on every node
 
 	inline int GetRowOffset (int i) const
 	{

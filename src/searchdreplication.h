@@ -85,7 +85,7 @@ bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sClust
 bool AssignClusterToIndexes ( const VecTraits_T<CSphString> & dIndexes, const CSphString & sCluster );
 
 bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd );
-bool ResetClusterFilesSeqNo ( const CSphString & sCluster );
+void MarkClusterLacksRows ( const CSphString & sCluster, const char * szWhat, int64_t iSeqNo );
 bool SetClusterUserTOI ( const ReplicationCommand_t * pCmd );
 bool AttachBulkChunkTOI ( const ReplicationCommand_t & tCmd );
 struct BulkChunkAttach_t;

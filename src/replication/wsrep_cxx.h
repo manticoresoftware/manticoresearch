@@ -89,7 +89,6 @@ public:
 	[[nodiscard]] virtual bool AppendData ( const VecTraits_T<BYTE> & dData ) = 0;
 	[[nodiscard]] virtual bool Replicate () = 0;
 	[[nodiscard]] virtual bool PreCommit () = 0;
-	virtual void AbortPreCommit () = 0;
 	virtual void InterimCommit () = 0;
 	virtual void PostCommit () = 0;
 	[[nodiscard]] virtual bool ToExecuteStart ( const VecTraits_T<uint64_t> & dBufKeys, const VecTraits_T<BYTE> & dData ) = 0;

@@ -3113,6 +3113,10 @@ ISphMatchSorter * QueueCreator_c::CreateQueue ()
 		m_bGotGroupby = false;
 	}
 
+	// facets do not scroll
+	if ( !m_tQuery.m_bFacet && !CheckScroll ( m_bMulti, *m_pSorterSchema, m_tQuery.m_tScrollSettings, m_sError ) )
+		return nullptr;
+
 	///////////////////
 	// spawn the queue
 	///////////////////

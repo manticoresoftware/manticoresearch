@@ -72,6 +72,7 @@ private:
 
 	void ProcessEmptyHead();
 	bool ProcessKbnTableDoc();
+	bool ProcessInsertDoc();
 	void ProcessILM();
 	void ProcessCCR();
 	void ProcessKbnTableGet();
@@ -1848,6 +1849,78 @@ void HttpCompatHandler_c::ProcessEmptyHead ()
 	BuildReplyHead ( FromStd ( sRes ), EHTTP_STATUS::_200 );
 }
 
+// POST and PUT of <table>/_doc[/<id>] and <table>/_create/<id>; names with '.' or '_' belong to Kibana and the ES API
+static bool IsInsertDocRequest ( int iReqType, const StrVec_t & dUrlParts )
+{
+	if ( ( iReqType!=HTTP_POST && iReqType!=HTTP_PUT ) || dUrlParts.GetLength()<2 || dUrlParts.GetLength()>3 )
+		return false;
+
+	if ( dUrlParts[0].Begins ( "." ) || dUrlParts[0].Begins ( "_" ) )
+		return false;
+
+	return dUrlParts[1]=="_doc" || ( dUrlParts[1]=="_create" && dUrlParts.GetLength()==3 );
+}
+
+bool HttpCompatHandler_c::ProcessInsertDoc()
+{
+	const CSphString & sTable = GetUrlParts()[0];
+	if ( !CheckIndexPerms ( AuthAction_e::WRITE, sTable ) )
+		return false;
+
+	JsonObj_c tDoc ( GetBody() );
+	if ( !tDoc || !tDoc.IsObj() )
+	{
+		ReportError ( "request body or source parameter is required", HttpErrorType_e::Parse, EHTTP_STATUS::_400 );
+		return false;
+	}
+
+	JsonObj_c tRequest;
+	tRequest.AddStr ( "table", sTable );
+	// an id which is not a number gives an automatic one
+	int64_t iDocid = GetUrlParts().GetLength()==3 ? strtoll ( GetUrlParts()[2].cstr(), nullptr, 10 ) : 0;
+	if ( iDocid )
+		tRequest.AddInt ( "id", iDocid );
+	tRequest.AddItem ( "doc", tDoc );
+	CSphString sRequest = tRequest.AsString();
+
+	SqlStmt_t tStmt;
+	DocID_t tDocId = 0;
+	if ( !sphParseJsonInsert ( FromStr ( sRequest ), tStmt, tDocId, false, m_sError ) )
+	{
+		ReportError ( nullptr, HttpErrorType_e::Parse, EHTTP_STATUS::_400 );
+		return false;
+	}
+
+	// an insert into a missing table creates it
+	CSphString sNewTable = tStmt.m_sIndex;
+	if ( tStmt.m_sCluster.IsEmpty() && NeedsAutoSchema ( sNewTable ) && !CheckIndexPerms ( AuthAction_e::SCHEMA, sNewTable ) )
+		return false;
+
+	if ( !AutoCreateTableForDocument ( tStmt, FromStr ( sRequest ), true, m_sError ) || !InsertDoc ( tStmt, m_sError ) )
+	{
+		ReportError ( nullptr, HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_409, tStmt.m_sIndex.cstr() );
+		return false;
+	}
+
+	auto dLastIds = session::LastIds();
+	if ( !dLastIds.IsEmpty() )
+		tDocId = dLastIds[0];
+
+	auto dLastIdStrings = session::LastIdStrings();
+	const char * szDocId = dLastIdStrings.IsEmpty() ? nullptr : dLastIdStrings[0].cstr();
+
+	JsonObj_c tResult = sphEncodeInsertResultJson ( tStmt.m_sIndex.cstr(), false, tDocId, szDocId, ResultSetFormat_e::MntSearch );
+	tResult.DelItem ( "id" );
+	if ( szDocId )
+		tResult.AddStr ( "_id", szDocId );
+	else
+		tResult.AddUint ( "_id", tDocId );
+
+	CSphString sReply = tResult.AsString();
+	BuildReply ( FromStr ( sReply ), EHTTP_STATUS::_200 );
+	return true;
+}
+
 bool HttpCompatHandler_c::ProcessDeleteDoc()
 {
 	CSphString sIndex;
@@ -2196,6 +2269,9 @@ bool HttpCompatHandler_c::ProcessEndpoints()
 	if ( GetRequestType()==HTTP_POST && m_dUrlParts.GetLength()==3 && m_dUrlParts[1]=="_update" )
 		return ProcessPartialReplace();
 
+	if ( IsInsertDocRequest ( GetRequestType(), m_dUrlParts ) )
+		return ProcessInsertDoc();
+
 	if ( GetRequestType()==HTTP_POST && m_dUrlParts.GetLength()>1 && m_dUrlParts[1]=="_search" )
 		return ProcessSearch();
 
@@ -2420,7 +2496,9 @@ CSphString HttpCompatHandler_c::m_sLogHttpFilter;
 
 std::unique_ptr<HttpHandler_c> CreateCompatHandler ( Str_t sBody, int iReqType, const SmallStringHash_T<CSphString> & hOpts )
 {
-	if ( IsLogManagementEnabled() )
+	// writing a document does not depend on log management
+	const CSphString * pEndpoint = hOpts ( "endpoint" );
+	if ( IsLogManagementEnabled() || ( pEndpoint && IsInsertDocRequest ( iReqType, SplitURL ( *pEndpoint ) ) ) )
 		return std::make_unique<HttpCompatHandler_c>( sBody, iReqType, hOpts );
 
 	return nullptr;

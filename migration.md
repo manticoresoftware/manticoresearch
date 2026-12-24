@@ -202,7 +202,7 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 - [x] Baseline build of `d6b1f607f` on dev2: passed on 2026-12-23, 15 minutes with 12 CPUs.
 - [x] An incremental build works: 55 seconds after changing one file.
 - [x] Build two test images from the same binaries: one with Buddy, one with the `manticore-buddy` directory removed.
-- [ ] Run all CLT tests on both. Record three lists: passes on both, passes only with Buddy (**this is the work list**), fails on both (not ours).
+- [x] Run all CLT tests on both. Record three lists: passes on both, passes only with Buddy (**this is the work list**), fails on both (not ours).
 - [ ] Assign every test in the work list to a phase below. A phase is done when all its tests pass on the image without Buddy.
 - [ ] Turn the statement comparison from section 3 into a repeatable check.
 
@@ -215,7 +215,7 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 - [ ] Table alias in `WHERE`, `ORDER BY`, `GROUP BY`.
 - [ ] `ALTER TABLE ... RENAME`: keep external files and cluster rules (`bugs/4176-rename-rt-externals.rec`).
 - [ ] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`.
-- [ ] `TRUNCATE`, `FLUSH RAMCHUNK` and asynchronous shard `OPTIMIZE`, based on `HandleMysqlOptimize`. Buddy ignores errors, reaches only the first replica and loses `WITH RECONFIGURE` and `cutoff`. None of that is copied.
+- [x] `TRUNCATE`, `FLUSH RAMCHUNK` and asynchronous shard `OPTIMIZE`, based on `HandleMysqlOptimize`. Buddy ignores errors, reaches only the first replica and loses `WITH RECONFIGURE` and `cutoff`. None of that is copied.
 - [ ] `SHOW` statements. `SHOW QUERIES` reads the same data as `@@system.sessions` (`src/searchd.cpp:7507`).
 
 ### Phase 2. Selects from tools and BI clients
@@ -228,16 +228,16 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 
 ### Phase 3. Writing and KNN
 
-- [ ] **Partial replace.** `REPLACE INTO t SET a=1 WHERE id=1` in `sphinxql.y:1990` and `/_update/`. Read the stored row and write it under one lock, because Buddy's version can lose a concurrent update. Keep the error for text fields that are not stored.
-- [ ] **Auto-schema.** Hook: the branch in `sphHandleMysqlInsert` that reports `table '%s' absent` (`src/searchd.cpp:5197`). `g_bAutoSchema` is already read from the config but unused. Type rules come from `CheckInsertDataTrait.php` and its unit tests. `_bulk` must look at all documents of the batch before creating the table. Two clients creating the same table at once must both succeed. Creating needs schema permission as well as write permission.
-- [ ] **REPLACE INTO ... SELECT.** Grammar next to `VALUES`, reading from one consistent snapshot. Buddy pages with `LIMIT/OFFSET`, which can skip or repeat rows during writes and slows down with size.
-- [ ] **KNN by document id.** Grammar at `sphinxql.y:793`, `doc_id` in the JSON parser. Resolve the vector before the search; for distributed tables the coordinator fetches it first. Keep `ef`, oversampling and rescore, which Buddy loses over HTTP.
+- [x] **Partial replace.** `REPLACE INTO t SET a=1 WHERE id=1` in `sphinxql.y:1990` and `/_update/`. Read the stored row and write it under one lock, because Buddy's version can lose a concurrent update. Keep the error for text fields that are not stored.
+- [x] **Auto-schema.** Code: `src/daemon/autoschema.cpp`. SQL, `/insert`, `/replace` and `/_bulk` create a missing table when `auto_schema` is on (the default) and the user has the schema permission. `/_bulk` looks at all documents of the request before it creates the table. A `/_bulk` body may end without a newline, as with Buddy. The unit tests of Buddy became `src/gtests/gtests_autoschema.cpp`. Test: `test_565`.
+- [x] **REPLACE INTO ... SELECT.** Code: `src/daemon/replace_select.cpp`. Pages of 1000 rows are read with the scroll feature, ordered by `id`, and each page is written as one `REPLACE`. Buddy paged with `LIMIT/OFFSET`, which can skip or repeat rows during writes and slows down with size. Warnings and failures of the source stop the copy with an error; a partial copy is never reported as a success. Tests: `test_566`, `data-manipulation/test-replace-into.rec`, `buddy/test-replace-select-no-fallback.rec`.
+- [x] **KNN by document id.** Grammar at `sphinxql.y:793`, `doc_id` in the JSON parser. Resolve the vector before the search; for distributed tables the coordinator fetches it first. Keep `ef`, oversampling and rescore, which Buddy loses over HTTP.
 
 ### Phase 4. HTTP output
 
-- [ ] `/cli` table output: borders, multi-line cells, wide characters, `N rows in set` and error lines, as in `TableFormatter.php`.
-- [ ] `/metrics` with the same metric names, types and labels as `metric_definitions.json`, built from `BuildStatus` (`src/searchd.cpp:2801`).
-- [ ] Telemetry: same opt-out settings, same fields, sent by a scheduled task through the existing curl code.
+- [x] `/cli` table output: borders, multi-line cells, wide characters, `N rows in set` and error lines, as in `TableFormatter.php`.
+- [x] `/metrics` with the same metric names, types and labels as `metric_definitions.json`, built from `BuildStatus` (`src/searchd.cpp:2801`).
+- [x] Telemetry: same opt-out settings, same fields, sent by a scheduled task through the existing curl code.
 
 ### Phase 5. Suggestions and fuzzy search
 
@@ -430,7 +430,7 @@ Nothing is open.
 - **Tests that expect an error because Buddy is absent (was D10).** These are lines in `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`. The commit that ports a statement replaces its line with the working result. Other lines do not change.
 - **Two functional tests that recorded the missing Buddy.** `test_272` and `test_273` replay `mysqldump` on a daemon without Buddy, so they contain `No such table information_schema.COLUMN_STATISTICS` and `<empty>` for `@@collation_database`. `mysqldump` 8 stops at that error. With Buddy the table is empty and the variable has a value, so these replies are recorded again in the commit that ports `SELECT`. `test_264` stays as it is: `@@system` and `@@session` are names of the daemon and keep `<empty>`; all other unknown names give `unknown sysvar`.
 - **The second half of `expected-errors/test-system-variables-error-handling.rec`.** The file runs the same statements twice. With Buddy an unknown variable is the error `unknown sysvar`; after "Switching to searchd without Buddy" it is `<empty>`, and so is `@@version`. One daemon cannot give both. The first half describes the normal setup and is kept as it is. The lines of the second half that differ change in the commit that removes Buddy.
-- **The error text in `test_505`.** The test checks that a long parse error is not cut in the middle of a UTF-8 character. It uses a wrong `REPLACE INTO t SET ..., WHERE id=1000`. The partial `REPLACE` first changed the error text, and the test was recorded again. The parser now reports a wrong `REPLACE ... SET` with the original text, so the original test is back and passes unchanged.
+- **The error text in `test_505`.** The test checks that a long parse error is not cut in the middle of a UTF-8 character. It uses a wrong `REPLACE INTO t SET ..., WHERE id=1000`. The partial `REPLACE` first changed the text of that error, and the reference was recorded again. Now a wrong `SET` list gives the original text, and the original reference is back.
 - **Replies that Buddy encoded again.** Buddy decoded the JSON reply of the daemon and encoded it again, so a few tests expect its form for one kind of query only: another order of the keys, no line breaks, `0.05` for `0.05000000`. The daemon answers these queries itself now, in the form it uses for all others. The values are equal, and no query gets a format of its own. Only the form changes in these tests, never the values:
   - `vector-knn/test-knn-search-by-doc-id.rec`: the number patterns accept both forms. The daemon's form for vectors is pinned by `vector-knn/test-knn-validation.rec`.
   - `buddy-plugins/test-fuzzy-trailing-semicolon.rec` and the fuzzy query in `http-interface/cli-json-endpoint.rec`: key order and line breaks.

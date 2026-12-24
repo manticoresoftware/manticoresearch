@@ -1,0 +1,122 @@
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+MYSQL_PWD=adminpass mysql --no-defaults -uadmin -h0 -P9306 -N -B -e "CREATE TABLE foo(a int)" 2>&1
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql --no-defaults -uadmin -h0 -P9306 -N -B -e "CREATE USER 'wr' IDENTIFIED BY 'wrpass12'" 2>&1 >/dev/null
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql --no-defaults -uadmin -h0 -P9306 -N -B -e "GRANT write ON * TO 'wr'; GRANT schema ON * TO 'wr'; GRANT write ON 'foo' TO 'wr' WITH ALLOW 0; GRANT schema ON 'bar' TO 'wr' WITH ALLOW 0" 2>&1
+––– output –––
+––– comment –––
+Each pair is a write denied for an existing table (no WRITE on foo) and for a missing one (no SCHEMA on bar). The replies must not differ. A name in another case is the same table
+––– input –––
+MYSQL_PWD=wrpass12 mysql --no-defaults -uwr -h0 -P9306 -N -B -e "INSERT INTO Foo(id,a) VALUES(1,1)" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wr'
+––– input –––
+MYSQL_PWD=wrpass12 mysql --no-defaults -uwr -h0 -P9306 -N -B -e "INSERT INTO Bar(id,a) VALUES(1,1)" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wr'
+––– input –––
+MYSQL_PWD=wrpass12 mysql --no-defaults -uwr -h0 -P9306 -N -B -e "REPLACE INTO Foo(id,a) VALUES(2,2)" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wr'
+––– input –––
+MYSQL_PWD=wrpass12 mysql --no-defaults -uwr -h0 -P9306 -N -B -e "REPLACE INTO Bar(id,a) VALUES(2,2)" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wr'
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/insert -d '{"index":"Foo","id":3,"doc":{"a":3}}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/insert -d '{"index":"Bar","id":3,"doc":{"a":3}}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/replace -d '{"index":"Foo","id":3,"doc":{"a":3}}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/replace -d '{"index":"Bar","id":3,"doc":{"a":3}}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/_bulk -d '{"index":{"_index":"Foo","_id":"5"}}
+{"a":5}
+'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/_bulk -d '{"index":{"_index":"Bar","_id":"5"}}
+{"a":5}
+'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/Foo/_doc/6 -d '{"a":6}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/Bar/_doc/6 -d '{"a":6}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/Foo/_create/7 -d '{"a":7}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/Bar/_create/7 -d '{"a":7}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– comment –––
+The status code is the same as well
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wr:wrpass12 localhost:9308/insert -d '{"index":"Foo","id":8,"doc":{"a":8}}'
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wr:wrpass12 localhost:9308/insert -d '{"index":"Bar","id":8,"doc":{"a":8}}'
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wr:wrpass12 localhost:9308/Foo/_doc/9 -d '{"a":9}'
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wr:wrpass12 localhost:9308/Bar/_doc/9 -d '{"a":9}'
+––– output –––
+403
+––– comment –––
+Writes to the existing table which create nothing
+––– input –––
+MYSQL_PWD=wrpass12 mysql --no-defaults -uwr -h0 -P9306 -N -B -e "DELETE FROM Foo WHERE id=1" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wr'
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/update -d '{"index":"Foo","id":3,"doc":{"a":3}}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/delete -d '{"index":"Foo","id":3}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/bulk -d '{"insert":{"index":"Foo","id":4,"doc":{"a":4}}}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– input –––
+curl -s -w '\n' -u wr:wrpass12 -H 'Content-Type: application/x-ndjson' localhost:9308/Foo/_update/7 -d '{"doc":{"a":7}}'
+––– output –––
+{"error":"Permission denied for user 'wr'"}
+––– comment –––
+Nothing was written and no table was created
+––– input –––
+MYSQL_PWD=adminpass mysql --no-defaults -uadmin -h0 -P9306 -N -B -e "SELECT COUNT(*) FROM foo" 2>&1
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql --no-defaults -uadmin -h0 -P9306 -N -B -e "SHOW TABLES" 2>&1
+––– output –––
+foo	rt

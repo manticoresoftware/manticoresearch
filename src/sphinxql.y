@@ -657,7 +657,12 @@ opt_outer_limit:
 	;
 
 select_from:
-	TOK_SELECT select_items_list
+	TOK_SELECT select_body
+	;
+
+// everything after SELECT, so that REPLACE ... SELECT can act between the two
+select_body:
+	select_items_list
 	TOK_FROM target_in_select_from opt_table_alias { pParser->m_pStmt->m_eStmt = STMT_SELECT; } // set stmt here to check the option below
 	opt_join_clause
 	opt_where_clause
@@ -2041,6 +2046,20 @@ insert_into:
 			if ( !pParser->SetPartialReplace ( $4 ) )
 				YYERROR;
 		}
+	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET error
+		{
+			pParser->RejectSet ( $4 );
+			YYABORT;
+		}
+	| insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_SELECT
+		{
+			if ( !pParser->StartReplaceSelect() )
+			{
+				yyerror ( pParser, "INSERT INTO ... SELECT is not supported, use REPLACE INTO" );
+				YYERROR;
+			}
+		}
+		select_body { pParser->FinishReplaceSelect(); }
 	;
 
 replace_set_list:

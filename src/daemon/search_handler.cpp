@@ -2269,6 +2269,9 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 	if ( !m_bMultiQueue )
 		m_bFacetQueue = false;
 
+	for ( auto & tResult : m_dNAggrResults )
+		tResult.m_bSharedQueue = m_bMultiQueue && iQueries>1;
+
 	///////////////////////////////////////////////////////////
 	// main query loop (with multiple retries for distributed)
 	///////////////////////////////////////////////////////////
@@ -2449,6 +2452,9 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 			tHead.m_iSuccesses = 0;
 		}
 	}
+
+	for ( auto & tResult : m_dNAggrResults )
+		tResult.m_bPartial = tResult.m_iSuccesses<m_dLocal.GetLength()+dRemotes.GetLength();
 
 	for ( int iRes=0; iRes<iQueries; ++iRes )
 	{

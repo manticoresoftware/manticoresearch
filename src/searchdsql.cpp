@@ -429,6 +429,7 @@ public:
 	void			SetSelect ( SqlNode_t * pStart, SqlNode_t * pEnd=NULL );
 	bool			AddSchemaItem ( SqlNode_t * pNode );
 	bool			SetPartialReplace ( const SqlNode_t & tSet );
+	void			RejectSet ( const SqlNode_t & tSet );
 	bool			SetMatch ( const SqlNode_t & tValue );
 	bool			HasMatchClause() const final { return m_bMatchClause || m_bJoinMatchClause; }
 	bool			AddMatch ( const SqlNode_t & tValue, const SqlNode_t & tIndex );
@@ -515,6 +516,8 @@ public:
 	void			AddComment ( const SqlNode_t* tNode );
 
 	bool			SetupScroll ( CSphString & sError );
+	bool			StartReplaceSelect();
+	void			FinishReplaceSelect();
 
 private:
 	enum class LastWhereItem_e : BYTE
@@ -524,6 +527,8 @@ private:
 		KNN
 	};
 
+	CSphString					m_sReplaceTarget;
+	CSphString					m_sReplaceCluster;
 	bool						m_bMatchClause = false;
 	bool						m_bJoinMatchClause = false;
 	int							m_iTextStmt = -1;	///< the statement whose text was begun last
@@ -1553,13 +1558,18 @@ bool SqlParser_c::SetPartialReplace ( const SqlNode_t & tSet )
 
 	if ( m_pStmt->m_eStmt!=STMT_REPLACE || !bOneDocId )
 	{
-		m_pLastTokenStart = m_pBuf + tSet.m_iStart;
-		yyerror ( this, "syntax error, unexpected SET, expecting VALUES" );
+		RejectSet ( tSet );
 		return false;
 	}
 
 	m_pStmt->m_eStmt = STMT_REPLACE_SET;
 	return true;
+}
+
+void SqlParser_c::RejectSet ( const SqlNode_t & tSet )
+{
+	m_pLastTokenStart = m_pBuf + tSet.m_iStart;
+	yyerror ( this, "syntax error, unexpected SET, expecting VALUES" );
 }
 
 
@@ -2505,6 +2515,31 @@ void SqlParser_c::AddComment ( const SqlNode_t* tNode )
 	}
 }
 
+
+// the SELECT which follows stores its source in place of the table to write, so keep that one aside
+bool SqlParser_c::StartReplaceSelect()
+{
+	if ( m_pStmt->m_eStmt!=STMT_REPLACE )
+		return false;
+
+	m_sReplaceTarget = std::move ( m_pStmt->m_sIndex );
+	m_pStmt->m_sIndex = "";
+	// a `cluster:` prefix of the source must not become the one written to
+	m_sReplaceCluster = std::move ( m_pStmt->m_sCluster );
+	m_pStmt->m_sCluster = "";
+	// the SELECT is parsed as one: its WHERE must not take the rules of a partial replace
+	m_pStmt->m_eStmt = STMT_SELECT;
+	// tells a SELECT without LIMIT apart
+	m_pQuery->m_iLimit = INT_MAX;
+	return true;
+}
+
+void SqlParser_c::FinishReplaceSelect()
+{
+	m_pStmt->m_eStmt = STMT_REPLACE_SELECT;
+	m_pStmt->m_sIndex = std::move ( m_sReplaceTarget );
+	m_pStmt->m_sCluster = std::move ( m_sReplaceCluster );
+}
 
 bool SqlParser_c::SetupScroll ( CSphString & sError )
 {
@@ -3930,6 +3965,7 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		return false;
 
 	bool bHaveId = false;
+	bool bStringFirst = false;
 	const CSphMatch & tMatch = dMatches.Last();
 	for ( int i = 0; i < iNumArgs; i++ )
 	{
@@ -3943,8 +3979,10 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		if ( !bWeight )
 		{
 			pAttr = &tRes.m_tSchema.GetAttr ( tState.m_dAttrs[i] );
-			bHaveId |= pAttr->m_sName=="id";
+			// a UUID id is sorted by its hidden string attribute
+			bHaveId |= pAttr->m_sName=="id" || pAttr->m_sName==sphGetUuidDocidName();
 		}
+		bStringFirst |= !i && !bWeight && pAttr->m_eAttrType==SPH_ATTR_STRINGPTR;
 
 		tAttrWithOrder.AddStr ( "attr", bWeight ? "weight()" : pAttr->m_sName );
 		tAttrWithOrder.AddBool ( "desc", tState.m_uAttrDesc & ( 1<<i ) );
@@ -3983,7 +4021,8 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		tOrderBy.AddItem(tAttrWithOrder);
 	}
 
-	if ( !bHaveId )
+	// no token where the next page can not be selected: it would be the same page again
+	if ( !bHaveId || ( tAggrRes.m_bSharedQueue && bStringFirst ) )
 		return false;
 	
 	tJson.AddItem ( "order_by", tOrderBy );

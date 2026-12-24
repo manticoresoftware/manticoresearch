@@ -1265,6 +1265,8 @@ struct AggrResult_t final: CSphQueryResultMeta
 	int						m_iCount = 0;		///< count which will be actually served (computed from total, offset and limit)
 	int						m_iSuccesses = 0;
 	bool					m_bTagsAssigned = false; // if matches in chunk(s) have assigned tags
+	bool					m_bSharedQueue = false; // the query shared its queue with others, as with facets
+	bool					m_bPartial = false; // some local table or agent gave no result, so rows may be missing
 	Debug (bool 			m_bSingle = false;) // single = only one chunk. False = many chunks
 	Debug (bool				m_bOneSchema = false;) // either chunk's schemas are valid, or single result's schema in game.
 	Debug (bool				m_bTagsCompacted = false;) // whether tags range is compact or has gaps
@@ -1381,6 +1383,12 @@ bool IsMaxedOut ();
 bool IsReadOnly ();
 void sphFormatFactors ( StringBuilder_c& dOut, const unsigned int * pFactors, bool bJson );
 void sphHandleMysqlInsert ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt );
+// auto schema: an insert creates its missing table
+bool NeedsAutoSchema ( CSphString & sIndex );
+bool CreateAutoSchemaTable ( const CSphString & sIndex, const class AutoSchema_c & tSchema, CSphString & sError );
+bool CheckAutoSchemaDocid ( const SqlStmt_t & tStmt, CSphString & sError );
+// creates the table of a JSON insert request from its "doc"
+bool AutoCreateTableForDocument ( SqlStmt_t & tStmt, Str_t sRequest, bool bElasticLike, CSphString & sError );
 void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery );
 void sphHandleMysqlDelete ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery );
 void sphHandleMysqlBegin ( StmtErrorReporter_i& tOut, Str_t sQuery );

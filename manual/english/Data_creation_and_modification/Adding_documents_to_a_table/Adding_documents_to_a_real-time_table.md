@@ -541,8 +541,6 @@ insert_res = index_api.insert(insert_req).await;
 
 ## Auto schema
 
-> NOTE: Auto schema requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 Manticore features an automatic table creation mechanism, which activates when a specified table in the insert or replace query doesn't yet exist. This mechanism is enabled by default. To disable it, set `auto_schema = 0` in the [Searchd](../../Server_settings/Searchd.md#auto_schema) section of your Manticore config file.
 
 <!-- example auto-schema -->
@@ -565,7 +563,11 @@ Also, the following formats of dates will be recognized and converted to timesta
 - `%Y-%m-%dT%H`
 
 
-Keep in mind that the `/bulk` HTTP endpoint does not support automatic table creation (auto schema). Only the `/_bulk` (Elasticsearch-like) endpoint and the SQL interface support this feature.
+A negative integer creates a `bigint` column, and a list with a negative integer creates a `multi64` column, as `int` and `multi` are unsigned. A JSON `true` or `false` creates a `bool` column. A column which is `null` in every row of the first request is not created.
+
+Tables are not created automatically in [plain mode](../../Creating_a_table/Local_tables/Plain_table.md), or for writes to a cluster.
+
+The `/bulk` HTTP endpoint does not support automatic table creation (auto schema). The SQL interface, `/insert`, `/replace`, and the Elasticsearch-like `/_bulk`, `/<table>/_doc` and `/<table>/_create/<id>` endpoints support it. Tables created through the Elasticsearch-like endpoints get `min_infix_len='2'`.
 
 <!-- intro -->
 ##### SQL:

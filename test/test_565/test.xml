@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>automatic tables on insert</name>
+
+<requires>
+<force-rt/>
+<http/>
+</requires>
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+}
+</config>
+
+<queries>
+
+<!-- types from SQL values -->
+<sphinxql>insert into auto_sql(i,f,t,e,j,b,m,mb,@timestamp) values(123,1.2,'text here','test@mail.com','{"a": 123}',1099511627776,(1,2),(1099511627776,1099511627777),'2000-01-01T12:00:00Z')</sphinxql>
+<sphinxql>desc auto_sql</sphinxql>
+<sphinxql>show create table auto_sql</sphinxql>
+<sphinxql>select * from auto_sql</sphinxql>
+<sphinxql>insert into auto_null(a,n) values(1,null)</sphinxql>
+<sphinxql>desc auto_null</sphinxql>
+<sphinxql>replace into Auto_Upper(id, `quoted`, mixed) values(1, 1, 1), (2, 2, 2.5)</sphinxql>
+<sphinxql>desc auto_upper</sphinxql>
+<sphinxql>select * from auto_upper order by id asc</sphinxql>
+
+<!-- a failed first insert leaves no table -->
+<sphinxql>insert into auto_bad values('a')</sphinxql>
+<sphinxql>insert into auto_bad(a,b) values(1,'x y'),('x y',(1,2))</sphinxql>
+<sphinxql>insert into auto_bad(a,a) values(1,2)</sphinxql>
+<sphinxql>insert into auto_bad(id,a) values((1,2),1)</sphinxql>
+<sphinxql>insert into cl:auto_bad(a) values(1)</sphinxql>
+<sphinxql>update auto_bad set a=1 where id=1</sphinxql>
+<sphinxql>delete from auto_bad where id=1</sphinxql>
+<sphinxql>show tables</sphinxql>
+
+<!-- a distributed table is never replaced -->
+<sphinxql>create table auto_dist type='distributed' local='auto_upper'</sphinxql>
+<sphinxql>insert into auto_dist(a) values(1)</sphinxql>
+
+<!-- a text id: a new table treats it as an existing one does -->
+<sphinxql>insert into auto_strid(id,a) values('abc',1)</sphinxql>
+<sphinxql>insert into auto_strid(id,a) values('abc',2)</sphinxql>
+<sphinxql>select count(*), min(a), max(a) from auto_strid where id>0</sphinxql>
+
+<!-- JSON insert and replace -->
+<query endpoint="insert">{"table":"auto_json","id":1,"doc":{"i":1,"big":3000000000,"f":0.5,"flag":true,"e":"test@mail.com","t":"some text","d":"2000-01-01 12:00","m":[1,2],"x":[1,0.5],"o":{"a":1},"empty":null}}</query>
+<query endpoint="replace">{"table":"Auto_Replace","doc":{"Title":"abc"}}</query>
+<query endpoint="insert">{"table":"auto_bad","doc":{"a b":1}}</query>
+<query endpoint="insert">{"cluster":"cl","table":"auto_bad","doc":{"a":1}}</query>
+<bulk endpoint="bulk" content="application/x-ndjson" method="POST">
+{"insert":{"table":"auto_bad","doc":{"a":1}}}
+
+</bulk>
+<sphinxql>desc auto_json</sphinxql>
+<sphinxql>show create table auto_json</sphinxql>
+<sphinxql>select * from auto_json</sphinxql>
+<sphinxql>desc auto_replace</sphinxql>
+
+<!-- date formats: a timestamp column only where the value is stored as written -->
+<query endpoint="insert">{"table":"auto_dates","id":1,"doc":{"day":"2000-01-02","hour":"2000-01-02T03","minute":"2000-01-02T03:04","second":"2000-01-02T03:04:05","milli":"2000-01-02T03:04:05.123","epoch":"1970-01-01","space":"2000-01-02 03:04:05","offset":"2000-01-02T03:04:05+02:00","zulu":"2000-01-02T03:04:05Z","nodate":"2000-13-45"}}</query>
+<sphinxql>desc auto_dates</sphinxql>
+<sphinxql>select * from auto_dates</sphinxql>
+<sphinxql>insert into auto_stamp(a,@timestamp) values(1,'garbage')</sphinxql>
+<sphinxql>desc auto_stamp</sphinxql>
+<sphinxql>select @timestamp from auto_stamp</sphinxql>
+<sphinxql>insert into auto_bad(@timestamp) values((1,2))</sphinxql>
+<sphinxql>insert into auto_bad(id,a) values(-1,1)</sphinxql>
+<query endpoint="insert">{"table":"auto_bad","doc":{"@timestamp":[1,2]}}</query>
+<sphinxql>desc auto_bad</sphinxql>
+
+<!-- _doc and _create write to missing and existing tables -->
+<query endpoint="auto_doc/_doc">{"title":"first","price":1,"flag":false}</query>
+<query endpoint="auto_doc/_doc/10">{"title":"second","price":2}</query>
+<query endpoint="auto_doc/_create/11" method="PUT">{"title":"third","price":3}</query>
+<query endpoint="auto_doc/_create/11">{"title":"again","price":3}</query>
+<query endpoint="auto_doc/_doc/abc">{"title":"text id","price":4}</query>
+<query endpoint="auto_doc/_doc">{"unknown":1}</query>
+<query endpoint="auto_doc/_doc">not a json</query>
+<query endpoint="auto_null_doc/_doc/1">{"title":"x","gone":null}</query>
+<sphinxql>desc auto_null_doc</sphinxql>
+<sphinxql>select id, title from auto_null_doc</sphinxql>
+<sphinxql>desc auto_doc</sphinxql>
+<sphinxql>show create table auto_doc</sphinxql>
+<sphinxql>select count(*) from auto_doc</sphinxql>
+<sphinxql>select title, price from auto_doc order by price asc</sphinxql>
+
+<!-- _bulk creates each missing table from all of its documents -->
+<bulk endpoint="_bulk" content="application/x-ndjson" method="POST">
+{"index":{"_index":"auto_bulk_a","_id":1}}
+{"title":"one","price":1}
+{"index":{"_index":"auto_bulk_b","_id":1}}
+{"name":"other","qty":5,"nothing":null}
+{"index":{"_index":"auto_upper","_id":3}}
+{"quoted":3,"mixed":3}
+{"create":{"_index":"auto_bulk_a","_id":2}}
+{"price":2.5,"tags":["a","b"]}
+
+</bulk>
+<sphinxql>desc auto_bulk_a</sphinxql>
+<sphinxql>show create table auto_bulk_a</sphinxql>
+<sphinxql>desc auto_bulk_b</sphinxql>
+<sphinxql>select id, title, price, tags from auto_bulk_a order by id asc</sphinxql>
+<sphinxql>select * from auto_bulk_b</sphinxql>
+<sphinxql>select count(*) from auto_upper</sphinxql>
+<bulk endpoint="_bulk" content="application/x-ndjson" method="POST">
+{"index":{"_index":"auto_bulk_bad"}}
+{"v":1}
+{"index":{"_index":"auto_bulk_bad"}}
+{"v":"text value"}
+
+</bulk>
+<sphinxql>show tables</sphinxql>
+<!-- an error reply gives _id as the request did, a number or a string -->
+<bulk endpoint="_bulk" content="application/x-ndjson" method="POST">
+{"create":{"_index":"auto_upper","_id":3}}
+{"quoted":3}
+{"create":{"_index":"auto_upper","_id":"3"}}
+{"quoted":3}
+{"index":{"_index":"auto_upper","_id":20}}
+{"nope":1}
+{"index":{"_index":"auto_upper","_id":"21"}}
+{"nope":1}
+{"create":{"_index":"auto_upper","_id":22}}
+{"quoted":1}
+{"delete":{"_index":"auto_upper","_id":22}}
+
+</bulk>
+
+<!-- int and multi are unsigned: a negative number needs bigint or multi64, also from a later row -->
+<sphinxql>insert into neg_sql(id,neg,zero,max,over,low,huge,list,empty) values(1,-1,0,2147483647,2147483648,-2147483649,18446744073709551615,(-1,2),())</sphinxql>
+<sphinxql>desc neg_sql</sphinxql>
+<sphinxql>select * from neg_sql</sphinxql>
+<sphinxql>insert into neg_later(id,i,m) values(1,1,(1,2)),(2,-5,(-1,2))</sphinxql>
+<sphinxql>desc neg_later</sphinxql>
+<sphinxql>select * from neg_later order by id asc</sphinxql>
+<query endpoint="insert">{"table":"neg_json","id":1,"doc":{"neg":-1,"zero":0,"max":2147483647,"over":2147483648,"low":-2147483649,"huge":18446744073709551615,"list":[-1,2],"empty":[]}}</query>
+<sphinxql>desc neg_json</sphinxql>
+<sphinxql>select * from neg_json</sphinxql>
+
+<!-- the second request finds the table whatever the case of its name -->
+<bulk endpoint="_bulk" content="application/x-ndjson" method="POST">
+{"index":{"_index":"Case_Bulk","_id":1}}
+{"a":1}
+
+</bulk>
+<bulk endpoint="_bulk" content="application/x-ndjson" method="POST">
+{"index":{"_index":"Case_Bulk","_id":2}}
+{"a":2}
+
+</bulk>
+<query endpoint="insert">{"table":"Case_Json","id":1,"doc":{"a":1}}</query>
+<query endpoint="insert">{"table":"Case_Json","id":2,"doc":{"a":2}}</query>
+<query endpoint="Case_Doc/_doc/1">{"a":1}</query>
+<query endpoint="Case_Doc/_doc/2">{"a":2}</query>
+<query endpoint="Case_Doc/_create/3">{"a":3}</query>
+<sphinxql>insert into Case_Sql(id,a) values(1,1)</sphinxql>
+<sphinxql>insert into Case_Sql(id,a) values(2,2)</sphinxql>
+<sphinxql>select count(*) from case_bulk</sphinxql>
+<sphinxql>select count(*) from case_json</sphinxql>
+<sphinxql>select count(*) from case_doc</sphinxql>
+<sphinxql>select count(*) from case_sql</sphinxql>
+
+<!-- no failed first insert leaves a table -->
+<query endpoint="insert">{"table":"left_null","doc":{"a":null}}</query>
+<query endpoint="insert">{"table":"left_empty","doc":{}}</query>
+<query endpoint="insert">{"table":"left_twice","doc":{"a":1,"A":2}}</query>
+<query endpoint="left_doc/_doc">{"a":null}</query>
+<sphinxql>begin</sphinxql>
+<sphinxql>insert into case_sql(id,a) values(3,3)</sphinxql>
+<sphinxql>insert into left_txn(a) values(1)</sphinxql>
+<sphinxql>rollback</sphinxql>
+<sphinxql>show tables like 'left%'</sphinxql>
+
+<!-- a column is json only if the whole string is one document -->
+<sphinxql>insert into json_tail(id,t) values(1,'[1] see [2]')</sphinxql>
+<sphinxql>insert into json_tail2(id,t) values(1,'{"a":1} x {"b":2}')</sphinxql>
+<sphinxql>insert into json_bare(id,t) values(1,'{a:1}')</sphinxql>
+<sphinxql>insert into json_ok(id,a,b,c) values(1,'[1]','{"a":1}','[]')</sphinxql>
+<sphinxql>desc json_tail</sphinxql>
+<sphinxql>desc json_tail2</sphinxql>
+<sphinxql>desc json_bare</sphinxql>
+<sphinxql>desc json_ok</sphinxql>
+<sphinxql>select * from json_tail</sphinxql>
+<sphinxql>select * from json_tail2</sphinxql>
+
+<!-- above the range of bigint -->
+<sphinxql>insert into huge(id,n) values(1,18446744073709551615)</sphinxql>
+<sphinxql>desc huge</sphinxql>
+<sphinxql>select * from huge</sphinxql>
+<query endpoint="json/insert">{"table":"huge_json","id":1,"doc":{"n":18446744073709551615}}</query>
+<sphinxql>desc huge_json</sphinxql>
+<sphinxql>select * from huge_json</sphinxql>
+</queries>
+
+</test>

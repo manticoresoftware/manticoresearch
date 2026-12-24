@@ -11,6 +11,8 @@ add_library ( daemon OBJECT
 		fuzzy.h
 		keyboard_layouts.inl
 		suggest.h
+		autoschema.cpp
+		autoschema.h
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp
@@ -27,6 +29,8 @@ add_library ( daemon OBJECT
 		crash_log.h
 		minimize_aggr_result.cpp
 		minimize_aggr_result.h
+		replace_select.cpp
+		replace_select.h
 		http_log.cpp
 		knn_by_id.cpp
 		knn_by_id.h

@@ -34,6 +34,15 @@ ERROR 1045 (42000) at line 1: Permission denied for user 'reader'
 ERROR 1045 (42000) at line 1: Permission denied for user 'reader'
 ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
 ––– comment –––
+REPLACE ... SELECT reads both tables of a JOIN
+––– input –––
+D "REPLACE INTO ok_2 (id,a) SELECT ok_1.id, secret.a FROM ok_1 LEFT JOIN secret ON ok_1.a=secret.a"; D "REPLACE INTO ok_2 (id,a) SELECT id, a FROM secret"; D "REPLACE INTO secret (id,a) SELECT id, a FROM ok_1"; D "SELECT id FROM ok_2"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+2
+––– comment –––
 The same over HTTP
 ––– input –––
 HR search '{"table":"ok_1,ok_2"}'; HR search '{"table":"ok_1,secret"}'; HR search '{"table":"ok_1 secret"}'; HR search '{"table":"ok_1","join":[{"type":"left","table":"secret","on":[{"left":{"table":"ok_1","field":"a"},"operator":"eq","right":{"table":"secret","field":"a"}}]}]}'; HR search '{"table":"ok_1","join":[{"type":"left","table":"ok_2","on":[{"left":{"table":"ok_1","field":"a"},"operator":"eq","right":{"table":"ok_2","field":"a"}}]}]}'; HR sql 'query=SELECT id FROM ok_1, secret'; HD search '{"table":"Secret"}'; HD search '{"table":"ok_1,Secret"}'

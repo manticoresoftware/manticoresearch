@@ -1,0 +1,31 @@
+––– block: ../base/start-searchd-with-buddy –––
+––– comment –––
+Buddy knows REPLACE ... SELECT by its text alone. A statement which the daemon refused must not run once more
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(t text); INSERT INTO a VALUES(1,'x'),(2,'y'); CREATE TABLE b(t text); CREATE TABLE d type='distributed' local='b' local='a'" 2>&1
+––– output –––
+––– input –––
+printf 'begin;\nreplace into b select * from a;\nrollback;\nselect count(*) from b;\n' | mysql --no-defaults -h0 -P9306 -N -B -f 2>&1
+––– output –––
+ERROR 1064 (42000) at line 2: REPLACE SELECT is not supported inside a transaction
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO a SELECT * FROM d" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: Source and target tables must be different
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO b SELECT id, FROM a" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected FROM near 'FROM a'
+––– input –––
+curl -s -w '\n' localhost:9308/sql?mode=raw -d 'query=replace into a select * from d'
+––– output –––
+{"error":"Source and target tables must be different"}
+––– input –––
+curl -s -w '\n' localhost:9308/sql?mode=raw -d 'query=replace into b select id, from a'
+––– output –––
+{"error":"P01: syntax error, unexpected FROM near 'from a'"}
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*) FROM b" 2>&1
+––– output –––
+0

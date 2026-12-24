@@ -12,6 +12,7 @@
 
 #include "searchdsql.h"
 #include "indexsettings.h"
+#include "searchdaemon.h"
 #include "client_session.h"
 #include "searchdssl.h"
 #include "auth_common.h"
@@ -292,8 +293,25 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, false, sError )
 			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 
+	case STMT_REPLACE_SELECT:
+		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) || DenyInternalAuthStorageTarget ( sUser, tStmt.m_tQuery.m_sIndexes, sError ) )
+			return false;
+
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_tQuery.m_sIndexes, false, sError )
+			&& ( tStmt.m_tQuery.m_sJoinIdx.IsEmpty() || CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_tQuery.m_sJoinIdx, false, sError ) );
+
 	case STMT_INSERT:
 	case STMT_REPLACE:
+	{
+		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) || !CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError ) )
+			return false;
+
+		// an insert into a missing table creates it
+		CSphString sTable = tStmt.m_sIndex;
+		return !tStmt.m_sCluster.IsEmpty() || !NeedsAutoSchema ( sTable ) || CheckPerms ( sUser, AuthAction_e::SCHEMA, sTable, false, sError );
+	}
+
 	case STMT_DELETE:
 	case STMT_UPDATE:
 	case STMT_FLUSH_RTINDEX:

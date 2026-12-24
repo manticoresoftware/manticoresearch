@@ -59,6 +59,8 @@
 #include "std/tdigest.h"
 #include "std/tdigest_runtime.h"
 #include "daemon/notifier.h"
+#include "daemon/autoschema.h"
+#include "daemon/replace_select.h"
 #include "facetutils.h"
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
@@ -7098,6 +7100,110 @@ static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSetti
 
 static Threads::Coro::Mutex_c g_tCreateTableMutex;
 
+static bool IsKnownTable ( const CSphString & sIndex )
+{
+	return GetServed ( sIndex ) || GetDistr ( sIndex );
+}
+
+// whether an insert has to create its table first. An unknown name is lower-cased, as CREATE TABLE does,
+// so that the next request finds the table which the first one created
+bool NeedsAutoSchema ( CSphString & sIndex )
+{
+	// Buddy expects the daemon's own error
+	if ( session::GetBuddy() || ( IsConfigless() && !g_bAutoSchema ) || IsKnownTable ( sIndex ) )
+		return false;
+
+	sIndex.ToLower();
+	return !IsKnownTable ( sIndex );
+}
+
+bool CreateAutoSchemaTable ( const CSphString & sIndex, const AutoSchema_c & tSchema, CSphString & sError )
+{
+	if ( !IsConfigless() )
+	{
+		sError = "Cannot create the table automatically in Plain mode. Make sure the table exists before inserting into it";
+		return false;
+	}
+
+	if ( !sphCheckWeCanModify ( sError ) )
+		return false;
+
+	if ( IsAuthEnabled() && !CheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sIndex, false, sError ) )
+		return false;
+
+	CreateTableSettings_t tCreateTable;
+	if ( !tSchema.MakeCreateTable ( tCreateTable, sError ) )
+		return false;
+
+	Threads::ScopedCoroMutex_t tCreateTableLock ( g_tCreateTableMutex );
+	StrVec_t dWarnings;
+	if ( !CheckCreateTable ( sIndex, tCreateTable, sError ) || !CreateNewIndexConfigless ( sIndex, tCreateTable, dWarnings, sError ) )
+		return false;
+
+	for ( const CSphString & sWarning : dWarnings )
+		sphWarning ( "table '%s': %s", sIndex.cstr(), sWarning.cstr() );
+
+	return true;
+}
+
+// a bad document id would fail the insert and leave the just created table empty
+bool CheckAutoSchemaDocid ( const SqlStmt_t & tStmt, CSphString & sError )
+{
+	int iDocid = tStmt.m_dInsertSchema.GetFirst ( [] ( const CSphString & sName ) { return sName==sphGetDocidName(); } );
+	if ( iDocid==-1 )
+		return true;
+
+	for ( int iRow = 0; iRow<tStmt.m_iRowsAffected; ++iRow )
+	{
+		uint64_t uDocid = 0;
+		if ( !ConvertInsertDocId ( tStmt.m_dInsertValues[iRow*tStmt.m_iSchemaSz + iDocid], iRow, iDocid, uDocid, sError ) )
+			return false;
+	}
+
+	return true;
+}
+
+bool AutoCreateTableForDocument ( SqlStmt_t & tStmt, Str_t sRequest, bool bElasticLike, CSphString & sError )
+{
+	// cluster writes never create tables
+	if ( !tStmt.m_sCluster.IsEmpty() || !NeedsAutoSchema ( tStmt.m_sIndex ) )
+		return true;
+
+	JsonObj_c tRequest ( sRequest );
+	AutoSchema_c tSchema ( bElasticLike );
+	if ( !tSchema.AddDocument ( tRequest.GetItem ( "doc" ), sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) || !CreateAutoSchemaTable ( tStmt.m_sIndex, tSchema, sError ) )
+		return false;
+
+	tSchema.RemoveNullColumns ( tStmt );
+	return true;
+}
+
+// false means the missing table could not be created, and the error is already reported
+static bool AutoCreateTableForSql ( SqlStmt_t & tStmt, StmtErrorReporter_i & tOut )
+{
+	if ( session::GetClientSession()->m_tIndexerRtBulk.IsEnabled() || !NeedsAutoSchema ( tStmt.m_sIndex ) )
+		return true;
+
+	AutoSchema_c tSchema ( false );
+	CSphString sError;
+	if ( tSchema.AddRows ( tStmt, sError ) )
+	{
+		// cluster writes never create tables
+		if ( !tStmt.m_sCluster.IsEmpty() )
+			return true;
+
+		// the insert would fail in a transaction which already writes another table, leaving the new one empty
+		auto * pSession = session::GetClientSession();
+		if ( auto * pTxnIndex = pSession->m_tAcc.GetIndex() )
+			sError.SetSprintf ( "current txn is working with another table ('%s')", pTxnIndex->GetName() );
+		else if ( EnsureNoPendingShardTxn ( *pSession, sError ) && CheckAutoSchemaDocid ( tStmt, sError ) && CreateAutoSchemaTable ( tStmt.m_sIndex, tSchema, sError ) )
+			return true;
+	}
+
+	tOut.Error ( "%s", sError.cstr() );
+	return false;
+}
+
 static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString & sWarning )
 {
 	SearchFailuresLog_c dErrors;
@@ -9377,6 +9483,10 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 			}
 		} else
 			UpdateLastMeta ( tLastMeta, tHandler.m_dAggrResults, tHandler.m_dQueries );
+
+		// for a following SHOW SCROLL
+		if ( tHandler.m_dQueries.GetLength()==1 )
+			FormatScrollSettings ( tHandler.m_dAggrResults.First(), tHandler.m_dQueries.First(), tLastMeta.m_sScroll );
 	}
 
 	if ( !bSearchOK )
@@ -9514,6 +9624,9 @@ void HandleMysqlMultiStmt ( CSphVector<SqlStmt_t> & dStmt, CSphQueryResultMeta &
 			break;
 		case STMT_SHOW_PLAN:
 			HandleMysqlShowPlan ( dRows, tProfile, bMoreResultsFollow, ::IsDot ( dStmt[i] ) );
+			break;
+		case STMT_SHOW_SCROLL:
+			HandleMysqlShowScroll ( dRows, dStmt[i], tLastMeta, bMoreResultsFollow );
 			break;
 		default:
 			break;
@@ -13346,12 +13459,19 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		HandleMysqlShowScroll ( tOut, *pStmt, m_tLastMeta, false );
 		return true;
 
+	case STMT_REPLACE_SELECT:
+		MaybeFixupIndexNameFromMysqldump ( *pStmt );
+		FreezeLastMeta();
+		HandleMysqlReplaceSelect ( tOut, *pStmt, m_tLastMeta.m_sWarning );
+		return true;
+
 	case STMT_INSERT:
 	case STMT_REPLACE:
 		{
 			StmtErrorReporter_c tErrorReporter ( tOut );
 			MaybeFixupIndexNameFromMysqldump ( *pStmt );
-			sphHandleMysqlInsert ( tErrorReporter, *pStmt );
+			if ( AutoCreateTableForSql ( *pStmt, tErrorReporter ) )
+				sphHandleMysqlInsert ( tErrorReporter, *pStmt );
 			return true;
 		}
 

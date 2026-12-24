@@ -30,6 +30,7 @@
 #include "daemon/metrics.h"
 #include "daemon/search_handler.h"
 #include "daemon/autocomplete.h"
+#include "daemon/autoschema.h"
 #include "sphinxquery/xqparser.h"
 #include "aggrexpr.h"
 #include "auth/auth.h"
@@ -2133,7 +2134,19 @@ public:
 		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::WRITE, tStmt.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
 			return false;
 
+		// an insert into a missing table creates it
+		CSphString sTable = tStmt.m_sIndex;
+		if ( tStmt.m_sCluster.IsEmpty() && NeedsAutoSchema ( sTable )
+			&& !HttpCheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sTable, m_eHttpCode, m_sError, m_dData ) )
+			return false;
+
 		tStmt.m_sEndpoint = HttpEndpointToStr ( m_bReplace ? EHTTP_ENDPOINT::JSON_REPLACE : EHTTP_ENDPOINT::JSON_INSERT );
+		if ( !AutoCreateTableForDocument ( tStmt, m_sQuery, false, m_sError ) )
+		{
+			ReportError ( nullptr, HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_409, tStmt.m_sIndex.cstr() );
+			return false;
+		}
+
 		JsonObj_c tResult = JsonNull;
 		bool bResult = ProcessInsert ( tStmt, tDocId, tResult, m_sError, ResultSetFormat_e::MntSearch );
 
@@ -2874,7 +2887,8 @@ public:
 	bool Process () override;
 
 private:
-	bool ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, JsonObj_c & tItems );
+	bool ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, JsonObj_c & tItems );
+	void CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, SmallStringHash_T<AutoSchema_c> & hCreated, SmallStringHash_T<CSphString> & hCreateErrors );
 	bool Validate();
 	void ReportLogError ( const char * sError, HttpErrorType_e eType , EHTTP_STATUS eStatus, bool bLogOnly );
 };
@@ -4013,11 +4027,6 @@ bool HttpHandlerEsBulk_c::Validate()
 		ReportLogError ( "request body is required", HttpErrorType_e::Parse, EHTTP_STATUS::_400, false );
 		return false;
 	}
-	if ( !Ends ( GetBody(), "\n" ) )
-	{
-		ReportLogError ( "The bulk request must be terminated by a newline [\n]", HttpErrorType_e::IllegalArgument, EHTTP_STATUS::_400, false );
-		return false;
-	}
 	if ( GetOptions().Exists ( "bulk_import" ) )
 	{
 		ReportLogError ( "direct-to-disk bulk loading is unsupported on Elasticsearch /_bulk; use SQL or Manticore /bulk", HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );
@@ -4035,8 +4044,18 @@ bool HttpHandlerEsBulk_c::Process()
 	auto & tCrashQuery = GlobalCrashQueryGetRef();
 	tCrashQuery.m_dQuery = S2B ( GetBody() );
 
+	// the format wants a newline after the last line too, but not every client sends it
+	Str_t sBody = GetBody();
+	CSphVector<char> dTerminated;
+	if ( !Ends ( sBody, "\n" ) )
+	{
+		dTerminated.Append ( sBody.first, sBody.second );
+		dTerminated.Add ( '\n' );
+		sBody = { dTerminated.Begin(), dTerminated.GetLength() };
+	}
+
 	CSphVector<Str_t> dLines;
-	SplitNdJson ( GetBody(), [&] ( const char * sLine, int iLen ) { dLines.Add ( Str_t ( sLine, iLen ) ); } );
+	SplitNdJson ( sBody, [&] ( const char * sLine, int iLen ) { dLines.Add ( Str_t ( sLine, iLen ) ); } );
 	
 	CSphString sError;
 	CSphVector<BulkDoc_t> dDocs;
@@ -4071,6 +4090,12 @@ bool HttpHandlerEsBulk_c::Process()
 			}
 
 			if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::WRITE, tDoc.m_sIndex, m_eHttpCode, m_sError, m_dData ) )
+				return false;
+
+			// as in CreateMissingTables, these actions create a missing table
+			CSphString sTable = tDoc.m_sIndex;
+			if ( ( tDoc.m_sAction=="index" || tDoc.m_sAction=="create" ) && !strchr ( sTable.cstr(), ':' ) && NeedsAutoSchema ( sTable )
+				&& !HttpCheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sTable, m_eHttpCode, m_sError, m_dData ) )
 				return false;
 		}
 	}
@@ -4111,8 +4136,12 @@ bool HttpHandlerEsBulk_c::Process()
 		tTnx.m_iCount = dDocs.GetLength() - tTnx.m_iFrom;
 	}
 
+	SmallStringHash_T<AutoSchema_c> hCreated;
+	SmallStringHash_T<CSphString> hCreateErrors;
+	CreateMissingTables ( dDocs, hCreated, hCreateErrors );
+
 	JsonObj_c tItems ( true );
-	bool bOk = ProcessTnx ( dTnx, dDocs, tItems );
+	bool bOk = ProcessTnx ( dTnx, dDocs, hCreated, hCreateErrors, tItems );
 
 	JsonObj_c tRoot;
 	tRoot.AddItem ( "items", tItems );
@@ -4125,6 +4154,61 @@ bool HttpHandlerEsBulk_c::Process()
 		ReportLogError ( "failed to commit", HttpErrorType_e::Unknown, EHTTP_STATUS::_400, true );
 
 	return bOk;
+}
+
+// creates each missing table from all of its documents before any document of the request is written
+void HttpHandlerEsBulk_c::CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, SmallStringHash_T<AutoSchema_c> & hCreated, SmallStringHash_T<CSphString> & hCreateErrors )
+{
+	// a table name in the request mapped to the name to write to
+	struct Target_t
+	{
+		CSphString	m_sName;
+		bool		m_bMissing = false;
+	};
+	SmallStringHash_T<Target_t> hTargets;
+
+	for ( BulkDoc_t & tDoc : dDocs )
+	{
+		if ( tDoc.m_sAction!="index" && tDoc.m_sAction!="create" )
+			continue;
+
+		if ( !hTargets ( tDoc.m_sIndex ) )
+		{
+			Target_t tTarget { tDoc.m_sIndex };
+			// names with ':' belong to a cluster, and cluster writes never create tables
+			tTarget.m_bMissing = !strchr ( tTarget.m_sName.cstr(), ':' ) && NeedsAutoSchema ( tTarget.m_sName );
+			hTargets.Add ( tTarget, tDoc.m_sIndex );
+		}
+
+		const Target_t & tTarget = hTargets[tDoc.m_sIndex];
+		tDoc.m_sIndex = tTarget.m_sName;
+		if ( !tTarget.m_bMissing )
+			continue;
+
+		const CSphString & sTable = tTarget.m_sName;
+		if ( hCreateErrors ( sTable ) )
+			continue;
+
+		// parse copies, as ProcessTnx parses the line again
+		BulkDoc_t tParsedDoc = tDoc;
+		SqlStmt_t tStmt;
+		CSphString sError;
+		if ( !ParseSourceLine ( tDoc.m_tDocLine.first, tParsedDoc, tStmt, sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) )
+			continue;
+
+		if ( !hCreated ( sTable ) )
+			hCreated.Add ( AutoSchema_c ( true ), sTable );
+
+		if ( !hCreated[sTable].AddDocument ( JsonObj_c ( tDoc.m_tDocLine.first ), sError ) )
+			hCreateErrors.Add ( sError, sTable );
+	}
+
+	for ( const auto & tTable : hCreated )
+	{
+		CSphString sError;
+		if ( !hCreateErrors ( tTable.first ) && !CreateAutoSchemaTable ( tTable.first, tTable.second, sError ) )
+			hCreateErrors.Add ( sError, tTable.first );
+	}
 }
 
 static void AddEsReply ( const BulkDoc_t & tDoc, JsonObj_c & tRoot )
@@ -4180,7 +4264,7 @@ static void AddEsError ( int iReply, const CSphString & sError, const char * sEr
 }
 
 
-bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, JsonObj_c & tItems )
+bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, JsonObj_c & tItems )
 {
 	bool bOk = true;
 
@@ -4193,7 +4277,7 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 		ProcessBegin ( sIdx, false );
 
 		bool bUpdate = false;
-		sph::StringSet hCreated;
+		sph::StringSet hCreatedIds;
 		bOk &= dErrors.IsEmpty();
 		dErrors.Resize ( 0 );
 		for ( int i = 0; i<tTnx.m_iCount; i++ )
@@ -4204,6 +4288,13 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 			if ( IsEmpty ( tDoc.m_tDocLine ) )
 			{
 				dErrors.Add ( { iDoc, "failed to parse, document is empty" } );
+				continue;
+			}
+
+			const CSphString * pCreateError = hCreateErrors ( sIdx );
+			if ( pCreateError )
+			{
+				dErrors.Add ( { iDoc, *pCreateError } );
 				continue;
 			}
 
@@ -4220,13 +4311,17 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 				continue;
 			}
 
-			if ( tDoc.m_sAction=="create" && !tDoc.m_sDocid.IsEmpty() && hCreated[tDoc.m_sDocid] )
+			if ( tDoc.m_sAction=="create" && !tDoc.m_sDocid.IsEmpty() && hCreatedIds[tDoc.m_sDocid] )
 			{
 				CSphString sDuplicate;
 				sDuplicate.SetSprintf ( "duplicate id '%s'", tDoc.m_sDocid.cstr() );
 				dErrors.Add ( { iDoc, sDuplicate } );
 				continue;
 			}
+
+			const AutoSchema_c * pNewTable = hCreated ( sIdx );
+			if ( pNewTable )
+				pNewTable->RemoveNullColumns ( tStmt );
 
 			bool bAction = false;
 			JsonObj_c tResult = JsonNull;
@@ -4275,7 +4370,7 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 			} else if ( tStmt.m_eStmt==STMT_INSERT || tStmt.m_eStmt==STMT_REPLACE )
 			{
 				if ( tDoc.m_sAction=="create" && !tDoc.m_sDocid.IsEmpty() )
-					hCreated.Add ( tDoc.m_sDocid );
+					hCreatedIds.Add ( tDoc.m_sDocid );
 
 				auto dLastIdStrings = session::LastIdStrings();
 				if ( tDoc.m_eDocid==BulkDocid_e::NONE && !dLastIdStrings.IsEmpty() )

@@ -354,7 +354,6 @@ Manticore supports the automatic creation of tables that don't yet exist but are
 
 Keep in mind that the `/bulk` HTTP endpoint does not support automatic table creation.
 
-> NOTE: The [auto schema functionality](../Data_creation_and_modification/Adding_documents_to_a_table/Adding_documents_to_a_real-time_table.md#Auto-schema) requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
 
 <!-- request Disable -->
 ```ini

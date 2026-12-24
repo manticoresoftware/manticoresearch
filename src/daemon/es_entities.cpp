@@ -137,7 +137,8 @@ static bool SelectEsRows ( const char * szTable, const EsJson_t & tFilter, EsJso
 	EsJson_t tRequest = { { "table", szTable }, { "limit", ES_MAX_ROWS }, { "max_matches", ES_MAX_ROWS } };
 	if ( !tFilter.is_null() )
 		tRequest["query"] = tFilter;
-	const std::string sRequest = tRequest.dump();
+	// values from the URL may be invalid UTF-8
+	const std::string sRequest = tRequest.dump ( -1, ' ', false, EsJson_t::error_handler_t::replace );
 
 	ParsedJsonQuery_t tParsed;
 	tParsed.m_tQuery.m_eQueryType = QUERY_JSON;
@@ -355,8 +356,23 @@ bool EsEntity_t::Load ( CSphString & sError )
 	else
 		m_sType = m_sId;
 
-	const EsJson_t tFilter = { { "bool", { { "must", { EsEquals ( "_id", m_sId.scstr() ), EsEquals ( "_index", m_sIndex.scstr() ) } } } } };
-	return SelectEsRows ( ES_ENTITY_TABLE, tFilter, m_dRows, sError );
+	// Buddy did not keep "_index" the same for one object, so rows are found by the alias
+	const EsJson_t tFilter = { { "bool", { { "must", { EsEquals ( "_id", m_sId.scstr() ), EsEquals ( "_index_alias", m_sAlias.scstr() ) } } } } };
+	if ( !SelectEsRows ( ES_ENTITY_TABLE, tFilter, m_dRows, sError ) )
+		return false;
+
+	// its bulk import left rows without "_index" which a later update of the object supersedes
+	std::stable_partition ( m_dRows.begin(), m_dRows.end(), [] ( const EsJson_t & tRow ) { return *EsString ( tRow["_source"], "_index" )!='\0'; } );
+
+	const auto fnHasIndex = [this] ( const EsJson_t & tRow ) { return m_sIndex==EsString ( tRow["_source"], "_index" ); };
+	if ( !m_dRows.empty() && std::none_of ( m_dRows.begin(), m_dRows.end(), fnHasIndex ) )
+	{
+		const char * szStored = EsString ( m_dRows[0]["_source"], "_index" );
+		if ( *szStored )
+			m_sIndex = szStored;
+	}
+
+	return true;
 }
 
 // OpenSearch Dashboards versions end at 3.x, compatible Kibana versions start at 6.x
@@ -368,21 +384,20 @@ static bool IsOpenSearch()
 
 static bool FindEsEntity ( const CSphString & sAlias, const CSphString & sId, EsEntity_t & tEntity, CSphString & sError )
 {
-	tEntity.m_sIndex = sAlias;
 	tEntity.m_sAlias = sAlias;
 	tEntity.m_sId = sId;
+	CSphString sTable = sAlias;
+
+	CSphVector<EsAlias_t> dAliases;
+	if ( !LoadEsAliases ( dAliases, sError ) )
+		return false;
+
+	for ( const EsAlias_t & tAlias : dAliases )
+		if ( tAlias.m_sAlias==sAlias )
+			sTable = tAlias.m_sIndex;
 
 	// OpenSearch Dashboards expects its objects under the aliased table, Kibana under the name it used
-	if ( IsOpenSearch() )
-	{
-		CSphVector<EsAlias_t> dAliases;
-		if ( !LoadEsAliases ( dAliases, sError ) )
-			return false;
-
-		for ( const EsAlias_t & tAlias : dAliases )
-			if ( tAlias.m_sAlias==sAlias )
-				tEntity.m_sIndex = tAlias.m_sIndex;
-	}
+	tEntity.m_sIndex = IsOpenSearch() ? sTable : sAlias;
 
 	return tEntity.Load ( sError );
 }
@@ -453,6 +468,9 @@ static EsReply_t EsVersionConflict ( const EsEntity_t & tEntity )
 	return tReply;
 }
 
+// visualizations follow an imported index pattern to the one Kibana writes with the same title
+static bool LinkImportedPattern ( const EsEntity_t & tPattern, const EsJson_t & tSource, CSphString & sError );
+
 EsReply_t WriteEsEntity ( const CSphString & sAlias, const CSphString & sId, Str_t sBody, bool bCreateOnly )
 {
 	EsJson_t tSource;
@@ -477,6 +495,9 @@ EsReply_t WriteEsEntity ( const CSphString & sAlias, const CSphString & sId, Str
 		return EsBadRequest ( sError );
 	}
 
+	if ( !LinkImportedPattern ( tEntity, tSource, sError ) )
+		return EsBadRequest ( sError );
+
 	return EsOk ( EsWriteReply ( tEntity, bExists ? "updated" : "created" ) );
 }
 
@@ -497,6 +518,23 @@ EsReply_t GetEsEntity ( const CSphString & sAlias, const CSphString & sId )
 		return EsOk ( { { "_id", sId.cstr() }, { "_index", tEntity.m_sIndex.cstr() }, { "_type", "_doc" }, { "found", false } } );
 
 	return EsOk ( EsFoundDoc ( sId.cstr(), tEntity.m_sIndex.cstr(), tEntity.m_dRows[0]["_source"]["_source"] ) );
+}
+
+EsReply_t DeleteEsEntity ( const CSphString & sAlias, const CSphString & sId )
+{
+	CSphString sError;
+	EsEntity_t tEntity;
+	if ( !FindEsEntity ( sAlias, sId, tEntity, sError ) )
+		return EsBadRequest ( sError );
+
+	for ( const auto & tRow : tEntity.m_dRows )
+		if ( !DeleteEsRow ( ES_ENTITY_TABLE, tRow["_id"].get<DocID_t>(), sError ) )
+			return EsBadRequest ( sError );
+
+	EsReply_t tReply = EsOk ( EsWriteReply ( tEntity, tEntity.m_dRows.empty() ? "not_found" : "deleted" ) );
+	if ( tEntity.m_dRows.empty() )
+		tReply.m_eStatus = EHTTP_STATUS::_404;
+	return tReply;
 }
 
 // a shallow merge: the keys of object values are merged, any other value is replaced
@@ -527,12 +565,13 @@ EsReply_t UpdateEsEntity ( const CSphString & sAlias, const CSphString & sId, St
 	if ( !FindEsEntity ( sAlias, sId, tEntity, sError ) )
 		return EsBadRequest ( sError );
 
+	const bool bNew = tEntity.m_dRows.empty();
 	EsJson_t tSource = EsJson_t::object();
-	if ( !tEntity.m_dRows.empty() && tEntity.m_dRows[0]["_source"]["_source"].is_object() )
+	if ( !bNew && tEntity.m_dRows[0]["_source"]["_source"].is_object() )
 		tSource = tEntity.m_dRows[0]["_source"]["_source"];
 	MergeEsSource ( tSource, tChange );
 
-	if ( !StoreEsEntity ( tEntity, tSource, false, sError ) )
+	if ( !StoreEsEntity ( tEntity, tSource, false, sError ) || ( bNew && !LinkImportedPattern ( tEntity, tSource, sError ) ) )
 		return EsBadRequest ( sError );
 
 	// Kibana reads back the first object of its request
@@ -570,11 +609,11 @@ static std::string EsFirstReference ( const EsJson_t & tSource )
 	return EsString ( tSource["references"][0], "id" );
 }
 
-// id, without the type, of the stored index pattern with the given title
-static bool FindEsPattern ( const std::string & sTitle, std::string & sFound, CSphString & sError )
+// id, without the type, of a stored index pattern of the given kind with the given title
+static bool FindEsPattern ( const char * szType, const std::string & sTitle, std::string & sFound, CSphString & sError )
 {
 	EsJson_t dRows;
-	if ( sTitle.empty() || !SelectEsRows ( ES_ENTITY_TABLE, EsEquals ( "_type", "index-pattern" ), dRows, sError ) )
+	if ( sTitle.empty() || !SelectEsRows ( ES_ENTITY_TABLE, EsEquals ( "_type", szType ), dRows, sError ) )
 		return sTitle.empty();
 
 	for ( const auto & tRow : dRows )
@@ -610,6 +649,19 @@ static bool ReplaceEsPatternRefs ( const std::string & sImported, const std::str
 	return true;
 }
 
+static bool LinkImportedPattern ( const EsEntity_t & tPattern, const EsJson_t & tSource, CSphString & sError )
+{
+	if ( tPattern.m_sType!="index-pattern" )
+		return true;
+
+	std::string sImported;
+	if ( !FindEsPattern ( "import", EsPatternTitle ( tSource ), sImported, sError ) )
+		return false;
+
+	const char * szColon = strchr ( tPattern.m_sId.scstr(), ':' );
+	return sImported.empty() || ReplaceEsPatternRefs ( sImported, szColon ? szColon+1 : "", sError );
+}
+
 // an imported visualization or dashboard may name an imported copy of a pattern which is already stored
 static bool RelinkEsPattern ( EsJson_t & tObject, CSphString & sError )
 {
@@ -622,7 +674,7 @@ static bool RelinkEsPattern ( EsJson_t & tObject, CSphString & sError )
 		return false;
 
 	std::string sStored;
-	if ( !dRows.empty() && !FindEsPattern ( EsPatternTitle ( dRows[0]["_source"]["_source"] ), sStored, sError ) )
+	if ( !dRows.empty() && !FindEsPattern ( "index-pattern", EsPatternTitle ( dRows[0]["_source"]["_source"] ), sStored, sError ) )
 		return false;
 
 	if ( !sStored.empty() )
@@ -648,7 +700,7 @@ static bool ImportEsObject ( EsJson_t tObject, bool & bImported, CSphString & sE
 	if ( bPattern )
 	{
 		std::string sStored;
-		if ( !FindEsPattern ( EsPatternTitle ( tObject ), sStored, sError ) )
+		if ( !FindEsPattern ( "index-pattern", EsPatternTitle ( tObject ), sStored, sError ) )
 			return false;
 		if ( !sStored.empty() && !ReplaceEsPatternRefs ( sImportedId, sStored, sError ) )
 			return false;

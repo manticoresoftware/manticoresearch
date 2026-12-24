@@ -769,12 +769,15 @@ res, _, _ := apiClient.SearchAPI.Search(context.Background()).SearchRequest(*sea
 
 In HTTP JSON requests an aggregation can contain other aggregations in its own `aggs` object. They are computed separately for every bucket of the outer one.
 
-* The outer aggregation and any nested one that has its own `aggs` must be `terms`, `histogram`, `date_histogram`, `range` or `date_range`.
+* The outer aggregation and any nested one that has its own `aggs` must be `terms`, `histogram`, `date_histogram`, `range`, `date_range`, `filter` or `filters`.
+* `filter` takes a query and counts the documents which match it: `"filter": { "range": { "price": { "lt": 30 } } }`. `filters` takes named queries and returns a bucket for each: `"filters": { "filters": { "cheap": { ... }, "red": { ... } } }`.
 * The innermost ones can also be `min`, `max`, `sum` or `avg`.
 * Up to 5 levels are allowed.
 * One aggregation can return up to 65536 buckets counted over all of its parents. A request that needs more gets an error instead of partial results.
 * A `terms` aggregation with nested ones returns 10 buckets unless `size` says otherwise, ordered by the number of documents and then by key. Nested `terms` follow the same rules.
-* `filters`, `exclude_filters`, `zeroes` and `mode` cannot be used in nested aggregations.
+* The facet options `filters` (a list), `exclude_filters`, `zeroes` and `mode` cannot be used in nested aggregations.
+* A nested `histogram` with `"min_doc_count": 0` returns the empty buckets between the first and the last one, or across `extended_bounds`. This applies when the interval is a whole number and there is no `terms` aggregation below it and no `order`.
+* A nested `date_histogram` with `time_zone` returns `key` in milliseconds and `key_as_string` with the offset of the zone.
 * `order` of a `terms` aggregation can name `_count`, `_key` (the value of the bucket) or a nested `min`, `max`, `sum` or `avg` aggregation, for example `"order": { "total": "desc" }`. `_key` can be used without nested aggregations too.
 
 ```json
@@ -1920,7 +1923,7 @@ In JSON queries, `date_histogram` also supports `time_zone` and `offset` with `c
 - `time_zone` changes the timezone used to round calendar buckets and to format `key_as_string`. It must be an IANA timezone name supported by the server, for example `Asia/Novosibirsk`. Numeric UTC offsets such as `+03:00` are not supported.
 - `offset` shifts calendar bucket boundaries by a fixed amount before rounding. It can be a fixed-interval string using the same units as `fixed_interval`, for example `3h`, or an integer number of seconds, for example `10800`. The value can be prefixed with `+` or `-`.
 
-`time_zone` and `offset` are not supported with `fixed_interval`.
+With `fixed_interval`, `time_zone` is accepted for `1d`, `1h` and `1m`, which then work as the calendar intervals do. Other fixed intervals with `time_zone`, and `offset` with any fixed interval, are not supported.
 
 <!-- request SQL -->
 

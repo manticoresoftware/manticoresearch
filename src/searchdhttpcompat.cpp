@@ -33,7 +33,7 @@ static CSphString g_sKbnTableName = ".kibana";
 static CSphString g_sKbnTableAlias = ".kibana_1";
 static std::vector<CSphString> g_dKbnTablesNames { ".kibana_task_manager", ".apm-agent-configuration", g_sKbnTableName };
 
-static bool IsKbnTableName ( const CSphString & sName )
+bool IsKbnTableName ( const CSphString & sName )
 {
 	return std::any_of ( g_dKbnTablesNames.cbegin(), g_dKbnTablesNames.cend(), [&sName] ( const CSphString & sPrefix ) { return sName.Begins ( sPrefix.cstr() ); } );
 }
@@ -555,6 +555,10 @@ public:
 private:
 	void AddReplaceColumn ( const CSphSchema & tSchema, const char * sName, const nljson & tItem, const nljson::json_pointer & tPath )
 	{
+		// a filter without a column; the query parser reports it
+		if ( !tItem.is_object() || tItem.empty() )
+			return;
+
 		bool bMatch = strcmp ( sName, "match" )==0 || strcmp ( sName, "term" )==0;
 		bool bTerms = strcmp ( sName, "terms" )==0;
 		bool bPhrase = strcmp ( sName, "match_phrase" )==0;
@@ -578,9 +582,8 @@ private:
 	void AddExistsParentField ( const CSphSchema & tSchema, const char * sName, const nljson & tItem, const nljson::json_pointer & tPath )
 	{
 		bool bExists = strcmp ( sName, "exists" )==0;
-		if ( bExists )
+		if ( bExists && tItem.is_object() && !tItem.empty() )
 		{
-			assert ( tItem.is_object() && tItem.size()==1 && tItem.cbegin().key()=="field" );
 			CSphString sFieldName = tItem.cbegin().value().get<std::string>().c_str();
 			if ( tSchema.GetFieldIndex ( sFieldName.cstr() )!=-1 )
 				return;
@@ -716,7 +719,7 @@ static void FixupFilterFeilds ( const CSphSchema & tSchema, const nljson::json_p
 static void FixupFilterMatchPhrase ( const CSphSchema & tSchema, nljson & tVal )
 {
 	const auto & tAttrObj = tVal.begin();
-	if ( !tAttrObj.value().is_object() )
+	if ( !tAttrObj.value().is_object() || tAttrObj.value().empty() )
 		return;
 
 	const auto & tAttrType = tAttrObj.value().begin();
@@ -733,6 +736,9 @@ static void FixupFilterMatchPhrase ( const CSphSchema & tSchema, nljson & tVal )
 
 static void FixupFilterType ( const CSphSchema & tSchema, nljson & tVal )
 {
+	if ( !tVal.is_object() || tVal.empty() )
+		return;
+
 	auto tAttrObj = tVal.begin();
 	const CSphColumnInfo * pCol = tSchema.GetAttr ( tAttrObj.key().c_str() );
 	if ( !pCol )
@@ -768,7 +774,7 @@ static void FixupValues ( const nljson::json_pointer & tQueryFilter, const CSphS
 
 	for ( auto & tVal : tFullQuery[tQueryFilter].items() )
 	{
-		if ( !tVal.value().is_object() )
+		if ( !tVal.value().is_object() || tVal.value().empty() )
 			continue;
 
 		if ( tVal.value().cbegin().key()=="match_phrase" )
@@ -781,6 +787,46 @@ static void FixupValues ( const nljson::json_pointer & tQueryFilter, const CSphS
 		{
 			FixupFilterType ( tSchema, tVal.value().begin().value() );
 			continue;
+		}
+	}
+}
+
+static void FixupQuery ( const CSphSchema & tSchema, nljson & tQuery )
+{
+	ColumnFuxupTrait_t tArg ( tSchema );
+	nljson::json_pointer tParent;
+	FixupFilterFeilds ( tSchema, tParent, tQuery, tArg );
+	tArg.ReplaceColumn ( tQuery );
+
+	// FIXME!!! move into FixupFilterFeilds
+	nljson::json_pointer tQueryFilter ( "/bool/filter" );
+	FixupValues ( tQueryFilter, tSchema, tQuery );
+	nljson::json_pointer tQueryMustNot ( "/bool/must_not" );
+	FixupValues ( tQueryMustNot, tSchema, tQuery );
+}
+
+// the conditions of "filter" and "filters" aggregations are queries, and are prepared as the query of the search
+static void FixupAggrConditions ( const CSphSchema & tSchema, nljson & tAggs )
+{
+	if ( !tAggs.is_object() )
+		return;
+
+	for ( nljson & tAggr : tAggs )
+	{
+		if ( !tAggr.is_object() )
+			continue;
+
+		for ( auto & tItem : tAggr.items() )
+		{
+			nljson & tValue = tItem.value();
+			if ( tItem.key()=="aggs" )
+				FixupAggrConditions ( tSchema, tValue );
+			else if ( tItem.key()=="filter" && tValue.is_object() )
+				FixupQuery ( tSchema, tValue );
+			else if ( tItem.key()=="filters" && tValue.is_object() && tValue.contains ( "filters" ) && tValue["filters"].is_object() )
+				for ( nljson & tCondition : tValue["filters"] )
+					if ( tCondition.is_object() )
+						FixupQuery ( tSchema, tCondition );
 		}
 	}
 }
@@ -801,21 +847,11 @@ static void FixupFilter ( const StrVec_t & dIndexes, nljson & tFullQuery )
 	if ( !tSchema.GetAttrsCount() )
 		return;
 
-	if ( !tFullQuery.contains ( "query" ) )
-		return;
+	if ( tFullQuery.contains ( "aggs" ) )
+		FixupAggrConditions ( tSchema, tFullQuery["aggs"] );
 
-	nljson & tQuery = tFullQuery["query"];
-
-	ColumnFuxupTrait_t tArg ( tSchema );
-	nljson::json_pointer tParent;
-	FixupFilterFeilds ( tSchema, tParent, tQuery, tArg );
-	tArg.ReplaceColumn ( tQuery );
-
-	// FIXME!!! move into FixupFilterFeilds
-	nljson::json_pointer tQueryFilter ( "/query/bool/filter" );
-	FixupValues ( tQueryFilter, tSchema, tFullQuery );
-	nljson::json_pointer tQueryMustNot ( "/query/bool/must_not" );
-	FixupValues ( tQueryMustNot, tSchema, tFullQuery );
+	if ( tFullQuery.contains ( "query" ) )
+		FixupQuery ( tSchema, tFullQuery["query"] );
 }
 
 template<class T_FN>
@@ -1066,29 +1102,50 @@ static CSphString g_sEmptySearch = R"(
 )";
 
 // Kibana sends a boolean "_source" and expects the request to work
-static void FixupSource ( nljson & tFullQuery )
+static bool FixupSource ( nljson & tFullQuery )
 {
 	auto tSource = tFullQuery.find ( "_source" );
 	if ( tSource==tFullQuery.end() || tSource->is_string() || tSource->is_array() || tSource->is_object() )
-		return;
+		return true;
 
 	*tSource = nljson::array();
 	tFullQuery.erase ( "script_fields" );
 
-	const nljson::json_pointer tIds ( "/query/ids/values" );
-	if ( !tFullQuery.contains ( tIds ) || !tFullQuery[tIds].is_array() )
-		return;
+	auto tQuery = tFullQuery.find ( "query" );
+	if ( tQuery==tFullQuery.end() || !tQuery->is_object() )
+		return true;
+
+	auto tIds = tQuery->find ( "ids" );
+	if ( tIds==tQuery->end() || !tIds->is_object() )
+		return true;
+
+	auto tValues = tIds->find ( "values" );
+	if ( tValues==tIds->end() || !tValues->is_array() )
+		return true;
 
 	nljson dIds = nljson::array();
-	for ( const auto & tId : tFullQuery[tIds] )
+	for ( const auto & tId : *tValues )
+	{
+		if ( !tId.is_string() && !tId.is_number() )
+			return false;
 		dIds.push_back ( tId.is_string() ? (int64_t)strtoll ( tId.get_ref<const std::string &>().c_str(), nullptr, 10 ) : tId.get<int64_t>() );
+	}
 
-	tFullQuery["query"].erase ( "ids" );
-	tFullQuery["query"]["in"] = { { "id", std::move ( dIds ) } };
+	tQuery->erase ( "ids" );
+	(*tQuery)["in"] = { { "id", std::move ( dIds ) } };
+	return true;
 }
 
 static bool DoSearch ( const CSphString & sDefaultIndex, nljson & tReq, const CSphString & sURL, CSphString & sRes, EHTTP_STATUS & eReplyHttpCode, CSphString & sAuthError, CSphVector<BYTE> & dReply )
 {
+	auto fnNotString = [&tReq] ( const char * szKey ) { return tReq.contains ( szKey ) && !tReq[szKey].is_string(); };
+	if ( !tReq.is_object() || fnNotString ( "table" ) || fnNotString ( "index" ) )
+	{
+		TlsMsg::Err ( "request body should be an object, \"table\" and \"index\" strings" );
+		sRes = JsonEncodeResultError ( TlsMsg::szError(), GetErrorTypeName ( HttpErrorType_e::Parse ), 400 );
+		return false;
+	}
+
 	// expand index(es) to index list
 	CSphString sIndex = sDefaultIndex;
 	if ( tReq.contains ( "table" ) )
@@ -1150,7 +1207,12 @@ static bool DoSearch ( const CSphString & sDefaultIndex, nljson & tReq, const CS
 	FixupKibana ( dIndexes, tReq );
 	FixupFilter ( dIndexes, tReq );
 	FixupAggs ( dIndexes, tReq );
-	FixupSource ( tReq );
+	if ( !FixupSource ( tReq ) )
+	{
+		TlsMsg::Err ( "\"ids.values\" should hold numbers or strings" );
+		sRes = JsonEncodeResultError ( TlsMsg::szError(), GetErrorTypeName ( HttpErrorType_e::Parse ), 400 );
+		return false;
+	}
 
 	ParsedJsonQuery_t tParsedQuery;
 	auto& tQuery = tParsedQuery.m_tQuery;
@@ -2119,6 +2181,9 @@ static void DropTable ( const CSphString & sName )
 	}
 }
 
+// the mappings are saved with the config by a coroutine with a small stack
+static constexpr int MAX_MAPPING_NESTING = 100;
+
 bool HttpCompatHandler_c::ProcessCreateTable()
 {
 	assert ( GetUrlParts().GetLength() );
@@ -2155,6 +2220,20 @@ bool HttpCompatHandler_c::ProcessCreateTable()
 	if ( !tTbl.contains( "mappings" ) )
 	{
 		ReportError ( "request body mappings is required", HttpErrorType_e::Parse, EHTTP_STATUS::_400 );
+		return false;
+	}
+
+	if ( IsJsonNestedTooDeep ( GetBody(), MAX_MAPPING_NESTING ) )
+	{
+		CSphString sError;
+		sError.SetSprintf ( "mappings are nested deeper than %d levels", MAX_MAPPING_NESTING );
+		ReportError ( sError.cstr(), HttpErrorType_e::Parse, EHTTP_STATUS::_400 );
+		return false;
+	}
+
+	if ( !IsConfigless() )
+	{
+		ReportError ( "CREATE TABLE requires data_dir to be set in the config file", HttpErrorType_e::IllegalArgument, EHTTP_STATUS::_400 );
 		return false;
 	}
 
@@ -2295,7 +2374,8 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 	const bool bRead = GetRequestType()==HTTP_GET || GetRequestType()==HTTP_HEAD;
 	const bool bPost = GetRequestType()==HTTP_POST;
 	const bool bWrite = bPost || GetRequestType()==HTTP_PUT;
-	if ( !iParts || !( bRead || bWrite ) || ( bRead && IsStoredKbnName ( dUrl[0] ) ) )
+	const bool bDelete = GetRequestType()==HTTP_DELETE;
+	if ( !iParts || !( bRead || bWrite || bDelete ) || ( bRead && IsStoredKbnName ( dUrl[0] ) ) )
 		return false;
 
 	const CSphString & sFirst = dUrl[0];
@@ -2310,6 +2390,9 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 		const CSphString & sAction = dUrl[1];
 		const bool bDoc = sAction=="_doc";
 		const bool bCreate = sAction=="_create";
+		if ( bDelete && bDoc )
+			return CheckIndexPerms ( AuthAction_e::WRITE, sFirst ) ? Reply ( DeleteEsEntity ( sFirst, sLast ) ) : Refused();
+
 		if ( bRead && bDoc )
 			return CheckIndexPerms ( AuthAction_e::READ, sFirst ) ? Reply ( GetEsEntity ( sFirst, sLast ) ) : Refused();
 
@@ -2338,7 +2421,7 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 		return CheckIndexPerms ( AuthAction_e::SCHEMA, sIndex ) ? Reply ( AddEsAlias ( sIndex, sAlias ) ) : Refused();
 	}
 
-	if ( bPost && iParts==1 && sFirst=="_mget" )
+	if ( ( bPost || GetRequestType()==HTTP_GET ) && iParts==1 && sFirst=="_mget" )
 	{
 		StrVec_t dIndexes;
 		CSphString sError;
@@ -2362,6 +2445,9 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 				tReply.m_eStatus = EHTTP_STATUS::_404;
 			return Reply ( tReply );
 		}
+
+		if ( bDelete )
+			return false;
 
 		// a template with mappings creates a table
 		const nljson tBody = nljson::parse ( GetBody().first, nullptr, false );
@@ -2392,7 +2478,8 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 		return CheckIndexPerms ( AuthAction_e::SCHEMA, sFirst ) ? Reply ( CreateEsMappingTable ( sFirst, GetBody() ) ) : Refused();
 
 	EsReply_t tFixed;
-	if ( ( bRead || bPost ) && GetEsFixedReply ( dUrl, tFixed ) )
+	const bool bPutSettings = GetRequestType()==HTTP_PUT && iParts==2 && sFirst=="_cluster" && sLast=="settings";
+	if ( ( bRead || bPost || bPutSettings ) && GetEsFixedReply ( dUrl, tFixed ) )
 		return Reply ( tFixed );
 
 	return false;
@@ -2615,7 +2702,18 @@ bool HttpCompatHandler_c::Process()
 		sRefBody = GetBody();
 	}
 
-	bool bOk = ProcessEndpoints();
+	bool bOk = false;
+	// the requests are read as JSON documents all over this handler; a value of an unexpected type throws
+	try
+	{
+		bOk = ProcessEndpoints();
+	} catch ( const nljson::exception & tErr )
+	{
+		const CSphString sReply = JsonEncodeResultError ( tErr.what(), GetErrorTypeName ( HttpErrorType_e::Parse ), 400 );
+		BuildReply ( FromStr ( sReply ), EHTTP_STATUS::_400 );
+		bOk = true;
+	}
+
 	if ( !bOk || !m_sError.IsEmpty() )
 	{
 		bOk = false;

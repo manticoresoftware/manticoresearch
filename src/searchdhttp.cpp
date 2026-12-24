@@ -3177,6 +3177,35 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 	return nullptr;
 }
 
+// handlers walk a parsed request recursively on a coroutine stack; cJSON has the same limit
+static constexpr int MAX_JSON_NESTING = 1000;
+
+bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth )
+{
+	int iDepth = 0;
+	bool bString = false;
+	for ( int i=0; i<sBody.second; ++i )
+	{
+		const char c = sBody.first[i];
+		if ( bString )
+		{
+			if ( c=='\\' )
+				++i;
+			else
+				bString = ( c!='"' );
+		} else if ( c=='"' )
+			bString = true;
+		else if ( c=='[' || c=='{' )
+		{
+			if ( ++iDepth>iMaxDepth )
+				return true;
+		} else if ( c==']' || c=='}' )
+			--iDepth;
+	}
+
+	return false;
+}
+
 HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed )
 {
 	TRACE_CONN ( "conn", "ProcessHttpQuery" );
@@ -3198,6 +3227,8 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 	}
 	const CSphString & sEndpoint = *pEndpoint;
 	tRes.m_eEndpoint = StrToHttpEndpoint ( sEndpoint );
+	if ( IsLogManagementEnabled() && tRes.m_eEndpoint==EHTTP_ENDPOINT::TOTAL && sEndpoint.Ends ( "/_bulk" ) )
+		tRes.m_eEndpoint = EHTTP_ENDPOINT::ES_BULK;
 	CSphString sUser;
 	if ( !bSkipAuth && !CheckAuth ( hOptions, tRes, dResult, sUser ) )
 		return tRes;
@@ -3248,6 +3279,15 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 			return true;
 		}
 	} ();
+
+	if ( bJsonEndpoint && IsJsonNestedTooDeep ( sSrcQuery, MAX_JSON_NESTING ) )
+	{
+		tRes.m_eReplyHttpCode = EHTTP_STATUS::_400;
+		tRes.m_sError.SetSprintf ( "request body is nested deeper than %d levels", MAX_JSON_NESTING );
+		tRes.m_bSkipBuddy = true;
+		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
+		return tRes;
+	}
 
 	// cJSON limits nesting to 1000 levels, so JSON handlers use a 1 MiB stack.
 	// Revisit this size if the parser or its nesting limit changes.
@@ -3812,7 +3852,8 @@ static void SetEsBulkNumericDocid ( BulkDoc_t & tDoc, DocID_t tDocid )
 }
 
 
-static bool ParseMetaLine ( const char * sLine, BulkDoc_t & tDoc, CSphString & sError )
+// sPathIndex is the table of "/<table>/_bulk", which lines without "_index" go to
+static bool ParseMetaLine ( const char * sLine, const CSphString & sPathIndex, BulkDoc_t & tDoc, CSphString & sError )
 {
 	JsonObj_c tLineMeta ( sLine );
 	if ( !tLineMeta.IsObj() || tLineMeta.Size()!=1 )
@@ -3841,11 +3882,17 @@ static bool ParseMetaLine ( const char * sLine, BulkDoc_t & tDoc, CSphString & s
 		return false;
 	}
 
-	JsonObj_c tIndex = tAction.GetStrItem ( "_index", sError );
-	if ( !tIndex )
-		return false;
+	if ( !sPathIndex.IsEmpty() && !tAction.HasItem ( "_index" ) )
+		tDoc.m_sIndex = sPathIndex;
+	else
+	{
+		JsonObj_c tIndex = tAction.GetStrItem ( "_index", sError );
+		if ( !tIndex )
+			return false;
 
-	tDoc.m_sIndex = tIndex.StrVal();
+		tDoc.m_sIndex = tIndex.StrVal();
+	}
+
 	if ( !strchr ( tDoc.m_sIndex.cstr(), ':' ) )
 		CanonicalizeIndexName ( tDoc.m_sIndex );
 
@@ -4168,6 +4215,11 @@ bool HttpHandlerEsBulk_c::Process()
 	CSphString sError;
 	CSphVector<BulkDoc_t> dDocs;
 	dDocs.Reserve ( dLines.GetLength() / 2 );
+
+	CSphString sPathIndex;
+	const CSphString * pEndpoint = GetOptions() ( "endpoint" );
+	if ( pEndpoint && pEndpoint->Ends ( "/_bulk" ) )
+		sPathIndex = pEndpoint->SubString ( 0, pEndpoint->Length() - (int)strlen ( "/_bulk" ) );
 	bool bNextLineMeta = true;
 	for ( const Str_t & tLine : dLines )
 	{
@@ -4183,7 +4235,7 @@ bool HttpHandlerEsBulk_c::Process()
 
 			// any bad meta result in general error
 			BulkDoc_t & tDoc = dDocs.Add();
-			if ( !ParseMetaLine ( tLine.first, tDoc, sError ) )
+			if ( !ParseMetaLine ( tLine.first, sPathIndex, tDoc, sError ) )
 			{
 				ReportLogError ( sError.cstr(), HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );
 				return false;

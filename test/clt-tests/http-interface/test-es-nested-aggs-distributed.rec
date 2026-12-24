@@ -91,3 +91,4 @@ A string that is returned with the rows and grouped by: the agents send this col
 ––– input –––
 curl -s localhost:9308/search -d '{"table":"d_remote","size":1,"sort":["id"],"aggs":{"brands":{"terms":{"field":"brand","size":3}},"prices":{"terms":{"field":"price","size":3}}}}' | grep -o '"aggregations".*'
 ––– output –––
+"aggregations":{"brands":{"buckets":[{"key":"n1","doc_count":1},{"key":"n2","doc_count":1},{"key":"n3","doc_count":1}]},"prices":{"buckets":[{"key":1,"doc_count":3000},{"key":5,"doc_count":6},{"key":10,"doc_count":4}]}}}

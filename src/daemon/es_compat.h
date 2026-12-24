@@ -46,10 +46,14 @@ EsReply_t GetKibanaIndex ( const CSphString & sAlias );
 EsReply_t WriteEsEntity ( const CSphString & sAlias, const CSphString & sId, Str_t sBody, bool bCreateOnly );
 EsReply_t GetEsEntity ( const CSphString & sAlias, const CSphString & sId );
 EsReply_t UpdateEsEntity ( const CSphString & sAlias, const CSphString & sId, Str_t sBody );
+EsReply_t DeleteEsEntity ( const CSphString & sAlias, const CSphString & sId );
 EsReply_t SearchEsEntities ( Str_t sBody );
 bool ParseEsMgetIndexes ( Str_t sBody, StrVec_t & dIndexes, CSphString & sError );
 EsReply_t MgetEsEntities ( Str_t sBody );
 /// stores the saved objects of the source lines of /_bulk actions; lines with other objects are skipped
+// Kibana's own tables: recreated at start from the stored mappings, so their names may break the usual rule
+bool IsKbnTableName ( const CSphString & sName );
+
 bool ImportEsObjects ( const VecTraits_T<Str_t> & dSources, int & iImported, CSphString & sError );
 
 EsReply_t PutEsTemplate ( const CSphString & sName, Str_t sBody );

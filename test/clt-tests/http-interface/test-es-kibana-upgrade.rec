@@ -1,0 +1,80 @@
+Saved objects which Buddy stored are read, updated and deleted by the daemon. The rows are the ones
+which Buddy left, including those of its bulk import, which have an empty "_index".
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/upg.sql <<'SQL'
+CREATE TABLE system.kibana_entities (_id string, _index string, _index_alias string, _type string, _source json);
+INSERT INTO system.kibana_entities (id,_id,_index,_index_alias,_type,_source) VALUES (1,'index-pattern:p1','.kibana','.kibana','index-pattern','{"type":"index-pattern","index-pattern":{"title":"sales*","timeFieldName":"ts"},"references":[]}'),
+(2,'visualization:v1','.kibana','.kibana','visualization','{"type":"visualization","visualization":{"title":"chart one","visState":"{\\"a\\":\\"b\\"}"},"references":[{"id":"p1","name":"r","type":"index-pattern"}]}'),
+(3,'dashboard:d1','.kibana','.kibana','dashboard','{"dashboard":{"title":"renamed board"}}'),
+(4,'dashboard:d1','','.kibana','dashboard','{"type":"dashboard","id":"d1","references":[],"dashboard":{"title":"board"}}'),
+(5,'dashboard:d2','','.kibana','dashboard','{"type":"dashboard","id":"d2","references":[],"dashboard":{"title":"only imported"}}');
+SQL
+––– output –––
+
+––– input –––
+mysql -h0 -P9306 < /tmp/upg.sql
+––– output –––
+
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/index-pattern%3Ap1'
+––– output –––
+{"_id":"index-pattern:p1","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"index-pattern","index-pattern":{"title":"sales*","timeFieldName":"ts"},"references":[]},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/visualization%3Av1'
+––– output –––
+{"_id":"visualization:v1","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"visualization","visualization":{"title":"chart one","visState":"{\"a\":\"b\"}"},"references":[{"id":"p1","name":"r","type":"index-pattern"}]},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/dashboard%3Ad1'
+––– output –––
+{"_id":"dashboard:d1","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"dashboard":{"title":"renamed board"}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/dashboard%3Ad2'
+––– output –––
+{"_id":"dashboard:d2","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"dashboard","id":"d2","references":[],"dashboard":{"title":"only imported"}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"docs":[{"_index":".kibana","_id":"dashboard:d2"}]}' 'localhost:9308/_mget'
+––– output –––
+{"docs":[{"_id":"dashboard:d2","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"dashboard","id":"d2","references":[],"dashboard":{"title":"only imported"}},"_type":"_doc","_version":1,"found":true}]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"query":{"bool":{"filter":[{"term":{"type":"visualization"}}]}}}' 'localhost:9308/.kibana/_search'
+––– output –––
+{"_shards":{"failed":0,"skipped":0,"successful":1,"total":1},"hits":{"hits":[{"_primary_term":1,"_score":0,"_seq_no":1,"_type":"_doc","id":2,"_id":"visualization:v1","_index":".kibana","_index_alias":".kibana","_source":{"type":"visualization","visualization":{"title":"chart one","visState":"{\"a\":\"b\"}"},"references":[{"id":"p1","name":"r","type":"index-pattern"}]}}],"max_score":0,"total":1,"total_relation":"eq"},"status":200,"timed_out":false,"took":0} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"doc":{"dashboard":{"title":"after"}}}' 'localhost:9308/.kibana/_update/dashboard%3Ad1'
+––– output –––
+{"_id":"dashboard:d1","_index":".kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"_doc","_version":1,"result":"updated","get":{"_primary_term":1,"_seq_no":0,"_source":{"dashboard":{"title":"after"},"references":[],"type":"dashboard"},"found":true}} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/dashboard%3Ad1'
+––– output –––
+{"_id":"dashboard:d1","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"dashboard":{"title":"after"}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"type":"visualization","visualization":{"title":"chart two"},"references":[]}' 'localhost:9308/.kibana/_doc/visualization%3Av1'
+––– output –––
+{"_id":"visualization:v1","_index":".kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"_doc","_version":1,"result":"updated"} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/visualization%3Av1'
+––– output –––
+{"_id":"visualization:v1","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"visualization","visualization":{"title":"chart two"},"references":[]},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X DELETE -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/index-pattern%3Ap1'
+––– output –––
+{"_id":"index-pattern:p1","_index":".kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"_doc","_version":1,"result":"deleted"} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/index-pattern%3Ap1'
+––– output –––
+{"_id":"index-pattern:p1","_index":".kibana","_type":"_doc","found":false} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X DELETE -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/index-pattern%3Ap1'
+––– output –––
+{"_id":"index-pattern:p1","_index":".kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"_doc","_version":1,"result":"not_found"} 404
+––– input –––
+mysql -h0 -P9306 -e "SELECT id,_id,_index FROM system.kibana_entities ORDER BY _id ASC, _index ASC"
+––– output –––
++---------------------+------------------+---------+
+| id                  | _id              | _index  |
++---------------------+------------------+---------+
+|  458759720504056394 | dashboard:d1     | .kibana |
+|                   5 | dashboard:d2     |         |
+| 1113063216729482190 | visualization:v1 | .kibana |
++---------------------+------------------+---------+

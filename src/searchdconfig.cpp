@@ -9,6 +9,7 @@
 //
 
 #include "searchdconfig.h"
+#include "daemon/es_compat.h"
 #include "daemon/frozen_table.h"
 #include "sphinxjson.h"
 #include "searchdaemon.h"
@@ -1790,6 +1791,14 @@ bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSett
 	assert ( IsConfigless() );
 	if ( tCreateTable.m_bIfNotExists && IndexIsServed ( sIndex ) )
 		return true;
+
+	// a table with a name which the next start refuses would be lost
+	CSphString sNameError;
+	if ( !sphValidateTableName ( sIndex.cstr() + ( IsKbnTableName ( sIndex ) ? 1 : 0 ), IdentifierValidation_e::ALLOW_LEADING_DIGIT_AND_PATH_PUNCTUATION, sNameError ) )
+	{
+		sError.SetSprintf ( "invalid table name '%s': %s", sIndex.cstr(), sNameError.cstr() );
+		return false;
+	}
 
 	if ( !CheckCreateTableSettings ( tCreateTable, sError ) )
 		return false;

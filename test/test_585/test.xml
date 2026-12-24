@@ -132,6 +132,29 @@ searchd
 <query endpoint="_license" method="get"></query>
 <query endpoint="_cluster/stats" method="get"></query>
 <query endpoint="_data_stream" method="get"></query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","order":{" ,x":"asc"}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","order":{"":"asc"}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","order":{" ,x":"asc"}},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"_source":5,"query":{"ids":{"values":[null]}}}</query>
+<query endpoint="sales/_search" verb="post">{"_source":5,"query":{"ids":{"values":[{}]}}}</query>
+<query endpoint="sales/_search" verb="post">{"_source":5,"query":{"ids":{"values":[[]]}}}</query>
+<sphinxql>
+	CREATE TABLE fruit ( name string, color string );
+</sphinxql>
+<sphinxql>
+	CREATE TABLE fruit2 LIKE fruit;
+</sphinxql>
+<sphinxql>
+	INSERT INTO fruit ( id, name, color ) VALUES ( 1, 'Apple', 'red' ), ( 2, 'apple', 'blue' ), ( 3, 'Pear', 'green' );
+</sphinxql>
+<sphinxql>
+	INSERT INTO fruit2 ( id, name, color ) VALUES ( 4, 'APPLE', 'yellow' ), ( 5, 'pear', 'Green' );
+</sphinxql>
+<sphinxql>
+	CREATE TABLE fruit_all type='distributed' local='fruit' local='fruit2';
+</sphinxql>
+<query endpoint="fruit/_search" verb="post">{"size":0,"aggs":{"names":{"terms":{"field":"name"},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+<query endpoint="fruit_all/_search" verb="post">{"size":0,"aggs":{"names":{"terms":{"field":"name"},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
 </queries>
 
 </test>

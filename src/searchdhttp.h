@@ -136,6 +136,7 @@ void SplitNdJson ( Str_t sBody, SplitAction_fn && fnAction);
 bool HttpSetLogVerbosity ( const CSphString & sVal );
 void LogReplyStatus100();
 bool Ends ( const Str_t tVal, const char * sSuffix );
+bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth );
 enum class HttpErrorType_e;
 
 class HttpHandler_c

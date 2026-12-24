@@ -126,7 +126,7 @@ bool GetEsFixedReply ( const StrVec_t & dUrl, EsReply_t & tReply )
 		tReply = EsOk ( { { "data_streams", EsJson_t::array() } } );
 	else if ( sPath==".kibana_task_manager/_update_by_query" )
 		tReply = EsStored ( szEsUpdateByQuery );
-	else if ( sPath==".kibana/_count" )
+	else if ( sPath==".kibana/_count" || sPath==".kibana_task_manager/_count" )
 		tReply = EsOk ( { { "_shards", { { "failed", 0 }, { "skipped", 0 }, { "successful", 1 }, { "total", 1 } } }, { "count", 0 } } );
 	else if ( dUrl.GetLength()==2 && dUrl[0].Begins ( ".kibana" ) && dUrl[1].Ends ( "telemetry" ) )
 		tReply = EsTelemetry();
@@ -360,7 +360,9 @@ static bool AddEsTableCaps ( const CSphString & sTable, const StrVec_t & dReques
 		for ( int i=0; i<tSchema.GetFieldsCount(); ++i )
 		{
 			const CSphString & sField = tSchema.GetField ( i ).m_sName;
-			if ( IsRequested ( sField ) )
+			// a text with a string attribute of its name is a "keyword" only, or Kibana reports a conflict
+			const CSphColumnInfo * pAttr = tSchema.GetAttr ( sField.cstr() );
+			if ( IsRequested ( sField ) && !( pAttr && pAttr->m_eAttrType==SPH_ATTR_STRING ) )
 				tCaps.Add ( sField.cstr(), "text", false, true, sTable );
 		}
 	}
@@ -555,7 +557,7 @@ static bool AddEsColumn ( const std::string & sColumn, const EsJson_t & tColumn,
 	ESphAttr eAttr = pType->m_eAttr;
 
 	// a text with a 'keyword' sub-field is filtered and sorted as well as searched
-	const bool bKeywordText = ( sType=="text" || sType=="match_only_text" ) && tColumn.contains ( "fields" ) && tColumn["fields"].contains ( "keyword" );
+	const bool bKeywordText = ( sType=="text" || sType=="match_only_text" || sType=="search_as_you_type" ) && tColumn.contains ( "fields" ) && tColumn["fields"].contains ( "keyword" );
 	if ( bKeywordText )
 		AddEsField ( tSettings, sName, CSphColumnInfo::FIELD_INDEXED );
 	else if ( eAttr==SPH_ATTR_NONE )

@@ -533,6 +533,9 @@ CSphString DumpAggr ( const CSphString & sCol, const AggrSettings_t & tAggr )
 	{
 	case Aggr_e::RANGE: return DumpAggrRange ( sCol, tAggr.m_tRange );
 	case Aggr_e::DATE_RANGE: return DumpAggrRange ( sCol, tAggr.m_tDateRange );
+	// all documents of such a bucket have the same key; its condition is a filter of the query
+	case Aggr_e::FILTER:
+	case Aggr_e::FILTERS: return "1";
 	case Aggr_e::HISTOGRAM: return DumpAggrHist ( sCol, tAggr.m_tHist );
 	case Aggr_e::DATE_HISTOGRAM: return DumpAggrHist ( sCol, tAggr.m_tDateHist );
 

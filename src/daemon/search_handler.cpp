@@ -2752,120 +2752,146 @@ static CSphString GetBucketKeyName ( const JsonAggr_t & tBucket, int iAggrId )
 }
 
 // "_key" and the names of nested metrics mean something in the request only; the sorter needs the columns behind them
-static void ResolveAggrSort ( JsonAggr_t & tBucket, int iAggrId )
+static CSphString FormatAggrOrder ( const JsonAggr_t & tBucket, int iAggrId )
 {
-	for ( JsonAggr_t & tNested : tBucket.m_dNested )
-		ResolveAggrSort ( tNested, tNested.m_iAggrId );
-
-	if ( tBucket.m_sSort.IsEmpty() )
-		return;
-
 	StringBuilder_c sSort ( ", " );
-	for ( const CSphString & sField : sphSplit ( tBucket.m_sSort.cstr(), "," ) )
+	for ( const AggrOrder_t & tOrder : tBucket.m_dOrder )
 	{
-		// a field is a name and a direction; "count(*)" has no spaces
-		StrVec_t dParts = sphSplit ( sField.cstr(), " " );
-		assert ( dParts.GetLength()>=2 );
-		CSphString sName = dParts[0];
-		if ( sName=="_key" )
-			sName = GetBucketKeyName ( tBucket, iAggrId );
-
+		CSphString sName = tOrder.m_sName=="_key" ? GetBucketKeyName ( tBucket, iAggrId ) : tOrder.m_sName;
 		for ( const JsonAggr_t & tNested : tBucket.m_dNested )
-			if ( IsMetricAggr ( tNested.m_eAggrFunc ) && tNested.m_sBucketName==dParts[0] )
+			if ( IsMetricAggr ( tNested.m_eAggrFunc ) && tNested.m_sBucketName==tOrder.m_sName )
 				sName = GetAggrName ( tNested.m_iAggrId, tNested.m_sCol );
 
-		sSort.Appendf ( "%s %s", sName.cstr(), dParts[1].cstr() );
+		sSort.Appendf ( "%s %s", sName.cstr(), tOrder.m_bAsc ? "asc" : "desc" );
 	}
 
-	tBucket.m_sSort = sSort.cstr();
+	return sSort.cstr();
 }
 
 // a query which sorts buckets by a nested metric has to compute that metric itself
 static void AddSortMetrics ( const JsonAggr_t & tBucket, CSphVector<CSphQueryItem> & dRefItems )
 {
 	for ( const JsonAggr_t & tNested : tBucket.m_dNested )
-		if ( IsMetricAggr ( tNested.m_eAggrFunc ) && strstr ( tBucket.m_sSort.scstr(), GetAggrName ( tNested.m_iAggrId, tNested.m_sCol ).cstr() ) )
+		if ( IsMetricAggr ( tNested.m_eAggrFunc ) && tBucket.m_dOrder.any_of ( [&tNested] ( const AggrOrder_t & tOrder ) { return tOrder.m_sName==tNested.m_sBucketName; } ) )
 			SetAggrFuncItem ( dRefItems.Add(), tNested, tNested.m_iAggrId );
 }
 
 // equal counts are ordered by key, so what "size" cuts off does not depend on how the parts were merged
-static CSphString TermsSort ( const JsonAggr_t & tBucket, const CSphString & sKey )
+static CSphString TermsSort ( const JsonAggr_t & tBucket, int iAggrId, const CSphString & sKey )
 {
+	const CSphString sOrder = FormatAggrOrder ( tBucket, iAggrId );
+
 	// keys are unique, nothing has to follow them
-	if ( tBucket.m_sSort.Begins ( sKey.cstr() ) )
-		return tBucket.m_sSort;
+	if ( !tBucket.m_dOrder.IsEmpty() && ( tBucket.m_dOrder[0].m_sName=="_key" || tBucket.m_dOrder[0].m_sName==sKey ) )
+		return sOrder;
 
 	CSphString sSort;
-	sSort.SetSprintf ( "%s, %s asc", tBucket.m_sSort.IsEmpty() ? "count(*) desc" : tBucket.m_sSort.cstr(), sKey.cstr() );
+	sSort.SetSprintf ( "%s, %s asc", sOrder.IsEmpty() ? "count(*) desc" : sOrder.cstr(), sKey.cstr() );
 	return sSort;
 }
 
-// every nested aggregation is one query grouped by the keys of its own bucket and of the buckets above
-static bool SetNestedQueries ( SearchHandler_c & tHandler, const JsonQuery_c & tHead, const JsonAggr_t & tParent, const CSphVector<CSphQueryItem> & dParentKeys, CSphString & sError )
+static bool IsFilterAggr ( Aggr_e eFunc )
 {
-	for ( const JsonAggr_t & tNested : tParent.m_dNested )
+	return eFunc==Aggr_e::FILTER || eFunc==Aggr_e::FILTERS;
+}
+
+// the query of a "filter" bucket is the search query and the conditions of the bucket and of the ones above
+static bool SetBucketFilters ( const JsonQuery_c & tHead, const StrVec_t & dConditions, CSphQuery & tQuery, CSphString & sError )
+{
+	StringBuilder_c sJson ( ",", R"({"bool":{"must":[)", "]}}" );
+	if ( !tHead.m_sQuery.IsEmpty() )
+		sJson << tHead.m_sQuery.cstr();
+	for ( const CSphString & sCondition : dConditions )
+		sJson << sCondition.cstr();
+	sJson.FinishBlocks();
+
+	CSphQuery tParsed;
+	if ( !ParseJsonFilterQuery ( sJson.cstr(), tParsed, sError ) )
+		return false;
+
+	// the raw query is what tells apart queries which can not share the full-text search
+	tQuery.m_sQuery = tQuery.m_sRawQuery = tParsed.m_sQuery;
+	tQuery.m_dFilters = std::move ( tParsed.m_dFilters );
+	tQuery.m_dFilterTree = std::move ( tParsed.m_dFilterTree );
+	tQuery.m_bNotOnlyAllowed = true;
+	tQuery.m_bFacet = false;
+	return true;
+}
+
+static bool SetNestedQueries ( SearchHandler_c & tHandler, const JsonQuery_c & tHead, const JsonAggr_t & tParent, const CSphVector<CSphQueryItem> & dParentKeys, const StrVec_t & dParentConditions, CSphString & sError );
+
+// every nested aggregation is one query grouped by the keys of its own bucket and of the buckets above
+static bool SetBucketQuery ( SearchHandler_c & tHandler, const JsonQuery_c & tHead, const JsonAggr_t & tNested, const CSphVector<CSphQueryItem> & dParentKeys, const StrVec_t & dParentConditions, CSphString & sError )
+{
+	JsonQuery_c tQuery = tHead;
+	tQuery.m_bFacetHead = false;
+	tQuery.m_bFacet = true;
+	tQuery.m_dFilters.Reset();
+	tQuery.m_dFilterTree.Reset();
+	tQuery.m_dFacetOwnFilterAttrs.Reset();
+	tQuery.m_tFacetFilter = tNested.m_tFacetFilter;
+	if ( !facet::CopyFilters ( tHead, tQuery, sError, false ) )
+		return false;
+
+	StrVec_t dConditions;
+	dConditions.Append ( dParentConditions );
+	if ( !tNested.m_sCondition.IsEmpty() )
+		dConditions.Add ( tNested.m_sCondition );
+	if ( !dConditions.IsEmpty() && !SetBucketFilters ( tHead, dConditions, tQuery, sError ) )
+		return false;
+
+	const bool bMetric = IsMetricAggr ( tNested.m_eAggrFunc );
+
+	CSphVector<CSphQueryItem> dKeys;
+	dKeys.Append ( dParentKeys );
+	if ( !bMetric )
 	{
-		JsonQuery_c tQuery = tHead;
-		tQuery.m_bFacetHead = false;
-		tQuery.m_bFacet = true;
-		tQuery.m_dFilters.Reset();
-		tQuery.m_dFilterTree.Reset();
-		tQuery.m_dFacetOwnFilterAttrs.Reset();
-		tQuery.m_tFacetFilter = tNested.m_tFacetFilter;
-		if ( !facet::CopyFilters ( tHead, tQuery, sError, false ) )
-			return false;
-
-		const bool bMetric = IsMetricAggr ( tNested.m_eAggrFunc );
-
-		CSphVector<CSphQueryItem> dKeys;
-		dKeys.Append ( dParentKeys );
-		if ( !bMetric )
-		{
-			CSphQueryItem & tKey = dKeys.Add();
-			if ( tNested.m_eAggrFunc==Aggr_e::NONE )
-				tKey.m_sExpr = tKey.m_sAlias = tNested.m_sCol;
-			else
-			{
-				tKey.m_sExpr = DumpAggr ( tNested.m_sCol.cstr(), tNested );
-				tKey.m_sAlias = GetAggrName ( tNested.m_iAggrId, tNested.m_sCol );
-			}
-		}
-
-		StringBuilder_c sGroupBy ( "," );
-		for ( const CSphQueryItem & tKey : dKeys )
-			sGroupBy << tKey.m_sAlias;
-
-		tQuery.m_dRefItems.Resize ( 0 );
-		tQuery.m_dRefItems.Append ( dKeys );
-		if ( bMetric )
-			SetAggrFuncItem ( tQuery.m_dRefItems.Add(), tNested, tNested.m_iAggrId );
-		AddSortMetrics ( tNested, tQuery.m_dRefItems );
-		CSphQueryItem & tCountItem = tQuery.m_dRefItems.Add();
-		tCountItem.m_sExpr = "count(*)";
-		tCountItem.m_sAlias = "count(*)";
-
-		tQuery.m_sSelect = tQuery.m_sGroupBy = tQuery.m_sFacetBy = sGroupBy.cstr();
-		tQuery.m_eGroupFunc = dKeys.GetLength()>1 ? SPH_GROUPBY_MULTIPLE : SPH_GROUPBY_ATTR;
-		tQuery.m_sOrderBy = "@weight desc";
-		if ( bMetric )
-			tQuery.m_sGroupSortBy = tQuery.m_sOrderBy;
-		else if ( tNested.m_eAggrFunc==Aggr_e::NONE )
-			tQuery.m_sGroupSortBy = TermsSort ( tNested, dKeys.Last().m_sAlias );
-		else if ( !tNested.m_sSort.IsEmpty() )
-			tQuery.m_sGroupSortBy = tNested.m_sSort;
+		CSphQueryItem & tKey = dKeys.Add();
+		if ( tNested.m_eAggrFunc==Aggr_e::NONE )
+			tKey.m_sExpr = tKey.m_sAlias = tNested.m_sCol;
 		else
-			tQuery.m_sGroupSortBy.SetSprintf ( "%s asc", dKeys.Last().m_sAlias.cstr() );
-
-		// buckets of all parents come in one result, so the limit is on their total
-		tQuery.m_iLimit = tQuery.m_iMaxMatches = MAX_NESTED_BUCKETS;
-		tQuery.m_iOffset = 0;
-		tHandler.SetQuery ( tNested.m_iResult, tQuery, nullptr );
-
-		if ( !SetNestedQueries ( tHandler, tHead, tNested, dKeys, sError ) )
-			return false;
+		{
+			tKey.m_sExpr = DumpAggr ( tNested.m_sCol.cstr(), tNested );
+			tKey.m_sAlias = GetAggrName ( tNested.m_iAggrId, tNested.m_sCol );
+		}
 	}
 
-	return true;
+	StringBuilder_c sGroupBy ( "," );
+	for ( const CSphQueryItem & tKey : dKeys )
+		sGroupBy << tKey.m_sAlias;
+
+	tQuery.m_dRefItems.Resize ( 0 );
+	tQuery.m_dRefItems.Append ( dKeys );
+	if ( bMetric )
+		SetAggrFuncItem ( tQuery.m_dRefItems.Add(), tNested, tNested.m_iAggrId );
+	AddSortMetrics ( tNested, tQuery.m_dRefItems );
+	CSphQueryItem & tCountItem = tQuery.m_dRefItems.Add();
+	tCountItem.m_sExpr = "count(*)";
+	tCountItem.m_sAlias = "count(*)";
+
+	tQuery.m_sSelect = tQuery.m_sGroupBy = tQuery.m_sFacetBy = sGroupBy.cstr();
+	tQuery.m_eGroupFunc = dKeys.GetLength()>1 ? SPH_GROUPBY_MULTIPLE : SPH_GROUPBY_ATTR;
+	tQuery.m_sOrderBy = "@weight desc";
+	if ( bMetric )
+		tQuery.m_sGroupSortBy = tQuery.m_sOrderBy;
+	else if ( tNested.m_eAggrFunc==Aggr_e::NONE )
+		tQuery.m_sGroupSortBy = TermsSort ( tNested, tNested.m_iAggrId, dKeys.Last().m_sAlias );
+	else if ( !tNested.m_dOrder.IsEmpty() )
+		tQuery.m_sGroupSortBy = FormatAggrOrder ( tNested, tNested.m_iAggrId );
+	else
+		tQuery.m_sGroupSortBy.SetSprintf ( "%s asc", dKeys.Last().m_sAlias.cstr() );
+
+	// buckets of all parents come in one result, so the limit is on their total
+	tQuery.m_iLimit = tQuery.m_iMaxMatches = MAX_NESTED_BUCKETS;
+	tQuery.m_iOffset = 0;
+	tHandler.SetQuery ( tNested.m_iResult, tQuery, nullptr );
+
+	return SetNestedQueries ( tHandler, tHead, tNested, dKeys, dConditions, sError );
+}
+
+static bool SetNestedQueries ( SearchHandler_c & tHandler, const JsonQuery_c & tHead, const JsonAggr_t & tParent, const CSphVector<CSphQueryItem> & dParentKeys, const StrVec_t & dParentConditions, CSphString & sError )
+{
+	return std::all_of ( tParent.m_dNested.begin(), tParent.m_dNested.end(), [&] ( const JsonAggr_t & tNested ) { return SetBucketQuery ( tHandler, tHead, tNested, dParentKeys, dParentConditions, sError ); } );
 }
 
 SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryParser, QueryType_e eQueryType, ParsedJsonQuery_t & tParsed, CSphString & sError )
@@ -2877,8 +2903,6 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 	if ( eQueryType==QueryType_e::QUERY_JSON )
 	{
 		iQueries = SetupJsonFacetResultSets ( tQuery );
-		ARRAY_FOREACH ( i, tQuery.m_dAggs )
-			ResolveAggrSort ( tQuery.m_dAggs[i], i );
 	}
 
 	// make single grouper / sorter to match plain query with only group by (wo FACET) if single aggs set and main query limit=0
@@ -2892,10 +2916,10 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 		tAggs.m_iZeroesResult = -1;
 		tQuery.m_iLimit = tAggs.m_iSize;
 		tQuery.m_sGroupBy = tAggs.m_sCol;
-		if ( tAggs.m_sSort.IsEmpty() )
+		if ( tAggs.m_dOrder.IsEmpty() )
 			tQuery.m_sGroupSortBy = tQuery.m_sOrderBy;
 		else
-			tQuery.m_sGroupSortBy = tAggs.m_sSort;
+			tQuery.m_sGroupSortBy = FormatAggrOrder ( tAggs, 0 );
 
 		tQuery.m_dRefItems = tQuery.m_dItems;
 		CSphQueryItem & tCountItem = tQuery.m_dItems.Add();
@@ -2962,6 +2986,8 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 		tQuery.m_dFacetOwnFilterAttrs.Reset();
 		tQuery.m_dFacetOwnFilterAttrs.Add ( tBucket.m_sCol );
 		tQuery.m_tFacetFilter = tBucket.m_tFacetFilter;
+		if ( IsFilterAggr ( tBucket.m_eAggrFunc ) )
+			continue; // set below, the same way as a nested one
 
 		const bool bUseOwnExclusion = facet::GetFilterMode ( tHeadFacetQuery, tQuery.m_tFacetFilter )!=FacetFilterMode_e::Max;
 		if ( !facet::CopyFilters ( tHeadFacetQuery, tQuery, sError, bUseOwnExclusion ) )
@@ -3068,7 +3094,7 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 		if ( tBucket.m_eAggrFunc==Aggr_e::COMPOSITE && tBucket.m_dComposite.GetLength()>1 )
 			tQuery.m_eGroupFunc = SPH_GROUPBY_MULTIPLE;
 
-		if ( tBucket.m_sSort.IsEmpty() )
+		if ( tBucket.m_dOrder.IsEmpty() )
 		{
 			switch ( tBucket.m_eAggrFunc )
 			{
@@ -3086,7 +3112,7 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 			}
 		} else
 		{
-			tQuery.m_sGroupSortBy = tBucket.m_sSort;
+			tQuery.m_sGroupSortBy = FormatAggrOrder ( tBucket, i );
 		}
 
 		// aggregate and main query could have different sizes
@@ -3105,7 +3131,7 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 			{
 				if ( !tBucket.m_iSize )
 					tQuery.m_iLimit = DEFAULT_TERMS_SIZE;
-				tQuery.m_sGroupSortBy = TermsSort ( tBucket, tBucket.m_sCol );
+				tQuery.m_sGroupSortBy = TermsSort ( tBucket, i, tBucket.m_sCol );
 			}
 		}
 		if ( tBucket.m_iZeroesResult>=0 )
@@ -3141,6 +3167,13 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 	ARRAY_FOREACH ( i, tHeadFacetQuery.m_dAggs )
 	{
 		const JsonAggr_t & tBucket = tHeadFacetQuery.m_dAggs[i];
+		if ( IsFilterAggr ( tBucket.m_eAggrFunc ) )
+		{
+			if ( !SetBucketQuery ( tHandler, tHeadFacetQuery, tBucket, {}, {}, sError ) )
+				break;
+			continue;
+		}
+
 		if ( tBucket.m_dNested.empty() )
 			continue;
 
@@ -3154,7 +3187,7 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 			tKey.m_sAlias = GetAggrName ( i, tBucket.m_sCol );
 		}
 
-		if ( !SetNestedQueries ( tHandler, tHeadFacetQuery, tBucket, dKeys, sError ) )
+		if ( !SetNestedQueries ( tHandler, tHeadFacetQuery, tBucket, dKeys, {}, sError ) )
 			break;
 	}
 

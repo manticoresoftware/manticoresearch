@@ -335,12 +335,12 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 
 	case STMT_CREATE_CHAT_MODEL:
 		return CheckChatKeyTarget ( sUser, tStmt, sError )
-			&& CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), false, sError )
+			&& CheckChatModelPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), sError )
 			&& CheckChatModelPerms ( sUser, AuthAction_e::WRITE, ChatModelTable ( tStmt.m_sStringParam ), sError )
 			&& CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatHistoryTable ( tStmt.m_sStringParam ), false, sError );
 
 	case STMT_DROP_CHAT_MODEL:
-		return CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), false, sError )
+		return CheckChatModelPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), sError )
 			&& CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatHistoryTable ( tStmt.m_sStringParam ), false, sError );
 
 	case STMT_CALL:
@@ -487,10 +487,13 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_RELOAD_INDEX:
 	case STMT_RELOAD_INDEXES:
 	case STMT_ALTER_INDEX_SETTINGS:
-	case STMT_IMPORT_TABLE:
 	case STMT_ALTER_REBUILD_SI:
 	case STMT_PURGE:
 		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError );
+
+	case STMT_IMPORT_TABLE:
+		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError )
+			&& GetTablesOfFiles ( tStmt.m_sStringParam ).all_of ( [&] ( const CSphString & sTable ) { return !DenyInternalAuthStorageTarget ( sUser, sTable, sError ) && CheckPerms ( sUser, AuthAction_e::READ, sTable, false, sError ); } );
 
 	case STMT_JOIN_CLUSTER:
 	case STMT_CLUSTER_CREATE:

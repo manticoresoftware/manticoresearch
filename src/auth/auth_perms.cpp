@@ -69,10 +69,12 @@ bool IsChatModelTable ( const CSphString & sTable )
 	return strstr ( sLower.ToLower().scstr(), CHAT_MODEL_TABLE_PREFIX )!=nullptr;
 }
 
-// reading or writing one table. Direct access to a table with the key of a provider takes the admin permission on top
+// Direct access to a table with the key of a provider takes the admin permission on top. So does making such a table,
+// as a model made by hand could send the key of the server anywhere
 static bool AllowsName ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sName, bool bAllowEmpty, bool bDirect )
 {
-	if ( bDirect && ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE ) && IsChatModelTable ( sName )
+	const bool bOnTable = eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE || eAction==AuthAction_e::SCHEMA;
+	if ( bDirect && bOnTable && IsChatModelTable ( sName )
 		&& !ProcessPerms ( pPerms, AuthAction_e::ADMIN, "", true ) )
 		return false;
 

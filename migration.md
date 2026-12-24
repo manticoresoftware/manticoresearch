@@ -212,9 +212,9 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 - [x] DDL: accept `manticore.` like the main grammar does (`DdlParser_c::AddTableOfDb`, tests in `test_429`).
 - [x] The logic of `EmptyString`: the statements it accepts for MySQL clients work through the grammars. Its prefix matching is not moved: a statement with something wrong after a known beginning is an error now. Tests in `test_429`.
 - [x] `CREATE CLUSTER IF NOT EXISTS`: the check is made in `ClusterCreate` under the lock of cluster operations. Test: `replication/test-create-cluster-if-not-exists.rec`.
-- [ ] Table alias in `WHERE`, `ORDER BY`, `GROUP BY`.
-- [ ] `ALTER TABLE ... RENAME`: keep external files and cluster rules (`bugs/4176-rename-rt-externals.rec`).
-- [ ] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`.
+- [x] Table alias in every part of a query, also for remote agents and `UPDATE`. Code: `ResolveTableAliases` in `src/searchdsql.cpp`. Tests: `test_550`, `core/test-table-alias-remote.rec`.
+- [x] `ALTER TABLE ... RENAME` with external files. Refused for sharded tables and tables of a cluster. Code: `src/daemon/table_ops.cpp`. Tests: `bugs/4176-rename-rt-externals.rec`, `core/test-rename-*.rec`.
+- [x] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`, which freezes the source and copies its files, so no acknowledged row is missing while writes go on. Tests: `core/test-copy-*.rec`, `core/test-alter-table-distributed.rec`.
 - [x] `TRUNCATE`, `FLUSH RAMCHUNK` and asynchronous shard `OPTIMIZE`, based on `HandleMysqlOptimize`. Buddy ignores errors, reaches only the first replica and loses `WITH RECONFIGURE` and `cutoff`. None of that is copied.
 - [x] `SHOW` statements. Code: `src/daemon/show_mysql.cpp`. `SHOW QUERIES` reads the same data as `@@system.sessions` and lists backups that run with `async=1`. Tests: `test_560`, `expected-errors/buddy-plugin-show.rec`.
 
@@ -275,8 +275,8 @@ Known errors that are not copied: `CREATE` can report success after a failed ste
 ### Phase 8. Kafka and chat
 
 - [ ] **Kafka sources and materialized views.** Commit the Kafka offset only after the destination table has the rows. Buddy clears the buffer even when the insert failed (`Workers/Kafka/View.php:123`) and forgets a failed batch (`Batch.php:65`), so messages can be lost.
-- [ ] **Chat**: chat models, history, routing, retrieval through the daemon's own KNN and hybrid search, and the request to the language model.
-- [ ] Permission targets for sources, views and chat models; then remove `CheckAuthTargetForBuddy` (`src/auth/auth.cpp:1529`).
+- [x] **Chat**: chat models, history, routing, retrieval through the daemon's own KNN and hybrid search, and the request to the language model. Code: `src/daemon/chat*.cpp`, `llm_client.cpp`. Tests: `test_598`, `core/test-chat-*.rec` with a local model server.
+- [ ] Permission targets for sources and views (chat models are done); then remove `CheckAuthTargetForBuddy` (`src/auth/auth.cpp:1529`).
 
 ### Phase 9. Remove Buddy
 
@@ -448,6 +448,9 @@ Nothing is open.
 - **Branches of the replaced plugins that are left out.** A comparison of every branch of the 16 replaced plugins found these: a fourth argument of `knn()` that Buddy ignored and that neither the manual nor a test mentions; `POST /<table>/_update/<id>` while the Elasticsearch-compatible interface is switched off; and the `manticore_buddy_*` process metrics.
 - **The baseline of the CLT tests.** The original daemon with Buddy passes 359 of 375 files on the test server. `bugs/4345-json-si-fallbacks`, `data-manipulation/test-indexer-rt-bulk-validation` and `sharding/functional/functional-sharding-positive` (3000 shards with 3 replicas) also fail when they run alone. 13 files take longer than the time limit there (12 of `mysqldump/maria`, `test-mysql-connector-j-8`). Every other failure is a regression.
 - **FREEZE and running saves.** `FREEZE` and `BACKUP` wait for a disk chunk that is being saved. The first native version stopped all writes to the table during that time, 32 seconds in a test with 50,000 vectors. Now writes go on, and the longest `INSERT` took 0.5 to 0.8 seconds. Only after three rounds in which a new save has started in between, the writes are stopped.
+- **The key of a chat model.** With authorization on, only an administrator reaches a table `system.chat_model_*` directly: reading, writing, creating, renaming or dropping it. `CREATE`, `DESCRIBE` and `DROP CHAT MODEL` need the usual permissions on that name. Searches in `*` leave these tables out. A user with the `BACKUP` permission can copy all data, these keys included, as before.
+- **`IMPORT TABLE` of live files.** With authorization on, importing the files of a table that the daemon serves needs the permission to read that table. Before, the `SCHEMA` permission was enough to copy any table under a new name.
+- **Distributed table over a denied table.** A user with the `SCHEMA` permission can create a distributed table over a table that they may not read, and read it. The original daemon allows that too. It is changed for chat models only.
 - **Replication version.** Sharding in a cluster adds replicated commands, so `VER_COMMAND_REPLICATE` is raised by one, as the authorization and the KNN change did. Nodes with different versions do not form a cluster.
 - **A long statement must not stop CREATE TABLE.** The first native versions of `RENAME`, the copy of a table, `IMPORT TABLE` and `DROP` of a sharded table held the lock of `CREATE TABLE` while they copied files or waited for running searches. With Buddy other tables could be created meanwhile, so this has to stay possible. These statements reserve the name of their table instead, and only a statement for the same name waits or is refused.
 - **Tests with many clients at the same moment can hang.** `listen_backlog` is 5 by default. When about 50 clients connect at once, the queue of the operating system overflows, and a client can wait for ever for a greeting that the daemon never sends. The original daemon does the same (3 hangs in 46 rounds of 50 clients; none in 250 rounds with `listen_backlog = 1000`). Tests therefore send many statements over a few connections. The default was not changed.

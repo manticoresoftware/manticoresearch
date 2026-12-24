@@ -103,7 +103,7 @@ rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manti
 ––– output –––
 1
 ––– input –––
-searchd > /dev/null 2>&1; echo $?
+searchd > /dev/null 2>&1; echo $?; for i in $(seq 300); do mysql --no-defaults -h0 -P9306 -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 0.1; done
 ––– output –––
 0
 ––– input –––
@@ -121,7 +121,7 @@ rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manti
 ––– output –––
 1
 ––– input –––
-searchd > /dev/null 2>&1; echo $?
+searchd > /dev/null 2>&1; echo $?; for i in $(seq 300); do mysql --no-defaults -h0 -P9306 -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 0.1; done
 ––– output –––
 0
 ––– input –––
@@ -135,7 +135,7 @@ searchd --stopwait > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-searchd > /dev/null 2>&1; echo $?
+searchd > /dev/null 2>&1; echo $?; for i in $(seq 300); do mysql --no-defaults -h0 -P9306 -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 0.1; done
 ––– output –––
 0
 ––– comment –––
@@ -194,7 +194,7 @@ searchd --stopwait > /dev/null 2>&1; echo $?
 ––– comment –––
 a sharded table comes back with its definition, its files and its rows
 ––– input –––
-rm -rf /var/lib/manticore/*; searchd > /dev/null 2>&1; echo $?
+rm -rf /var/lib/manticore/*; searchd > /dev/null 2>&1; echo $?; for i in $(seq 300); do mysql --no-defaults -h0 -P9306 -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 0.1; done
 ––– output –––
 0
 ––– input –––
@@ -217,7 +217,7 @@ rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manti
 ––– output –––
 1
 ––– input –––
-searchd > /dev/null 2>&1; echo $?
+searchd > /dev/null 2>&1; echo $?; for i in $(seq 300); do mysql --no-defaults -h0 -P9306 -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 0.1; done
 ––– output –––
 0
 ––– input –––

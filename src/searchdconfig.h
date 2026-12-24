@@ -144,6 +144,8 @@ bool		DeleteTableDirFiles ( const CSphString & sDir, CSphString & sError );
 /// write sFile through a temporary file, so that after a crash it is either whole or as it was
 bool		WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CSphString & sError );
 bool		DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning=nullptr, bool bSaveConfig=true );
+/// local tables whose live files IMPORT TABLE would take from this path
+StrVec_t	GetTablesOfFiles ( const CSphString & sPathToIndex );
 // bLink: files that are not rewritten become hard links, not copies
 bool		CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError, bool bLink=false );
 // copy or rename of a mutable table by its files; the source must be frozen, so that they do not change

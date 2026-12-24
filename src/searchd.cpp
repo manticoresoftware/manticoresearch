@@ -1224,6 +1224,14 @@ static CSphString ApplyClusterName ( const CSphString& sIndex ) noexcept
 // process system.table and remove 1-st subkey
 void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
 {
+	// the source is another table than the one written to
+	CSphQuery & tQuery = pStmt->m_tQuery;
+	if ( pStmt->m_eStmt==STMT_REPLACE_SELECT && tQuery.m_sIndexes.EqN ( "system" ) && !tQuery.m_dStringSubkeys.IsEmpty() )
+	{
+		tQuery.m_sIndexes = SphSprintf ( "system%s", tQuery.m_dStringSubkeys[0].cstr() );
+		tQuery.m_dStringSubkeys.Remove(0);
+	}
+
 	auto sName = ApplyClusterName ( pStmt->m_sIndex );
 	bool bNameFromQuery = false;
 	if ( sName.EqN ( "system" ) )

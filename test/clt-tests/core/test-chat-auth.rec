@@ -93,7 +93,7 @@ ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == DELETE FROM system.chat_model_local WHERE id>0
 ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == CREATE TABLE copy LIKE system.chat_model_local WITH DATA
-ERROR 1064 (42000) at line 1: P03: syntax error, unexpected tablename, expecting $end near 'WITH DATA'
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == CREATE TABLE view type='distributed' local='system.chat_model_local'
 ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == CREATE TABLE view2 type='distributed' local='plain'
@@ -154,17 +154,19 @@ A table of the user does not get at the rows either, also with READ, WRITE, SCHE
 $A -e "GRANT backup ON '*' TO 'bob'"
 C=system.chat_model_local
 $B -e "CREATE TABLE evil (name TEXT, model TEXT)"; $B -e "CREATE TABLE mine (name TEXT, model TEXT)"; mkdir -p /tmp/keys
-for q in "ATTACH TABLE evil TO TABLE $C" "ATTACH TABLE $C TO TABLE evil" "REPLACE INTO mine SELECT * FROM $C" "REPLACE INTO mine SELECT id, model FROM $C" "REPLACE INTO $C SELECT * FROM mine" "REPLACE INTO $C SET model='x' WHERE id=1" "UPDATE $C SET created_at=1 WHERE id>0" "BACKUP TABLE $C TO /tmp/keys"; do echo "== $q"; $B -e "$q" 2>&1; done
+for q in "ATTACH TABLE evil TO TABLE $C" "ATTACH TABLE $C TO TABLE evil" "ALTER TABLE $C RENAME stolen" "REPLACE INTO mine SELECT * FROM $C" "REPLACE INTO mine SELECT id, model FROM $C" "REPLACE INTO $C SELECT * FROM mine" "REPLACE INTO $C SET model='x' WHERE id=1" "UPDATE $C SET created_at=1 WHERE id>0" "BACKUP TABLE $C TO /tmp/keys"; do echo "== $q"; $B -e "$q" 2>&1; done
 $B -e "SELECT * FROM evil; SELECT * FROM mine" | grep -c secret-key; ls /tmp/keys | wc -l
 ––– output –––
 == ATTACH TABLE evil TO TABLE system.chat_model_local
 ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == ATTACH TABLE system.chat_model_local TO TABLE evil
 ERROR 1064 (42000) at line 1: P02: syntax error, unexpected system. near 'system.chat_model_local TO TABLE evil'
+== ALTER TABLE system.chat_model_local RENAME stolen
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == REPLACE INTO mine SELECT * FROM system.chat_model_local
-ERROR 1064 (42000) at line 1: Source table 'system' does not exist
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == REPLACE INTO mine SELECT id, model FROM system.chat_model_local
-ERROR 1064 (42000) at line 1: Source table 'system' does not exist
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == REPLACE INTO system.chat_model_local SELECT * FROM mine
 ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == REPLACE INTO system.chat_model_local SET model='x' WHERE id=1
@@ -172,6 +174,37 @@ ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == UPDATE system.chat_model_local SET created_at=1 WHERE id>0
 ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 == BACKUP TABLE system.chat_model_local TO /tmp/keys
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+0
+0
+––– comment –––
+nor does a model made by hand, which would send the key of the server anywhere, or an import of the files of a table; without the right to read, that holds for every table
+––– input –––
+$A -e "CREATE TABLE private (f TEXT); INSERT INTO private VALUES (1,'x'); FLUSH RAMCHUNK private; FLUSH RAMCHUNK $C; GRANT read ON 'private' TO 'bob' WITH ALLOW 0; CREATE TABLE moved (f TEXT); INSERT INTO moved VALUES (1,'x'); FLUSH RAMCHUNK moved; GRANT read ON 'moved' TO 'bob' WITH ALLOW 0" 2>&1
+D=/var/lib/manticore; mv $D/moved /tmp/moved; ln -s /tmp/moved $D/moved; M=@manticore_u_$(printf %s "$C" | xxd -p | tr -d '\n')
+for q in "ALTER TABLE mine RENAME system.chat_model_evil" "CREATE TABLE system.chat_model_evil LIKE mine" "CREATE TABLE system.chat_model_evil LIKE mine WITH DATA" "CREATE TABLE system.chat_model_evil (name TEXT)" "DROP TABLE $C" "IMPORT TABLE leak FROM '$D/$M/$M'" "IMPORT TABLE leak FROM '$D/../manticore/$M/$M'" "IMPORT TABLE leak FROM '$D/*/$M'" "IMPORT TABLE leak FROM '$D/private/private'" "IMPORT TABLE leak FROM '$D/moved/moved'"; do echo "== ${q%%@*}"; $B -e "$q" 2>&1; done
+$B -e "IMPORT TABLE mine2 FROM '$D/mine/mine'; SELECT count(*) FROM mine2"
+curl -s -u bob:bobpass1 -H 'Content-Type: application/json' 'localhost:9308/*/_search' -d '{"size":1000}' | grep -c 'secret-key'
+––– output –––
+== ALTER TABLE mine RENAME system.chat_model_evil
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== CREATE TABLE system.chat_model_evil LIKE mine
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== CREATE TABLE system.chat_model_evil LIKE mine WITH DATA
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== CREATE TABLE system.chat_model_evil (name TEXT)
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== DROP TABLE system.chat_model_local
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== IMPORT TABLE leak FROM '/var/lib/manticore/
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== IMPORT TABLE leak FROM '/var/lib/manticore/../manticore/
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== IMPORT TABLE leak FROM '/var/lib/manticore/*/
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== IMPORT TABLE leak FROM '/var/lib/manticore/private/private'
+ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
+== IMPORT TABLE leak FROM '/var/lib/manticore/moved/moved'
 ERROR 1045 (42000) at line 1: Permission denied for user 'bob'
 0
 0

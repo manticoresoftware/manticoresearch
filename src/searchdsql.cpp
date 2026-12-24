@@ -668,6 +668,7 @@ private:
 	};
 
 	CSphString					m_sReplaceTarget;
+	StrVec_t					m_dReplaceSubkeys;	///< the table of a target like system.t
 	CSphString					m_sReplaceCluster;
 	bool						m_bMatchClause = false;
 	bool						m_bJoinMatchClause = false;
@@ -2636,6 +2637,7 @@ bool SqlParser_c::StartReplaceSelect()
 
 	m_sReplaceTarget = std::move ( m_pStmt->m_sIndex );
 	m_pStmt->m_sIndex = "";
+	m_dReplaceSubkeys.SwapData ( m_pStmt->m_dStringSubkeys );
 	// a `cluster:` prefix of the source must not become the one written to
 	m_sReplaceCluster = std::move ( m_pStmt->m_sCluster );
 	m_pStmt->m_sCluster = "";
@@ -2650,6 +2652,7 @@ void SqlParser_c::FinishReplaceSelect()
 {
 	m_pStmt->m_eStmt = STMT_REPLACE_SELECT;
 	m_pStmt->m_sIndex = std::move ( m_sReplaceTarget );
+	m_pStmt->m_dStringSubkeys.SwapData ( m_dReplaceSubkeys );
 	m_pStmt->m_sCluster = std::move ( m_sReplaceCluster );
 }
 

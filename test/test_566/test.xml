@@ -167,6 +167,14 @@ searchd
 <sphinxql ignore="duration_seconds">replace into off_dst(id,gid) select id,gid from half</sphinxql>
 <sphinxql>select count(*) from off_dst</sphinxql>
 <sphinxql>select 1</sphinxql>
+
+<!-- tables of the database "system" on both sides -->
+<sphinxql>create table system.a1 (gid int)</sphinxql>
+<sphinxql>create table system.a2 (gid int)</sphinxql>
+<sphinxql ignore="duration_seconds">replace into system.a1(id,gid) select id,gid from src</sphinxql>
+<sphinxql ignore="duration_seconds">replace into system.a2(id,gid) select id,gid+1 as gid from system.a1</sphinxql>
+<sphinxql>select * from system.a2 order by id asc</sphinxql>
+<sphinxql ignore="duration_seconds">replace into system.a1(id,gid) select id,gid from system.a1</sphinxql>
 </queries>
 
 </test>

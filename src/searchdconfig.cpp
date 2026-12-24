@@ -1325,6 +1325,33 @@ static bool LinkFile ( const CSphString & sFrom, const CSphString & sTo )
 #endif
 }
 
+// the path is a glob pattern for the import
+static StrVec_t FindImportFiles ( const CSphString & sPathToIndex )
+{
+	CSphString sFind;
+	sFind.SetSprintf ( "%s.*", sPathToIndex.cstr() );
+	return FindFiles ( sFind.cstr(), false );
+}
+
+StrVec_t GetTablesOfFiles ( const CSphString & sPathToIndex )
+{
+	StrVec_t dTables;
+	if ( !IsConfigless() )
+		return dTables;
+
+	// the directory of a table can be a link to another disk
+	sph::StringSet hDirs;
+	for ( const CSphString & sFile : FindImportFiles ( sPathToIndex ) )
+		hDirs.Add ( GetPathOnly ( RealPath ( sFile ) ) );
+
+	ServedSnap_t hLocal = g_pLocalIndexes->GetHash();
+	for ( const auto & tIt : *hLocal )
+		if ( hDirs[SphSprintf ( "%s/", RealPath ( sphGetExistingConfiglessTablePath ( GetDataDirInt(), tIt.first ) ).cstr() )] )
+			dTables.Add ( tIt.first );
+
+	return dTables;
+}
+
 bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError, bool bLink )
 {
 	CSphString sPath, sNewIndexPath;
@@ -1346,9 +1373,7 @@ bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex
 			::rmdir ( GetPathOnly ( sNewIndexPath ).cstr() ); // stays when it holds anything
 	});
 
-	CSphString sFind;
-	sFind.SetSprintf ( "%s.*", sPathToIndex.cstr() );
-	StrVec_t dFoundFiles = FindFiles ( sFind.cstr(), false );
+	StrVec_t dFoundFiles = FindImportFiles ( sPathToIndex );
 
 	// removed by the caller once the table is in the config
 	if ( !MarkForDiscard ( GetPathOnly ( sNewIndexPath ), sError ) )

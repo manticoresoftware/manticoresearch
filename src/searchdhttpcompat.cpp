@@ -950,6 +950,10 @@ static StrVec_t ExpandIndexes ( const CSphString & sSrcIndexes, CSphString & sRe
 				if ( !sphWildcardMatch ( tIt.first.cstr(), sName.cstr() ) )
 					continue;
 
+				// the keys of chat models are for admins only, who name such a table to read it
+				if ( IsAuthEnabled() && IsChatModelTable ( tIt.first ) )
+					continue;
+
 				dLocalIndexes.Add ( tIt.first );
 			}
 		}

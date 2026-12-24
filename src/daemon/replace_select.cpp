@@ -203,6 +203,10 @@ static const char * GetTypeName ( ESphAttr eType )
 
 static CSphString TypeMismatch ( const CSphString & sColumn, ESphAttr eFrom, ESphAttr eTo )
 {
+	// both types are called "json"
+	if ( eFrom==SPH_ATTR_JSON_FIELD_PTR && eTo==SPH_ATTR_JSON )
+		return SphSprintf ( "Column type mismatch: '%s' is a single JSON value but target expects a JSON object or array", sColumn.cstr() );
+
 	return SphSprintf ( "Column type mismatch: '%s' is %s but target expects %s", sColumn.cstr(), GetTypeName ( eFrom ), GetTypeName ( eTo ) );
 }
 
@@ -471,7 +475,11 @@ static CSphQuery MakePageQuery ( const CSphQuery & tSelect )
 	if ( !bUserOrder )
 		tQuery.m_sOrderBy = "id asc";
 	else if ( !tQuery.m_dOrderByItems.Contains ( sphGetDocidName() ) )
-		tQuery.m_sOrderBy.SetSprintf ( "%s, id asc", tQuery.m_sOrderBy.cstr() );
+	{
+		StringBuilder_c sOrder;
+		sOrder << tQuery.m_sOrderBy.cstr() << ", id asc";
+		sOrder.MoveTo ( tQuery.m_sOrderBy );
+	}
 
 	tQuery.m_sSortBy = tQuery.m_sOrderBy;
 	tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;

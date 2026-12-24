@@ -2785,9 +2785,10 @@ static CSphString TermsSort ( const JsonAggr_t & tBucket, int iAggrId, const CSp
 	if ( !tBucket.m_dOrder.IsEmpty() && ( tBucket.m_dOrder[0].m_sName=="_key" || tBucket.m_dOrder[0].m_sName==sKey ) )
 		return sOrder;
 
-	CSphString sSort;
-	sSort.SetSprintf ( "%s, %s asc", sOrder.IsEmpty() ? "count(*) desc" : sOrder.cstr(), sKey.cstr() );
-	return sSort;
+	// the names of an order are of any length, and SetSprintf cuts at 1 KB
+	StringBuilder_c sSort;
+	sSort << ( sOrder.IsEmpty() ? "count(*) desc" : sOrder.cstr() ) << ", " << sKey.cstr() << " asc";
+	return sSort.cstr();
 }
 
 static bool IsFilterAggr ( Aggr_e eFunc )

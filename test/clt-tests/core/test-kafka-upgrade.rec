@@ -27,9 +27,9 @@ searchd --stopwait > /dev/null; searchd > /dev/null; for i in $(seq 100); do mys
 ––– input –––
 cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
 ––– output –––
-2
+0
 ––– input –––
-grep -c "kafka view 'broken' is not run" /var/log/manticore/searchd.log
+grep -c "kafka source 'old' is not started: materialized view 'broken' can't run" /var/log/manticore/searchd.log
 ––– output –––
 1
 ––– input –––
@@ -82,7 +82,7 @@ Query OK, 2 rows affected
 ––– input –––
 cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
 ––– output –––
-2
+0
 ––– input –––
 mysql -h0 -P9306 -vv -e "ALTER MV grouped suspended=0" 2>&1 | grep -E "ERROR|^Query OK"; true
 ––– output –––
@@ -95,6 +95,10 @@ Query OK, 2 rows affected
 mysql -h0 -P9306 -vv -e "ALTER MV broken suspended=1" 2>&1 | grep -E "ERROR|^Query OK"; true
 ––– output –––
 Query OK, 2 rows affected
+––– input –––
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
+––– output –––
+2
 ––– input –––
 mysql -h0 -P9306 -e "ALTER MV broken suspended=0" 2>&1 | grep -oE "ERROR [0-9]+|syntax error"; true
 ––– output –––

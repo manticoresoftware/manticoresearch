@@ -581,7 +581,7 @@ GenericTableIndex_c::GenericTableIndex_c()
 
 const CSphSourceStats & GenericTableIndex_c::GetStats () const
 {
-	static const CSphSourceStats tUnknown = [] { CSphSourceStats tStats; tStats.m_iTotalDocuments = INT_MAX; return tStats; }();
+	static const CSphSourceStats tUnknown = [] { CSphSourceStats tStats; tStats.m_iTotalDocuments = MAX_SCHEMA_ROWS; return tStats; }();
 	return tUnknown;
 }
 

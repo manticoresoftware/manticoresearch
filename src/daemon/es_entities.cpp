@@ -707,8 +707,8 @@ static bool ImportEsObject ( EsJson_t tObject, bool & bImported, CSphString & sE
 	} else if ( !RelinkEsPattern ( tObject, sError ) )
 		return false;
 
-	CSphString sId;
-	sId.SetSprintf ( "%s:%s", sType.c_str(), sImportedId.c_str() );
+	// SetSprintf would cut a long id
+	const CSphString sId = ( sType + ":" + sImportedId ).c_str();
 	EsEntity_t tEntity;
 	if ( !FindEsEntity ( KIBANA_ALIAS, sId, tEntity, sError ) )
 		return false;

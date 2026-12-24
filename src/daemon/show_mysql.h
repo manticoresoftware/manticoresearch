@@ -38,8 +38,8 @@ void HandleShowFullTables ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 void HandleShowOpenTables ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 void HandleShowTableStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 
-/// send rows of SHOW FIELDS in the shape of SHOW FULL COLUMNS
-void SendFullColumns ( RowBuffer_i & tOut, const VectorLike & dFields );
+/// send rows of SHOW FIELDS in the shape of SHOW FULL COLUMNS, those which pass the WHERE
+bool SendFullColumns ( RowBuffer_i & tOut, const VectorLike & dFields, const SqlStmt_t & tStmt, CSphString & sError );
 
 /// apply the WHERE of a SHOW statement to the rows of a reply; szShow names the statement in the error
 bool FilterShowRows ( VectorLike & dRows, const SqlStmt_t & tStmt, const char * szShow, CSphString & sError );

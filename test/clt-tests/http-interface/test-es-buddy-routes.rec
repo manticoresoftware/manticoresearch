@@ -4,7 +4,6 @@ the path, and requests in plain mode.
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE logs (msg string indexed attribute, host string)"
 ––– output –––
-
 ––– input –––
 curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"index_patterns":["a*"],"settings":{}}' 'localhost:9308/_template/x'
 ––– output –––
@@ -101,11 +100,9 @@ table items {
 }
 CONF
 ––– output –––
-
 ––– input –––
 searchd -c /tmp/plain/s.conf > /dev/null; sleep 2; mysql -h0 -P19306 -e "INSERT INTO items (id,title,color) VALUES (1,'a','red')"
 ––– output –––
-
 ––– input –––
 curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"size":0,"aggs":{"f":{"filters":{"filters":{"red":{"match_phrase":{"color":"red"}}}}}}}' 'localhost:19308/items/_search' | grep -o '"hits".*'
 ––– output –––

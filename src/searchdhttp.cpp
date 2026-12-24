@@ -3177,7 +3177,8 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 	return nullptr;
 }
 
-// handlers walk a parsed request recursively on a coroutine stack; cJSON has the same limit
+// the compatible requests are read by a parser without a limit and then walked recursively on a coroutine stack.
+// cJSON, which reads all others, has the same limit
 static constexpr int MAX_JSON_NESTING = 1000;
 
 bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth )
@@ -3280,7 +3281,7 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 		}
 	} ();
 
-	if ( bJsonEndpoint && IsJsonNestedTooDeep ( sSrcQuery, MAX_JSON_NESTING ) )
+	if ( tRes.m_eEndpoint==EHTTP_ENDPOINT::TOTAL && IsJsonNestedTooDeep ( sSrcQuery, MAX_JSON_NESTING ) )
 	{
 		tRes.m_eReplyHttpCode = EHTTP_STATUS::_400;
 		tRes.m_sError.SetSprintf ( "request body is nested deeper than %d levels", MAX_JSON_NESTING );

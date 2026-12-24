@@ -52,7 +52,7 @@ for u in 'POST .kibana/_search' 'PUT .kibana/_doc/x' 'POST sales/_search' 'POST 
 {"error":"request body is nested deeper than 1000 levels"} 400
 {"error":"request body is nested deeper than 1000 levels"} 400
 {"error":"request body is nested deeper than 1000 levels"} 400
-{"error":"request body is nested deeper than 1000 levels"} 400
+{"error":{"type":"action_request_validation_exception","reason":"action metadata line should contain exactly one action"},"status":400} 400
 ––– input –––
 diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
 ––– output –––

@@ -171,7 +171,11 @@ bool MakeMatchQuery ( const StrVec_t & dTerms, CSphString & sMatch, CSphString &
 		}
 
 		if ( strchr ( sEscaped.cstr(), ' ' ) )
-			sEscaped.SetSprintf ( "\"%s\"", CSphString ( sEscaped ).cstr() );
+		{
+			StringBuilder_c sPhrase;
+			sPhrase << "\"" << sEscaped.cstr() << "\"";
+			sPhrase.MoveTo ( sEscaped );
+		}
 		dEscaped.Add ( sEscaped );
 	}
 

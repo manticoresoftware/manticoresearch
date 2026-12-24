@@ -184,7 +184,7 @@ Query OK, 2 rows affected (0.02 sec)
 
 The destination table may belong to a replication cluster: the rows are then replicated as with `INSERT INTO cluster:table`.
 
-If the stored query of a view cannot be parsed, for example after an upgrade, the search daemon logs a warning with the name of the view and runs the other views.
+If the stored query of an active view cannot be parsed, for example after an upgrade, its source does not consume messages, so none are lost to that view. The search daemon logs a warning with the names of the source and the view. Remove the view with `DROP MATERIALIZED VIEW`, or suspend it with `ALTER MATERIALIZED VIEW <name> suspended=1`: the source then starts without a restart. Other sources are not affected.
 
 Data is transferred from Kafka to Manticore Search in batches, which are cleared after each run. For calculations across batches, such as AVG, use caution, as these may not work as expected due to batch-by-batch processing.
 
@@ -565,7 +565,7 @@ Otherwise, Kafka will distribute messages based on its own internal rules, which
 
 Kafka offsets commit after each batch or when processing times out. If the process stops unexpectedly during a materialized view query, you may see duplicate entries. To avoid this, include an `id` field in your schema, allowing Manticore Search to prevent duplicates in the table.
 
-A message which a table refuses, for example one with a negative `id` or a vector of the wrong size, is skipped with a warning in the daemon log that names its topic, partition and offset. If a table cannot take writes at all (it is missing, locked or frozen, or the disk is full), nothing is skipped: the batch is retried until it succeeds.
+A message which a table refuses, for example one with a negative `id` or a vector of the wrong size, is skipped with a warning in the daemon log that names its topic, partition and offset. If a table cannot take writes at all (it is missing, locked or frozen, or the disk is full), nothing is skipped: the batch is retried until it succeeds. If the destination is a frozen table in a cluster, `DROP SOURCE` and `ALTER SOURCE` wait until `UNFREEZE`, because the other nodes apply the batch anyway.
 
 ### How it works internally
 

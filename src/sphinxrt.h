@@ -316,6 +316,9 @@ void sphRTInit ( CSphString sBinlogPath, bool bCommonBinlog = false, const CSphC
 bool sphRTSchemaConfigure ( const CSphConfigSection & hIndex, CSphSchema & tSchema, const CSphIndexSettings & tSettings, StrVec_t * pWarnings, CSphString & sError, bool bSkipValidation, bool bPQ );
 void sphRTSetTestMode ();
 
+/// the vector of a row must have the size of the index; iDims==0 stands for no vector
+bool CheckKnnDims ( const CSphColumnInfo & tAttr, int iDims, CSphString & sError );
+
 /// RT index factory
 std::unique_ptr<RtIndex_i> sphCreateIndexRT ( CSphString sIndexName, CSphString sPath, CSphSchema tSchema, int64_t iRamSize );
 

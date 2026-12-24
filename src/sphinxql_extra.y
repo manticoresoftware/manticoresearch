@@ -80,6 +80,7 @@
 %token	TOK_LTE
 %token	TOK_NE
 %token	TOK_OR
+%token	TOK_OTHER
 %token	TOK_QUOTED_NAME
 %token	TOK_SELECT
 %token	TOK_SESSION_VAR
@@ -215,13 +216,25 @@ set_global_stmt:
 		}
 	;
 
-// SET @@session.name = <any expression>, ...: accepted without effect, so the rest is not read
+// SET @@session.name = <any expression>, ...: accepted without effect
 set_session_variable:
-	TOK_SET TOK_SESSION_VAR
+	TOK_SET TOK_SESSION_VAR ignored_tokens
 		{
 			pParser->DefaultOk();
-			YYACCEPT;
 		}
+	;
+
+// the rest of a statement whose reply does not depend on it. It is still read up to the end of the request,
+// so that a statement after ';' is an error and is not lost behind an OK
+ignored_tokens:
+	// empty
+	| ignored_tokens ignored_token
+	;
+
+ignored_token:
+	ident | TOK_SESSION | TOK_GLOBAL | TOK_WRITE | TOK_SELECT | TOK_DISTINCT | TOK_SESSION_VAR
+	| TOK_CONST_INT | TOK_CONST_FLOAT | TOK_QUOTED_STRING | TOK_TABLE_IDENT | TOK_QUOTED_NAME
+	| TOK_NE | TOK_LTE | TOK_GTE | '=' | '<' | '>' | '(' | ')' | ',' | '.' | ':' | '-' | TOK_OTHER
 	;
 
 //////////////////////////////////////////////////////////////////////////
@@ -229,12 +242,11 @@ set_session_variable:
 // information_schema.files is always empty, so any condition on it gives the same reply. mysqldump asks it
 // with subqueries which the main grammar does not have; only the column names are needed from such a query
 select_files:
-	TOK_SELECT opt_distinct file_columns TOK_FROM ident '.' ident TOK_WHERE
+	TOK_SELECT opt_distinct file_columns TOK_FROM ident '.' ident TOK_WHERE ignored_tokens
 		{
 			if ( !pParser->IsDb ( $5, "information_schema" ) || !pParser->IsDb ( $7, "files" ) )
 				YYERROR;
 			pParser->DefaultOk();
-			YYACCEPT;
 		}
 	;
 
@@ -376,7 +388,7 @@ show_replies:
 
 ignored_tail:
 	like_filter
-	| TOK_WHERE		{ YYACCEPT; }
+	| TOK_WHERE ignored_tokens
 	;
 
 show_reply_head:

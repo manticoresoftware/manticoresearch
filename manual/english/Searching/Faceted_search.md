@@ -777,6 +777,8 @@ In HTTP JSON requests an aggregation can contain other aggregations in its own `
 * A `terms` aggregation with nested ones returns 10 buckets unless `size` says otherwise, ordered by the number of documents and then by key. Nested `terms` follow the same rules.
 * The facet options `filters` (a list), `exclude_filters`, `zeroes` and `mode` cannot be used in nested aggregations.
 * A nested `histogram` with `"min_doc_count": 0` returns the empty buckets between the first and the last one, or across `extended_bounds`. This applies when the interval is a whole number and there is no `terms` aggregation below it and no `order`.
+* One request can hold up to 1024 aggregations, counting the ones below `filters` once for every named query. A request that needs more gets an error.
+* `filter` and `filters` cannot be used together with `knn` or `hybrid`.
 * A nested `date_histogram` with `time_zone` returns `key` in milliseconds and `key_as_string` with the offset of the zone.
 * `order` of a `terms` aggregation can name `_count`, `_key` (the value of the bucket) or a nested `min`, `max`, `sum` or `avg` aggregation, for example `"order": { "total": "desc" }`. `_key` can be used without nested aggregations too.
 

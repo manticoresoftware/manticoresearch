@@ -1007,6 +1007,7 @@ static bool ParseScriptFields ( const JsonObj_c & tExpr, CSphQuery & tQuery, CSp
 static bool ParseExpressions ( const JsonObj_c & tExpr, CSphQuery & tQuery, CSphString & sError );
 static bool ParseDocFields ( const JsonObj_c & tDocFields, JsonQuery_c & tQuery, CSphString & sError );
 static bool ParseAggregates ( const JsonObj_c & tAggs, JsonQuery_c & tQuery, CSphString & sError );
+static bool HasFilterAggr ( const JsonAggr_t & tAggr );
 
 static bool ParseIndex ( const JsonObj_c & tRoot, SqlStmt_t & tStmt, CSphString & sError )
 {
@@ -1821,6 +1822,13 @@ bool sphParseJsonQuery ( const JsonObj_c & tRoot, ParsedJsonQuery_t & tPJQuery )
 	JsonObj_c tAggs = tRoot.GetItem ( "aggs" );
 	if ( tAggs && !ParseAggregates ( tAggs, tQuery, sError ) )
 		return false;
+
+	// these keep the text apart from the filters, so the condition of a bucket can not be added to the search
+	if ( !tQuery.m_dKnnSettings.IsEmpty() && tQuery.m_dAggs.any_of ( HasFilterAggr ) )
+	{
+		sError = R"("filter" and "filters" aggregations are not supported with "knn" and "hybrid")";
+		return false;
+	}
 
 	if ( !SetupScroll ( tQuery, sError ) )
 		return false;
@@ -2814,9 +2822,7 @@ static const char * GetBucketPrefix ( const AggrKeyTrait_t & tKey, Aggr_e eAggrF
 		case Aggr_e::HISTOGRAM:
 		{
 			tPrefixBucketBlock.Clear();
-			tPrefixBucketBlock.Appendf ( "\"");
-			JsonObjAddAttr ( tPrefixBucketBlock, tKey.m_pKey->m_eAttrType, tMatch, tKey.m_pKey->m_tLocator );
-			tPrefixBucketBlock.Appendf ( "\":{" );
+			tPrefixBucketBlock.Appendf ( "\"%d\":{", (int)tMatch.GetAttr ( tKey.m_pKey->m_tLocator ) );
 			sPrefix = tPrefixBucketBlock.cstr();
 		}
 		break;
@@ -2869,6 +2875,14 @@ static void PrintKey ( const AggrKeyTrait_t & tKey, Aggr_e eAggrFunc, const Rang
 		time_t tSrcTime = tMatch.GetAttr ( tKey.m_pKey->m_tLocator );
 		FormatDateHistogramKey ( tSrcTime, tKey, tBuf );
 		tOut.Sprintf ( R"("key_as_string":"%s")", tBuf.cstr() );
+
+	} else if ( eAggrFunc==Aggr_e::HISTOGRAM )
+	{
+		// a signed number in an unsigned column
+		const int iKey = (int)tMatch.GetAttr ( tKey.m_pKey->m_tLocator );
+		tOut.Sprintf ( R"("key":%d)", iKey );
+		if ( eFormat!=ResultSetFormat_e::MntSearch )
+			tOut.Sprintf ( R"("key_as_string":"%d")", iKey );
 
 	} else if ( eAggrFunc==Aggr_e::COMPOSITE )
 	{
@@ -3108,8 +3122,15 @@ static bool FillEmptyBuckets ( const JsonAggr_t & tAggr, const CSphColumnInfo & 
 	const int64_t iOffset = std::get<int64_t> ( tAggr.m_tHist.m_tOffset );
 	auto fnKey = [&tKey] ( const CSphMatch * pMatch ) { return (int64_t)(int)pMatch->GetAttr ( tKey.m_tLocator ); };
 
-	double fFirst = dBuckets.empty() ? DBL_MAX : (double)fnKey ( dBuckets.front() );
-	double fLast = dBuckets.empty() ? -DBL_MAX : (double)fnKey ( dBuckets.back() );
+	// keys are signed, while the result is sorted by them as unsigned
+	double fFirst = DBL_MAX;
+	double fLast = -DBL_MAX;
+	for ( const CSphMatch * pMatch : dBuckets )
+	{
+		fFirst = Min ( fFirst, (double)fnKey ( pMatch ) );
+		fLast = Max ( fLast, (double)fnKey ( pMatch ) );
+	}
+
 	if ( tAggr.m_tExtendedBounds )
 	{
 		auto fnBucket = [iStep, iOffset] ( double fValue ) { return floor ( ( fValue-iOffset ) / iStep ) * iStep + iOffset; };
@@ -3131,7 +3152,11 @@ static bool FillEmptyBuckets ( const JsonAggr_t & tAggr, const CSphColumnInfo & 
 	iFirstKey = (int64_t)fFirst;
 	std::vector<const CSphMatch *> dFilled ( (size_t)fCount, nullptr );
 	for ( const CSphMatch * pMatch : dBuckets )
-		dFilled[( fnKey ( pMatch )-iFirstKey ) / iStep] = pMatch;
+	{
+		const int64_t iPos = ( fnKey ( pMatch )-iFirstKey ) / iStep;
+		if ( iPos>=0 && iPos<(int64_t)dFilled.size() )
+			dFilled[iPos] = pMatch;
+	}
 
 	dBuckets.swap ( dFilled );
 	return true;
@@ -3142,7 +3167,8 @@ static bool HasTermsBelow ( const JsonAggr_t & tAggr )
 	return std::any_of ( tAggr.m_dNested.begin(), tAggr.m_dNested.end(), [] ( const JsonAggr_t & tNested ) { return tNested.m_eAggrFunc==Aggr_e::NONE || HasTermsBelow ( tNested ); } );
 }
 
-static void EncodeEmptyBucket ( const JsonAggr_t & tAggr, int64_t iKey, const VecTraits_T<AggrResult_t> & dRes, ResultSetFormat_e eFormat, const sph::StringSet & hDatetime, int iNow, NestedBuckets_t & tNestedBuckets, JsonEscapedBuilder & tOut )
+// dKeyAttrs are the ones of a found bucket, as the buckets below are grouped by them whichever parent comes first
+static void EncodeEmptyBucket ( const JsonAggr_t & tAggr, const StrVec_t & dKeyAttrs, int64_t iKey, const VecTraits_T<AggrResult_t> & dRes, ResultSetFormat_e eFormat, const sph::StringSet & hDatetime, int iNow, NestedBuckets_t & tNestedBuckets, JsonEscapedBuilder & tOut )
 {
 	CSphString sPrefix = "{";
 	if ( tAggr.m_tHist.m_bKeyed )
@@ -3156,6 +3182,7 @@ static void EncodeEmptyBucket ( const JsonAggr_t & tAggr, int64_t iKey, const Ve
 
 	// no bucket key looks like this, so the nested aggregations find nothing
 	AggrParentBucket_t tNothing;
+	tNothing.m_dKeyAttrs.Append ( dKeyAttrs );
 	tNothing.m_sKey = "-";
 	for ( const JsonAggr_t & tNested : tAggr.m_dNested )
 		EncodeAggr ( tNested, tNested.m_iAggrId, dRes, dRes[tNested.m_iResult], eFormat, hDatetime, iNow, CSphString(), {}, &tNothing, tNestedBuckets, tOut );
@@ -3315,6 +3342,13 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const VecTrait
 					pBuckets = &dFilled;
 			}
 
+			// the columns which tell the buckets below this one apart
+			StrVec_t dChildAttrs;
+			if ( pParent )
+				dChildAttrs.Append ( pParent->m_dKeyAttrs );
+			if ( tKey.m_pKey )
+				dChildAttrs.Add ( tKey.m_pKey->m_sName );
+
 			int64_t iNext = 0;
 			for ( const CSphMatch * pMatch : *pBuckets )
 			{
@@ -3324,7 +3358,7 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const VecTrait
 
 				if ( !pMatch )
 				{
-					EncodeEmptyBucket ( tAggr, iFirstKey + iPos*std::get<int64_t> ( tAggr.m_tHist.m_tInterval ), dRes, eFormat, hDatetime, iNow, tNestedBuckets, tOut );
+					EncodeEmptyBucket ( tAggr, dChildAttrs, iFirstKey + iPos*std::get<int64_t> ( tAggr.m_tHist.m_tInterval ), dRes, eFormat, hDatetime, iNow, tNestedBuckets, tOut );
 					continue;
 				}
 				const CSphMatch & tMatch = *pMatch;
@@ -3359,9 +3393,7 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const VecTrait
 				if ( !tAggr.m_dNested.empty() && tKey.m_pKey )
 				{
 					AggrParentBucket_t tBucket;
-					if ( pParent )
-						tBucket.m_dKeyAttrs.Append ( pParent->m_dKeyAttrs );
-					tBucket.m_dKeyAttrs.Add ( tKey.m_pKey->m_sName );
+					tBucket.m_dKeyAttrs.Append ( dChildAttrs );
 					tBucket.m_sKey = RenderBucketKey ( tBucket.m_dKeyAttrs, tRes.m_tSchema, tMatch, tNestedBuckets.m_eCollation );
 					for ( const JsonAggr_t & tNested : tAggr.m_dNested )
 						EncodeAggr ( tNested, tNested.m_iAggrId, dRes, dRes[tNested.m_iResult], eFormat, hDatetime, iNow, CSphString(), {}, &tBucket, tNestedBuckets, tOut );
@@ -5033,6 +5065,17 @@ bool ParseAggrRange ( const JsonObj_c & tRanges, const CSphString & sCol, AggrDa
  	return true;
 }
 
+static double NumberValue ( const JsonObj_c & tNumber )
+{
+	return tNumber.IsInt() ? (double)tNumber.IntVal() : tNumber.DblVal();
+}
+
+// bucket keys are 32-bit numbers
+static bool IsBucketKeyRange ( double fValue )
+{
+	return fabs ( fValue )<=INT_MAX;
+}
+
 static bool ParseAggrHistogram ( const JsonObj_c & tBucket, JsonAggr_t & tItem, CSphString & sError )
 {
 	AggrHistSetting_t & tHist = tItem.m_tHist;
@@ -5048,6 +5091,13 @@ static bool ParseAggrHistogram ( const JsonObj_c & tBucket, JsonAggr_t & tItem, 
 		sError.SetSprintf ( "\"%s\" interval should be numeric", tItem.m_sCol.cstr() );
 		return false;
 	}
+	// a tiny number becomes 0 as a float
+	const double fInterval = NumberValue ( tInterval );
+	if ( !( (float)fInterval>0.0f ) )
+	{
+		sError.SetSprintf ( "\"%s\" interval should be above 0", tItem.m_sCol.cstr() );
+		return false;
+	}
 	if ( tInterval.IsInt() )
 		tHist.m_tInterval = tInterval.IntVal();
 	else
@@ -5059,6 +5109,11 @@ static bool ParseAggrHistogram ( const JsonObj_c & tBucket, JsonAggr_t & tItem, 
 		if ( !tOffset.IsNum() )
 		{
 			sError.SetSprintf ( "\"%s\" offset should be numeric", tItem.m_sCol.cstr() );
+			return false;
+		}
+		if ( !IsBucketKeyRange ( NumberValue ( tOffset ) ) )
+		{
+			sError.SetSprintf ( "\"%s\" offset is out of range", tItem.m_sCol.cstr() );
 			return false;
 		}
 		if ( tOffset.IsInt() )
@@ -5082,12 +5137,12 @@ static bool ParseAggrHistogram ( const JsonObj_c & tBucket, JsonAggr_t & tItem, 
 	{
 		JsonObj_c tMin = tBounds.IsObj() ? tBounds.GetItem ( "min" ) : JsonNull;
 		JsonObj_c tMax = tBounds.IsObj() ? tBounds.GetItem ( "max" ) : JsonNull;
-		if ( tMin.Empty() || !tMin.IsNum() || tMax.Empty() || !tMax.IsNum() )
+		if ( tMin.Empty() || !tMin.IsNum() || tMax.Empty() || !tMax.IsNum() || !IsBucketKeyRange ( NumberValue ( tMin ) ) || !IsBucketKeyRange ( NumberValue ( tMax ) ) )
 		{
-			sError.SetSprintf ( "\"%s\" extended_bounds should have numeric \"min\" and \"max\"", tItem.m_sCol.cstr() );
+			sError.SetSprintf ( "\"%s\" extended_bounds should have numeric \"min\" and \"max\" below 2^31", tItem.m_sCol.cstr() );
 			return false;
 		}
-		tItem.m_tExtendedBounds = { tMin.IsInt() ? (double)tMin.IntVal() : tMin.FltVal(), tMax.IsInt() ? (double)tMax.IntVal() : tMax.FltVal() };
+		tItem.m_tExtendedBounds = { NumberValue ( tMin ), NumberValue ( tMax ) };
 	}
 
 	FixFloat ( tHist );
@@ -5122,6 +5177,16 @@ static bool ParseAggrDateHistogram ( const JsonObj_c & tBucket, JsonAggr_t & tIt
 		return false;
 	}
 	tHist.m_sInterval = tInterval.StrVal();
+
+	// only a missing number of units is checked here, other faults are reported by the expression
+	const auto [eUnit, iUnits] = ParseDateInterval ( tHist.m_sInterval, tHist.m_bFixed, sError );
+	if ( !iUnits )
+	{
+		if ( eUnit!=DateUnit_e::total_units )
+			sError.SetSprintf ( "\"%s\" interval should be above 0", tItem.m_sCol.cstr() );
+		return false;
+	}
+	sError = "";
 
 	JsonObj_c tTimeZone = tBucket.GetItem ( "time_zone" );
 	// a fixed day, hour or minute is that calendar unit, which can follow a time zone
@@ -5607,9 +5672,17 @@ static const char * const FILTER_BUCKET_COL = "_filter";
 
 bool ParseJsonFilterQuery ( const CSphString & sQuery, CSphQuery & tQuery, CSphString & sError )
 {
-	CSphString sRequest, sWarning;
-	sRequest.SetSprintf ( R"({"query":%s})", sQuery.cstr() );
+	// no fixed buffer, as a cut request would be read as an empty query, which matches all documents
+	StringBuilder_c sRequest;
+	sRequest << R"({"query":)" << sQuery.cstr() << "}";
 	const JsonObj_c tRequest ( sRequest.cstr() );
+	if ( !tRequest )
+	{
+		sError = "unable to parse the query of a \"filter\" aggregation";
+		return false;
+	}
+
+	CSphString sWarning;
 	return ParseJsonQueryFilters ( tRequest.GetItem ( "query" ), tQuery, sError, sWarning );
 }
 
@@ -5650,7 +5723,23 @@ static bool ParseAggrFilters ( const JsonObj_c & tFilters, JsonAggr_t & tItem, s
 	return true;
 }
 
-static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, int iDepth, CSphVector<JsonAggr_t> & dParentItems, CSphString & sError )
+// every aggregation is at least one query, and "filters" repeats the ones below it for every bucket
+static constexpr int MAX_AGGR_QUERIES = 1024;
+
+static int64_t CountAggrs ( const std::vector<JsonAggr_t> & dAggrs )
+{
+	int64_t iCount = 0;
+	for ( const JsonAggr_t & tAggr : dAggrs )
+		iCount += 1 + CountAggrs ( tAggr.m_dNested );
+	return iCount;
+}
+
+static bool HasFilterAggr ( const JsonAggr_t & tAggr )
+{
+	return tAggr.m_eAggrFunc==Aggr_e::FILTER || tAggr.m_eAggrFunc==Aggr_e::FILTERS || std::any_of ( tAggr.m_dNested.begin(), tAggr.m_dNested.end(), HasFilterAggr );
+}
+
+static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, int iDepth, int & iAggrs, CSphVector<JsonAggr_t> & dParentItems, CSphString & sError )
 {
 	if ( bRoot && tAggs.begin().Empty() )
 	{
@@ -5761,7 +5850,7 @@ static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, int iDepth, C
 				}
 
 				CSphVector<JsonAggr_t> dNested;
-				if ( !tAggsItem.begin().Empty() && !AddSubAggregate ( tAggsItem, bRoot, iDepth+1, dNested, sError ) )
+				if ( !tAggsItem.begin().Empty() && !AddSubAggregate ( tAggsItem, bRoot, iDepth+1, iAggrs, dNested, sError ) )
 					return false;
 				for ( const JsonAggr_t & tNested : dNested )
 					tItem.m_dNested.push_back ( tNested );
@@ -5820,6 +5909,16 @@ static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, int iDepth, C
 				return false;
 			}
 
+		// the ones below are counted already; checked before they are copied
+		const int64_t iBuckets = (int64_t)dFilterBuckets.size();
+		const int64_t iAdded = tItem.m_eAggrFunc==Aggr_e::FILTERS ? 1 + iBuckets + ( iBuckets-1 ) * CountAggrs ( tItem.m_dNested ) : 1;
+		if ( iAggrs+iAdded>MAX_AGGR_QUERIES )
+		{
+			sError.SetSprintf ( R"("aggs" need more than %d queries)", MAX_AGGR_QUERIES );
+			return false;
+		}
+		iAggrs += (int)iAdded;
+
 		// every named filter is a bucket with its own copy of the nested aggregations
 		if ( tItem.m_eAggrFunc==Aggr_e::FILTERS )
 		{
@@ -5842,7 +5941,8 @@ bool ParseAggregates ( const JsonObj_c & tAggs, JsonQuery_c & tQuery, CSphString
 		return false;
 	}
 
-	if ( !AddSubAggregate ( tAggs, true, 1, tQuery.m_dAggs, sError ) )
+	int iAggrs = 0;
+	if ( !AddSubAggregate ( tAggs, true, 1, iAggrs, tQuery.m_dAggs, sError ) )
 		return false;
 
 	// set query now for any date aggregate to make sure they will have the same now timestamp

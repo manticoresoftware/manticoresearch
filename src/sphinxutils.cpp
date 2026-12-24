@@ -4112,7 +4112,13 @@ std::pair<DateUnit_e, int> ParseDateInterval ( const CSphString & sExpr, bool bF
 	} else
 	{
 		char * sNumEnd = nullptr;
-		iMulti = (int64_t)strtoull ( sCur, &sNumEnd, 10 );
+		const uint64_t uMulti = strtoull ( sCur, &sNumEnd, 10 );
+		if ( uMulti>INT_MAX )
+		{
+			sError.SetSprintf ( "interval [%s] is out of range", sExpr.cstr() );
+			return { DateUnit_e::total_units, 0 };
+		}
+		iMulti = (int)uMulti;
 		sCur = sNumEnd;
 	}
 

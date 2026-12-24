@@ -26,17 +26,6 @@
 		pParser->m_pLastTokenStart = yytext; \
 	}
 
-#define Q_START \
-	{ \
-		pParser->m_pLastTokenStart = yytext  + yyleng - 1; \
-	    lvalp->m_iStart = yytext  + yyleng - pParser->m_pBuf - 1; \
-	}
-
-#define Q_END \
-	{ \
-		lvalp->m_iEnd = yytext + yyleng - pParser->m_pBuf; \
-	}
-
 %}
 
 %option noyywrap
@@ -58,7 +47,6 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 
 %x ccomment
 %x acomment
-%x QSTR
 
 %%
 
@@ -68,12 +56,14 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 <ccomment>"*"
 
 ^"--"         		{ pParser->m_bGotComment = true; BEGIN(acomment); }
+"--"[ \t]			{ pParser->m_bGotComment = true; BEGIN(acomment); }
 <acomment>"\n"		{ BEGIN(INITIAL); }
 <acomment><<EOF>>   { BEGIN(INITIAL); yyterminate(); }
 <acomment>[^\n]+
 
 "@@SESSION"			{ STORE_BOUNDS; return TOK_SESSION_VAR; }
-\"([^"\\\n]|\\.)*\"	{ STORE_BOUNDS; return TOK_QUOTED_STRING; }
+'([^'\\]|\\.)*'	{ STORE_BOUNDS; return TOK_QUOTED_STRING; }
+\"([^"\\]|\\.)*\"	{ STORE_BOUNDS; return TOK_QUOTED_STRING; }
 "!="				{ STORE_BOUNDS; return TOK_NE; }
 "<>"				{ STORE_BOUNDS; return TOK_NE; }
 "<="				{ STORE_BOUNDS; return TOK_LTE; }
@@ -83,10 +73,6 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "COLLATION"			{ STORE_BOUNDS; return TOK_COLLATION; }
 "DISTINCT"			{ STORE_BOUNDS; return TOK_DISTINCT; }
 "SELECT"			{ STORE_BOUNDS; return TOK_SELECT; }
-
-'	                { Q_START; BEGIN (QSTR); }
-<QSTR>[^'\n\\]+
-<QSTR>'             {  Q_END; BEGIN(INITIAL); return TOK_QUOTED_STRING; }
 
 "CHARACTER"			{ STORE_BOUNDS; return TOK_CHARACTER; }
 "CHARSET"			{ STORE_BOUNDS; return TOK_CHARSET; }
@@ -152,7 +138,8 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 `[^`\n]+`			{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_QUOTED_NAME; }
 
 {SPACE}+
-.					{  return yytext[0]; }
+[=<>(),.:;-]		{  return yytext[0]; }
+.					{  return TOK_OTHER; }
 
 %%
 

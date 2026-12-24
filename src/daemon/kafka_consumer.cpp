@@ -652,12 +652,12 @@ void KafkaConsumer_c::Consume()
 		if ( m_dBatch.GetLength()>=m_tSettings.m_iBatch || ( !m_dBatch.IsEmpty() && sphMicroTimer()-tmLastMessage>KAFKA_PARTIAL_BATCH_MS*1000 ) )
 		{
 			// the views read at most one batch from the buffer table
+			int iTaken = Min ( m_dBatch.GetLength(), m_tSettings.m_iBatch );
 			CSphVector<KafkaRecord_t> dBatch;
-			while ( !m_dBatch.IsEmpty() && dBatch.GetLength()<m_tSettings.m_iBatch )
-			{
-				dBatch.Add ( std::move ( m_dBatch[0] ) );
-				m_dBatch.Remove ( 0 );
-			}
+			dBatch.Reserve ( iTaken );
+			for ( int i = 0; i<iTaken; ++i )
+				dBatch.Add ( std::move ( m_dBatch[i] ) );
+			m_dBatch.Remove ( 0, iTaken );
 			Deliver ( dBatch );
 		}
 	}

@@ -4722,11 +4722,8 @@ bool AttributeConverter_c::ConvertFloatVecArray ( const CSphColumnInfo & tCol, c
 		return false;
 	}
 
-	if ( tCol.IsIndexedKNN() && tCol.m_tKNN.m_iDims && tAddVals.GetLength() && iDims!=tCol.m_tKNN.m_iDims )
-	{
-		m_sError.SetSprintf ( "KNN error: vectors have %d values, index '%s' needs %d values", iDims, tCol.m_sName.cstr(), tCol.m_tKNN.m_iDims );
+	if ( tAddVals.GetLength() && !CheckKnnDims ( tCol, iDims, m_sError ) )
 		return false;
-	}
 
 	if ( !tAddVals.GetLength() )
 	{
@@ -4791,11 +4788,8 @@ bool AttributeConverter_c::CheckMVA ( const CSphColumnInfo & tCol, const SqlInse
 	if ( tCol.m_eAttrType==SPH_ATTR_FLOAT_VECTOR )
 	{
 		// a shard table adds the row to its shard at commit, which is too late to tell which row is wrong
-		if ( tCol.IsIndexedKNN() && tCol.m_tKNNModel.m_sModelName.empty() && tCol.m_tKNN.m_iDims && tAddVals.GetLength() && tAddVals.GetLength()!=tCol.m_tKNN.m_iDims )
-		{
-			m_sError.SetSprintf ( "KNN error: data has %d values, index '%s' needs %d values", tAddVals.GetLength(), tCol.m_sName.cstr(), tCol.m_tKNN.m_iDims );
+		if ( !CheckKnnDims ( tCol, tAddVals.GetLength(), m_sError ) )
 			return false;
-		}
 
 		AddMVALength ( tAddVals.GetLength() );
 
@@ -6811,16 +6805,13 @@ void DescribeLocalSchema ( VectorLike & dOut, const CSphSchema & tSchema, bool b
 }
 
 
-bool DescribeDistributedSchema ( VectorLike& dOut, const cDistributedIndexRefPtr_t & pDistr, bool bForce, bool bShowFields )
+bool DescribeDistributedSchema ( VectorLike& dOut, const cDistributedIndexRefPtr_t & pDistr, bool bForce )
 {
 	if ( IsDistrTableHasSystem ( *pDistr, bForce ) )
 		return false;
 
 	// result set header packet
 	dOut.SetColNames ( { "Agent", "Type" } );
-
-	if ( bShowFields )
-		return true;
 
 	for ( const auto & sIdx : pDistr->m_dLocal )
 		dOut.MatchTuplet( sIdx.cstr (), "local" );
@@ -6896,7 +6887,11 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 		if ( auto pShard = AsShard ( pDistr.Ptr() ); pShard && !tStmt.m_bDescTopo )
 		{
 			DescribeLocalSchema ( dOut, pShard->m_tSchema, bShowFields );
-		} else if ( !DescribeDistributedSchema ( dOut, pDistr, tStmt.m_bForce, bShowFields ) )
+		} else if ( bShowFields )	// SHOW COLUMNS has columns, not the parts of the table
+		{
+			if ( !DescribeTableColumns ( dOut, sName ) )
+				dOut.SetColNames ( { "Field", "Type", "Null", "Key", "Default", "Extra" } );
+		} else if ( !DescribeDistributedSchema ( dOut, pDistr, tStmt.m_bForce ) )
 		{
 			tOut.ErrorAbsent ( "can not describe table '%s' because it contains system table", tStmt.m_sIndex.cstr() );
 			return;
@@ -6904,14 +6899,12 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 	}
 
 	CSphString sError;
-	if ( bShowFields && !FilterShowRows ( dOut, tStmt, "SHOW COLUMNS", sError ) )
-	{
-		tOut.Error ( sError.cstr() );
-		return;
-	}
-
 	if ( bFullColumns )
-		SendFullColumns ( tOut, dOut );
+	{
+		if ( !SendFullColumns ( tOut, dOut, tStmt, sError ) )
+			tOut.Error ( sError.cstr() );
+	} else if ( bShowFields && !FilterShowRows ( dOut, tStmt, "SHOW COLUMNS", sError ) )
+		tOut.Error ( sError.cstr() );
 	else
 		tOut.DataTable ( dOut );
 }

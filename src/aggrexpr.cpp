@@ -601,6 +601,13 @@ bool ParseAggrHistogram ( const VecTraits_T < CSphNamedVariant > & dVariants, Ag
 	}
 	FixFloat ( tHist );
 
+	const bool bPositive = tHist.m_bFloat ? std::get<float> ( tHist.m_tInterval )>0.0f : std::get<int64_t> ( tHist.m_tInterval )>0;
+	if ( !bPositive )
+	{
+		sError = "histogram interval must be above 0";
+		return false;
+	}
+
 	return true;
 }
 
@@ -740,9 +747,16 @@ bool ParseAggrDateHistogram ( const VecTraits_T < CSphNamedVariant > & dVariants
 		return false;
 	}
 
-	DateUnit_e eUnit = ParseDateInterval ( tHist.m_sInterval, tHist.m_bFixed, sError ).first;
+	const auto [eUnit, iMulti] = ParseDateInterval ( tHist.m_sInterval, tHist.m_bFixed, sError );
 	if ( eUnit==DateUnit_e::total_units )
 		return false;
+
+	// buckets are found by a remainder of this number
+	if ( !iMulti )
+	{
+		sError.SetSprintf ( "date_histogram interval [%s] must be above 0", tHist.m_sInterval.cstr() );
+		return false;
+	}
 
 	if ( !tHist.m_sTimeZone.IsEmpty() )
 	{

@@ -15,6 +15,7 @@
 #include "columnarlib.h"
 #include "knnlib.h"
 #include "searchdbuddy.h"
+#include "searchdconfig.h"
 #include "secondarylib.h"
 #include "sphinx.h"
 
@@ -59,6 +60,9 @@ void HandleShowEngines ( RowBuffer_i & tOut )
 // a comparison of one column of a SHOW reply: text as written (LIKE as everywhere in the daemon), numbers by value
 static bool MatchShowValue ( const CSphString & sValue, const ShowCondition_t & tCondition )
 {
+	if ( !sValue.cstr() )	// NULL: no comparison is true for it
+		return false;
+
 	const ShowOp_e eOp = tCondition.m_eOp;
 	if ( eOp==ShowOp_e::EQ || eOp==ShowOp_e::NE )
 	{
@@ -148,8 +152,11 @@ static void SendOneRow ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, const StrV
 
 	if ( CheckLike ( tStmt.m_sStringParam.cstr() ).Match ( dRow.First().cstr() ) && MatchShowRow ( tStmt, dColumns, dRow ) )
 	{
-		for ( const auto & sValue : dRow )
-			tOut.PutString ( sValue );
+		ARRAY_FOREACH ( i, dRow )
+			if ( dColumns[i]==szNumber )
+				tOut.PutInt64 ( atoll ( dRow[i].cstr() ) );
+			else
+				tOut.PutString ( dRow[i] );
 		tOut.Commit();
 	}
 	tOut.Eof();
@@ -290,7 +297,7 @@ void HandleShowTableStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 			continue;
 
 		if ( !MatchShowRow ( tStmt, dColumns, ShowColumns ( { tTable.m_sShownName.cstr(), "MyISAM", "10", "Dynamic", "0", "0", "0", sMaxDataLength.cstr(),
-			"0", "0", "1", "", "", "", "utf8mb4_0900_ai_ci", "", "", "" } ) ) )
+			"0", "0", "1", nullptr, nullptr, nullptr, "utf8mb4_0900_ai_ci", nullptr, "", "" } ) ) )
 			continue;
 
 		tOut.PutString ( tTable.m_sShownName );
@@ -313,26 +320,33 @@ void HandleShowTableStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 }
 
 
-void SendFullColumns ( RowBuffer_i & tOut, const VectorLike & dFields )
+bool SendFullColumns ( RowBuffer_i & tOut, const VectorLike & dFields, const SqlStmt_t & tStmt, CSphString & sError )
 {
+	const StrVec_t dColumns = ShowColumns ( { "Field", "Type", "Collation", "Null", "Key", "Default", "Extra", "Privileges", "Comment" } );
+	if ( !CheckShowWhere ( tStmt, dColumns, "SHOW COLUMNS", sError ) )
+		return false;
+
 	tOut.HeadOfStrings ( { "Field", "Type", "Collation", "Null", "Key", "Default", "Extra", "Privileges", "Comment" } );
 
 	const int iStride = dFields.Header().GetLength();
 	for ( int i = 0; i<dFields.GetLength(); i+=iStride )
 	{
-		tOut.PutString ( dFields[i] );
-		tOut.PutString ( dFields[i+1] );
-		tOut.PutString ( "" );
-		tOut.PutString ( "NO" );
-		tOut.PutString ( "" );
-		tOut.PutNULL();
-		tOut.PutString ( "" );
-		tOut.PutString ( "" );
-		tOut.PutString ( "" );
+		// WHERE sees the row as it is sent; a value without text is NULL
+		const StrVec_t dRow = ShowColumns ( { dFields[i].cstr(), dFields[i+1].cstr(), "", "NO", "", nullptr, "", "", "" } );
+		if ( !MatchShowRow ( tStmt, dColumns, dRow ) )
+			continue;
+
+		for ( const auto & sValue : dRow )
+			if ( sValue.cstr() )
+				tOut.PutString ( sValue );
+			else
+				tOut.PutNULL();
+
 		if ( !tOut.Commit() )
 			break;
 	}
 	tOut.Eof();
+	return true;
 }
 
 
@@ -352,7 +366,7 @@ bool FilterShowTables ( CSphVector<VisibleTable_t> & dTables, const SqlStmt_t & 
 	for ( VisibleTable_t & tTable : dTables )
 	{
 		const char * szName = tTable.m_sShownName.cstr();
-		if ( MatchShowRow ( tStmt, dColumns, ShowColumns ( { szName, GetIndexTypeName ( tTable.m_eType ), szName } ) ) )
+		if ( MatchShowRow ( tStmt, dColumns, ShowColumns ( { szName, szIndexType ( tTable.m_eType ), szName } ) ) )
 			dMatched.Add ( std::move ( tTable ) );
 	}
 	dTables.SwapData ( dMatched );

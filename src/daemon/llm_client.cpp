@@ -38,16 +38,25 @@ struct LlmForm_t
 	bool ( *m_fnParseReply ) ( const JsonObj_c & tRoot, LlmReply_t & tReply );
 };
 
+// a key may be a token of several KB, which SetSprintf would cut
+static void AddKeyHeader ( const char * szPrefix, const CSphString & sKey, StrVec_t & dHeaders )
+{
+	if ( sKey.IsEmpty() )
+		return;
+
+	StringBuilder_c sHeader;
+	sHeader << szPrefix << sKey.cstr();
+	sHeader.MoveTo ( dHeaders.Add() );
+}
+
 static void AddBearerHeader ( const CSphString & sKey, StrVec_t & dHeaders )
 {
-	if ( !sKey.IsEmpty() )
-		dHeaders.Add().SetSprintf ( "Authorization: Bearer %s", sKey.cstr() );
+	AddKeyHeader ( "Authorization: Bearer ", sKey, dHeaders );
 }
 
 static void AddAnthropicHeaders ( const CSphString & sKey, StrVec_t & dHeaders )
 {
-	if ( !sKey.IsEmpty() )
-		dHeaders.Add().SetSprintf ( "x-api-key: %s", sKey.cstr() );
+	AddKeyHeader ( "x-api-key: ", sKey, dHeaders );
 	dHeaders.Add().SetSprintf ( "anthropic-version: %s", ANTHROPIC_VERSION );
 }
 

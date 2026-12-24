@@ -28,7 +28,6 @@ struct SchemaTable_t
 	std::vector<const char *>		m_dStar = {};		// columns of 'SELECT *', all columns if empty
 };
 
-static const int MAX_SCHEMA_ROWS = 100000;	// every column of every table is one row
 static const char * DEFAULT_CHARSET = "utf8mb4";
 static const char * DEFAULT_TABLE_COLLATION = "utf8mb4_general_ci";
 

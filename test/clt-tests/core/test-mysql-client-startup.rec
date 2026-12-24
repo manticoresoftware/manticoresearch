@@ -187,3 +187,29 @@ curl -s 'localhost:9308/cli_json' -d 'SHOW ENGINES;'; echo
 "error":"",
 "warning":""
 }]
+––– comment –––
+Id and Maxlen are numbers in JSON
+––– input –––
+curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW CHARSET'; echo
+––– output –––
+[{
+"columns":[{"Charset":{"type":"string"}},{"Description":{"type":"string"}},{"Default collation":{"type":"string"}},{"Maxlen":{"type":"long long"}}],
+"data":[
+{"Charset":"utf8mb4","Description":"UTF-8 Unicode","Default collation":"utf8mb4_0900_ai_ci","Maxlen":4}
+],
+"total":1,
+"error":"",
+"warning":""
+}]
+––– input –––
+curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW COLLATION'; echo
+––– output –––
+[{
+"columns":[{"Collation":{"type":"string"}},{"Charset":{"type":"string"}},{"Id":{"type":"long long"}},{"Default":{"type":"string"}},{"Compiled":{"type":"string"}},{"Sortlen":{"type":"string"}}],
+"data":[
+{"Collation":"utf8_general_ci","Charset":"utf8","Id":33,"Default":"Yes","Compiled":"Yes","Sortlen":"1"}
+],
+"total":1,
+"error":"",
+"warning":""
+}]

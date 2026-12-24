@@ -290,14 +290,9 @@ static bool BuildConsumerSettings ( const CSphString & sName, const KafkaSource_
 		if ( tView.m_bSuspended )
 			continue;
 
-		// one broken definition must not stop the other views
 		CSphVector<SqlStmt_t> dStmt;
-		CSphString sViewError;
-		if ( !ParseViewSelect ( tView.m_sSelect, dStmt, sViewError ) )
-		{
-			sphWarning ( "kafka view '%s' is not run: %s", tView.m_sName.cstr(), sViewError.cstr() );
-			continue;
-		}
+		if ( !ParseViewSelect ( tView.m_sSelect, dStmt, sError ) )
+			return false;
 
 		KafkaView_t & tTarget = tSettings.m_dViews.Add();
 		tTarget.m_sDestination = tView.m_sDestination;
@@ -329,6 +324,23 @@ static void StopSource ( const CSphString & sName ) REQUIRES ( g_tKafkaLock )
 		}
 }
 
+// consumers commit offsets for all views of their source, so one view which can't run keeps all of them stopped
+static bool CanRunViews ( const CSphString & sSource, const CSphVector<KafkaViewRecord_t> & dViews )
+{
+	for ( const KafkaViewRecord_t & tView : dViews )
+	{
+		CSphVector<SqlStmt_t> dStmt;
+		CSphString sError;
+		if ( tView.m_bSuspended || ParseViewSelect ( tView.m_sSelect, dStmt, sError ) )
+			continue;
+
+		sphWarning ( "kafka source '%s' is not started: materialized view '%s' can't run: %s; DROP this view or ALTER it with suspended=1",
+			sSource.cstr(), tView.m_sName.cstr(), sError.cstr() );
+		return false;
+	}
+	return true;
+}
+
 // (re)starts consumers of a source according to the system tables
 static bool RestartSource ( const CSphString & sName, CSphString & sError ) REQUIRES ( g_tKafkaLock )
 {
@@ -341,6 +353,10 @@ static bool RestartSource ( const CSphString & sName, CSphString & sError ) REQU
 		return false;
 
 	CSphVector<KafkaViewRecord_t> dViews = ReadViewsOfSource ( sName );
+	// not a failure of the statement: it has to succeed for the DROP or ALTER which repairs the source
+	if ( !CanRunViews ( sName, dViews ) )
+		return true;
+
 	for ( const KafkaSource_t & tSource : dSources )
 	{
 		KafkaConsumerSettings_t tSettings;

@@ -224,6 +224,32 @@ SELECT LOGFILE_GROUP_NAME, FILE_NAME, TOTAL_EXTENTS, INITIAL_SIZE, ENGINE, EXTRA
 SELECT DISTINCT TABLESPACE_NAME, FILE_NAME, LOGFILE_GROUP_NAME, EXTENT_SIZE, INITIAL_SIZE, ENGINE FROM INFORMATION_SCHEMA.FILES WHERE FILE_TYPE = 'DATAFILE' AND TABLESPACE_NAME IN (SELECT DISTINCT TABLESPACE_NAME FROM INFORMATION_SCHEMA.PARTITIONS WHERE TABLE_SCHEMA='manticore' AND TABLE_NAME IN ('users')) ORDER BY TABLESPACE_NAME, LOGFILE_GROUP_NAME;
 SELECT a FROM products WHERE price IN (SELECT price FROM products);
 
+<!-- a statement is accepted only when the whole request is read: a second one is an error, not lost behind OK -->
+SET @@session.a=1; INSERT INTO users (id,name) VALUES (100,'lost');
+SHOW INDEX FROM users WHERE 1; DELETE FROM products WHERE id>0;
+SELECT a FROM INFORMATION_SCHEMA.FILES WHERE a IN (SELECT b); INSERT INTO users (id,name) VALUES (101,'lost');
+SELECT id, name FROM users WHERE id>=100;
+SET @@session.a=';';
+SHOW EVENTS WHERE Db='a;b';
+
+<!-- max_matches of a query on a system table has a limit -->
+SELECT * FROM @@system.tables WHERE id=0 OPTION max_matches=2000000000;
+
+<!-- WHERE Type of SHOW TABLES compares what the reply prints -->
+SHOW TABLES WHERE Type='rt' AND `Table`='users';
+
+<!-- WHERE of SHOW COLUMNS sees the rows as they are sent -->
+SHOW FULL COLUMNS FROM users WHERE Collation='' AND Comment='' AND Privileges='';
+SHOW FULL COLUMNS FROM users WHERE `Default`='';
+CREATE TABLE d_cols type='distributed' local='users';
+SHOW COLUMNS FROM d_cols WHERE Field='id';
+SHOW FULL COLUMNS FROM d_cols WHERE Field='name';
+DROP TABLE d_cols;
+
+<!-- escaped quotes in strings -->
+SHOW TABLES WHERE `Table`='a\'b' OR `Table`="users";
+SHOW CHARSET LIKE 'utf8\'%';
+
 DROP TABLE products;
 DROP TABLE users;
 </sphinxql>

@@ -11,11 +11,9 @@ INSERT INTO system.kibana_entities (id,_id,_index,_index_alias,_type,_source) VA
 (5,'dashboard:d2','','.kibana','dashboard','{"type":"dashboard","id":"d2","references":[],"dashboard":{"title":"only imported"}}');
 SQL
 ––– output –––
-
 ––– input –––
 mysql -h0 -P9306 < /tmp/upg.sql
 ––– output –––
-
 ––– input –––
 curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/index-pattern%3Ap1'
 ––– output –––

@@ -251,11 +251,11 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 ### Phase 6. Backup and Elasticsearch-compatible API
 
 - [x] **Backup.** Code: `src/daemon/backup.cpp`. Each table is frozen, copied, checked and unfrozen by itself. The manifest is written last, so a directory without it is an incomplete backup. A missing config file is an error. While a table is frozen by a backup and was written to, a second `BACKUP` of it is refused: the old tool lost those rows without a message, and waiting could block two backups on each other. Tests: `test_580`, `core/test-backup-statement.rec`, `replication/test-join-frozen-written-table.rec`.
-- [ ] **Mappings and templates.** Extend `CreateKbnTable` with the type map from `CreateTableHandler.php`, including `knn_vector`.
-- [ ] **Saved objects and aliases.** One storage for Kibana objects. Today there are two: tables in the daemon and `system.kibana_*` in Buddy. Values are escaped; Buddy puts ids and aliases into SQL unescaped.
-- [ ] **_field_caps**, **_cat**, **_resolve**, **_mget** from live table data, without the `FLUSH RAMCHUNK` that Buddy runs on a read.
-- [ ] **Fixed replies** (licence, nodes, cluster settings, plugins): only those requested in the Kibana and OpenSearch tests, stored as data.
-- [ ] **Nested aggregations.** Buddy translates them to SQL and merges rows in PHP. The daemon rejects nesting today (`src/sphinxjsonquery.cpp:5326`). Needs its own design; useful beyond Kibana.
+- [x] **Mappings and templates**, including `knn_vector`. Code: `src/daemon/es_meta.cpp`.
+- [x] **Saved objects and aliases.** One storage, the tables `system.kibana_*`, which keep what Buddy has written to them. Code: `src/daemon/es_entities.cpp`. Tests: `http-interface/test-es-kibana-upgrade.rec`, `test-es-kibana-import-and-tables.rec`.
+- [x] **_field_caps**, **_cat**, **_resolve**, **_mget** from live table data, without the `FLUSH RAMCHUNK` that Buddy runs on a read. Test: `http-interface/test-es-buddy-routes.rec`.
+- [x] **Fixed replies** (licence, nodes, cluster settings, plugins): stored as data in `src/http/es_replies.h`.
+- [x] **Nested aggregations**, for every JSON search and not only for Kibana. Code: `src/sphinxjsonquery.cpp`, `src/daemon/search_handler.cpp`. Tests: `http-interface/test-es-nested-aggs-*.rec`.
 
 ### Phase 7. Sharding
 
@@ -274,9 +274,9 @@ Known errors that are not copied: `CREATE` can report success after a failed ste
 
 ### Phase 8. Kafka and chat
 
-- [ ] **Kafka sources and materialized views.** Commit the Kafka offset only after the destination table has the rows. Buddy clears the buffer even when the insert failed (`Workers/Kafka/View.php:123`) and forgets a failed batch (`Batch.php:65`), so messages can be lost.
+- [x] **Kafka sources and materialized views.** The Kafka offset is committed only after the destination table has the rows. Buddy cleared the buffer even when the insert had failed (`Workers/Kafka/View.php:123`) and forgot a failed batch (`Batch.php:65`), so messages could be lost. Code: `src/daemon/kafka_source.cpp`, `kafka_consumer.cpp`. Tests: `integrations/kafka`, `core/test-kafka-*.rec`.
 - [x] **Chat**: chat models, history, routing, retrieval through the daemon's own KNN and hybrid search, and the request to the language model. Code: `src/daemon/chat*.cpp`, `llm_client.cpp`. Tests: `test_598`, `core/test-chat-*.rec` with a local model server.
-- [ ] Permission targets for sources and views (chat models are done); then remove `CheckAuthTargetForBuddy` (`src/auth/auth.cpp:1529`).
+- [x] Permission targets for chat models, sources and views. `CheckAuthTargetForBuddy` is gone.
 
 ### Phase 9. Remove Buddy
 
@@ -445,7 +445,7 @@ Nothing is open.
 - **Permission checks take table names the way the statement takes them.** The daemon compared the whole text of a table list with the rules, so a user with `read` on `ok_*` could read a protected table with `SELECT ... FROM ok_1, secret`. A joined table was not checked at all, and an API request with several queries was checked for the first one only. This is older than the migration and is fixed in its own commit. The automatic tables made one more case possible, a name in another letter case; the name is now brought to its final form before the check. Two more holes of the same kind were found with this work. A search in all tables (`"table":"*"` or `"_all"`) ignored the rules that deny a table. And `/search` on `system.auth_users` returned the salts and password hashes of all users to everyone with `read` on `*`. A search in all tables now needs access without any deny rule, and nobody can read the two `system.auth_*` tables, as it already was in SQL.
 - **Tests that ran without Buddy and so without automatic tables.** `test_420` and `expected-errors/test-errors-insert-for-distributed-missing-table.rec` write to a missing table and expect `absent`. The daemon in them has no Buddy, so nothing created the table. The daemon creates it by itself now. These tests get `auto_schema = 0` in the configuration they start with, which is the environment they had. What they expect does not change.
 - **Buddy starts without the plugins that moved.** Buddy gets every statement that the daemon refuses, and some of its plugins look only at the text. A refused statement was therefore run a second time. The daemon now starts Buddy with `--skip` for each plugin in `g_dReplacedPlugins` (`src/searchdbuddy.cpp`). Every merge adds its plugins there. When the list is complete, Buddy has nothing left to do and can be removed.
-- **Branches of the replaced plugins that are left out.** A comparison of every branch of the 16 replaced plugins found these: a fourth argument of `knn()` that Buddy ignored and that neither the manual nor a test mentions; `POST /<table>/_update/<id>` while the Elasticsearch-compatible interface is switched off; and the `manticore_buddy_*` process metrics.
+- **Branches of the replaced plugins that are left out.** A comparison of every branch of the 16 replaced plugins found these: a fourth argument of `knn()` that Buddy ignored and that neither the manual nor a test mentions; and the `manticore_buddy_*` process metrics.
 - **The baseline of the CLT tests.** The original daemon with Buddy passes 359 of 375 files on the test server. `bugs/4345-json-si-fallbacks`, `data-manipulation/test-indexer-rt-bulk-validation` and `sharding/functional/functional-sharding-positive` (3000 shards with 3 replicas) also fail when they run alone. 13 files take longer than the time limit there (12 of `mysqldump/maria`, `test-mysql-connector-j-8`). Every other failure is a regression.
 - **FREEZE and running saves.** `FREEZE` and `BACKUP` wait for a disk chunk that is being saved. The first native version stopped all writes to the table during that time, 32 seconds in a test with 50,000 vectors. Now writes go on, and the longest `INSERT` took 0.5 to 0.8 seconds. Only after three rounds in which a new save has started in between, the writes are stopped.
 - **The key of a chat model.** With authorization on, only an administrator reaches a table `system.chat_model_*` directly: reading, writing, creating, renaming or dropping it. `CREATE`, `DESCRIBE` and `DROP CHAT MODEL` need the usual permissions on that name. Searches in `*` leave these tables out. A user with the `BACKUP` permission can copy all data, these keys included, as before.
@@ -463,6 +463,17 @@ Nothing is open.
 - **The helper plugin `test`.** `test [N]` only made Buddy wait. No test and no page of the manual uses it, so it is not moved.
 - **Loading `libcurl`.** The daemon loaded it as a side effect of starting Buddy. Without Buddy, the first request with headers (`CALL CHAT`) called a function that was not there, and the daemon crashed. It is loaded on first use now.
 - **`test_427` runs by itself in local full runs.** It sets the environment variable `MANTICORE_STORED_TIMEOUT` to 1 ms, and `ubertest.php` keeps it for all tests that follow in the same process. `test_555` then failed with `agent closed connection`. CTest starts one process for each test, so CI is not affected.
+- **Elasticsearch-compatible interface switched off.** With `es_compat = off` its endpoints reply with 501. Writing documents through `_doc`, `_create` and `_update` works all the same, as it did with Buddy.
+- **Aggregations `filter` and `filters`.** A nested `filters` has the shape and the counts of Buddy's reply. A nested `filter` has the form of Elasticsearch, `{"doc_count": N, ...}`; this is a change. Both are refused together with `knn` and `hybrid`. One request may hold 1024 aggregations, on at most 5 levels, and what goes beyond is an error with status 400.
+- **Days in a `date_histogram` with a time zone.** An interval of one day starts at midnight in that zone. Buddy cut the days in UTC. Intervals such as `30s` or `12h` together with a zone stay an error.
+- **Intervals of histograms.** Zero and negative intervals are an error, also in SQL. `DATE_HISTOGRAM(..., {fixed_interval='0d'})` divided by zero before. Negative keys are printed as negative numbers.
+- **A Kafka view that can no longer run.** If the stored `SELECT` of a view is not valid any more, for example after an upgrade, the consumers of its source do not start. They commit one offset for all views, so the messages would be lost for this view. The log names the view and what to do: drop it or suspend it. Other sources and the daemon itself start.
+- **Rows that Kafka delivers but the table refuses.** A row with a wrong value is left out with a warning. When the table itself is the problem (missing, read-only, frozen), the batch is tried again and nothing is committed.
+- **Options of `CREATE SOURCE`.** `type='kafka'` is required, and unknown options are an error. Double quotes, and commas between options, are accepted in statements for sources and views only.
+- **Writing to a frozen table with full RAM segments.** Such a write waits until `UNFREEZE`. It now also ends, with an error, when the daemon stops or the Kafka source that writes is dropped or changed.
+- **Conditions on `information_schema.files`.** The table is always empty, so any `WHERE` gives an empty reply, also one with subqueries, as `mysqldump` sends it. Subqueries on other tables stay an error.
+- **System tables return at most 100,000 rows** to one query, unless the query has its own smaller limit.
+- **Restarting a shard cluster without a majority.** Buddy restarted any replica that was left, which can lose confirmed writes if the others are only cut off and not dead. The daemon does it by itself only if the lost members could not have formed a majority without this replica, or if all replicas answer. Otherwise the shard is read-only until they return or an administrator runs `SET CLUSTER ... GLOBAL 'pc.bootstrap' = 1`.
 
 ## 10. Main risks
 

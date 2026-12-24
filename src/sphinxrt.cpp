@@ -1786,7 +1786,11 @@ public:
 	int					GetRefusedSaves () const noexcept final { return m_iRefusedSaves; }
 	bool				SealFiles ( int iFullUnlocks ) final;
 	void				UnsealFiles () final { m_bFilesSealed = false; }
-	void				InterruptLockWait () noexcept final { m_tSaving.NotifyWaiters(); }
+	void				InterruptLockWait () noexcept final
+	{
+		m_tSaving.NotifyWaiters();
+		m_tUnLockedSegments.ModifyValueAndNotifyAll ( [] ( int & ) {} ); // a commit may wait for free segments
+	}
 
 	void				WaitLockEnabledState () noexcept final;
 	void				UnlockEnabledState () noexcept final;
@@ -2657,6 +2661,20 @@ DocstoreBuilder_i::Doc_t * RtIndex_c::FetchDocFields ( DocstoreBuilder_i::Doc_t 
 }
 
 
+bool CheckKnnDims ( const CSphColumnInfo & tAttr, int iDims, CSphString & sError )
+{
+	if ( !tAttr.IsIndexedKNN() || !tAttr.m_tKNN.m_iDims || !iDims || iDims==tAttr.m_tKNN.m_iDims )
+		return true;
+
+	if ( tAttr.m_eAttrType==SPH_ATTR_FLOAT_VECTOR_ARRAY )
+		sError.SetSprintf ( "KNN error: vectors have %d values, index '%s' needs %d values", iDims, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
+	else if ( !tAttr.m_tKNNModel.m_sModelName.empty() )
+		sError.SetSprintf ( "attribute '%s' has model_name=%s specified, but vector contents with %d values is provided", tAttr.m_sName.cstr(), tAttr.m_tKNNModel.m_sModelName.c_str(), iDims );
+	else
+		sError.SetSprintf ( "KNN error: data has %d values, index '%s' needs %d values", iDims, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
+	return false;
+}
+
 bool RtIndex_c::VerifyKNN ( InsertDocData_c & tDoc, CSphString & sError ) const
 {
 	int iMva = 0;
@@ -2675,36 +2693,17 @@ bool RtIndex_c::VerifyKNN ( InsertDocData_c & tDoc, CSphString & sError ) const
 		if ( !tAttr.IsIndexedKNN() )
 			continue;
 
+		if ( bDefault || !iNumValues )
+			continue;
+
+		int iDims = 0;
 		if ( tAttr.m_eAttrType==SPH_ATTR_FLOAT_VECTOR_ARRAY )
-		{
-			if ( !bDefault && iNumValues )
-			{
-				FloatVecArrayMVA_t tArray = ParseFloatVecArrayMVA ( pMva, iNumValues );
-				if ( tArray.m_iDims!=tAttr.m_tKNN.m_iDims )
-				{
-					sError.SetSprintf ( "KNN error: vectors have %d values, index '%s' needs %d values", tArray.m_iDims, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
-					return false;
-				}
-			}
-			continue;
-		}
+			iDims = ParseFloatVecArrayMVA ( pMva, iNumValues ).m_iDims;
+		else if ( tAttr.m_eAttrType==SPH_ATTR_FLOAT_VECTOR )
+			iDims = iNumValues;
 
-		if ( tAttr.m_eAttrType!=SPH_ATTR_FLOAT_VECTOR )
-			continue;
-
-		if ( m_dAttrsWithModels.GetLength() && m_dAttrsWithModels[i].m_pModel )
-		{
-			if ( !bDefault && iNumValues && iNumValues!=tAttr.m_tKNN.m_iDims )
-			{
-				sError.SetSprintf ( "attribute '%s' has model_name=%s specified, but vector contents with %d values is provided", tAttr.m_sName.cstr(), tAttr.m_tKNNModel.m_sModelName.c_str(), iNumValues );
-				return false;
-			}
-		}
-		else if ( !bDefault && iNumValues && iNumValues!=tAttr.m_tKNN.m_iDims )
-		{
-			sError.SetSprintf ( "KNN error: data has %d values, index '%s' needs %d values", iNumValues, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
+		if ( !CheckKnnDims ( tAttr, iDims, sError ) )
 			return false;
-		}
 	}
 
 	return true;
@@ -4377,7 +4376,20 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 	if ( pNewSeg )
 	{
 		TRACE_VARID ( "rt", "wait_segments", iId );
-		m_tUnLockedSegments.Wait ( [] ( int iVals ) { return iVals < MAX_SEGMENTS; } );
+		// a frozen table saves nothing, so its segments may stay at the limit until UNFREEZE.
+		// A daemon which stops, or a writer which is told to stop, does not wait for that
+		const std::atomic<bool> * pStop = session::GetStopLockWait();
+		bool bGiveUp = false;
+		m_tUnLockedSegments.Wait ( [this,pStop,&bGiveUp] ( int iVals )
+		{
+			bGiveUp = iVals>=MAX_SEGMENTS && m_tSaving.GetNumOfLocks()>0 && ( sphInterrupted() || ( pStop && *pStop ) );
+			return iVals<MAX_SEGMENTS || bGiveUp;
+		});
+		if ( bGiveUp )
+		{
+			sError = "table is frozen and its RAM segments are full, the transaction is not applied";
+			return false;
+		}
 	}
 
 	TRACE_VARID ( "rt", "CommitReplayable.serial", iId );

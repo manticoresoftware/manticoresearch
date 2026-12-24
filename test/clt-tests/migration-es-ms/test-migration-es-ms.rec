@@ -20,11 +20,11 @@ docker exec manticore apt-get install jq -y > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-yarn config set registry https://registry.npmmirror.com > /dev/null 2>&1; echo $?
+yarn config set registry https://registry.npmjs.org > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-timeout 600 yarn global add elasticdump > /dev/null 2>&1; echo $?
+timeout 600 yarn global add elasticdump > /tmp/elasticdump-install.log 2>&1; status=$?; if [ "$status" -ne 0 ]; then cat /tmp/elasticdump-install.log; fi; echo "$status"
 ––– output –––
 0
 ––– input –––

@@ -3,7 +3,7 @@
 
 <name>REGEX filter, expression and full-text operator</name>
 
-<requires><re2/></requires>
+<requires><re2/><columnar/></requires>
 
 <config>
 indexer
@@ -63,6 +63,24 @@ index rt2
     min_prefix_len = 1
 	dict = keywords
     charset_table = non_cjk, U+00AB, U+00BB
+}
+
+// Regression for forum #3235: the same column selected and filtered by REGEX().
+index rt_regex_proj_col
+{
+	type = rt
+	path = <data_path/>/rt_regex_proj_col
+	rt_field = body
+	rt_attr_string = s
+	columnar_attrs = s
+}
+
+index rt_regex_proj_row
+{
+	type = rt
+	path = <data_path/>/rt_regex_proj_row
+	rt_field = body
+	rt_attr_string = s
 }
 </config>
 
@@ -133,6 +151,23 @@ SELECT id FROM test_d WHERE MATCH('REGEX(//)');
 SHOW META LIKE 'keyword%';
 SELECT id FROM test_d WHERE MATCH('test') AND id=1;
 
+
+<!-- #3235: adding the columnar attribute to SELECT must not change REGEX matches (RAM and disk). -->
+INSERT INTO rt_regex_proj_col (id, body, s) VALUES (1, 'one', 'jane'), (2, 'two', 'bob'), (3, 'three', 'janet');
+INSERT INTO rt_regex_proj_row (id, body, s) VALUES (1, 'one', 'jane'), (2, 'two', 'bob'), (3, 'three', 'janet');
+SELECT id FROM rt_regex_proj_col WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT id, s FROM rt_regex_proj_col WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT s FROM rt_regex_proj_col WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT id, s, REGEX(s, '^jan') AS v FROM rt_regex_proj_col WHERE v=1 ORDER BY id ASC;
+SELECT id, s FROM rt_regex_proj_row WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT id, s FROM rt_regex_proj_col WHERE REGEX(s, 'nomatch') ORDER BY id ASC;
+FLUSH RAMCHUNK rt_regex_proj_col;
+FLUSH RAMCHUNK rt_regex_proj_row;
+SELECT id FROM rt_regex_proj_col WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT id, s FROM rt_regex_proj_col WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT s FROM rt_regex_proj_col WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT id, s FROM rt_regex_proj_row WHERE REGEX(s, '^jan') ORDER BY id ASC;
+SELECT id, s FROM rt_regex_proj_col WHERE REGEX(s, '^jan') AND id=1 ORDER BY id ASC;
 </sphinxql></queries>
 
 </test>

@@ -13,6 +13,8 @@ add_library ( daemon OBJECT
 		suggest.h
 		autoschema.cpp
 		autoschema.h
+		backup.cpp
+		backup.h
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp

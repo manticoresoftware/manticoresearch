@@ -24,6 +24,7 @@
 #include "cluster_sst_progress.h"
 #include "recv_state.h"
 #include "searchdreplication.h"
+#include "daemon/backup.h"
 
 // for send dist indexes
 #include "nodes.h"
@@ -139,15 +140,44 @@ bool SyncSrc_t::CalculateFilesSignatures ( SstProgress_i & tProgress )
 	return true;
 }
 
+// how often a transfer looks whether a backup has released the table
+static constexpr int BACKUP_POLL_MS = 100;
+
+// locks the table files for the transfer. The joiner never gets rows which they miss, so such a lock is refused
+static bool LockAllRows ( const CSphString & sIndex, const cServedIndexRefPtr_c & pServedIndex, StrVec_t & dIndexFiles )
+{
+	// no table lock while waiting: the backup takes it to finish
+	auto * pRt = static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pServedIndex ) );
+	while ( true )
+	{
+		const bool bWasInBackup = IsTableInBackup ( sIndex );
+		if ( pRt->LockFileState ( dIndexFiles ).m_bFilesCurrent )
+			return true;
+
+		pRt->EnableSave();
+		// the files of a table locked by a backup become current again; a lock of the user stays until UNFREEZE
+		if ( !bWasInBackup && !IsTableInBackup ( sIndex ) )
+			return TlsMsg::Err ( "table '%s' is frozen and was written to since, its files miss the latest rows: run UNFREEZE %s", sIndex.cstr(), sIndex.cstr() );
+
+		if ( sphInterrupted() )
+			return TlsMsg::Err ( "daemon shutdown" );
+
+		dIndexFiles.Reset();
+		Threads::Coro::SleepMsec ( BACKUP_POLL_MS );
+	}
+}
+
 // send local index to remote nodes via API
 bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sIndex, const CSphString & sUser, const VecTraits_T<AgentDesc_t>& dDesc, const cServedIndexRefPtr_c& pServedIndex, SstProgress_i & tProgress )
 {
 	assert ( !dDesc.IsEmpty ());
 
 	StrVec_t dIndexFiles;
+	if ( !LockAllRows ( sIndex, pServedIndex, dIndexFiles ) )
+		return false;
+
 	IndexSaveGuard_c tIndexSaveGuard ( pServedIndex );
 	RIdx_T<RtIndex_i*> pIndex { pServedIndex };
-	pIndex->LockFileState ( dIndexFiles );
 
 	CSphString sIndexPath = pServedIndex->m_sIndexPath;
 	IndexType_e eType = pServedIndex->m_eType;

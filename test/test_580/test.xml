@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>BACKUP statement errors</name>
+
+<requires>
+	<force-rt/>
+</requires>
+
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+	binlog_path =
+}
+</config>
+
+<queries>
+<sphinxql>
+<!-- nothing to back up -->
+BACKUP TO '/';
+
+CREATE TABLE t (f text);
+
+<!-- the directory -->
+BACKUP TO /there_is_no_such_directory;
+BACKUP TO '/dev/null';
+BACKUP TO /two words;
+
+<!-- options -->
+BACKUP TO '/' OPTION foo=1;
+BACKUP TO '/' OPTION async=2;
+BACKUP TO '/' OPTION compress=maybe;
+BACKUP TO '/' OPTION;
+
+<!-- incomplete statements -->
+BACKUP;
+BACKUP TO;
+BACKUP TABLES TO '/';
+BACKUP TABLE t;
+
+<!-- none of the refused statements has left a table frozen -->
+SHOW LOCKS;
+
+<!-- a frozen table which was written since is refused; each case has its own directory, as one second allows one backup in it -->
+CREATE TABLE f (a int);
+INSERT INTO f VALUES (1,1);
+FREEZE f LIKE 'none';
+INSERT INTO f VALUES (2,2);
+BACKUP TABLE f TO '/var/tmp';
+UNFREEZE f;
+CREATE TABLE p (q text) type='percolate';
+FREEZE p LIKE 'none';
+INSERT INTO p (query) VALUES ('a');
+BACKUP TABLE p TO '/dev/shm';
+UNFREEZE p;
+SHOW LOCKS;
+
+<!-- OPTIONS stays usable as a name -->
+CREATE TABLE options (a int);
+DESC options;
+</sphinxql>
+</queries>
+
+</test>

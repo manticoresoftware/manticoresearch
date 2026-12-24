@@ -160,6 +160,14 @@ enum class DiskAttachRes_e
 	META_FAILED
 };
 
+/// what LockFileState() found, read at the moment the lock was taken
+struct FileLock_t
+{
+	bool	m_bFilesCurrent = true;	// the files hold every committed change
+	int		m_iFullUnlocks = 0;		// see GetFullUnlocks()
+	int		m_iRefusedSaves = 0;	// see GetRefusedSaves()
+};
+
 class RtIndex_i : public CSphIndexStub
 {
 public:
@@ -274,7 +282,13 @@ public:
 	virtual void ProhibitSave() = 0;
 	virtual void EnableSave() = 0;
 	virtual bool IsSaveEnabled() const { return true; }
-	virtual void LockFileState ( CSphVector<CSphString> & dFiles ) = 0;
+	virtual FileLock_t LockFileState ( CSphVector<CSphString> & dFiles ) = 0;
+	/// number of times the last lock of the files was released
+	virtual int GetFullUnlocks () const noexcept { return 0; }
+	/// number of changes which could not be saved as the files were locked; ALTER and ATTACH do not wait for the unlock
+	virtual int GetRefusedSaves () const noexcept { return 0; }
+	/// wakes commits which wait for the unlock, so that they see the shutdown
+	virtual void InterruptLockWait () noexcept {}
 
 	virtual void WaitLockEnabledState() noexcept {};
 	virtual void UnlockEnabledState () noexcept {};

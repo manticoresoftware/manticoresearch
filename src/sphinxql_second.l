@@ -116,6 +116,7 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "ON"				{ STORE_BOUNDS; return TOK_ON; }
 "ONLY"				{ STORE_BOUNDS; return TOK_ONLY; }
 "OPTION"			{ STORE_BOUNDS; return TOK_OPTION; }
+"OPTIONS"			{ STORE_BOUNDS; return TOK_OPTIONS; }
 "PLUGINS"           { STORE_BOUNDS; return TOK_PLUGINS; }
 "PURGE"             { STORE_BOUNDS; return TOK_PURGE; }
 "QUERY"				{ STORE_BOUNDS; return TOK_QUERY; }
@@ -152,7 +153,7 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 @@{SYS_ID}			{ STORE_BOUNDS; return TOK_SYSVAR; }
 
 {SPACE}+
-.					{  return yytext[0]; }
+.					{  lvalp->m_iStart = yytext - pParser->m_pBuf; lvalp->m_iEnd = lvalp->m_iStart + 1; return yytext[0]; }
 
 %%
 

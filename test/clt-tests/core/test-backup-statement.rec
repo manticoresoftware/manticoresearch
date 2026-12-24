@@ -1,0 +1,193 @@
+––– block: ../base/start-searchd –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE t(f text, a int); INSERT INTO t(id,f,a) VALUES(1,'one',0),(2,'two',0),(3,'three',0); FLUSH RAMCHUNK t" 2>&1
+––– output –––
+––– input –––
+mkdir -p /tmp/sync /tmp/writes /tmp/truncate
+––– output –––
+––– comment –––
+a compressed backup of all tables
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TO /tmp/sync OPTIONS compress=1" 2>&1 | grep -c '^/tmp/sync/backup-[0-9]*$'
+––– output –––
+1
+––– comment –––
+writes after an async backup has answered succeed and stay out of it
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE t TO /tmp/writes OPTION async=1" 2>&1 | grep -c '^/tmp/writes/backup-[0-9]*$'
+––– output –––
+1
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "DELETE FROM t WHERE id=1; UPDATE t SET a=7 WHERE id=2; REPLACE INTO t(id,f,a) VALUES(3,'replaced',5); INSERT INTO t(id,f,a) VALUES(4,'four',9)" 2>&1
+––– output –––
+––– input –––
+for i in $(seq 1200); do [ -f /tmp/writes/*/manifest.json ] && break; sleep 0.1; done; ls /tmp/writes/*/manifest.json | wc -l
+––– output –––
+1
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,f,a FROM t ORDER BY id ASC" 2>&1
+––– output –––
+2	two	7
+3	replaced	5
+4	four	9
+––– comment –––
+TRUNCATE of a frozen table is refused, and the table and its backup keep the rows; the user freeze makes it independent of the copy speed
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "FREEZE t" 2>&1 | wc -l | grep -vc "^0$"
+––– output –––
+1
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE t TO /tmp/truncate OPTION async=1" 2>&1 | wc -l
+––– output –––
+1
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "TRUNCATE TABLE t" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: failed to save metadata for table 't': ; keeping binlog for recovery
+––– input –––
+for i in $(seq 1200); do [ -f /tmp/truncate/*/manifest.json ] && break; sleep 0.1; done; ls /tmp/truncate/*/manifest.json | wc -l
+––– output –––
+1
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "UNFREEZE t; SHOW LOCKS; SELECT COUNT(*) FROM t" 2>&1
+––– output –––
+3
+––– comment –––
+a dropped table is not silently missing
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLES t, nope TO /tmp/truncate" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: Can't find some of the tables: nope
+––– comment –––
+several missing tables, with options
+––– input –––
+mkdir -p /tmp/missing; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLES t, nope, nope2 TO /tmp/missing OPTIONS compress=yes, async=off" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: Can't find some of the tables: nope, nope2
+––– comment –––
+a backup which could not be restored gets no manifest: the config file and manticore.json must be there
+––– input –––
+mv /etc/manticoresearch/manticore.conf /tmp/conf.aside; echo moved
+––– output –––
+moved
+––– input –––
+mkdir -p /tmp/noconf; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TO /tmp/noconf" 2>&1; ls /tmp/noconf/*/manifest.json 2>/dev/null | wc -l
+––– output –––
+ERROR 1064 (42000) at line 1: file '/etc/manticoresearch/manticore.conf' is not found; the incomplete backup is left in '/tmp/noconf/backup-#!/[0-9]+/!#'
+0
+––– input –––
+mv /tmp/conf.aside /etc/manticoresearch/manticore.conf; mv /var/lib/manticore/manticore.json /tmp/json.aside; echo moved
+––– output –––
+moved
+––– input –––
+mkdir -p /tmp/nojson; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TO /tmp/nojson" 2>&1; ls /tmp/nojson/*/manifest.json 2>/dev/null | wc -l
+––– output –––
+ERROR 1064 (42000) at line 1: file '/var/lib/manticore/manticore.json' is not found; the incomplete backup is left in '/tmp/nojson/backup-#!/[0-9]+/!#'
+0
+––– input –––
+mv /tmp/json.aside /var/lib/manticore/manticore.json; echo restored
+––– output –––
+restored
+––– comment –––
+restore into an empty data directory
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mkdir /tmp/aside; mv /etc/manticoresearch/manticore.conf /tmp/aside/; mv /usr/share/manticore/*.pak /tmp/aside/ 2>/dev/null; echo moved
+––– output –––
+moved
+––– input –––
+rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manticore/*.pak; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/sync --restore=$(ls /tmp/sync) 2>&1 | grep -c 'successfully restored'
+––– output –––
+1
+––– input –––
+searchd > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,f,a FROM t ORDER BY id ASC" 2>&1
+––– output –––
+1	one	0
+2	two	0
+3	three	0
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manticore/*.pak; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/writes --restore=$(ls /tmp/writes) 2>&1 | grep -c 'successfully restored'
+––– output –––
+1
+––– input –––
+searchd > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,f,a FROM t ORDER BY id ASC" 2>&1
+––– output –––
+1	one	0
+2	two	0
+3	three	0
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+searchd > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– comment –––
+a change which saves no transaction is in the backup: ALTER while frozen
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE al(f text, a int); INSERT INTO al VALUES(1,'one',1); FLUSH RAMCHUNK al; INSERT INTO al VALUES(2,'two',2); FREEZE al LIKE 'none'; ALTER TABLE al ADD COLUMN x int; UNFREEZE al" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mkdir -p /tmp/alter; d=$(mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE al TO /tmp/alter"); mysql --no-defaults -h0 -P9306 -N -B -e "IMPORT TABLE al_copy FROM '$d/data/al/al'" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "DESC al_copy; SELECT * FROM al_copy ORDER BY id ASC" 2>&1
+––– output –––
+id	bigint	
+f	text	indexed stored
+a	uint	
+x	uint	
+1	one	1	0
+2	two	2	0
+––– comment –––
+a write which changes nothing does not make the files of a frozen table outdated
+––– input –––
+mkdir -p /tmp/noop; mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE np(f text); INSERT INTO np VALUES(1,'one'); FREEZE np LIKE 'none'; DELETE FROM np WHERE id=100"; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE np TO /tmp/noop" >/dev/null 2>&1; echo $?; mysql --no-defaults -h0 -P9306 -N -B -e "UNFREEZE np"
+––– output –––
+0
+––– comment –––
+a table which got data by ATTACH while frozen is refused
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE dst(f text, a int); INSERT INTO dst VALUES(1,'one',1); FLUSH RAMCHUNK dst; CREATE TABLE src(f text, a int); INSERT INTO src VALUES(2,'two',2); FREEZE dst LIKE 'none'; ATTACH TABLE src TO TABLE dst" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mkdir -p /tmp/attach; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE dst TO /tmp/attach" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: table 'dst' has changes which are not in its files: it was written while frozen, or saving it failed
+––– comment –––
+and backed up completely after the unlock
+––– input –––
+mkdir -p /tmp/attached; mysql --no-defaults -h0 -P9306 -N -B -e "UNFREEZE dst"; d=$(mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE dst TO /tmp/attached"); mysql --no-defaults -h0 -P9306 -N -B -e "IMPORT TABLE dst_copy FROM '$d/data/dst/dst'" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "DESC dst_copy; SELECT * FROM dst_copy ORDER BY id ASC" 2>&1
+––– output –––
+id	bigint	
+f	text	indexed stored
+a	uint	
+1	one	1
+2	two	2
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0

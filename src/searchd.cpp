@@ -67,6 +67,7 @@
 #include "daemon/daemon_ipc.h"
 #include "daemon/distr_maintenance.h"
 #include "daemon/partial_replace.h"
+#include "daemon/backup.h"
 #include "api_reply_stream.h"
 
 // services
@@ -291,6 +292,18 @@ const char * szStatusVersion () noexcept
 }
 
 bool Shutdown (); // forward
+
+// writes waiting for the unlock of a frozen table get no timeouts at shutdown, so they have to be woken
+static void InterruptLockWaits()
+{
+	Threads::CallCoroutine ( []
+	{
+		ServedSnap_t hLocals = g_pLocalIndexes->GetHash();
+		for ( const auto & tIt : *hLocals )
+			if ( ServedDesc_t::IsMutable ( tIt.second ) )
+				static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *tIt.second ) )->InterruptLockWait();
+	});
+}
 
 bool DieOrFatalWithShutdownCb ( bool bDie, const char * sFmt, va_list ap )
 {
@@ -12980,6 +12993,49 @@ void HandleMysqlImportTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphS
 }
 
 //////////////////////////////////////////////////////////////////////////
+bool FreezeServedIndex ( const cServedIndexRefPtr_c & pIndex, StrVec_t & dFiles, FileLock_t * pLock )
+{
+	if ( ServedDesc_t::IsMutable ( pIndex ) )
+	{
+		// here we get non-locked instance to avoid deadlock with update.
+		// Deadlock happens by this sequence:
+		// 1. Update protects index from bein frozen.
+		// 2. We lock index here.
+		// 3. We wait until protection released.
+		// 4. Update tries to w-lock the index, locked by us.
+		auto * pRt = static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pIndex ) );
+		const FileLock_t tLock = pRt->LockFileState ( dFiles );
+		if ( pLock )
+			*pLock = tLock;
+		return true;
+	}
+
+	Threads::Coro::ScopedFreezeTransition_c tFreezing { pIndex->Locker() };
+	if ( !tFreezing.CanFreeze() || pIndex->m_eType!=IndexType_e::PLAIN || !pIndex->LockRead() )
+		return false;
+
+	RIdx_c ( pIndex )->GetIndexFiles ( dFiles, dFiles );
+	return true;
+}
+
+bool UnfreezeServedIndex ( const cServedIndexRefPtr_c & pIndex )
+{
+	if ( ServedDesc_t::IsMutable ( pIndex ) )
+	{
+		// no table lock, as for freezing: ATTACH holds the write lock while it waits for the unlock
+		static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pIndex ) )->EnableSave();
+		return true;
+	}
+
+	if ( pIndex && pIndex->m_eType==IndexType_e::PLAIN && pIndex->UnlockRead() )
+	{
+		g_bNeedRotate = true;
+		return true;
+	}
+
+	return false;
+}
+
 void HandleMysqlFreezeIndexes ( RowBuffer_i& tOut, const SqlStmt_t& tStmt, CSphString& sWarningOut )
 {
 	// search through specified local indexes
@@ -12989,42 +13045,8 @@ void HandleMysqlFreezeIndexes ( RowBuffer_i& tOut, const SqlStmt_t& tStmt, CSphS
 	for ( const auto& sIndex : dIndexes )
 	{
 		auto pIndex = GetServed ( sIndex );
-		if ( !pIndex )
-		{
+		if ( !pIndex || !FreezeServedIndex ( pIndex, dIndexFiles ) )
 			dNonlockedIndexes.Add ( sIndex );
-			continue;
-		}
-		if ( ServedDesc_t::IsMutable ( pIndex ) )
-		{
-			// here we get non-locked instance to avoid deadlock with update.
-			// Deadlock happens by this sequence:
-			// 1. Update protects index from bein frozen.
-			// 2. We lock index here.
-			// 3. We wait until protection released.
-			// 4. Update tries to w-lock the index, locked by us.
-			auto * pRt = static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pIndex ) );
-			pRt->LockFileState ( dIndexFiles );
-			continue;
-		}
-		Threads::Coro::ScopedFreezeTransition_c tFreezing { pIndex->Locker() };
-		if ( !tFreezing.CanFreeze() )
-		{
-			dNonlockedIndexes.Add ( sIndex );
-			continue;
-		}
-
-		if ( pIndex && pIndex->m_eType==IndexType_e::PLAIN )
-		{
-			if ( !pIndex->LockRead() )
-			{
-				dNonlockedIndexes.Add ( sIndex );
-				continue;
-			}
-			RIdx_c ( pIndex )->GetIndexFiles ( dIndexFiles, dIndexFiles );
-			continue;
-		}
-
-		dNonlockedIndexes.Add ( sIndex );
 	}
 
 	int iWarnings=0;
@@ -13067,19 +13089,8 @@ void HandleMysqlUnfreezeIndexes ( RowBuffer_i& tOut, const CSphString& sIndexes 
 	int iUnlocked=0;
 	ParseIndexList ( sIndexes, dIndexes );
 	for ( const auto& sIndex : dIndexes )
-	{
-		auto pIndex = GetServed ( sIndex );
-		if ( ServedDesc_t::IsMutable ( pIndex ) )
-		{
-			RIdx_T<RtIndex_i *> pRt { pIndex };
-			pRt->EnableSave();
+		if ( UnfreezeServedIndex ( GetServed ( sIndex ) ) )
 			++iUnlocked;
-		} else if ( pIndex && pIndex->m_eType==IndexType_e::PLAIN && pIndex->UnlockRead() )
-		{
-			g_bNeedRotate = true;
-			++iUnlocked;
-		}
-	}
 
 	tOut.Ok ( iUnlocked );
 }
@@ -13983,7 +13994,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_BACKUP:
-		tOut.Error ( "BACKUP requires Manticore Buddy" );
+		HandleMysqlBackup ( tOut, *pStmt, g_sConfigFile );
 		return true;
 
 	default:
@@ -17719,6 +17730,8 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	searchd::AddShutdownCb ( BuddyShutdown );
 	searchd::AddShutdownCb ( ShutdownSharedBulkImport );
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );
+	searchd::AddShutdownCb ( ShutdownBackups );
+	searchd::AddShutdownCb ( InterruptLockWaits ); // callbacks run in reverse order: this one goes first
 	// --test should not guess buddy path
 	// otherwise daemon generates warning message that counts as bad daemon restart by ubertest
 	if ( bWithBuddy.value_or (!bTestMode) )

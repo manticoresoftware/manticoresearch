@@ -21,6 +21,7 @@
 %token	TOK_IDENT "identifier"
 %token	TOK_OFF
 %token	TOK_ON
+%token	TOK_OPTIONS
 %token	TOK_QUOTED_STRING "string"
 %token	TOK_DOT_NUMBER ".number"
 
@@ -131,6 +132,7 @@ ident_no_option:
 ident:
 	ident_no_option
 	| TOK_OPTION
+	| TOK_OPTIONS
 	;
 
 ident_all:
@@ -446,39 +448,39 @@ drop_cache:
 	;
 
 backup:
-	TOK_BACKUP
+	TOK_BACKUP TOK_TO backup_target
+	| TOK_BACKUP index_or_table one_or_more_indexes TOK_TO backup_target
+	| TOK_BACKUP indexes_or_tables one_or_more_indexes TOK_TO backup_target
+	;
+
+backup_target:
+	backup_path opt_backup_options
 		{
 			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
-		}
-	| TOK_BACKUP TOK_TO backup_tail_opt
-		{
-			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
-		}
-	| TOK_BACKUP index_or_table one_or_more_indexes TOK_TO backup_tail_opt
-		{
-			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
-		}
-	| TOK_BACKUP indexes_or_tables one_or_more_indexes TOK_TO backup_tail_opt
-		{
-			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
+			pParser->ToString ( pParser->m_pStmt->m_sStringParam, $1 );
 		}
 	;
 
-backup_tail_opt:
-	// empty
-	| backup_tail
+backup_path:
+	TOK_QUOTED_STRING
+	| unquoted_path
 	;
 
-backup_tail:
-	backup_tail_token
-	| backup_tail backup_tail_token
+unquoted_path:
+	unquoted_path_token
+	| unquoted_path unquoted_path_token
+		{
+			TRACK_BOUNDS ( $$, $1, $2 );
+		}
 	;
 
-backup_tail_token:
-	ident_all
+// OPTION and OPTIONS are not here: they end the path
+unquoted_path_token:
+	ident_no_option
+	| TOK_TRANSACTION
 	| TOK_AUTH
 	| TOK_CACHE
-	| TOK_QUOTED_STRING
+	| TOK_DROP
 	| TOK_CONST_INT
 	| TOK_CONST_FLOAT
 	| TOK_DOT_NUMBER
@@ -496,6 +498,42 @@ backup_tail_token:
 	| '-'
 	| '+'
 	| '*'
+	;
+
+opt_backup_options:
+	// empty
+	| backup_options_keyword backup_option_list
+	;
+
+backup_options_keyword:
+	TOK_OPTION
+	| TOK_OPTIONS
+	;
+
+backup_option_list:
+	backup_option
+	| backup_option_list ',' backup_option
+	;
+
+backup_option:
+	ident_no_option '=' ident
+		{
+			CSphString sError;
+			if ( !pParser->SetBackupOption ( $1, $3, sError ) )
+			{
+				yyerror ( pParser, sError.cstr() );
+				YYERROR;
+			}
+		}
+	| ident_no_option '=' TOK_CONST_INT
+		{
+			CSphString sError;
+			if ( !pParser->SetBackupOption ( $1, $3, sError ) )
+			{
+				yyerror ( pParser, sError.cstr() );
+				YYERROR;
+			}
+		}
 	;
 
 //////////////////////////////////////////////////////////////////////////

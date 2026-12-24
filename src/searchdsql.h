@@ -353,6 +353,10 @@ public:
 	// DROP TABLE specific
 	bool					m_bIfExists = false;
 
+	// BACKUP specific
+	bool					m_bBackupAsync = false;
+	bool					m_bBackupCompress = false;
+
 	// PURGE specific
 	PurgeTarget_e			m_ePurgeTarget = PurgeTarget_e::NONE;
 

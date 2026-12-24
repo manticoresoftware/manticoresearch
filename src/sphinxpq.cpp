@@ -97,8 +97,8 @@ public:
 	bool BindAccum ( RtAccum_t * pAccExt, CSphString * pError = nullptr ) override;
 	TokenizerRefPtr_c CloneIndexingTokenizer() const override { return m_pTokenizerIndexing->Clone ( SPH_CLONE_INDEX ); }
 	void SaveMeta ( bool bShutdown = false ) EXCLUDES ( m_tLock, m_tSaveLock );
-	void SaveMetaUnl ( bool bShutdown ) REQUIRES ( m_tSaveLock ) EXCLUDES ( m_tLock );
-	void SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, bool bShutdown = false ) REQUIRES ( m_tSaveLock );
+	bool SaveMetaUnl ( bool bShutdown ) REQUIRES ( m_tSaveLock ) EXCLUDES ( m_tLock );
+	bool SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, bool bShutdown = false ) REQUIRES ( m_tSaveLock );
 
 	enum class LOAD_E { ParseError_e, GeneralError_e, Ok_e };
 	LOAD_E LoadMetaJson ( const CSphString& sMeta, bool bStripPath, FilenameBuilder_i* pFilenameBuilder, StrVec_t& dWarnings );
@@ -130,7 +130,9 @@ public:
 
 	void				ProhibitSave() final;
 	void				EnableSave() final;
-	void				LockFileState ( CSphVector<CSphString> & dFiles ) final;
+	FileLock_t			LockFileState ( CSphVector<CSphString> & dFiles ) final;
+	int					GetFullUnlocks () const noexcept final { return m_iFullUnlocks; }
+	int					GetRefusedSaves () const noexcept final { return m_iRefusedSaves; }
 
 	const CSphSchema &GetMatchSchema () const override { return m_tMatchSchema; }
 	virtual uint64_t GetSchemaHash () const final { return 0; }
@@ -153,7 +155,11 @@ private:
 	int64_t							m_iSavedTID = 0;
 	int64_t							m_tmSaved = 0;
 	GuardedTimer_c					m_tPeriodicFlush { szPeriodicFlush };
-	int								m_iDisabledCounter = 0;
+	std::atomic<int>				m_iDisabledCounter { 0 };	// released under m_tSaveLock
+	std::atomic<int>				m_iFullUnlocks { 0 };
+	std::atomic<int>				m_iRefusedSaves { 0 };
+	std::atomic<int64_t>			m_iChange { 0 };			// grows with each change of the content
+	std::atomic<int64_t>			m_iSavedChange { 0 };		// the m_iChange which the meta holds
 	bool							m_bHasFiles = false;
 
 	StoredQuerySharedPtrVecSharedPtr_t	m_pQueries GUARDED_BY ( m_tLock );
@@ -2104,6 +2110,8 @@ int PercolateIndex_c::ReplayInsertAndDeleteQueries ( const VecTraits_T<StoredQue
 		}
 
 		m_tStat.m_iTotalDocuments += iNewInserted - iDeleted;
+		if ( iDeleted || !dNewSharedQueries.IsEmpty() )
+			++m_iChange;
 		CSphString sError;
 		Binlog::Commit ( &m_iTID, GetName(), sError, [&dNewSharedQueries, dDeleteQueries, dDeleteTags] ( Writer_i & tWriter ) {
 			// my user op
@@ -2829,11 +2837,18 @@ bool PercolateIndex_c::Prealloc ( bool bStripPath, FilenameBuilder_i * pFilename
 void operator<< ( JsonEscapedBuilder& tOut, const StoredQueryDesc_t& tQuery );
 
 // iTID must be the TID of dStored: binlog replay skips every txn up to it
-void PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, bool bShutdown )
+bool PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_t iTID, bool bShutdown )
 {
 	// sanity check
-	if ( m_iLockFD<0 || IsSaveDisabled() )
-		return;
+	if ( IsSaveDisabled() )
+	{
+		// whoever saves the meta has changed the table: the files are behind now
+		++m_iChange;
+		++m_iRefusedSaves;
+		return false;
+	}
+	if ( m_iLockFD<0 )
+		return false;
 
 	// write new meta
 	CSphString sNameMeta = GetFilename("meta");
@@ -2846,7 +2861,7 @@ void PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_
 	if ( !tMetaWriter.OpenFile ( sNameMetaNew, sError ) )
 	{
 		sphWarning ( "failed to serialize meta: %s", sError.cstr() );
-		return;
+		return false;
 	}
 
 	JsonEscapedBuilder sNewMeta;
@@ -2892,12 +2907,20 @@ void PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_
 	sNewMeta.FinishBlocks();
 	tMetaWriter.PutString ( (Str_t)sNewMeta );
 	tMetaWriter.CloseFile();
+	if ( tMetaWriter.IsError() )
+	{
+		sphWarning ( "failed to serialize meta: %s", sError.cstr() );
+		return false;
+	}
 	sNewMeta.Clear();
 	// could be better to add check mode for PQ into indextool
 
 	// rename
 	if ( sph::rename ( sNameMetaNew.cstr(), sNameMeta.cstr() ) )
+	{
 		sphWarning ( "failed to rename meta (src=%s, dst=%s, errno=%d, error=%s)", sNameMetaNew.cstr(), sNameMeta.cstr(), errno, strerrorm( errno ) );
+		return false;
+	}
 
 	SaveMutableSettings ( m_tMutableSettings, GetFilename ( SPH_EXT_SETTINGS ) );
 
@@ -2905,6 +2928,7 @@ void PercolateIndex_c::SaveMetaSnapshot ( const SharedPQSlice_t& dStored, int64_
 	Binlog::NotifyIndexFlush ( iTID, GetName(), (Binlog::Shutdown_e)bShutdown, Binlog::NoSave );
 	m_iSavedTID = iTID;
 	m_tmSaved = sphMicroTimer();
+	return true;
 }
 
 
@@ -2914,17 +2938,22 @@ void PercolateIndex_c::SaveMeta ( bool bShutdown )
 	SaveMetaUnl ( bShutdown );
 }
 
-void PercolateIndex_c::SaveMetaUnl ( bool bShutdown )
+bool PercolateIndex_c::SaveMetaUnl ( bool bShutdown )
 {
 	// commits change the queries and m_iTID under the write lock, so take both under one read lock
 	SharedPQSlice_t dStored;
-	int64_t iTID;
+	int64_t iTID, iChange;
 	{
 		SccRL_t rLock ( m_tLock );
 		dStored = GetStoredUnl();
 		iTID = m_iTID;
+		iChange = m_iChange;
 	}
-	SaveMetaSnapshot ( dStored, iTID, bShutdown );
+	if ( !SaveMetaSnapshot ( dStored, iTID, bShutdown ) )
+		return false;
+
+	m_iSavedChange = iChange;
+	return true;
 }
 
 bool PercolateIndex_c::Truncate ( CSphString & sError, Truncate_e eAction )
@@ -3115,16 +3144,33 @@ void PercolateIndex_c::ProhibitSave()
 }
 void PercolateIndex_c::EnableSave()
 {
-	if ( IsSaveDisabled() )
-		--m_iDisabledCounter;
+	ScopedCoroMutex_t tSave ( m_tSaveLock );
+	if ( IsSaveDisabled() && !--m_iDisabledCounter )
+		++m_iFullUnlocks;
 }
 
-void PercolateIndex_c::LockFileState ( StrVec_t & dFiles )
+FileLock_t PercolateIndex_c::LockFileState ( StrVec_t & dFiles )
 {
-	ForceRamFlush ( "forced" );
+	// no save runs while this is held, and none starts once the counter is raised
+	ScopedCoroMutex_t tSave ( m_tSaveLock );
+	FileLock_t tLock;
+	tLock.m_iFullUnlocks = m_iFullUnlocks;
+
+	tLock.m_iRefusedSaves = m_iRefusedSaves;
+	bool bUnsaved = false;
+	{
+		SccRL_t rLock ( m_tLock );
+		if ( IsSaveDisabled() )
+			tLock.m_bFilesCurrent = m_iSavedChange==m_iChange;
+		else // a change may have no txn of its own
+			bUnsaved = IsFlushNeed() || m_iSavedChange!=m_iChange;
+	}
+	if ( bUnsaved )
+		tLock.m_bFilesCurrent = SaveMetaUnl ( false );
 	++m_iDisabledCounter;
 
 	GetIndexFiles ( dFiles, dFiles );
+	return tLock;
 }
 
 

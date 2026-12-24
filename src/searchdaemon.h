@@ -1141,6 +1141,9 @@ void CanonicalizeIndexName ( CSphString & sName ) noexcept;
 struct SqlStmt_t;
 /// make one name of system.table, which the parser gives as a table and a subkey
 void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept;
+// FREEZE and UNFREEZE of one table; false if there is nothing to freeze or unfreeze
+bool FreezeServedIndex ( const cServedIndexRefPtr_c & pIndex, StrVec_t & dFiles, struct FileLock_t * pLock=nullptr );
+bool UnfreezeServedIndex ( const cServedIndexRefPtr_c & pIndex );
 
 class ServedClone_c: ISphNoncopyable
 {

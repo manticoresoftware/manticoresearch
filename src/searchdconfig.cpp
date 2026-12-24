@@ -584,12 +584,7 @@ static bool ConfigWrite ( const CSphString & sConfigPath, const CSphVector<Clust
 	if ( !sphWriteThrottled ( tNewFile.GetFD(), tOut.cstr(), tOut.GetLength(), sNew.cstr(), sError ) )
 		return false;
 
-#if _WIN32
-	int iSyncResult = _commit ( tNewFile.GetFD() );
-#else
-	int iSyncResult = ::fsync ( tNewFile.GetFD() );
-#endif
-	if ( iSyncResult )
+	if ( !sphFsync ( tNewFile.GetFD() ) )
 	{
 		sError.SetSprintf ( "failed to sync JSON config '%s': %s", sNew.cstr(), strerrorm(errno) );
 		return false;
@@ -615,7 +610,7 @@ static bool ConfigWrite ( const CSphString & sConfigPath, const CSphVector<Clust
 #if !_WIN32
 	// The new config is already in use, and an error here would make CREATE roll back the table.
 	// Without the directory sync, a power loss can only bring back the previous config.
-	if ( ::fsync ( tDir.GetFD() ) )
+	if ( !sphFsync ( tDir.GetFD() ) )
 		sphWarning ( "failed to sync JSON config directory '%s' after replacing the config: %s", g_sDataDir.cstr(), strerrorm(errno) );
 #endif
 

@@ -116,6 +116,17 @@ void FormatFilterQL ( const CSphFilterSettings & tFilter, StringBuilder_c & tBuf
 void FormatFiltersQL ( const VecTraits_T<CSphFilterSettings> & dFilters, const VecTraits_T<FilterTreeItem_t> & dFilterTree, StringBuilder_c & tBuf, int iCompactIN=5 );
 void FixupFilterSettings ( const CSphFilterSettings & tSettings, ESphAttr eAttrType, CommonFilterSettings_t & tFixedSettings );
 
+struct FilterNumber_t
+{
+	bool	m_bInteger;
+	bool	m_bNegative;
+	int64_t	m_iValue;	// set for integers only; unsigned values above INT64_MAX wrap
+	float	m_fValue;
+};
+
+/// parse a number written as text, as in col='1'
+bool ParseFilterNumber ( const char * szValue, FilterNumber_t & tNumber );
+
 void OptimizeFilters ( CSphVector<CSphFilterSettings> & dFilters );
 
 // append a filter to the query, ANDing it with the existing filters (also when they form a filter tree)

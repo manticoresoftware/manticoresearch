@@ -64,6 +64,67 @@ DROP TABLE manticore.t;
 DROP TABLE manticore.t2;
 DROP TABLE IF EXISTS manticore.t;
 SHOW TABLES;
+
+<!-- variables which only MySQL has; names keep the typed case after a scope -->
+select @@SESSION.autocommit, @@GLOBAL.collation_server, @@AutoCommit, @@version;
+select @@session.autocommit, @@character_set_results as r, @@max_allowed_packet;
+select @@isolation;
+select @@autocommit, @@no_such_variable, @@no_such_variable_2;
+
+<!-- SHOW statements of MySQL clients -->
+CREATE TABLE products (title text, price float, qty int, big bigint, name string, j json);
+CREATE TABLE users (name string);
+SHOW SCHEMAS;
+SHOW ENGINES;
+SHOW CHARSET;
+SHOW FULL TABLES;
+SHOW FULL TABLES FROM information_schema;
+SHOW FULL TABLES FROM `Manticore` LIKE 'prod%';
+SHOW FULL TABLES WHERE Tables_in_Manticore = 'users';
+SHOW FULL TABLES WHERE Tables_in_Manticore IN ('users','nothing');
+SHOW FULL TABLES WHERE other = 'users';
+SHOW FULL TABLES haha;
+SHOW OPEN TABLES LIKE 'user_';
+SHOW TABLES FROM Manticore LIKE 'u%';
+SHOW TABLES FROM information_schema;
+SHOW TABLES FROM other;
+SHOW TABLE STATUS FROM Manticore LIKE 'users';
+SHOW FULL COLUMNS FROM products;
+SHOW FULL COLUMNS FROM users FROM Manticore LIKE 'n%';
+SHOW FULL COLUMNS FROM nothing;
+SHOW VARIABLES WHERE Variable_name = 'autocommit';
+SHOW SESSION VARIABLES WHERE variable_name IN ('autocommit','query_log_format','nothing');
+SHOW VARIABLES WHERE Value = 'utf8';
+SHOW VARIABLES WHERE Variable_name = 'AUTOCOMMIT';
+SHOW VARIABLES WHERE other = 'autocommit';
+SHOW TRIGGERS FROM Manticore;
+SHOW EVENTS FROM Manticore;
+SHOW FUNCTION STATUS;
+SHOW PROCEDURE STATUS LIKE 'x';
+SHOW SESSION STATUS;
+SHOW GLOBAL STATUS LIKE 'x';
+SHOW FULL PROCESSLIST;
+SHOW PRIVILEGES;
+SHOW INDEX FROM users;
+SHOW KEYS FROM users FROM Manticore;
+
+<!-- information_schema -->
+SELECT * FROM information_schema.tables;
+SELECT table_name FROM information_schema.tables WHERE table_schema = 'manticore' ORDER BY table_name DESC;
+SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES;
+SELECT count(*) as c FROM information_schema.tables WHERE table_name = 'users';
+SELECT table_name, engine, table_rows FROM information_schema.tables WHERE table_name = 'users';
+SELECT * FROM information_schema.schemata;
+SELECT schema_name FROM information_schema.schemata WHERE schema_name != 'information_schema';
+SELECT * FROM information_schema.columns WHERE table_name = 'products';
+SELECT table_name, column_name, ordinal_position FROM information_schema.columns WHERE table_name IN ('users') ORDER BY ordinal_position ASC;
+SELECT * FROM information_schema.column_statistics;
+SELECT * FROM information_schema.files;
+SELECT trigger_name FROM information_schema.triggers;
+SELECT * FROM information_schema.no_such_table;
+
+DROP TABLE products;
+DROP TABLE users;
 </sphinxql>
 </queries>
 

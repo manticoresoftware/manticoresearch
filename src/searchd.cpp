@@ -56,6 +56,9 @@
 #include "daemon/sharding_ddl.h"
 #include "daemon/sharding_recovery.h"
 #include "daemon/sharding_show.h"
+#include "daemon/show_mysql.h"
+#include "daemon/mysql_vars.h"
+#include "daemon/information_schema.h"
 #include "daemon/api_commands.h"
 #include "dict/stem/sphinxstem.h"
 #include "tdigest_aggr_utils.h"
@@ -6819,7 +6822,8 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 {
 	auto & tStmt = *pStmt;
 	VectorLike dOut ( tStmt.m_sStringParam, 0 );
-	bool bShowFields = tStmt.m_iIntParam == -2; // -2 emitted in parser
+	bool bFullColumns = tStmt.m_iIntParam == -3; // -2 and -3 emitted in parser
+	bool bShowFields = bFullColumns || tStmt.m_iIntParam == -2;
 
 	MaybeFixupIndexNameFromMysqldump ( tStmt );
 	FixupSystemTableName (&tStmt);
@@ -6865,7 +6869,10 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 		}
 	}
 
-	tOut.DataTable ( dOut );
+	if ( bFullColumns )
+		SendFullColumns ( tOut, dOut );
+	else
+		tOut.DataTable ( dOut );
 }
 
 struct NamedIndexType_t
@@ -6929,58 +6936,64 @@ CSphVector<NamedIndexType_t> GetAllServedIndexes()
 	return dIndexes;
 }
 
-void BuildTablesList ( VectorLike & dTable, bool bSystem )
+CSphVector<VisibleTable_t> GetVisibleTables ( bool bSystem )
 {
-	auto dIndexes = GetAllServedIndexes();
 	bool bWithClusters = ClusterFlavour();
-	auto fnFilter = [bSystem] ( const NamedIndexType_t& tIdx )
-	{
-		bool bIsSystem = tIdx.m_sName.SubString ( 0, 7 ).EqN ("system.");
-		return bSystem == bIsSystem;
-	};
-
 	CSphString sUser;
 	CSphString sPermsError;
 	bool bAuthCheck = IsAuthEnabled();
 	if ( bAuthCheck )
 		sUser = session::GetUser();
 
-	for ( auto& dPair : dIndexes )
+	CSphVector<VisibleTable_t> dTables;
+	for ( auto& dPair : GetAllServedIndexes() )
 	{
-		if ( !fnFilter ( dPair ) )
+		if ( bSystem!=dPair.m_sName.SubString ( 0, 7 ).EqN ("system.") )
 			continue;
 
 		if ( bAuthCheck && !CheckPerms ( sUser, AuthAction_e::READ, dPair.m_sName, false, sPermsError ) )
 			continue;
 
 		if ( bWithClusters && !dPair.m_sCluster.IsEmpty ())
-			dTable.MatchTuplet ( SphSprintf ("%s:%s", dPair.m_sCluster.cstr(), dPair.m_sName.cstr()).cstr(), szIndexType ( dPair.m_eType ) );
+			dTables.Add ( { dPair.m_sName, SphSprintf ("%s:%s", dPair.m_sCluster.cstr(), dPair.m_sName.cstr()), dPair.m_eType } );
 		else
-			dTable.MatchTuplet( dPair.m_sName.cstr (), szIndexType(dPair.m_eType) );
+			dTables.Add ( { dPair.m_sName, dPair.m_sName, dPair.m_eType } );
 	}
+	return dTables;
 }
 
 void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 {
+	if ( pStmt->m_sShowDb=="information_schema" )
+		HandleShowSchemaTables ( tOut, *pStmt );
+	else
+		SendTables ( tOut, pStmt->m_sStringParam, GetVisibleTables ( pStmt->m_iIntParam==1 ) );
+}
+
+void SendTables ( RowBuffer_i & tOut, const CSphString & sLike, const VecTraits_T<VisibleTable_t> & dTables )
+{
 	// output the results
-	VectorLike dTable ( pStmt->m_sStringParam, { "Table", "Type" } );
-	BuildTablesList ( dTable, pStmt->m_iIntParam==1 );
+	VectorLike dTable ( sLike, { "Table", "Type" } );
+	for ( const auto & tTable : dTables )
+		dTable.MatchTuplet ( tTable.m_sShownName.cstr(), szIndexType ( tTable.m_eType ) );
 	tOut.DataTable ( dTable );
 }
 
-void HandleShowInformationTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
+bool DescribeTableColumns ( VectorLike & dOut, const CSphString & sTable )
 {
-	auto dIndexes = GetAllServedIndexes();
-	// output the results
-	VectorLike dTable ( pStmt->m_sStringParam, { "table_schema", "table_name" } );
-	for ( auto& dPair : dIndexes )
+	if ( auto pServed = GetServed ( sTable ) )
 	{
-		if ( !dTable.Match ( dPair.m_sName.cstr() ) )
-			continue;
-
-		dTable.MatchTuplet( dPair.m_sName.cstr (), szIndexType(dPair.m_eType) );
+		DescribeLocalSchema ( dOut, RIdx_c(pServed)->GetMatchSchema(), true );
+		return true;
 	}
-	tOut.DataTable ( dTable );
+
+	auto pDistr = GetDistr ( sTable );
+	auto pShard = pDistr ? AsShard ( pDistr.Ptr() ) : nullptr;
+	if ( !pShard )
+		return false;
+
+	DescribeLocalSchema ( dOut, pShard->m_tSchema, true );
+	return true;
 }
 
 template <typename T, typename GETNAME>
@@ -7173,6 +7186,11 @@ TableNameReservation_c::~TableNameReservation_c()
 		g_hReservedNames.Delete ( sName );
 
 	g_tNameReleased.NotifyAll();
+}
+
+bool IsAutoSchemaEnabled()
+{
+	return IsConfigless() && g_bAutoSchema;
 }
 
 // whether an insert has to create its table first. An unknown name is lower-cased, as CREATE TABLE does,
@@ -7724,6 +7742,68 @@ void HandleShowThreads ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 	tOut.Eof();
 }
 
+static void GatherSessions ( CSphSwapVector<PublicThreadDesc_t> & dSessions, std::optional<int> iCols )
+{
+	IterateTasks ( [&dSessions, iCols] ( ClientTaskInfo_t* pTask ) {
+		if ( pTask )
+		{
+			PublicThreadDesc_t& tDesc = dSessions.Add();
+			tDesc.m_iDescriptionLimit = iCols;
+			GatherPublicTaskInfo ( tDesc, pTask );
+		}
+	} );
+}
+
+static void PutLastCmdTime ( RowBuffer_i & tOut, const PublicThreadDesc_t & tThd )
+{
+	if ( tThd.m_tmLastJobDoneTimeUS==-1 ) // not yet finished
+		tOut.PutTimestampAsString ( tThd.m_tmLastJobStartTimeUS );
+	else
+		tOut.PutTimeAsString ( tThd.m_tmLastJobDoneTimeUS - tThd.m_tmLastJobStartTimeUS );
+}
+
+static void HandleShowQueries ( RowBuffer_i & tOut )
+{
+	tOut.HeadBegin ();
+	tOut.HeadColumn ( "id", MYSQL_COL_LONGLONG );
+	tOut.HeadColumn ( "query" );
+	tOut.HeadColumn ( "time" );
+	tOut.HeadColumn ( "protocol" );
+	tOut.HeadColumn ( "host" );
+	if ( !tOut.HeadEnd() )
+		return;
+
+	CSphSwapVector<PublicThreadDesc_t> dSessions;
+	GatherSessions ( dSessions, std::nullopt );
+
+	QuotationEscapedBuilder tBuf;
+	for ( const auto & tThd : dSessions )
+	{
+		if ( tThd.m_eTaskState==TaskState_e::UNKNOWN )
+			continue;
+		tOut.PutInt64 ( tThd.m_iConnID );
+		tOut.PutString ( FormatInfo ( tThd, THD_FORMAT_NATIVE, tBuf ) );
+		PutLastCmdTime ( tOut, tThd );
+		tOut.PutString ( tThd.m_sProto );
+		tOut.PutString ( tThd.m_sClientName );
+		if ( !tOut.Commit() )
+			return;
+	}
+
+	// a backup with async=1 has no session any more
+	for ( const auto & tBackup : GetRunningBackups() )
+	{
+		tOut.PutInt64 ( tBackup.m_iId );
+		tOut.PutString ( tBackup.m_sStatement );
+		tOut.PutTimestampAsString ( tBackup.m_tmStarted );
+		tOut.PutString ( "-" );
+		tOut.PutString ( "-" );
+		if ( !tOut.Commit() )
+			return;
+	}
+	tOut.Eof();
+}
+
 // helper; available only via 'select ... from @@system.sessions...'
 void HandleShowSessions ( RowBuffer_i& tOut, const SqlStmt_t* pStmt )
 {
@@ -7758,14 +7838,7 @@ void HandleShowSessions ( RowBuffer_i& tOut, const SqlStmt_t* pStmt )
 	//	sphLogDebug ( "^^ Show threads. Current info is %p", GetTaskInfo () );
 
 	CSphSwapVector<PublicThreadDesc_t> dFinal;
-	IterateTasks ( [&dFinal, iCols] ( ClientTaskInfo_t* pTask ) {
-		if ( pTask )
-		{
-			PublicThreadDesc_t& tDesc = dFinal.Add();
-			tDesc.m_iDescriptionLimit = iCols;
-			GatherPublicTaskInfo ( tDesc, pTask );
-		}
-	} );
+	GatherSessions ( dFinal, iCols );
 
 	for ( const auto& dThd : dFinal )
 	{
@@ -7778,10 +7851,7 @@ void HandleShowSessions ( RowBuffer_i& tOut, const SqlStmt_t* pStmt )
 		tOut.PutNumAsString ( dThd.m_bKilled ? 1 : 0);
 		if ( bAll )
 			tOut.PutString ( dThd.m_sChain ); // Chain
-		if ( dThd.m_tmLastJobDoneTimeUS==-1 ) // not yet finished
-			tOut.PutTimestampAsString ( dThd.m_tmLastJobStartTimeUS );
-		else
-			tOut.PutTimeAsString ( dThd.m_tmLastJobDoneTimeUS - dThd.m_tmLastJobStartTimeUS );
+		PutLastCmdTime ( tOut, dThd );
 		auto sInfo = FormatInfo ( dThd, eFmt, tBuf );
 		if ( iCols.has_value() )
 			sInfo.second = Min ( sInfo.second, iCols.value() );
@@ -11323,26 +11393,25 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 
 	const SysVar_t dSysvars[] =
 	{
-		{ MYSQL_COL_STRING,	nullptr, [&tOut] {tOut.PutString ("<empty>");}}, // stub
-		{ MYSQL_COL_LONG,	"@@session.auto_increment_increment", [&tOut] {tOut.PutDWORD(1);}},
-		{ MYSQL_COL_STRING,	"@@character_set_client", [&tOut] {tOut.PutString ("utf8");}},
-		{ MYSQL_COL_STRING,	"@@character_set_connection", [&tOut] {tOut.PutString ("utf8");}},
-		{ MYSQL_COL_LONG,	"@@max_allowed_packet", [&tOut] { tOut.PutDWORD (g_iMaxPacketSize);}},
-		{ MYSQL_COL_LONG,	"@@wait_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionWaitTimeoutS ());}},
-		{ MYSQL_COL_LONG,	"@@interactive_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionTimeoutS ());}},
-		{ MYSQL_COL_STRING,	"@@version_comment", [&tOut] { tOut.PutString (szGIT_BRANCH_ID);}},
-		{ MYSQL_COL_LONG,	"@@lower_case_table_names", [&tOut] { tOut.PutDWORD(1);}},
-		{ MYSQL_COL_STRING,	"@@session.last_insert_id", [pSession,&tOut] { tOut.PutString ( GetLastInsertId ( pSession ) );}},
-		{ MYSQL_COL_LONG, "@@autocommit", [pSession,&tOut] { tOut.PutDWORD ( pSession->m_bAutoCommit ? 1 : 0);}},
+		{ MYSQL_COL_LONG,	"auto_increment_increment", [&tOut] {tOut.PutDWORD(1);}},
+		{ MYSQL_COL_STRING,	"character_set_client", [&tOut] {tOut.PutString ("utf8");}},
+		{ MYSQL_COL_STRING,	"character_set_connection", [&tOut] {tOut.PutString ("utf8");}},
+		{ MYSQL_COL_LONG,	"max_allowed_packet", [&tOut] { tOut.PutDWORD (g_iMaxPacketSize);}},
+		{ MYSQL_COL_LONG,	"wait_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionWaitTimeoutS ());}},
+		{ MYSQL_COL_LONG,	"interactive_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionTimeoutS ());}},
+		{ MYSQL_COL_STRING,	"version_comment", [&tOut] { tOut.PutString (szGIT_BRANCH_ID);}},
+		{ MYSQL_COL_LONG,	"lower_case_table_names", [&tOut] { tOut.PutDWORD(1);}},
+		{ MYSQL_COL_STRING,	"last_insert_id", [pSession,&tOut] { tOut.PutString ( GetLastInsertId ( pSession ) );}},
+		{ MYSQL_COL_LONG, "autocommit", [pSession,&tOut] { tOut.PutDWORD ( pSession->m_bAutoCommit ? 1 : 0);}},
 	};
 
-	auto fnVarIdxByName = [&dSysvars] ( const CSphString& sName ) noexcept -> int
+	auto fnVarIdxByName = [&dSysvars] ( const char * szName ) noexcept -> int
 	{
 		constexpr auto iSysvars = sizeof ( dSysvars ) / sizeof ( dSysvars[0] );
-		for ( int i = 1; i<(int)iSysvars; ++i )
-			if ( sName == dSysvars[i].m_szName )
+		for ( int i = 0; i<(int)iSysvars; ++i )
+			if ( strcasecmp ( szName, dSysvars[i].m_szName )==0 )
 				return i;
-		return 0;
+		return -1;
 	};
 
 	const auto& dItems = tStmt.m_tQuery.m_dItems;
@@ -11353,58 +11422,48 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 		ISphExprRefPtr_c m_pExpr;
 		int m_iSysvarIdx;
 		const char* m_szAlias;
-		CSphString m_sError;
+		const char* m_szValue;	// of a variable which only MySQL has
 	};
 
 	CSphVector<PreparedItem_t> dColumns;
 
-	const bool bHasBuddy = HasBuddy();
 	bool bHaveValidExpressions = false; // whether we have at least one expression among @@sysvars
-	bool bHaveInvalidExpressions = false; // whether at least one expression is erroneous
 
 	for ( const auto & tItem : dItems )
 	{
-		CSphString sError;
-		auto iVar = fnVarIdxByName ( tItem.m_sExpr );
-		if ( !iVar )
+		const char * szSysvar = GetSysvarName ( tItem.m_sExpr.cstr() );
+		if ( szSysvar )
 		{
-			CSphString sVar = tItem.m_sExpr;
-			CSphSchema tSchema;
-			ESphAttr eAttrType;
-			ExprParseArgs_t tExprArgs;
-			tExprArgs.m_pAttrType = &eAttrType;
-			ISphExprRefPtr_c pExpr { sphExprParse ( sVar.cstr(), tSchema, sError, tExprArgs ) };
-			if ( pExpr )
+			int iVar = fnVarIdxByName ( szSysvar );
+			const char * szValue = iVar<0 ? FindMysqlVariable ( szSysvar ) : nullptr;
+			// the daemon's own names, not MySQL variables
+			if ( iVar<0 && !szValue && ( !strcasecmp ( szSysvar, "system" ) || !strcasecmp ( szSysvar, "session" ) || !strncasecmp ( szSysvar, "system.", 7 ) ) )
+				szValue = "<empty>";
+			if ( iVar<0 && !szValue )
 			{
-				dColumns.Add ( { eAttrType, ESphAttr2MysqlColumn ( eAttrType ), pExpr, -1, tItem.m_sAlias.cstr() } );
-				bHaveValidExpressions = true;
-				continue;
+				tOut.ErrorEx ( "unknown sysvar %s", tItem.m_sExpr.cstr() );
+				return;
 			}
-
-			// failure:
-			// - if a buddy exists and any unknown sysvar is requested
-			// - if no buddy exists and a non-sysvar is requested or the expression parser failed
-			bool bSysVar = tItem.m_sExpr.Begins ( "@@" );
-			if ( bSysVar && bHasBuddy )
-			{
-				sError.SetSprintf ( "unknown sysvar %s", tItem.m_sExpr.cstr() );
-				bHaveInvalidExpressions = true;
-			} else if ( !bSysVar )
-				bHaveInvalidExpressions = true;
+			dColumns.Add ( { SPH_ATTR_NONE, szValue ? MYSQL_COL_STRING : dSysvars[iVar].m_eType, nullptr, iVar, tItem.m_sAlias.cstr(), szValue } );
+			continue;
 		}
-		dColumns.Add ( { SPH_ATTR_NONE, dSysvars[iVar].m_eType, nullptr, iVar, tItem.m_sAlias.cstr(), sError } );
+
+		CSphString sError;
+		CSphSchema tSchema;
+		ESphAttr eAttrType;
+		ExprParseArgs_t tExprArgs;
+		tExprArgs.m_pAttrType = &eAttrType;
+		ISphExprRefPtr_c pExpr { sphExprParse ( tItem.m_sExpr.cstr(), tSchema, sError, tExprArgs ) };
+		if ( !pExpr )
+		{
+			tOut.Error ( sError.cstr() );
+			return;
+		}
+		dColumns.Add ( { eAttrType, ESphAttr2MysqlColumn ( eAttrType ), pExpr, -1, tItem.m_sAlias.cstr(), nullptr } );
+		bHaveValidExpressions = true;
 	}
 
 	assert ( dColumns.GetLength() == dItems.GetLength() );
-
-	// fail when we have error in expression or any unknown sysvar - buddy should handle that
-	if ( bHaveInvalidExpressions )
-	{
-		StringBuilder_c sError ("; ");
-		dColumns.for_each( [&sError] (const PreparedItem_t& dCol) { if ( !dCol.m_sError.IsEmpty()) sError << dCol.m_sError; });
-		tOut.Error ( sError.cstr() );
-		return;
-	}
 
 	// fill header
 	tOut.HeadBegin ();
@@ -11458,6 +11517,8 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 				break;
 			}
 		}
+		else if ( dColumn.m_szValue )
+			tOut.PutString ( dColumn.m_szValue );
 		else
 			dSysvars[dColumn.m_iSysvarIdx].m_fnValue();
 	}
@@ -11544,8 +11605,7 @@ static const char * LogLevelName ( ESphLogLevel eLevel )
 	}
 }
 
-// SHOW [GLOBAL|SESSION] VARIABLES WHERE variable_name='xxx' [OR variable_name='xxx']
-// SHOW [GLOBAL|SESSION] VARIABLES WHERE variable_name='xxx' [OR variable_name='xxx']
+// SHOW [GLOBAL|SESSION] VARIABLES [LIKE 'xxx' | WHERE Variable_name|Value = 'xxx' | IN (..)]
 void HandleMysqlShowVariables ( RowBuffer_i & dRows, const SqlStmt_t & tStmt )
 {
 	VectorLike dTable ( tStmt.m_sStringParam );
@@ -11621,6 +11681,13 @@ void HandleMysqlShowVariables ( RowBuffer_i & dRows, const SqlStmt_t & tStmt )
 			return tBuf;
 		});
 		dTable.MatchTuplet ( "user", session::GetClientSession()->m_sUser.scstr () );
+	}
+
+	CSphString sError;
+	if ( !FilterShowVariables ( dTable, tStmt, sError ) )
+	{
+		dRows.Error ( sError.cstr() );
+		return;
 	}
 
 	// fine
@@ -13797,6 +13864,34 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_SHOW_CHARACTER_SET:
 		HandleMysqlShowCharacterSet ( tOut );
+		return true;
+
+	case STMT_SHOW_QUERIES:
+		HandleShowQueries ( tOut );
+		return true;
+
+	case STMT_SHOW_VERSION:
+		HandleShowVersion ( tOut );
+		return true;
+
+	case STMT_SHOW_ENGINES:
+		HandleShowEngines ( tOut );
+		return true;
+
+	case STMT_SHOW_CHARSET:
+		HandleShowCharset ( tOut );
+		return true;
+
+	case STMT_SHOW_FULL_TABLES:
+		HandleShowFullTables ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_OPEN_TABLES:
+		HandleShowOpenTables ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_TABLE_STATUS:
+		HandleShowTableStatus ( tOut, *pStmt );
 		return true;
 
 	case STMT_SHOW_INDEX_STATUS:

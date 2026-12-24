@@ -370,7 +370,7 @@ POST /sql?mode=raw -d "select hour(now())"
 
 ### DAY()
 <!-- example DAY -->
-Returns the integer day of the month (in 1..31 range) from a timestamp argument, according to the current timezone.
+Returns the integer day of the month (in 1..31 range) from a timestamp argument, according to the current timezone. `DAYOFMONTH()` is another name of this function.
 
 <!-- request SQL -->
 ```sql

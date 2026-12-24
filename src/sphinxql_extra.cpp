@@ -40,6 +40,11 @@ public:
 		return sResult;
 	}
 
+	bool IsDb ( const SqlNode_t & tNode, const char * szDb ) const
+	{
+		return strcasecmp ( GetString ( tNode ).cstr(), szDb )==0;
+	}
+
 	void SetStatement ()
 	{
 		m_pStmt->m_eStmt = STMT_SET;

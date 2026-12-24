@@ -34,6 +34,10 @@ You will not be able to:
 
 ## Data type handling
 
+In `information_schema.columns` the columns `data_type` and `column_type` hold MySQL type names (a multi-value or vector attribute is `text`, a UUID is `varchar`), while `DESCRIBE` and `SHOW COLUMNS` show Manticore's own names.
+
+`SELECT DISTINCT` of one or more columns works on `information_schema` tables only; it is the same as `GROUP BY` over those columns. `SELECT * FROM mysql.user` returns an empty result, so the users of Manticore are never listed there.
+
 Some MySQL data types are not currently supported by Manticore and, therefore, cannot be used when creating a new table with DBeaver. Also, a few of the supported data types are converted to the most similar Manticore types with type precision being ignored in such conversion. Below is the list of supported MySQL data types as well as the Manticore types they are mapped to:
 
 - `BIGINT UNSIGNED` => `bigint`

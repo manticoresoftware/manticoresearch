@@ -18,10 +18,10 @@
 #include "debug_cmds.h"
 #include "auth/auth.h"
 #include "auth/auth_common.h"
+#include "information_schema.h"
+#include "show_mysql.h"
 
 void HandleShowThreads ( RowBuffer_i & tOut, const SqlStmt_t * pStmt );
-void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt );
-void HandleShowInformationTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt );
 void HandleShowSessions ( RowBuffer_i & tOut, const SqlStmt_t * pStmt );
 void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt );
 void HandleSelectIndexStatus ( RowBuffer_i & tOut, const SqlStmt_t * pStmt );
@@ -36,22 +36,14 @@ static bool ParseSystem ( TableFeeder_fn & fnFeed, const CSphString & sName, Sql
 		if ( pStmt->m_sThreadFormat.IsEmpty() ) // override format to show all columns by default
 			pStmt->m_sThreadFormat = "all";
 	} else if ( StrEqN ( FROMS (".tables"), sName.cstr() ) ) // select .. from @@system.tables
-		fnFeed = [pStmt] ( RowBuffer_i * pBuf ) { HandleShowTables ( *pBuf, pStmt ); };
+		// the feeder has no session, so the tables of the user are listed here
+		fnFeed = [pStmt, dTables = GetVisibleTables ( pStmt->m_iIntParam==1 )] ( RowBuffer_i * pBuf ) { SendTables ( *pBuf, pStmt->m_sStringParam, dTables ); };
 	else if ( StrEqN ( FROMS (".tasks"), sName.cstr() ) ) // select .. from @@system.tasks
 		fnFeed = [] ( RowBuffer_i * pBuf ) { HandleTasks ( *pBuf ); };
 	else if ( StrEqN ( FROMS (".sched"), sName.cstr() ) ) // select .. from @@system.sched
 		fnFeed = [] ( RowBuffer_i * pBuf ) { HandleSched ( *pBuf ); };
 	else if ( StrEqN ( FROMS (".sessions"), sName.cstr() ) ) // select .. from @@system.sched
 		fnFeed = [pStmt] ( RowBuffer_i * pBuf ) { HandleShowSessions ( *pBuf, pStmt ); };
-	else
-		return false;
-	return true;
-}
-
-static bool ParseInformationSchema ( TableFeeder_fn & fnFeed, const CSphString & sName, SqlStmt_t * pStmt )
-{
-	if ( StrEqN ( FROMS (".tables"), sName.cstr() ) ) // select .. from INFORMATION_SCHEMA.TABLES
-		fnFeed = [pStmt] ( RowBuffer_i * pBuf ) { HandleShowInformationTables ( *pBuf, pStmt ); };
 	else
 		return false;
 	return true;
@@ -119,16 +111,19 @@ bool SearchHandler_c::ParseSysVarsAndTables ()
 	if ( StrEqN ( FROMS ("@@system"), szVar ) )
 		bValid = ParseSystem ( fnFeed, szFirst, m_pStmt );
 
-	// fixme! Disabled because of conflict with Buddy.
-	// bSysVar = bSysVar || StrEqN ( FROMS ("information_schema"), tQuery.m_sIndexes.cstr() );
-	// ^ uncomment this line in searchd_handler.cpp to enable.
+	if ( !bValid && IsMysqlUser ( sName, dSubkeys ) )
+	{
+		ParseMysqlUser ( fnFeed, m_dNQueries.First() );
+		bValid = true;
+	}
+
 	if ( !bValid )
 	{
-		if ( !StrEqN ( FROMS ( "information_schema" ), szVar ) )
+		if ( !IsInformationSchema ( sName ) )
 			return false;
 
 		szEssence = "table";
-		bValid = ParseInformationSchema ( fnFeed, dSubkeys.First(), m_pStmt );
+		bValid = ParseInformationSchema ( fnFeed, dSubkeys.First(), m_dNQueries.First() );
 	}
 
 	if ( !bValid )

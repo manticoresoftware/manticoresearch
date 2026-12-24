@@ -50,6 +50,12 @@ add_library ( daemon OBJECT
 		system_tables.cpp
 		telemetry.cpp
 		telemetry.h
+		information_schema.cpp
+		information_schema.h
+		mysql_vars.cpp
+		mysql_vars.h
+		show_mysql.cpp
+		show_mysql.h
 		winservice.cpp
 		winservice.h
 		api_commands.h

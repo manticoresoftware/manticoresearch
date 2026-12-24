@@ -1,0 +1,309 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>number strings on numeric attributes and LIKE on string attributes</name>
+
+<requires>
+	<force-rt/>
+</requires>
+
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path/>
+	binlog_path =
+}
+</config>
+
+<queries>
+<sphinxql>
+CREATE TABLE t (title text, u int, b bigint, f float, flag bool, name string, j json);
+INSERT INTO t (id,u,b,f,flag,name,j) VALUES (1,10,-5,1.5,1,'Apple pie','{"s":"Apple","n":1}'), (2,20,5000000000,2,0,'apple_100%','{"s":"banana"}'), (3,30,7,-3.5,1,'a.b(c)[d]{e}^f$g|h+i*j?k','{"s":"it\'s"}'), (4,40,8,0,0,'back\\slash','{}'), (18446744073709551615,0,0,0,0,'','{"s":""}');
+
+<!-- numbers as text -->
+select id from t where id='1';
+select id from t where id IN ('1','3');
+select id from t where id='18446744073709551615';
+select id from t where u='20';
+select id from t where u!='20' order by id asc;
+select id from t where u IN ('10','30') order by id asc;
+select id from t where u NOT IN ('10','30') order by id asc;
+select id from t where u>'20' order by id asc;
+select id from t where u>='20' order by id asc;
+select id from t where u&lt;'20' order by id asc;
+select id from t where u&lt;='20' order by id asc;
+select id from t where u BETWEEN '20' AND '30' order by id asc;
+select id from t where u NOT BETWEEN '20' AND '30' order by id asc;
+select id from t where u='20.5';
+select id from t where u&lt;'20.5' order by id asc;
+select id from t where b='-5';
+select id from t where b='5000000000';
+select id from t where f='1.5';
+select id from t where f>'1' order by id asc;
+select id from t where f BETWEEN '-4' AND '1.5' order by id asc;
+select id from t where flag='1' order by id asc;
+select id from t where u='10' or id='2' order by id asc;
+
+<!-- text which is not a number is an error -->
+select id from t where u='abc';
+select id from t where u='';
+select id from t where u='20abc';
+select id from t where u='0x14';
+select id from t where u='nan';
+select id from t where u IN ('10','abc');
+select id from t where u IN ('1.5');
+select id from t where u='99999999999999999999';
+select id from t where u BETWEEN 'a' AND '30';
+
+<!-- LIKE -->
+select id from t where name LIKE 'apple%' order by id asc;
+select id from t where name LIKE '%PIE';
+select id from t where name LIKE 'apple';
+select id from t where name LIKE 'apple_pie';
+select id from t where name LIKE 'apple\_%';
+select id from t where name LIKE '%100\%';
+select id from t where name LIKE '%\%%';
+select id from t where name LIKE 'a.b(c)[d]{e}^f$g|h+i*j?k';
+select id from t where name LIKE 'a.b%';
+select id from t where name LIKE '.*';
+select id from t where name LIKE 'back\\\\slash';
+select id from t where name LIKE '';
+select id from t where name NOT LIKE '%a%' order by id asc;
+select id from t where j.s LIKE 'app%';
+select id from t where j.s LIKE 'it\'s';
+select id from t where name LIKE 'apple%' and u='10';
+select id from t where name LIKE 'apple%' or name LIKE 'back%' order by id asc;
+select id from t where u LIKE '1%';
+select id from t where title LIKE 'x';
+select id from t where no_such LIKE 'x';
+set collation_connection = binary;
+select id from t where name LIKE 'apple%' order by id asc;
+set collation_connection = libc_ci;
+
+<!-- through a distributed table -->
+CREATE TABLE d type='distributed' local='t';
+select id from d where u>='30' order by id asc;
+select id from d where name LIKE 'apple%' order by id asc;
+DROP TABLE d;
+
+<!-- edges of number strings -->
+select id from t where u=' 20';
+select id from t where u='1e1';
+select id from t where f='2e0';
+select id from t where u='-1';
+select id from t where u='4294967296';
+select id from t where flag='2';
+select id from t where id='-1';
+select id from t where id='9223372036854775808';
+select id from t where b='9223372036854775808';
+select id from t where u BETWEEN '1' AND '18446744073709551615';
+
+<!-- UPDATE and DELETE -->
+update t set u=50 where id='4';
+select id, u from t where u='50';
+delete from t where id='4';
+delete from t where u IN ('30');
+select id from t order by id asc;
+
+<!-- query errors on virtual tables and results without rows -->
+select no_such_function(x) from @@system.tables;
+select no_such_column from information_schema.tables;
+select json_extract(x,'a') from information_schema.column_statistics;
+select json_extract(x,'a') from information_schema.columns;
+select * from information_schema.tables limit 0;
+select * from information_schema.tables where table_name='nothing';
+select * from information_schema.columns limit 1;
+select 1 as alive;
+
+<!-- probe-only tables: only the columns of the query matter -->
+SELECT COLUMN_NAME, JSON_EXTRACT(HISTOGRAM, '$."number-of-buckets-specified"') FROM information_schema.COLUMN_STATISTICS WHERE SCHEMA_NAME = 'manticore' AND TABLE_NAME = 't';
+select Trigger_Name as Name from information_schema.triggers where no_such=1 order by no_such;
+select * from information_schema.routines;
+select count(*) from information_schema.statistics;
+show tables from information_schema;
+select * from information_schema.tables t where t.table_name='t';
+select @@system, @@session, @@system.threads;
+select @@no_such_variable;
+
+<!-- COUNT of a column and DAYOFMONTH -->
+select count(u) from t;
+select count(b) as c from t;
+select dayofmonth(86400*40) as d, DAYOFMONTH(0) as e from t limit 1;
+DROP TABLE t;
+
+<!-- a table whose name starts with information_schema is an ordinary table -->
+create table information_schema_log (a int);
+insert into information_schema_log (id,a) values (1,10);
+select * from information_schema_log;
+select * from information_schema_log where a=10;
+create table information_schema (a int);
+insert into information_schema (id,a) values (2,20);
+select * from information_schema;
+select table_name from information_schema.tables order by table_name asc;
+drop table information_schema;
+
+<!-- SHOW TABLE STATUS -->
+create table products (a int);
+show table status from Manticore;
+show table status from `MANTICORE`;
+show table status from 'manticore';
+show table status from products;
+show table status from `products`;
+show table status from 'Products';
+show table status from nosuchtable;
+show table status from information_schema;
+show table status from `Information_Schema`;
+show table status from Manticore like 'prod%';
+show table status from products like 'nothing%';
+drop table products;
+drop table information_schema_log;
+
+<!-- MySQL type names in information_schema.columns -->
+create table types (t text, ti text indexed, s string, si string attribute indexed, u uint, ub bit(4), b bigint, f float, fl bool, ts timestamp, j json, m multi, m64 multi64, fv float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2', fva float_vector_array knn_type='hnsw' knn_dims='4' hnsw_similarity='l2');
+create table types_uuid (id uuid, a int);
+select column_name, data_type, column_type, is_nullable, column_default from information_schema.columns where table_name='types';
+select column_name, data_type from information_schema.columns where table_name='types_uuid';
+desc types;
+show columns from types;
+drop table types;
+drop table types_uuid;
+
+<!-- LIKE on a joined table, COUNT of a column which does not exist -->
+create table a (ref bigint);
+create table b (name string);
+insert into a (id,ref) values (1,10),(2,20),(3,30);
+insert into b (id,name) values (10,'xylo'),(20,'other');
+select id, b.name from a inner join b on a.ref=b.id where b.name like 'x%' order by id asc;
+select id, b.name from a left join b on a.ref=b.id where b.name like 'x%' order by id asc;
+select id, b.name from a inner join b on a.ref=b.id where b.name not like 'x%' order by id asc;
+select id, b.name from a left join b on a.ref=b.id where b.name not like 'x%' order by id asc;
+select count(nosuchcolumn) from a;
+
+<!-- a string as a column -->
+select 'Tables' as type, 'It\'s ünï, "quoted" \\ x.y' as S, 'no alias', id from a order by id asc;
+select 'a' b from a limit 1;
+select 'a';
+select count(*) as c, 'tables' as type from a;
+select ref, 'x' as s, sum(ref) from a group by ref order by ref asc;
+select * from (select id, 'in' as s from a order by id asc limit 2) order by id desc;
+select 'f' as s, id from a order by id asc limit 1; show warnings;
+create table d type='distributed' local='a';
+select 'D.x' as s, id from d order by id asc limit 1;
+drop table d;
+create table p (title text) type='percolate';
+insert into p (query) values ('x');
+select 'P' as s, query from p;
+drop table p;
+select 'N' as type, count(*) from information_schema.tables;
+select table_name, 'Lit' as type from information_schema.tables where table_name='a';
+select 'Lit' from information_schema.tables where table_name='a';
+select 'S' as s from @@system.tables limit 1;
+drop table a;
+drop table b;
+
+
+<!-- mysql.user: MySQL clients read it, the users of the daemon are never shown -->
+SELECT * FROM mysql.user;
+SELECT User, Host FROM `mysql`.`user` WHERE User='root' ORDER BY Host;
+select user from MySQL.User;
+select * from mysql.`USER`;
+
+<!-- SELECT DISTINCT on information_schema; other tables reply as before -->
+create table ct (name string, body text, extra text, ts timestamp);
+insert into ct (id,name,body,extra,ts) values (1,'','alpha x beta','gamma',1700000000),(2,'bob','alpha one two three four beta','alpha beta',1700000000);
+SELECT DISTINCT TABLE_SCHEMA from information_schema.TABLES where TABLE_TYPE != 'SYSTEM VIEW' ORDER BY TABLE_SCHEMA;
+select distinct table_schema, table_type from information_schema.tables;
+select distinct data_type as kind from information_schema.columns where table_name='ct' order by data_type desc;
+select distinct data_type from information_schema.columns where table_name='ct' order by data_type;
+select column_name from information_schema.columns where table_name='ct' order by column_name;
+select distinct name from ct;
+select name, distinct body from information_schema.tables;
+select distinct table_name, table_schema from information_schema.tables order by table_name;
+select distinct data_type, column_type, table_schema from information_schema.columns order by data_type;
+select table_schema, table_type from information_schema.tables group by table_schema, table_type;
+
+<!-- COALESCE in WHERE -->
+select id from ct where coalesce(name, '') = '';
+select id from ct where COALESCE(name,'') &lt;&gt; '' and id &gt; 0;
+select id from ct where coalesce(name, '') != '' or id=1 order by id asc;
+select id from ct where coalesce(name, 'x') = '';
+select id from ct where nvl(name, '') = '';
+
+<!-- CONTAINS in WHERE -->
+select id from ct where contains(body, 'NEAR((alpha, beta), 3)');
+select id from ct where CONTAINS(body, 'near((ALPHA,beta), 9)') order by id asc;
+select id from ct where contains(body, 'NEAR((alpha|one, beta), 3)');
+select id from ct where contains(extra, 'NEAR((alpha, beta), 3)') and id &gt; 0;
+select id from ct where contains(name, 'NEAR((alpha, beta), 3)');
+create table emptyct (body text);
+select id from emptyct where contains(nofield, 'NEAR((alpha, beta), 3)');
+select id from emptyct where contains(body, 'NEAR((alpha, beta), 3)');
+drop table emptyct;
+select id from ct where contains(body, 'NEAR((alpha, beta), 3)') and match('alpha');
+select id from ct where contains(body, 'alpha');
+
+<!-- other statements of MySQL clients which Buddy used to take over after an error -->
+select quarter(ts) from ct where id=1;
+select DATE_ADD(DATE(ts), INTERVAL HOUR(ts) HOUR) as h from ct where id=1;
+select version() from ct limit 0;
+select * from ct where id=;
+select database(), schema(), left(user(),instr(concat(user(),'@'),'@')-1);
+select DATE(DATE_SUB(ts, INTERVAL DAYOFMONTH(ts)-1 DAY)) as m, DATE(DATE_SUB(ts, INTERVAL DAYOFYEAR(ts)-1 DAY)) as y from ct where id=1;
+select DATE_ADD(MAKEDATE(YEAR(ts), 1), INTERVAL QUARTER(ts) QUARTER - INTERVAL 1 QUARTER) as q from ct;
+select * from information_schema.events;
+select * from information_schema.key_column_usage;
+select * from information_schema.partitions;
+select * from information_schema.plugins;
+select * from information_schema.referential_constraints;
+select * from information_schema.views;
+select @@collation_database;
+optimize table manticore.ct;
+optimize table `manticore`.`ct`;
+optimize table `system`.`ct`;
+drop table ct;
+
+<!-- LIKE on information_schema, also with a qualified column -->
+create table au (name string, j json, qty uint);
+create table aub (name string);
+insert into au (id,name,j,qty) values (1,'','{"name":""}',1),(2,'bob','{"name":"x","a":{"b":"y"}}',2),(3,'x','{}',3);
+insert into aub (id,name) values (1,'');
+select table_name from information_schema.tables where table_name like 'au%';
+select table_name from information_schema.tables where table_name like 'au_';
+select table_name from information_schema.tables where table_name like 'aub';
+select table_name from information_schema.tables where table_name like 'au%' and table_name not like 'au_';
+select t.table_name from information_schema.tables t where t.table_name like 'au%';
+select table_name from information_schema.tables where information_schema.tables.table_name like 'au_';
+select column_name from information_schema.columns c where c.table_name like 'au' and c.column_name like 'n%';
+
+<!-- several statements on system tables in one request -->
+select table_name from information_schema.tables where table_name='au'; select table_schema, table_name from information_schema.tables where table_name='aub';
+select column_name from information_schema.views; select table_name, view_definition from information_schema.views;
+select * from mysql.user; select host from mysql.user;
+select * from au.@table; select * from au.@table where field='qty';
+
+<!-- COUNT(DISTINCT) on information_schema -->
+select count(distinct table_type) from information_schema.tables where table_name like 'au%';
+select count(*), count(distinct table_name) from information_schema.tables where table_name like 'au%';
+select count(distinct table_name) from information_schema.views;
+
+<!-- COALESCE of a JSON key: a missing key is an empty string -->
+select id from au where coalesce(j.name, '') = '' order by id asc;
+select id from au where coalesce(j.name, '') &lt;&gt; '' order by id asc;
+select id from au where coalesce(j.name, '') = 'x';
+select id from au where coalesce(j.name, '') &lt;&gt; 'x' order by id asc;
+select id from au where not coalesce(j.name, '') = '';
+select id from au where not coalesce(j.name, '') &lt;&gt; 'x';
+select id from au where coalesce(j.a.b, '') = '' and qty &gt; 1;
+select id from au where coalesce(j.name, '') = '' or qty = 2 order by id asc;
+select au.id from au left join aub on au.qty=aub.id where coalesce(aub.name, '') = '' order by id asc;
+select j.name n from au group by n having coalesce(j.name, '') = '';
+drop table au;
+drop table aub;
+
+</sphinxql>
+</queries>
+
+</test>

@@ -26,6 +26,8 @@
 #include "joinsorter.h"
 #include "std/base64.h"
 #include "facetutils.h"
+#include "sphinxfilter.h"
+#include "daemon/information_schema.h"
 
 // uncomment to see everything came to parser.
 //#define DUMP_INCOMING_QUERIES
@@ -416,6 +418,7 @@ public:
 	void			AddOrderByItem ( const SqlNode_t & tExpr );
 	bool			AddExtendedAggrItem ( SqlNode_t * pExpr, ESphAggrFunc eFunc, SqlNode_t * pStart, SqlNode_t * pEnd, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			AddItem ( const char * pToken, SqlNode_t * pStart=NULL, SqlNode_t * pEnd=NULL );
+	void			AddStringItem ( const SqlNode_t & tValue );
 	void			SetTableAlias ( const SqlNode_t & tAlias );
 	bool			AddCount ();
 	void			AliasLastItem ( SqlNode_t * pAlias );
@@ -446,6 +449,8 @@ public:
 	bool			AddFloatRangeFilter ( const SqlNode_t & tAttr, float fMin, float fMax, bool bHasEqual, bool bExclude=false );
 	bool			AddFloatFilterGreater ( const SqlNode_t & tAttr, float fVal, bool bHasEqual );
 	bool			AddFloatFilterLesser ( const SqlNode_t & tAttr, float fVal, bool bHasEqual );
+	bool			AddLikeFilter ( const SqlNode_t & tCol, const SqlNode_t & tPattern, bool bExclude );
+	bool			AddStringRangeFilter ( const SqlNode_t & tCol, const SqlNode_t & tMin, const SqlNode_t & tMax, bool bExclude );
 	bool			AddIntRangeFilter ( const SqlNode_t & tAttr, int64_t iMin, int64_t iMax, bool bExclude );
 	bool			AddIntFilterGreater ( const SqlNode_t & tAttr, int64_t iVal, bool bHasEqual );
 	bool			AddIntFilterLesser ( const SqlNode_t & tAttr, int64_t iVal, bool bHasEqual );
@@ -454,6 +459,10 @@ public:
 	CSphFilterSettings * AddFilter ( const SqlNode_t & tCol, ESphFilter eType );
 	CSphFilterSettings * AddFilter ( const SqlNode_t & tCol, ESphFilter eType, int iValuesIdx );
 	bool			AddStringFilter ( const SqlNode_t & tCol, const SqlNode_t & tVal, bool bExclude );
+	bool			AddCoalesceFilter ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tDefault, const SqlNode_t & tVal, bool bExclude );
+	bool			SetContains ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tNear );
+	void			SetSelectDistinct ( const SqlNode_t & tDistinct );
+	void			RejectSelectDistinct ( int iStart );
 	bool			AddStringCmpFilter ( const SqlNode_t & tCol, const SqlNode_t & tVal, bool bExclude, EStrCmpDir eStrCmpDir );
 	CSphFilterSettings * AddValuesFilter ( const SqlNode_t & tCol ) { return AddFilter ( tCol, SPH_FILTER_VALUES ); }
 	CSphFilterSettings * AddValuesFilter ( const SqlNode_t & tCol, int iValuesIdx );
@@ -462,7 +471,7 @@ public:
 	bool			EndDocidConstList ();
 	bool			AddStringListFilter ( const SqlNode_t & tCol, SqlNode_t & tVal, StrList_e eType, bool bInverse=false );
 	bool			AddNullFilter ( const SqlNode_t & tCol, bool bEqualsNull );
-	void			AddHaving ();
+	bool			AddHaving ();
 
 	bool			SetJoin ( const SqlNode_t & tIdx );
 	void			SetJoinType ( JoinType_e eType );
@@ -1610,7 +1619,9 @@ void SqlParser_c::AutoAlias ( CSphQueryItem & tItem, SqlNode_t * pStart, SqlNode
 	if ( pStart && pEnd )
 	{
 		tItem.m_sAlias.SetBinary ( m_pBuf + pStart->m_iStart, pEnd->m_iEnd - pStart->m_iStart );
-		sphColumnToLowercase ( const_cast<char *>( tItem.m_sAlias.cstr() ) );
+		// MySQL clients expect "@@SESSION.name" as typed, but "@@Name" in lower case
+		if ( !tItem.m_sAlias.Begins ( "@@" ) || !strchr ( tItem.m_sAlias.cstr(), '.' ) )
+			sphColumnToLowercase ( const_cast<char *>( tItem.m_sAlias.cstr() ) );
 	} else
 	{
 		tItem.m_sAlias = tItem.m_sExpr;
@@ -1772,6 +1783,17 @@ void SqlParser_c::AddItem ( SqlNode_t * pExpr, ESphAggrFunc eAggrFunc, SqlNode_t
 	tItem.m_eAggrFunc = eAggrFunc;
 	tItem.m_tAggrSettings.m_eAggrFunc = ToExtendedAggr ( eAggrFunc );
 	AutoAlias ( tItem, pStart?pStart:pExpr, pEnd?pEnd:pExpr );
+}
+
+// a string constant as a column: its value and the column name keep the case which the client typed
+void SqlParser_c::AddStringItem ( const SqlNode_t & tValue )
+{
+	CSphQueryItem & tItem = m_pQuery->m_dItems.Add();
+	ToString ( tItem.m_sExpr, tValue );
+	tItem.m_sAlias = tItem.m_sExpr;
+	tItem.m_eAggrFunc = SPH_AGGR_NONE;
+	SqlNode_t tBounds = tValue;
+	SetSelect ( &tBounds );
 }
 
 void SqlParser_c::BeginGroupConcatOrder ()
@@ -2681,6 +2703,10 @@ CSphFilterSettings * SqlParser_c::AddFilter ( const SqlNode_t & tCol, ESphFilter
 	pFilter->m_sAttrName = sCol;
 	pFilter->m_eType = eType;
 	sphColumnToLowercase ( const_cast<char *>( pFilter->m_sAttrName.cstr() ) );
+	// attributes of a joined table keep the type check: a string compared with a number there stays an error (test_278)
+	CSphString sJoinPrefix;
+	sJoinPrefix.SetSprintf ( "%s.", m_pQuery->m_sJoinIdx.scstr() );
+	pFilter->m_bNumberStrings = m_pQuery->m_sJoinIdx.IsEmpty() || !pFilter->m_sAttrName.Begins ( sJoinPrefix.cstr() );
 	return pFilter;
 }
 
@@ -2749,6 +2775,96 @@ bool SqlParser_c::AddFloatFilterLesser ( const SqlNode_t & tAttr, float fVal, bo
 	return true;
 }
 
+// SQL string literal as MySQL reads a LIKE pattern: '\%' and '\_' keep the backslash, the other escapes are resolved
+static CSphString UnescapeLikePattern ( Str_t sLiteral )
+{
+	StringBuilder_c sPattern;
+	const char * s = sLiteral.first + 1;
+	const char * sMax = sLiteral.first + sLiteral.second - 1;
+	while ( s<sMax )
+	{
+		if ( *s=='\\' && s[1]!='%' && s[1]!='_' )
+		{
+			char sEscape[] = { '\'', s[0], s[1], '\'' };
+			sPattern << SqlUnescape ( sEscape, sizeof ( sEscape ) );
+			s += 2;
+		} else
+			sPattern.AppendRawChunk ( { s++, 1 } );
+	}
+	return CSphString ( sPattern );
+}
+
+
+static CSphString LikeToRegex ( const CSphString & sPattern, bool bCaseSensitive )
+{
+	StringBuilder_c sRegex;
+	// (?s) lets '.' match a newline
+	sRegex << ( bCaseSensitive ? "(?s)^" : "(?is)^" );
+	for ( const char * s = sPattern.scstr(); *s; ++s )
+	{
+		bool bEscaped = *s=='\\' && s[1];
+		if ( bEscaped )
+			++s;
+
+		if ( *s=='%' && !bEscaped )
+			sRegex << ".*";
+		else if ( *s=='_' && !bEscaped )
+			sRegex << ".";
+		else if ( *s=='\n' )
+			sRegex << "\\n";
+		else if ( *s=='\r' )
+			sRegex << "\\r";
+		else if ( *s=='\t' )
+			sRegex << "\\t";
+		else
+		{
+			if ( strchr ( "\\.+*?()|[]{}^$", *s ) )
+				sRegex << "\\";
+			sRegex.AppendRawChunk ( { s, 1 } );
+		}
+	}
+	sRegex << "$";
+	return CSphString ( sRegex );
+}
+
+
+// col LIKE 'pattern' is the same filter as REGEX(col,'...'), so agents need nothing new to run it
+bool SqlParser_c::AddLikeFilter ( const SqlNode_t & tCol, const SqlNode_t & tPattern, bool bExclude )
+{
+	CSphFilterSettings * pFilter = AddFilter ( tCol, SPH_FILTER_EXPRESSION );
+	bool bCaseSensitive = m_eCollation==SPH_COLLATION_LIBC_CS || m_eCollation==SPH_COLLATION_BINARY;
+	CSphString sRegex = LikeToRegex ( UnescapeLikePattern ( GetStrt ( tPattern ) ), bCaseSensitive );
+
+	EscapedStringBuilder_T<BaseQuotation_T<SqlQuotator_t>> sExpr;
+	sExpr << "regex(" << pFilter->m_sAttrName.cstr() << ",";
+	sExpr.FixupSpacedAndAppendEscaped ( sRegex.cstr() );
+	sExpr << ")";
+	pFilter->m_sAttrName = sExpr.cstr();
+	pFilter->m_bExclude = bExclude;
+	return true;
+}
+
+
+bool SqlParser_c::AddStringRangeFilter ( const SqlNode_t & tCol, const SqlNode_t & tMin, const SqlNode_t & tMax, bool bExclude )
+{
+	FilterNumber_t tLower, tUpper;
+	auto fnParse = [this] ( const SqlNode_t & tNode, FilterNumber_t & tNumber )
+	{
+		// integer ranges are signed
+		return ParseFilterNumber ( ToStringUnescape ( tNode ).cstr(), tNumber ) && !( tNumber.m_bInteger && !tNumber.m_bNegative && tNumber.m_iValue<0 );
+	};
+	if ( !fnParse ( tMin, tLower ) || !fnParse ( tMax, tUpper ) )
+	{
+		ProcessParsingError ( "BETWEEN accepts numbers only" );
+		return false;
+	}
+
+	if ( tLower.m_bInteger && tUpper.m_bInteger )
+		return AddIntRangeFilter ( tCol, tLower.m_iValue, tUpper.m_iValue, bExclude );
+
+	return AddFloatRangeFilter ( tCol, tLower.m_fValue, tUpper.m_fValue, true, bExclude );
+}
+
 bool SqlParser_c::AddIntRangeFilter ( const SqlNode_t & sAttr, int64_t iMin, int64_t iMax, bool bExclude )
 {
 	CSphFilterSettings * pFilter = AddFilter ( sAttr, SPH_FILTER_RANGE );
@@ -2810,6 +2926,180 @@ bool SqlParser_c::AddStringFilter ( const SqlNode_t & tCol, const SqlNode_t & tV
 	sFilterString = ToStringUnescape ( tVal );
 	pFilter->m_bExclude = bExclude;
 	return true;
+}
+
+
+// documents have no NULL values, so COALESCE(attr,'') is the attribute itself
+bool SqlParser_c::AddCoalesceFilter ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tDefault, const SqlNode_t & tVal, bool bExclude )
+{
+	CSphString sName;
+	ToString ( sName, tName );
+	if ( strcasecmp ( sName.cstr(), "coalesce" ) )
+	{
+		CSphString sError;
+		sError.SetSprintf ( "unknown function %s() in WHERE", sName.cstr() );
+		yyerror ( this, sError.cstr() );
+		return false;
+	}
+
+	if ( !ToStringUnescape ( tDefault ).IsEmpty() )
+	{
+		yyerror ( this, "COALESCE() in WHERE supports only the empty string as the default: COALESCE(attr, '')" );
+		return false;
+	}
+
+	if ( !AddStringFilter ( tCol, tVal, bExclude ) )
+		return false;
+
+	// but a missing JSON key is NULL, which COALESCE() turns into ''. Columns of the joined table handle NULL themselves
+	const CSphString & sColumn = m_pQuery->m_dFilters.Last().m_sAttrName;
+	CSphString sJoined;
+	sJoined.SetSprintf ( "%s.", m_pQuery->m_sJoinIdx.scstr() );
+	if ( !strpbrk ( sColumn.cstr(), ".[" ) || sColumn.Begins ( sJoined.cstr() ) || ToStringUnescape ( tVal ).IsEmpty()==bExclude )
+		return true;
+
+	SqlNode_t tValue, tNull, tEither;
+	SetOp ( tValue );
+	if ( !AddNullFilter ( tCol, true ) )
+		return false;
+
+	SetOp ( tNull );
+	FilterOr ( tEither, tValue, tNull );
+	return true;
+}
+
+
+// reads 'NEAR((word1, word2), distance)' into the words and the distance
+static bool ParseNear ( const char * szNear, CSphString ( &dWords )[2], int & iDistance )
+{
+	auto fnSkip = [&szNear] ( const char * szToken )
+	{
+		while ( sphIsSpace ( *szNear ) )
+			++szNear;
+		const size_t iLen = strlen ( szToken );
+		if ( strncasecmp ( szNear, szToken, iLen ) )
+			return false;
+		szNear += iLen;
+		return true;
+	};
+
+	auto fnWord = [&szNear, &fnSkip] ( CSphString & sWord )
+	{
+		fnSkip ( "" );
+		const char * szStart = szNear;
+		while ( *szNear && !sphIsSpace ( *szNear ) && !strchr ( ",()", *szNear ) )
+			++szNear;
+		sWord.SetBinary ( szStart, int ( szNear-szStart ) );
+		return szNear>szStart;
+	};
+
+	if ( !fnSkip ( "near" ) || !fnSkip ( "(" ) || !fnSkip ( "(" ) || !fnWord ( dWords[0] ) || !fnSkip ( "," ) || !fnWord ( dWords[1] ) || !fnSkip ( ")" ) || !fnSkip ( "," ) )
+		return false;
+
+	fnSkip ( "" );
+	char * pEnd = nullptr;
+	iDistance = (int)strtol ( szNear, &pEnd, 10 );
+	if ( pEnd==szNear || iDistance<=0 )
+		return false;
+
+	szNear = pEnd;
+	return fnSkip ( ")" ) && fnSkip ( "" ) && !*szNear;
+}
+
+
+// a word of the document, not a part of the query syntax: operators are escaped, and keywords are recognized in upper case only
+static CSphString QueryWord ( CSphString sWord )
+{
+	sWord.ToLower();
+	StringBuilder_c sEscaped;
+	for ( const char * pChar = sWord.cstr(); *pChar; ++pChar )
+	{
+		if ( (BYTE)*pChar<0x80 && !isalnum ( (BYTE)*pChar ) )
+			sEscaped.AppendRawChunk ( { "\\", 1 } );
+		sEscaped.AppendRawChunk ( { pChar, 1 } );
+	}
+	return CSphString ( sEscaped.cstr() );
+}
+
+
+bool SqlParser_c::SetContains ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tNear )
+{
+	CSphString sName, sColumn;
+	ToString ( sName, tName );
+	ToString ( sColumn, tCol );
+	if ( strcasecmp ( sName.cstr(), "contains" ) )
+	{
+		CSphString sError;
+		sError.SetSprintf ( "unknown function %s() in WHERE", sName.cstr() );
+		yyerror ( this, sError.cstr() );
+		return false;
+	}
+
+	CSphString dWords[2];
+	int iDistance = 0;
+	if ( !ParseNear ( ToStringUnescape ( tNear ).scstr(), dWords, iDistance ) )
+	{
+		yyerror ( this, "CONTAINS() supports only 'NEAR((word1, word2), distance)'" );
+		return false;
+	}
+
+	if ( m_bMatchClause )
+	{
+		yyerror ( this, "too many MATCH() clauses" );
+		return false;
+	}
+
+	m_bMatchClause = true;
+	sColumn.ToLower();
+	m_pQuery->m_sContainsField = sColumn;
+	m_pQuery->m_sQuery.SetSprintf ( "@%s %s NEAR/%d %s", sColumn.cstr(), QueryWord ( dWords[0] ).cstr(), iDistance, QueryWord ( dWords[1] ).cstr() );
+	m_pQuery->m_sRawQuery = m_pQuery->m_sQuery;
+	m_eLastWhereItem = LastWhereItem_e::MATCH;
+	m_iLastWhereItemKnn = -1;
+	return true;
+}
+
+
+void SqlParser_c::SetSelectDistinct ( const SqlNode_t & tDistinct )
+{
+	if ( m_pStmt->m_iSelectDistinct<0 )
+		m_pStmt->m_iSelectDistinct = tDistinct.m_iStart;
+}
+
+
+// the error is the one of a grammar without SELECT DISTINCT
+void SqlParser_c::RejectSelectDistinct ( int iStart )
+{
+	m_pLastTokenStart = m_pBuf + iStart;
+	ProcessParsingError ( "syntax error, unexpected DISTINCT" );
+}
+
+
+// MySQL clients use SELECT DISTINCT on information_schema, it is GROUP BY over the selected columns
+static void ApplySelectDistinct ( CSphQuery & tQuery )
+{
+	StringBuilder_c sGroupBy ( ", " );
+	int iColumns = 0;
+	for ( const CSphQueryItem & tItem : tQuery.m_dItems )
+		if ( tItem.m_sExpr!="count(*)" && tItem.m_eAggrFunc==SPH_AGGR_NONE )
+		{
+			sGroupBy << tItem.m_sExpr;
+			++iColumns;
+		}
+
+	// the header which Buddy gave, and which clients have seen since
+	CSphQueryItem & tFirst = tQuery.m_dItems.First();
+	if ( tFirst.m_sAlias==tFirst.m_sExpr )
+	{
+		CSphString sColumn = tFirst.m_sExpr;
+		sColumn.ToUpper();
+		tFirst.m_sAlias.SetSprintf ( "DISTINCT %s", sColumn.cstr() );
+	}
+
+	tQuery.m_sGroupBy = sGroupBy.cstr();
+	tQuery.m_eGroupFunc = iColumns>1 ? SPH_GROUPBY_MULTIPLE : SPH_GROUPBY_ATTR;
+	// as for GROUP BY, the order of the result is the order of the groups
+	tQuery.m_sGroupSortBy = tQuery.m_sOrderBy;
 }
 
 
@@ -2894,9 +3184,16 @@ bool SqlParser_c::AddNullFilter ( const SqlNode_t & tCol, bool bEqualsNull )
 	return true;
 }
 
-void SqlParser_c::AddHaving ()
+bool SqlParser_c::AddHaving ()
 {
      assert ( m_pQuery->m_dFilters.GetLength() );
+
+	// COALESCE() of a JSON key makes two filters, but HAVING takes one
+	if ( m_dFilterTree.GetLength() && m_dFilterTree.Last().m_iFilterItem<0 )
+	{
+		yyerror ( this, "HAVING does not support COALESCE() of a JSON key" );
+		return false;
+	}
 
      // The filter we are about to move to HAVING has index (length-1).
      // After Pop(), GetLength() equals that index.
@@ -2915,6 +3212,7 @@ void SqlParser_c::AddHaving ()
          if ( iLastFilterItem == iExpectHavingIdx )
              m_dFilterTree.Pop();
      }
+     return true;
 }
 
 
@@ -3652,6 +3950,9 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 	yy_delete_buffer ( tLexerBuffer, tParser.m_pScanner );
 	yylex_destroy ( tParser.m_pScanner );
 
+	if ( iRes && dStmt.Last().m_iSelectDistinct>=0 )
+		tParser.RejectSelectDistinct ( dStmt.Last().m_iSelectDistinct );
+
 	dStmt.Pop(); // last query is always dummy
 
 	// cascade parsing
@@ -3698,6 +3999,17 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 				++sText.first;
 			while ( sText.second && sphIsSpace ( sText.first[sText.second-1] ) )
 				--sText.second;
+		}
+
+		if ( int iDistinct = dStmt[iStmt].m_iSelectDistinct; iDistinct>=0 )
+		{
+			// DISTINCT stands before the first column, so before the text of the select list
+			if ( iDistinct>tQuery.m_iSQLSelectStart || !IsInformationSchema ( tQuery.m_sIndexes ) || tQuery.m_dStringSubkeys.IsEmpty() || !tQuery.m_sGroupBy.IsEmpty() )
+			{
+				tParser.RejectSelectDistinct ( iDistinct );
+				return false;
+			}
+			ApplySelectDistinct ( tQuery );
 		}
 
 		// validate tablefuncs

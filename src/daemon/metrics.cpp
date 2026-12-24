@@ -9,6 +9,7 @@
 //
 
 #include "metrics.h"
+#include "show_mysql.h"
 
 #include "auth/auth.h"
 #include "auth/auth_perms.h"
@@ -592,18 +593,9 @@ struct MetricsTable_t
 
 CSphVector<MetricsTable_t> GetMetricsTables()
 {
-	VectorLike dRows;
-	BuildTablesList ( dRows, false );
-
 	CSphVector<MetricsTable_t> dTables;
-	for ( int i=0; i<dRows.GetLength(); i+=2 )
-	{
-		MetricsTable_t & tTable = dTables.Add();
-		tTable.m_sListedName = dRows[i];
-		const char * szColon = strchr ( dRows[i].cstr(), ':' );
-		tTable.m_sName = szColon ? szColon+1 : dRows[i].cstr();
-		tTable.m_bDistributed = dRows[i+1]=="distributed" || dRows[i+1]=="shard";
-	}
+	for ( const VisibleTable_t & tVisible : GetVisibleTables ( false ) )
+		dTables.Add ( { tVisible.m_sShownName, tVisible.m_sName, tVisible.m_eType==IndexType_e::DISTR || tVisible.m_eType==IndexType_e::SHARD } );
 	return dTables;
 }
 

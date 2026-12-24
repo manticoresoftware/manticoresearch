@@ -4027,6 +4027,12 @@ bool HttpHandlerEsBulk_c::Validate()
 		ReportLogError ( "request body is required", HttpErrorType_e::Parse, EHTTP_STATUS::_400, false );
 		return false;
 	}
+	// auto schema repairs it, see Process()
+	if ( !IsAutoSchemaEnabled() && !Ends ( GetBody(), "\n" ) )
+	{
+		ReportLogError ( "The bulk request must be terminated by a newline [\n]", HttpErrorType_e::IllegalArgument, EHTTP_STATUS::_400, false );
+		return false;
+	}
 	if ( GetOptions().Exists ( "bulk_import" ) )
 	{
 		ReportLogError ( "direct-to-disk bulk loading is unsupported on Elasticsearch /_bulk; use SQL or Manticore /bulk", HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );

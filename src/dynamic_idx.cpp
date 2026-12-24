@@ -217,6 +217,8 @@ public:
 			m_pMatch->SetAttr ( pID->m_tLocator, m_iCurMatch );
 			++m_iCurCol;
 		}
+		// without row ids the sorter has no tie breaker and returns the rows rotated
+		m_pMatch->m_tRowID = m_iCurMatch;
 		++m_iCurMatch;
 	}
 

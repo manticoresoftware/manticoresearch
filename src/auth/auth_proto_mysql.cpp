@@ -19,6 +19,8 @@
 #include "auth_proto_mysql.h"
 #include "auth_log.h"
 #include "auth.h"
+#include "daemon/information_schema.h"
+#include "daemon/mysql_vars.h"
 
 static void Crypt ( BYTE * pBuf, const BYTE * pS1, const BYTE * pS2, int iLen )
 {
@@ -128,6 +130,11 @@ static CSphString GetCallPermTarget ( const SqlStmt_t & tStmt )
 
 static bool IsMysqlCompatSelectColumn ( const CSphString & sExpr )
 {
+	// MySQL has these values fixed, nothing to protect in them
+	const char * szSysvar = GetSysvarName ( sExpr.cstr() );
+	if ( szSysvar && FindMysqlVariable ( szSysvar ) )
+		return true;
+
 	// Keep this list narrow. Unknown sysvars and expressions must still require read permission.
 	const char * dSafeSysvars[] =
 	{
@@ -258,8 +265,9 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 				|| StrEqN ( FROMS ( ".threads" ), dSubkeys.First().cstr() ) ) )
 			return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
+		// information_schema lists only the tables which the user can read
 		const CSphString & sJoined = tStmt.m_tQuery.m_sJoinIdx;
-		return CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError )
+		return ( IsMysqlSchema ( sTarget, dSubkeys ) || CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError ) )
 			&& ( sJoined.IsEmpty() || CheckPerms ( sUser, AuthAction_e::READ, sJoined, false, sError ) );
 	}
 
@@ -278,6 +286,9 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
 
 	case STMT_SHOW_TABLES:
+	case STMT_SHOW_FULL_TABLES:
+	case STMT_SHOW_OPEN_TABLES:
+	case STMT_SHOW_TABLE_STATUS:
 		return CheckPermsOrBackup ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
 
 	case STMT_SELECT_COLUMNS:
@@ -409,6 +420,9 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_SHOW_CHARACTER_SET:
 	case STMT_SHOW_SHARDING_STATUS: // lists only the tables that the user can read
 	case STMT_SHOW_SHARDING_MASTER:
+	case STMT_SHOW_VERSION:
+	case STMT_SHOW_ENGINES:
+	case STMT_SHOW_CHARSET:
 		return true;
 
 	case STMT_SHOW_STATUS:
@@ -421,6 +435,7 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, true, sError );
 
 	case STMT_SHOW_THREADS:
+	case STMT_SHOW_QUERIES:
 		return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
 	case STMT_RELOAD_AUTH:

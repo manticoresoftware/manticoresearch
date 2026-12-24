@@ -11,23 +11,30 @@ mysql -h0 -P9306 -e 'SELECT * FROM `Manticore`.test;'
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT * FROM information_schema.files;'
 ––– output –––
-ERROR 1064 (42000) at line 1: No such table information_schema.files
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT * FROM information_schema.tables;'
 ––– output –––
-ERROR 1064 (42000) at line 1: No such table information_schema.tables
++------------+------------+--------------+
+| table_type | table_name | table_schema |
++------------+------------+--------------+
+| BASE TABLE | test       | Manticore    |
++------------+------------+--------------+
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT * FROM information_schema.triggers;'
 ––– output –––
-ERROR 1064 (42000) at line 1: No such table information_schema.triggers
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT * FROM information_schema.column_statistics;'
 ––– output –––
-ERROR 1064 (42000) at line 1: No such table information_schema.column_statistics
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT * FROM information_schema.columns;'
 ––– output –––
-ERROR 1064 (42000) at line 1: No such table information_schema.columns
++-------------+-------------+-----------+
+| column_name | column_type | data_type |
++-------------+-------------+-----------+
+| id          | bigint      | bigint    |
+| name        | text        | text      |
+| date        | timestamp   | timestamp |
++-------------+-------------+-----------+
 ––– input –––
 mysql -h0 -P9306 -e "SELECT * FROM test WHERE id = '1';"
 ––– output –––
@@ -41,11 +48,15 @@ ERROR 1064 (42000) at line 1: table test: parse error: P09: syntax error, unexpe
 ––– input –––
 mysql -h0 -P9306 -e "SELECT * FROM test WHERE CONTAINS(text_field, 'NEAR((word1, word2), 3)');"
 ––– output –––
-ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting ')' near 'text_field, 'NEAR((word1, word2), 3)')'
+ERROR 1064 (42000) at line 1: table test: no field 'text_field' found in schema
 ––– input –––
 mysql -h0 -P9306 -e "SELECT DISTINCT TABLE_SCHEMA from information_schema.TABLES;"
 ––– output –––
-ERROR 1064 (42000) at line 1: P01: syntax error, unexpected DISTINCT near 'DISTINCT TABLE_SCHEMA from information_schema.TABLES'
++-----------------------+
+| DISTINCT TABLE_SCHEMA |
++-----------------------+
+| Manticore             |
++-----------------------+
 ––– input –––
 mysql -h0 -P9306 -e "SELECT DATE_ADD(DATE(date), INTERVAL (HOUR(date) * 60 * 60 + MINUTE(date) * 60 + SECOND(date)) SECOND) AS date FROM test;"
 ––– output –––
@@ -73,11 +84,9 @@ mysql -h0 -P9306 -e "SELECT DATE(date) FROM test;"
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT DATE(DATE_SUB(date, INTERVAL DAYOFMONTH(date)-1 DAY)) AS date FROM test;'
 ––– output –––
-ERROR 1064 (42000) at line 1: table test: parse error: P09: syntax error, unexpected '(' near 'date)-1 DAY))'
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT DATE(DATE_SUB(date, INTERVAL DAYOFMONTH(date)-1 DAY)) FROM test;'
 ––– output –––
-ERROR 1064 (42000) at line 1: table test: parse error: P09: syntax error, unexpected '(' near 'date)-1 DAY))'
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT DATE(DATE_SUB(date, INTERVAL DAYOFYEAR(date)-1 DAY)) AS date FROM test;'
 ––– output –––

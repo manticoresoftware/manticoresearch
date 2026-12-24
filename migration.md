@@ -216,20 +216,20 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 - [ ] `ALTER TABLE ... RENAME`: keep external files and cluster rules (`bugs/4176-rename-rt-externals.rec`).
 - [ ] `ALTER TABLE` for distributed tables; `CREATE TABLE LIKE ... WITH DATA`.
 - [x] `TRUNCATE`, `FLUSH RAMCHUNK` and asynchronous shard `OPTIMIZE`, based on `HandleMysqlOptimize`. Buddy ignores errors, reaches only the first replica and loses `WITH RECONFIGURE` and `cutoff`. None of that is copied.
-- [ ] `SHOW` statements. `SHOW QUERIES` reads the same data as `@@system.sessions` (`src/searchd.cpp:7507`).
+- [x] `SHOW` statements. Code: `src/daemon/show_mysql.cpp`. `SHOW QUERIES` reads the same data as `@@system.sessions` and lists backups that run with `async=1`. Tests: `test_560`, `expected-errors/buddy-plugin-show.rec`.
 
 ### Phase 2. Selects from tools and BI clients
 
-- [ ] `information_schema.tables`, `.columns` and `.schemata` as real virtual tables that support normal filters, grouping and `count(*)`. The current `HandleShowInformationTables` puts the name under `table_schema` and has no permission check (`src/searchd.cpp:6949`); fix both.
-- [ ] Variables: add those from Buddy's `mysql_vars.json` that tests or clients use, and make unknown ones an error without depending on Buddy.
-- [ ] Convert `'20'` to a number when the column is numeric, with an error for `'abc'`.
-- [ ] `LIKE` and `NOT LIKE` on string and JSON attributes: `%`, `_`, escaping and collation.
-- [ ] Any other select form that a work-list test needs, implemented in the expression parser.
+- [x] `information_schema.tables`, `.columns` and `.schemata` are virtual tables that support normal filters, grouping, `LIKE`, `count(*)` and `count(distinct)`. They list only tables the user can read. Code: `src/daemon/information_schema.cpp`. Tests: `test_560`, `core/test-information-schema-auth.rec`.
+- [x] Variables: those from Buddy's `mysql_vars.json` are in `src/daemon/mysql_vars.cpp`; an unknown one is the error `unknown sysvar` without Buddy too. Test: `test_429`.
+- [x] A string such as `'20'` is converted to a number when the column is numeric, for SQL queries only; `'abc'` is an error.
+- [x] `LIKE` and `NOT LIKE` on string and JSON attributes with `%` and `_`; `CONTAINS()` and `COALESCE()` in `WHERE`. A missing JSON key counts as an empty string in `COALESCE(j.key,'')`. Buddy gave an error for `COALESCE`.
+- [x] Any other select form that a work-list test needs, implemented in the expression parser. Left as it was with Buddy: `count(nosuchcolumn)` counts the rows.
 
 ### Phase 3. Writing and KNN
 
 - [x] **Partial replace.** `REPLACE INTO t SET a=1 WHERE id=1` in `sphinxql.y:1990` and `/_update/`. Read the stored row and write it under one lock, because Buddy's version can lose a concurrent update. Keep the error for text fields that are not stored.
-- [x] **Auto-schema.** Code: `src/daemon/autoschema.cpp`. SQL, `/insert`, `/replace` and `/_bulk` create a missing table when `auto_schema` is on (the default) and the user has the schema permission. `/_bulk` looks at all documents of the request before it creates the table. A `/_bulk` body may end without a newline, as with Buddy. The unit tests of Buddy became `src/gtests/gtests_autoschema.cpp`. Test: `test_565`.
+- [x] **Auto-schema.** Code: `src/daemon/autoschema.cpp`. SQL, `/insert`, `/replace` and `/_bulk` create a missing table when `auto_schema` is on (the default) and the user has the schema permission. `/_bulk` looks at all documents of the request before it creates the table. A `/_bulk` body may end without a newline when `auto_schema` works, as with Buddy; in plain mode and with `auto_schema=0` it is an error. The unit tests of Buddy became `src/gtests/gtests_autoschema.cpp`. Test: `test_565`.
 - [x] **REPLACE INTO ... SELECT.** Code: `src/daemon/replace_select.cpp`. Pages of 1000 rows are read with the scroll feature, ordered by `id`, and each page is written as one `REPLACE`. Buddy paged with `LIMIT/OFFSET`, which can skip or repeat rows during writes and slows down with size. Warnings and failures of the source stop the copy with an error; a partial copy is never reported as a success. Tests: `test_566`, `data-manipulation/test-replace-into.rec`, `buddy/test-replace-select-no-fallback.rec`.
 - [x] **KNN by document id.** Grammar at `sphinxql.y:793`, `doc_id` in the JSON parser. Resolve the vector before the search; for distributed tables the coordinator fetches it first. Keep `ef`, oversampling and rescore, which Buddy loses over HTTP.
 
@@ -250,7 +250,7 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 
 ### Phase 6. Backup and Elasticsearch-compatible API
 
-- [ ] **Backup.** Implement `STMT_BACKUP` (`src/searchd.cpp:13794`). The parser must keep the table list, path and options. The result must be restorable by the existing `manticore-backup` tool. `async` needs a job list visible in `SHOW QUERIES`. Tables are unfrozen on every failure path.
+- [x] **Backup.** Code: `src/daemon/backup.cpp`. Each table is frozen, copied, checked and unfrozen by itself. The manifest is written last, so a directory without it is an incomplete backup. A missing config file is an error. While a table is frozen by a backup and was written to, a second `BACKUP` of it is refused: the old tool lost those rows without a message, and waiting could block two backups on each other. Tests: `test_580`, `core/test-backup-statement.rec`, `replication/test-join-frozen-written-table.rec`.
 - [ ] **Mappings and templates.** Extend `CreateKbnTable` with the type map from `CreateTableHandler.php`, including `knn_vector`.
 - [ ] **Saved objects and aliases.** One storage for Kibana objects. Today there are two: tables in the daemon and `system.kibana_*` in Buddy. Values are escaped; Buddy puts ids and aliases into SQL unescaped.
 - [ ] **_field_caps**, **_cat**, **_resolve**, **_mget** from live table data, without the `FLUSH RAMCHUNK` that Buddy runs on a read.
@@ -264,8 +264,8 @@ The daemon already has the shard table type, routing of writes and reads, `DESCR
 Buddy keeps a queue of SQL strings in `system.sharding_queue` and checks it every second. This is replaced by the design in section 6.4: the layout belongs to the sharded table itself, nodes agree on it through ordered replication commands, and there are no helper tables.
 
 - [x] Design (section 6.4), covering node loss, node return, `rf=1`, interrupted moves and clusters where some nodes still run Buddy.
-- [ ] Grammar for `shards`, `rf`, `timeout` and cluster prefixes; create and drop.
-- [ ] Placement: port the cases from `Util*Test.php`.
+- [ ] Grammar for `shards`, `rf`, `timeout` and cluster prefixes; create and drop. Done for one node (`src/daemon/sharding_ddl.cpp`, `sharding_recovery.cpp`), open for clusters.
+- [x] Placement: Buddy's algorithm in `src/daemon/sharding_placement.cpp`, its unit cases in `src/gtests/gtests_sharding.cpp`.
 - [ ] Rebalance and recovery: port the cases from the outage, rebalance and rollback tests.
 - [ ] `SHOW SHARDING STATUS` and `MASTER`, from real state.
 - [ ] Take over tables created by Buddy.
@@ -430,6 +430,9 @@ Nothing is open.
 - **Tests that expect an error because Buddy is absent (was D10).** These are lines in `expected-errors/buddy-plugin-{empty-string,select,show,backup}.rec`. The commit that ports a statement replaces its line with the working result. Other lines do not change.
 - **Two functional tests that recorded the missing Buddy.** `test_272` and `test_273` replay `mysqldump` on a daemon without Buddy, so they contain `No such table information_schema.COLUMN_STATISTICS` and `<empty>` for `@@collation_database`. `mysqldump` 8 stops at that error. With Buddy the table is empty and the variable has a value, so these replies are recorded again in the commit that ports `SELECT`. `test_264` stays as it is: `@@system` and `@@session` are names of the daemon and keep `<empty>`; all other unknown names give `unknown sysvar`.
 - **The second half of `expected-errors/test-system-variables-error-handling.rec`.** The file runs the same statements twice. With Buddy an unknown variable is the error `unknown sysvar`; after "Switching to searchd without Buddy" it is `<empty>`, and so is `@@version`. One daemon cannot give both. The first half describes the normal setup and is kept as it is. The lines of the second half that differ change in the commit that removes Buddy.
+- **The newline at the end of `/_bulk`.** `test_504` checks the space in the header `Content-Length: N` and uses a `/_bulk` body without the last newline to get a reply. The daemon alone refused that body; Buddy added the newline, created the table if needed and inserted the row, so users have seen a success. The reply is recorded again; the header with its space is still checked. `test_454` runs in plain mode, where Buddy could not repair the request, and keeps its reference.
+- **`SELECT DISTINCT`.** Only `information_schema` supports it. All other uses keep the old error `unexpected DISTINCT` (`test_389`).
+- **Order of system tables.** Without `ORDER BY`, rows of `@@system.tables`, `t.@table` and similar tables come in the order of `id`. Before, the order depended on the sorting queue.
 - **The error text in `test_505`.** The test checks that a long parse error is not cut in the middle of a UTF-8 character. It uses a wrong `REPLACE INTO t SET ..., WHERE id=1000`. The partial `REPLACE` first changed the text of that error, and the reference was recorded again. Now a wrong `SET` list gives the original text, and the original reference is back.
 - **Replies that Buddy encoded again.** Buddy decoded the JSON reply of the daemon and encoded it again, so a few tests expect its form for one kind of query only: another order of the keys, no line breaks, `0.05` for `0.05000000`. The daemon answers these queries itself now, in the form it uses for all others. The values are equal, and no query gets a format of its own. Only the form changes in these tests, never the values:
   - `vector-knn/test-knn-search-by-doc-id.rec`: the number patterns accept both forms. The daemon's form for vectors is pinned by `vector-knn/test-knn-validation.rec`.
@@ -444,6 +447,8 @@ Nothing is open.
 - **Buddy starts without the plugins that moved.** Buddy gets every statement that the daemon refuses, and some of its plugins look only at the text. A refused statement was therefore run a second time. The daemon now starts Buddy with `--skip` for each plugin in `g_dReplacedPlugins` (`src/searchdbuddy.cpp`). Every merge adds its plugins there. When the list is complete, Buddy has nothing left to do and can be removed.
 - **Branches of the replaced plugins that are left out.** A comparison of every branch of the 16 replaced plugins found these: a fourth argument of `knn()` that Buddy ignored and that neither the manual nor a test mentions; `POST /<table>/_update/<id>` while the Elasticsearch-compatible interface is switched off; and the `manticore_buddy_*` process metrics.
 - **The baseline of the CLT tests.** The original daemon with Buddy passes 359 of 375 files on the test server. `bugs/4345-json-si-fallbacks`, `data-manipulation/test-indexer-rt-bulk-validation` and `sharding/functional/functional-sharding-positive` (3000 shards with 3 replicas) also fail when they run alone. 13 files take longer than the time limit there (12 of `mysqldump/maria`, `test-mysql-connector-j-8`). Every other failure is a regression.
+- **FREEZE and running saves.** `FREEZE` and `BACKUP` wait for a disk chunk that is being saved. The first native version stopped all writes to the table during that time, 32 seconds in a test with 50,000 vectors. Now writes go on, and the longest `INSERT` took 0.5 to 0.8 seconds. Only after three rounds in which a new save has started in between, the writes are stopped.
+- **Replication version.** Sharding in a cluster adds replicated commands, so `VER_COMMAND_REPLICATE` is raised by one, as the authorization and the KNN change did. Nodes with different versions do not form a cluster.
 - **A long statement must not stop CREATE TABLE.** The first native versions of `RENAME`, the copy of a table, `IMPORT TABLE` and `DROP` of a sharded table held the lock of `CREATE TABLE` while they copied files or waited for running searches. With Buddy other tables could be created meanwhile, so this has to stay possible. These statements reserve the name of their table instead, and only a statement for the same name waits or is refused.
 - **Tests with many clients at the same moment can hang.** `listen_backlog` is 5 by default. When about 50 clients connect at once, the queue of the operating system overflows, and a client can wait for ever for a greeting that the daemon never sends. The original daemon does the same (3 hangs in 46 rounds of 50 clients; none in 250 rounds with `listen_backlog = 1000`). Tests therefore send many statements over a few connections. The default was not changed.
 

@@ -368,6 +368,7 @@ struct CommonFilterSettings_t
 	bool				m_bOpenRight = false;
 	bool				m_bExclude = false;		///< whether this is "include" or "exclude" filter (default is "include")
 	EStrCmpDir			m_eStrCmpDir = EStrCmpDir::EQ;		///< string comparison direction
+	bool				m_bNumberStrings = true;	///< whether strings compare with numeric attributes as numbers; not for JSON requests
 };
 
 
@@ -722,6 +723,7 @@ struct CSphQuery
 	bool						m_bAgent = false;	///< agent mode (may need extra cols on output)
 
 	CSphString		m_sQueryTokenFilterLib;		///< token filter library name
+	CSphString		m_sContainsField;			///< full-text field of WHERE CONTAINS(), checked even when there is nothing to search
 	CSphString		m_sQueryTokenFilterName;	///< token filter name
 	CSphString		m_sQueryTokenFilterOpts;	///< token filter options
 

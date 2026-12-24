@@ -1420,6 +1420,7 @@ bool IsReadOnly ();
 void sphFormatFactors ( StringBuilder_c& dOut, const unsigned int * pFactors, bool bJson );
 void sphHandleMysqlInsert ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt );
 // auto schema: an insert creates its missing table
+bool IsAutoSchemaEnabled();
 bool NeedsAutoSchema ( CSphString & sIndex );
 bool CreateAutoSchemaTable ( const CSphString & sIndex, const class AutoSchema_c & tSchema, CSphString & sError );
 bool CheckAutoSchemaDocid ( const SqlStmt_t & tStmt, CSphString & sError );
@@ -1453,8 +1454,6 @@ void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 void BuildStatusOneline ( StringBuilder_c& sOut );
 /// rows of SHOW STATUS
 void BuildStatus ( VectorLike & dStatus );
-/// rows of SHOW TABLES for the current user
-void BuildTablesList ( VectorLike & dTables, bool bSystem );
 /// rows of SHOW TABLE ... STATUS; false if there is no such table
 bool BuildTableStatus ( VectorLike & dStatus, const CSphString & sName );
 /// rows of DESCRIBE of a local table

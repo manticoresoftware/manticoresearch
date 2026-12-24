@@ -30,19 +30,33 @@
 %token	TOK_COLUMNS
 %token	TOK_DATABASE
 %token	TOK_DEFAULT
+%token	TOK_ENGINES
+%token	TOK_EVENTS
 %token	TOK_EXISTS
 %token	TOK_FIELDS
 %token	TOK_FLUSH
 %token	TOK_FROM
+%token	TOK_FULL
+%token	TOK_FUNCTION
 %token	TOK_GLOBAL
 %token	TOK_IF
+%token	TOK_IN
+%token	TOK_INDEX
+%token	TOK_INDEXES
+%token	TOK_KEYS
 %token	TOK_LIKE
 %token	TOK_LOCAL
 %token	TOK_LOCK
 %token	TOK_NOT
+%token	TOK_OPEN
+%token	TOK_PRIVILEGES
+%token	TOK_PROCEDURE
+%token	TOK_PROCESSLIST
+%token	TOK_QUERIES
 %token	TOK_READ
 %token	TOK_RELOAD
 %token	TOK_SAVEPOINT
+%token	TOK_SCHEMAS
 %token	TOK_SESSION
 %token	TOK_SET
 %token	TOK_SHOW
@@ -54,6 +68,9 @@
 %token	TOK_TRIGGERS
 %token	TOK_UNLOCK
 %token	TOK_USE
+%token	TOK_VARIABLES
+%token	TOK_VERSION
+%token	TOK_WHERE
 %token	TOK_WITH
 %token	TOK_WRITE
 %token	TOK_COMMENT
@@ -81,6 +98,9 @@ statement:
 	| show_fields
 	| show_sharding
 	| show_triggers
+	| show_replies
+	| show_tables
+	| show_statements
 	| create_database
 	| comments
 	;
@@ -93,6 +113,9 @@ ident:
 	| TOK_SET | TOK_SHOW | TOK_TABLE | TOK_TABLES | TOK_UNLOCK | TOK_USE | TOK_WITH | TOK_IDENT
 	| TOK_TRIGGERS | TOK_LIKE | TOK_CREATE | TOK_DATABASE | TOK_COLUMNS | TOK_CHARACTER | TOK_CHARSET | TOK_COLLATE
 	| TOK_DEFAULT | TOK_EXISTS | TOK_IF | TOK_NOT | TOK_SHARDING | TOK_STATUS | TOK_MASTER
+	| TOK_ENGINES | TOK_EVENTS | TOK_FULL | TOK_FUNCTION | TOK_IN
+	| TOK_INDEX | TOK_INDEXES | TOK_KEYS | TOK_OPEN | TOK_PRIVILEGES | TOK_PROCEDURE | TOK_PROCESSLIST
+	| TOK_QUERIES | TOK_SCHEMAS | TOK_VARIABLES | TOK_VERSION | TOK_WHERE
 	; // no TOK_SESSION, no TOK_GLOBAL
 
 //////////////////////////////////////////////////////////////////////////
@@ -267,6 +290,17 @@ show_fields:
 			pParser->m_pStmt->m_eStmt = STMT_DESCRIBE;
 			pParser->m_pStmt->m_iIntParam = -2; // indicates we want show fields from
 		}
+	| TOK_SHOW TOK_FULL fields_or_columns TOK_FROM table_ident opt_from_db like_filter
+		{
+			pParser->SetIndex ($5);
+			pParser->m_pStmt->m_eStmt = STMT_DESCRIBE;
+			pParser->m_pStmt->m_iIntParam = -3; // indicates we want show full columns from
+		}
+	;
+
+opt_from_db:
+	// empty
+	| TOK_FROM database_ident		{ pParser->ToString ( pParser->m_pStmt->m_sShowDb, $2 ); }
 	;
 
 show_sharding:
@@ -291,6 +325,105 @@ show_triggers:
 		{
 			pParser->DefaultOk({"Trigger","Event","Table","Statement","Timing","Created"});
 		}
+	| TOK_SHOW TOK_TRIGGERS TOK_FROM database_ident
+		{
+			pParser->DefaultOk({"Trigger","Event","Table","Statement","Timing","Created","sql_mode","Definer","character_set_client","collation_connection","Database Collation"});
+		}
+	;
+
+//////////////////////////////////////////////////////////////////////////
+
+// statements of MySQL clients about things that Manticore does not have
+show_replies:
+	TOK_SHOW TOK_EVENTS TOK_FROM database_ident
+		{
+			pParser->DefaultOk({"Db","Name","Definer","Time zone","Type","Execute at","Interval value","Interval field","Starts","Ends","Status","Originator","character_set_client","collation_connection","Database Collation"});
+		}
+	| TOK_SHOW function_or_procedure TOK_STATUS like_filter
+		{
+			pParser->DefaultOk({"Db","Name","Type","Definer","Modified","Created","Security_type","Invoker","Comment","character_set_client","collation_connection","Database Collation"});
+		}
+	| TOK_SHOW TOK_GLOBAL TOK_STATUS like_filter	{ pParser->DefaultOk({"Variable_name","Value"}); }
+	| TOK_SHOW TOK_SESSION TOK_STATUS like_filter	{ pParser->DefaultOk({"Variable_name","Value"}); }
+	| TOK_SHOW TOK_FULL TOK_PROCESSLIST				{ pParser->DefaultOk({"Id","User","Host","db","Command","Time","State","Info"}); }
+	| TOK_SHOW TOK_PRIVILEGES						{ pParser->DefaultOk({"Privilege","Context","Comment"}); }
+	| TOK_SHOW index_or_keys TOK_FROM table_ident opt_from_db
+		{
+			pParser->DefaultOk({"Table","Non_unique","Key_name","Column_name","Collation","Null"});
+		}
+	;
+
+function_or_procedure:
+	TOK_FUNCTION | TOK_PROCEDURE
+	;
+
+index_or_keys:
+	TOK_INDEX | TOK_INDEXES | TOK_KEYS
+	;
+
+//////////////////////////////////////////////////////////////////////////
+
+show_tables:
+	TOK_SHOW TOK_FULL TOK_TABLES opt_from_db like_filter opt_show_where
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_FULL_TABLES;
+		}
+	| TOK_SHOW TOK_OPEN TOK_TABLES opt_from_db like_filter
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_OPEN_TABLES;
+		}
+	| TOK_SHOW TOK_TABLES TOK_FROM database_ident like_filter
+		{
+			if ( pParser->IsDb ( $4, "information_schema" ) )
+				pParser->m_pStmt->m_sShowDb = "information_schema";
+			else if ( !pParser->IsDb ( $4, "manticore" ) )
+				YYERROR;
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_TABLES;
+		}
+	| TOK_SHOW TOK_TABLE TOK_STATUS TOK_FROM table_status_of like_filter
+		{
+			pParser->ToString ( pParser->m_pStmt->m_sShowDb, $5 );
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_TABLE_STATUS;
+		}
+	;
+
+//////////////////////////////////////////////////////////////////////////
+
+// the database, or a table of it
+table_status_of:
+	database_ident
+	| TOK_QUOTED_STRING		{ $$ = $1; ++$$.m_iStart; --$$.m_iEnd; }
+	;
+
+show_statements:
+	TOK_SHOW TOK_QUERIES		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_QUERIES; }
+	| TOK_SHOW TOK_VERSION		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_VERSION; }
+	| TOK_SHOW TOK_SCHEMAS		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_DATABASES; }
+	| TOK_SHOW TOK_ENGINES		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_ENGINES; }
+	| TOK_SHOW TOK_CHARSET		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_CHARSET; }
+	| TOK_SHOW global_or_session TOK_VARIABLES TOK_WHERE show_condition
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_VARIABLES;
+		}
+	;
+
+opt_show_where:
+	// empty
+	| TOK_WHERE show_condition
+	;
+
+show_condition:
+	ident '=' show_value			{ pParser->ToString ( pParser->m_pStmt->m_sShowWhereColumn, $1 ).Unquote(); }
+	| ident TOK_IN '(' show_values ')'	{ pParser->ToString ( pParser->m_pStmt->m_sShowWhereColumn, $1 ).Unquote(); }
+	;
+
+show_values:
+	show_value
+	| show_values ',' show_value
+	;
+
+show_value:
+	TOK_QUOTED_STRING		{ pParser->m_pStmt->m_dCallStrings.Add ( pParser->ToStringUnescape ( $1 ) ); }
 	;
 
 like_filter:

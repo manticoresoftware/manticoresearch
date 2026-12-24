@@ -957,7 +957,10 @@ static void FixupQuerySettings ( CSphQuery & tQuery )
 {
 	// sort filters
 	for ( auto & i : tQuery.m_dFilters )
+	{
 		i.m_dValues.Sort();
+		i.m_bNumberStrings = tQuery.m_eQueryType!=QUERY_JSON;
+	}
 
 	if ( !tQuery.m_bHasOuter )
 	{

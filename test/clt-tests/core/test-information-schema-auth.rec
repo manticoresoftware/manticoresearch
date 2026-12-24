@@ -1,0 +1,125 @@
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE t1 (a int)"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE t2 (name string)"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'first' IDENTIFIED BY 'firstpass1'" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'second' IDENTIFIED BY 'secondpass1'" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON t1 TO 'first'"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON t2 TO 'second'"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SELECT * FROM information_schema.tables"
+––– output –––
++------------+------------+--------------+
+| table_type | table_name | table_schema |
++------------+------------+--------------+
+| BASE TABLE | t1         | Manticore    |
++------------+------------+--------------+
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SELECT COUNT(*) FROM information_schema.tables"
+––– output –––
++----------+
+| COUNT(*) |
++----------+
+|        1 |
++----------+
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 't2'"
+––– output –––
++----------+
+| COUNT(*) |
++----------+
+|        0 |
++----------+
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'Manticore' ORDER BY column_name ASC"
+––– output –––
++------------+-------------+
+| TABLE_NAME | COLUMN_NAME |
++------------+-------------+
+| t1         | a           |
+| t1         | id          |
++------------+-------------+
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SELECT column_name FROM information_schema.columns WHERE table_name = 't2'"
+––– output –––
+––– input –––
+MYSQL_PWD=secondpass1 mysql -usecond -h0 -P9306 -e "SELECT table_name, column_name FROM information_schema.columns ORDER BY column_name ASC"
+––– output –––
++------------+-------------+
+| TABLE_NAME | COLUMN_NAME |
++------------+-------------+
+| t2         | id          |
+| t2         | name        |
++------------+-------------+
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SHOW FULL TABLES"
+––– output –––
++---------------------+------------+
+| Tables_in_Manticore | Table_type |
++---------------------+------------+
+| t1                  | BASE TABLE |
++---------------------+------------+
+––– comment –––
+two users at the same time: each one still gets only its own table
+––– input –––
+for i in $(seq 25); do echo "SELECT table_name FROM information_schema.tables;"; done > /tmp/q.sql; for i in 1 2 3; do MYSQL_PWD=firstpass1 timeout 30 mysql --no-defaults -ufirst -h0 -P9306 -N -B < /tmp/q.sql > /tmp/first_$i & MYSQL_PWD=secondpass1 timeout 30 mysql --no-defaults -usecond -h0 -P9306 -N -B < /tmp/q.sql > /tmp/second_$i & done; wait; cat /tmp/first_* | sort | uniq -c; cat /tmp/second_* | sort | uniq -c
+––– output –––
+     75 t1
+     75 t2
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE information_schema_log (a int)"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON information_schema_log TO 'first'"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SELECT * FROM information_schema_log"
+––– output –––
+––– input –––
+MYSQL_PWD=secondpass1 mysql -usecond -h0 -P9306 -e "SELECT * FROM information_schema_log"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'second'
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SHOW TABLE STATUS FROM information_schema_log"
+––– output –––
++------------------------+--------+---------+------------+------+----------------+-------------+------------------+--------------+-----------+----------------+-------------+-------------+------------+--------------------+----------+----------------+---------+
+| Name                   | Engine | Version | Row_format | Rows | Avg_row_length | Data_length | Max_data_length  | Index_length | Data_free | Auto_increment | Create_time | Update_time | Check_time | Collation          | Checksum | Create_options | Comment |
++------------------------+--------+---------+------------+------+----------------+-------------+------------------+--------------+-----------+----------------+-------------+-------------+------------+--------------------+----------+----------------+---------+
+| information_schema_log | MyISAM |      10 | Dynamic    |    0 |              0 |           0 | 2533274790395903 |            0 |         0 |              1 | NULL        | NULL        | NULL       | utf8mb4_0900_ai_ci | NULL     |                |         |
++------------------------+--------+---------+------------+------+----------------+-------------+------------------+--------------+-----------+----------------+-------------+-------------+------------+--------------------+----------+----------------+---------+
+––– input –––
+MYSQL_PWD=secondpass1 mysql -usecond -h0 -P9306 -e "SHOW TABLE STATUS FROM information_schema_log"
+––– output –––
+––– input –––
+MYSQL_PWD=secondpass1 mysql -usecond -h0 -P9306 -e "SHOW TABLE STATUS FROM Manticore"
+––– output –––
++------+--------+---------+------------+------+----------------+-------------+------------------+--------------+-----------+----------------+-------------+-------------+------------+--------------------+----------+----------------+---------+
+| Name | Engine | Version | Row_format | Rows | Avg_row_length | Data_length | Max_data_length  | Index_length | Data_free | Auto_increment | Create_time | Update_time | Check_time | Collation          | Checksum | Create_options | Comment |
++------+--------+---------+------------+------+----------------+-------------+------------------+--------------+-----------+----------------+-------------+-------------+------------+--------------------+----------+----------------+---------+
+| t2   | MyISAM |      10 | Dynamic    |    0 |              0 |           0 | 2533274790395903 |            0 |         0 |              1 | NULL        | NULL        | NULL       | utf8mb4_0900_ai_ci | NULL     |                |         |
++------+--------+---------+------------+------+----------------+-------------+------------------+--------------+-----------+----------------+-------------+-------------+------------+--------------------+----------+----------------+---------+
+––– input –––
+MYSQL_PWD=firstpass1 mysql -ufirst -h0 -P9306 -e "SELECT * FROM mysql.user"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "SELECT User, Host FROM mysql.user"
+––– output –––

@@ -121,6 +121,7 @@ static void RemapResult ( AggrResult_t & dResult )
 	CSphVector<int> dMapFrom(iAttrsCount);
 	CSphVector<int> dRowItems(iAttrsCount);
 	CSphVector<DataPtrAttr_t> dExtraPtrRows;
+	CSphVector<DataPtrAttr_t> dRepeatedPtrRows;
 	static const int SIZE_OF_ROW = 8 * sizeof ( CSphRowitem );
 
 	for ( auto & tRes : dResult.m_dResults )
@@ -130,10 +131,15 @@ static void RemapResult ( AggrResult_t & dResult )
 
 		dMapFrom.Resize ( 0 );
 		dRowItems.Resize ( 0 );
+		dRepeatedPtrRows.Resize ( 0 );
 		CSphSchema & dSchema = tRes.m_tSchema;
 		for ( int i = 0; i<iAttrsCount; ++i )
 		{
-			auto iSrcCol = dSchema.GetAttrIndex ( tSchema.GetAttr ( i ).m_sName.cstr () );
+			const CSphColumnInfo & tDstCol = tSchema.GetAttr ( i );
+			auto iSrcCol = dSchema.GetAttrIndex ( tDstCol.m_sName.cstr () );
+			// results of agents can have a column twice, as in "SELECT *, brand"; both then come from the same source
+			if ( tDstCol.IsDataPtr() && dMapFrom.Contains ( iSrcCol ) )
+				dRepeatedPtrRows.Add ( { tDstCol.m_tLocator.m_iBitOffset / SIZE_OF_ROW, tDstCol.m_eAttrType } );
 			dMapFrom.Add ( iSrcCol );
 			dRowItems.Add ( dSchema.GetAttr ( iSrcCol ).m_tLocator.m_iBitOffset / SIZE_OF_ROW );
 			assert ( dMapFrom[i]>=0
@@ -176,6 +182,8 @@ static void RemapResult ( AggrResult_t & dResult )
 					}
 				}
 			}
+			// every column owns its data
+			CSphSchemaHelper::CopyPtrsSpecial ( tNewMatch, tNewMatch, dRepeatedPtrRows );
 			// swap out old (most likely wrong sized) match
 			Swap ( tMatch, tNewMatch );
 			CSphSchemaHelper::FreeDataSpecial ( tNewMatch, dExtraPtrRows );

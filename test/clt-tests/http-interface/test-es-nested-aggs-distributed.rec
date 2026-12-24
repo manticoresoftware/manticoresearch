@@ -86,3 +86,8 @@ curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_sea
 curl -s -X POST -H 'content-type: application/json' localhost:9308/d_remote/_search -d '{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":3,"order":{"_count":"asc"}},"aggs":{"total":{"sum":{"field":"price"}},"prices":{"terms":{"field":"price","size":1,"order":{"_key":"desc"}}}}}}}' | sed 's/.*"hits":\[\]},//'
 ––– output –––
 "aggregations":{"brands":{"buckets":[{"key":"m1","key_as_string":"m1","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}},{"key":"m10","key_as_string":"m10","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}},{"key":"m100","key_as_string":"m100","doc_count":1,"prices":{"buckets":[{"key":1,"key_as_string":"1","doc_count":1}]},"total":{"value":1}}]}},"status": 200}
+––– comment –––
+A string that is returned with the rows and grouped by: the agents send this column twice
+––– input –––
+curl -s localhost:9308/search -d '{"table":"d_remote","size":1,"sort":["id"],"aggs":{"brands":{"terms":{"field":"brand","size":3}},"prices":{"terms":{"field":"price","size":3}}}}' | grep -o '"aggregations".*'
+––– output –––

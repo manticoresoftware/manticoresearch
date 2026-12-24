@@ -657,6 +657,9 @@ public:
 
 	void Append ( const char* szHeader )
 	{
+		// the library is loaded on first use, which may be here; without it InvokeCurl reports the error
+		if ( !IsCurlAvailable() )
+			return;
 		m_pHttpHeadersList = sph_curl_slist_append ( m_pHttpHeadersList, szHeader );
 	}
 
@@ -665,10 +668,8 @@ public:
 
 bool IsCurlAvailable()
 {
-	static bool bCurlLoaded = false;
-	if ( !bCurlLoaded )
-		bCurlLoaded = InitDynamicCurl();
-
+	// the first requests may come from several threads at once
+	static const bool bCurlLoaded = InitDynamicCurl();
 	return bCurlLoaded;
 }
 

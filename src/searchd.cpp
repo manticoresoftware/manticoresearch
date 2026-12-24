@@ -302,16 +302,18 @@ const char * szStatusVersion () noexcept
 
 bool Shutdown (); // forward
 
+void WakeLockWaits()
+{
+	ServedSnap_t hLocals = g_pLocalIndexes->GetHash();
+	for ( const auto & tIt : *hLocals )
+		if ( ServedDesc_t::IsMutable ( tIt.second ) )
+			static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *tIt.second ) )->InterruptLockWait();
+}
+
 // writes waiting for the unlock of a frozen table get no timeouts at shutdown, so they have to be woken
 static void InterruptLockWaits()
 {
-	Threads::CallCoroutine ( []
-	{
-		ServedSnap_t hLocals = g_pLocalIndexes->GetHash();
-		for ( const auto & tIt : *hLocals )
-			if ( ServedDesc_t::IsMutable ( tIt.second ) )
-				static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *tIt.second ) )->InterruptLockWait();
-	});
+	Threads::CallCoroutine ( WakeLockWaits );
 }
 
 bool DieOrFatalWithShutdownCb ( bool bDie, const char * sFmt, va_list ap )
@@ -4720,6 +4722,12 @@ bool AttributeConverter_c::ConvertFloatVecArray ( const CSphColumnInfo & tCol, c
 		return false;
 	}
 
+	if ( tCol.IsIndexedKNN() && tCol.m_tKNN.m_iDims && tAddVals.GetLength() && iDims!=tCol.m_tKNN.m_iDims )
+	{
+		m_sError.SetSprintf ( "KNN error: vectors have %d values, index '%s' needs %d values", iDims, tCol.m_sName.cstr(), tCol.m_tKNN.m_iDims );
+		return false;
+	}
+
 	if ( !tAddVals.GetLength() )
 	{
 		AddMVALength(0);
@@ -4782,6 +4790,13 @@ bool AttributeConverter_c::CheckMVA ( const CSphColumnInfo & tCol, const SqlInse
 
 	if ( tCol.m_eAttrType==SPH_ATTR_FLOAT_VECTOR )
 	{
+		// a shard table adds the row to its shard at commit, which is too late to tell which row is wrong
+		if ( tCol.IsIndexedKNN() && tCol.m_tKNNModel.m_sModelName.empty() && tCol.m_tKNN.m_iDims && tAddVals.GetLength() && tAddVals.GetLength()!=tCol.m_tKNN.m_iDims )
+		{
+			m_sError.SetSprintf ( "KNN error: data has %d values, index '%s' needs %d values", tAddVals.GetLength(), tCol.m_sName.cstr(), tCol.m_tKNN.m_iDims );
+			return false;
+		}
+
 		AddMVALength ( tAddVals.GetLength() );
 
 		if ( tCol.IsIndexedKNN() && tCol.m_tKNN.m_eHNSWSimilarity==knn::HNSWSimilarity_e::COSINE && tAddVals.GetLength() )
@@ -18021,10 +18036,11 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	searchd::AddShutdownCb ( BuddyShutdown );
 	searchd::AddShutdownCb ( ShutdownSharedBulkImport );
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );
-	searchd::AddShutdownCb ( ShutdownBackups );
-	searchd::AddShutdownCb ( InterruptLockWaits ); // callbacks run in reverse order: this one goes first
+	// callbacks run in reverse order: a consumer which waits for a frozen table ends only after InterruptLockWaits
 	searchd::AddShutdownCb ( StopKafkaSources );
 	Threads::CallCoroutine ( StartKafkaSources );
+	searchd::AddShutdownCb ( ShutdownBackups );
+	searchd::AddShutdownCb ( InterruptLockWaits );
 	// --test should not guess buddy path
 	// otherwise daemon generates warning message that counts as bad daemon restart by ubertest
 	if ( bWithBuddy.value_or (!bTestMode) )

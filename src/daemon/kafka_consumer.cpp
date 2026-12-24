@@ -19,6 +19,8 @@
 #include "search_handler.h"
 #include "searchdaemon.h"
 #include "searchdreplication.h"
+#include "searchd_shard.h"
+#include "searchdha.h"
 #include "searchdsql.h"
 #include "sphinxint.h"
 #include "sphinxrt.h"
@@ -86,6 +88,7 @@ static int (*sph_rd_kafka_assignment) ( rd_kafka_s *, rd_kafka_topic_partition_l
 static int (*sph_rd_kafka_pause_partitions) ( rd_kafka_s *, rd_kafka_topic_partition_list_s * ) = nullptr;
 static int (*sph_rd_kafka_resume_partitions) ( rd_kafka_s *, rd_kafka_topic_partition_list_s * ) = nullptr;
 static const char * (*sph_rd_kafka_topic_name) ( const rd_kafka_topic_s * ) = nullptr;
+static int (*sph_rd_kafka_topic_partition_list_set_offset) ( rd_kafka_topic_partition_list_s *, const char *, int32_t, int64_t ) = nullptr;
 
 bool LoadKafkaLibrary ( CSphString & sError )
 {
@@ -126,6 +129,7 @@ bool LoadKafkaLibrary ( CSphString & sError )
 		"rd_kafka_pause_partitions",
 		"rd_kafka_resume_partitions",
 		"rd_kafka_topic_name",
+		"rd_kafka_topic_partition_list_set_offset",
 	};
 	void ** dFuncs[] = {
 		(void**)&sph_rd_kafka_conf_new,
@@ -157,6 +161,7 @@ bool LoadKafkaLibrary ( CSphString & sError )
 		(void**)&sph_rd_kafka_pause_partitions,
 		(void**)&sph_rd_kafka_resume_partitions,
 		(void**)&sph_rd_kafka_topic_name,
+		(void**)&sph_rd_kafka_topic_partition_list_set_offset,
 	};
 	static_assert ( sizeof(dNames)/sizeof(dNames[0])==sizeof(dFuncs)/sizeof(dFuncs[0]), "names and functions of librdkafka differ" );
 
@@ -173,7 +178,11 @@ bool LoadKafkaLibrary ( CSphString & sError )
 class KafkaSession_c
 {
 public:
-	KafkaSession_c()	{ m_tInfo->SetClientSession ( m_pSession.get() ); }
+	explicit KafkaSession_c ( const std::atomic<bool> * pStop=nullptr )
+	{
+		m_tInfo->SetClientSession ( m_pSession.get() );
+		m_tInfo->m_pStopLockWait = pStop;
+	}
 	~KafkaSession_c()	{ m_tInfo->SetClientSession ( nullptr ); }
 
 private:
@@ -194,14 +203,14 @@ public:
 	RowBuffer_i * GetBuffer() final { return nullptr; }
 };
 
-// a write to a frozen table may wait until UNFREEZE, and a consumer which waits can't be stopped
-static bool IsFrozen ( const CSphString & sTable )
+// a write to a frozen table may wait until UNFREEZE, and a consumer which waits does not poll and loses its partitions
+bool IsFrozen ( const CSphString & sTable )
 {
 	auto pServed = GetServed ( sTable );
 	return ServedDesc_t::IsMutable ( pServed ) && RIdx_T<RtIndex_i *> ( pServed )->GetNumOfLocks()>0;
 }
 
-static KafkaStore_e InsertRows ( const SqlStmt_t & tStmt, CSphString & sError )
+static KafkaStore_e InsertRows ( const SqlStmt_t & tStmt, CSphString & sError, const std::atomic<bool> * pStop=nullptr )
 {
 	if ( !tStmt.m_iRowsAffected )
 		return KafkaStore_e::STORED;
@@ -212,7 +221,7 @@ static KafkaStore_e InsertRows ( const SqlStmt_t & tStmt, CSphString & sError )
 		return KafkaStore_e::FAILED;
 	}
 
-	KafkaSession_c tSession;
+	KafkaSession_c tSession ( pStop );
 	KafkaErrorReporter_c tOut;
 	sphHandleMysqlInsert ( tOut, tStmt );
 	sError = tOut.m_sError;
@@ -341,9 +350,22 @@ static bool MakeKafkaValue ( const CSphMatch & tMatch, const CSphColumnInfo & tC
 	}
 }
 
+// a write to a table of a replication cluster has to name the cluster, as INSERT INTO cluster:table does
+static CSphString ClusterOfTable ( const CSphString & sTable )
+{
+	auto pServed = GetServed ( sTable );
+	if ( pServed )
+		return pServed->m_sCluster;
+
+	auto pDist = GetDistr ( sTable );
+	const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
+	return pShard ? pShard->m_sCluster : CSphString();
+}
+
 static SqlStmt_t EmptyReplace ( const CSphString & sTable )
 {
 	SqlStmt_t tStmt;
+	tStmt.m_sCluster = ClusterOfTable ( sTable );
 	tStmt.m_eStmt = STMT_REPLACE;
 	tStmt.m_sIndex = sTable;
 	return tStmt;
@@ -399,7 +421,7 @@ static bool ReadViewRows ( const KafkaView_t & tView, SqlStmt_t & tReplace, CSph
 }
 
 // inserts rows one at a time, so only the refused ones are left out
-static bool InsertEachRow ( const SqlStmt_t & tStmt, const std::function<void ( int, const CSphString & )> & fnRefused, CSphString & sError )
+static bool InsertEachRow ( const SqlStmt_t & tStmt, const std::function<void ( int, const CSphString & )> & fnRefused, CSphString & sError, const std::atomic<bool> * pStop )
 {
 	int iColumns = tStmt.m_dInsertValues.GetLength() / tStmt.m_iRowsAffected;
 	for ( int iRow = 0; iRow<tStmt.m_iRowsAffected; ++iRow )
@@ -411,7 +433,7 @@ static bool InsertEachRow ( const SqlStmt_t & tStmt, const std::function<void ( 
 			tRow.m_dInsertValues.Add ( tStmt.m_dInsertValues[iRow*iColumns+i] );
 		Verify ( tRow.CheckInsertIntegrity() );
 
-		KafkaStore_e eStored = InsertRows ( tRow, sError );
+		KafkaStore_e eStored = InsertRows ( tRow, sError, pStop );
 		if ( eStored==KafkaStore_e::FAILED )
 			return false;
 		if ( eStored==KafkaStore_e::VALUE_REFUSED )
@@ -535,6 +557,7 @@ KafkaConsumer_c::~KafkaConsumer_c()
 		return;
 
 	RequestStop();
+	WakeLockWaits(); // the thread may be writing to a frozen table
 	// the thread may be storing a batch in a coroutine, so don't block the worker while waiting for it
 	m_tFinished.Wait ( [] ( bool bFinished ) { return bFinished; } );
 	Threads::Join ( &m_tThread );
@@ -571,10 +594,13 @@ void KafkaConsumer_c::OnRebalance ( rd_kafka_s * pKafka, int iEvent, rd_kafka_to
 	}
 
 	sph_rd_kafka_assign ( pKafka, nullptr );
-	static_cast<KafkaConsumer_c *> ( pConsumer )->m_bRevoked = true;
+	// dropped here: the same poll may go on to return messages of the new assignment
+	auto * pThis = static_cast<KafkaConsumer_c *> ( pConsumer );
+	pThis->m_dBatch.Reset();
+	++pThis->m_iRevokes;
 }
 
-void KafkaConsumer_c::Poll ( int iTimeoutMs, CSphVector<KafkaRecord_t> & dBatch )
+void KafkaConsumer_c::Poll ( int iTimeoutMs )
 {
 	KafkaMessage_t * pMessage = sph_rd_kafka_consumer_poll ( m_pKafka, iTimeoutMs );
 	if ( !pMessage )
@@ -582,7 +608,7 @@ void KafkaConsumer_c::Poll ( int iTimeoutMs, CSphVector<KafkaRecord_t> & dBatch 
 
 	if ( !pMessage->m_iError )
 	{
-		KafkaRecord_t & tRecord = dBatch.Add();
+		KafkaRecord_t & tRecord = m_dBatch.Add();
 		tRecord.m_sTopic = sph_rd_kafka_topic_name ( pMessage->m_pTopic );
 		tRecord.m_iPartition = pMessage->m_iPartition;
 		tRecord.m_iOffset = pMessage->m_iOffset;
@@ -598,20 +624,23 @@ void KafkaConsumer_c::Poll ( int iTimeoutMs, CSphVector<KafkaRecord_t> & dBatch 
 
 void KafkaConsumer_c::Consume()
 {
-	CSphVector<KafkaRecord_t> dBatch;
 	int64_t tmLastMessage = 0;
 	int64_t tmAssigned = sphMicroTimer();
 	while ( !IsStopping() )
 	{
-		int iMessages = dBatch.GetLength();
-		Poll ( KAFKA_POLL_MS, dBatch );
-		if ( dBatch.GetLength()>iMessages )
-			tmLastMessage = sphMicroTimer();
+		// a poll made while a batch was retried may have left messages
+		if ( m_dBatch.GetLength()<m_tSettings.m_iBatch )
+		{
+			int iMessages = m_dBatch.GetLength();
+			Poll ( KAFKA_POLL_MS );
+			if ( m_dBatch.GetLength()>iMessages )
+				tmLastMessage = sphMicroTimer();
+		}
 
 		if ( m_bAssignAgain && sphMicroTimer()-tmAssigned>KAFKA_MIN_RETRY_MS*1000 )
 		{
 			// reading restarts from the committed offsets, so the messages of the batch come again
-			dBatch.Reset();
+			m_dBatch.Reset();
 			int iError = Listen();
 			if ( iError )
 				sphWarning ( "kafka source '%s': %s", GetSource().cstr(), sph_rd_kafka_err2str ( iError ) );
@@ -619,17 +648,17 @@ void KafkaConsumer_c::Consume()
 			tmAssigned = sphMicroTimer();
 		}
 
-		if ( m_bRevoked )
-		{
-			dBatch.Reset();
-			m_bRevoked = false;
-		}
-
 		// a stop drops an incomplete batch; its offsets are not committed, so it is read again
-		if ( dBatch.GetLength()>=m_tSettings.m_iBatch || ( !dBatch.IsEmpty() && sphMicroTimer()-tmLastMessage>KAFKA_PARTIAL_BATCH_MS*1000 ) )
+		if ( m_dBatch.GetLength()>=m_tSettings.m_iBatch || ( !m_dBatch.IsEmpty() && sphMicroTimer()-tmLastMessage>KAFKA_PARTIAL_BATCH_MS*1000 ) )
 		{
+			// the views read at most one batch from the buffer table
+			CSphVector<KafkaRecord_t> dBatch;
+			while ( !m_dBatch.IsEmpty() && dBatch.GetLength()<m_tSettings.m_iBatch )
+			{
+				dBatch.Add ( std::move ( m_dBatch[0] ) );
+				m_dBatch.Remove ( 0 );
+			}
 			Deliver ( dBatch );
-			dBatch.Reset();
 		}
 	}
 
@@ -666,16 +695,44 @@ void KafkaConsumer_c::WaitForRetry ( int iWaitMs )
 	if ( !sph_rd_kafka_assignment ( m_pKafka, &pPartitions ) )
 		sph_rd_kafka_pause_partitions ( m_pKafka, pPartitions );
 
-	CSphVector<KafkaRecord_t> dUnexpected;
-	for ( int64_t tmDeadline = sphMicroTimer() + iWaitMs*1000; sphMicroTimer()<tmDeadline && !IsStopping() && !m_bRevoked; )
-		Poll ( KAFKA_STOP_CHECK_MS, dUnexpected );
+	// ends at once when the partitions are taken away: messages of new ones may follow, which stay for the next batch
+	int iRevokes = m_iRevokes;
+	for ( int64_t tmDeadline = sphMicroTimer() + iWaitMs*1000; sphMicroTimer()<tmDeadline && !IsStopping() && m_iRevokes==iRevokes; )
+		Poll ( KAFKA_STOP_CHECK_MS );
 
 	if ( !pPartitions )
 		return;
 
-	if ( !m_bRevoked )
-		sph_rd_kafka_resume_partitions ( m_pKafka, pPartitions );
+	sph_rd_kafka_resume_partitions ( m_pKafka, pPartitions );
 	sph_rd_kafka_topic_partition_list_destroy ( pPartitions );
+}
+
+// commits the offsets which follow the messages of the batch, and nothing else
+void KafkaConsumer_c::Commit ( const CSphVector<KafkaRecord_t> & dBatch )
+{
+	CSphVector<const KafkaRecord_t *> dLast;
+	for ( const KafkaRecord_t & tRecord : dBatch )
+	{
+		int iLast = 0;
+		while ( iLast<dLast.GetLength() && ( dLast[iLast]->m_iPartition!=tRecord.m_iPartition || dLast[iLast]->m_sTopic!=tRecord.m_sTopic ) )
+			++iLast;
+		if ( iLast==dLast.GetLength() )
+			dLast.Add ( &tRecord );
+		else
+			dLast[iLast] = &tRecord;
+	}
+
+	rd_kafka_topic_partition_list_s * pOffsets = sph_rd_kafka_topic_partition_list_new ( dLast.GetLength() );
+	for ( const KafkaRecord_t * pRecord : dLast )
+	{
+		sph_rd_kafka_topic_partition_list_add ( pOffsets, pRecord->m_sTopic.cstr(), pRecord->m_iPartition );
+		sph_rd_kafka_topic_partition_list_set_offset ( pOffsets, pRecord->m_sTopic.cstr(), pRecord->m_iPartition, pRecord->m_iOffset+1 );
+	}
+	// asynchronous, as a synchronous commit may wait for a lost broker without a limit
+	int iError = sph_rd_kafka_commit ( m_pKafka, pOffsets, 1 );
+	sph_rd_kafka_topic_partition_list_destroy ( pOffsets );
+	if ( iError )
+		sphWarning ( "kafka source '%s': commit failed: %s", GetSource().cstr(), sph_rd_kafka_err2str ( iError ) );
 }
 
 // the offset is committed only after all destination tables have the rows
@@ -684,17 +741,15 @@ void KafkaConsumer_c::Deliver ( CSphVector<KafkaRecord_t> & dBatch )
 	CSphVector<bool> dDone ( m_tSettings.m_dViews.GetLength() );
 	dDone.ZeroVec();
 	int iRetryMs = KAFKA_MIN_RETRY_MS;
-	while ( !IsStopping() && !m_bRevoked )
+	int iRevokes = m_iRevokes;
+	while ( !IsStopping() && m_iRevokes==iRevokes )
 	{
 		CSphString sError;
 		bool bStored = false;
 		Threads::CallCoroutine ( [&] { bStored = StoreBatch ( dBatch, dDone, sError ); } );
 		if ( bStored )
 		{
-			// asynchronous, as a synchronous commit may wait for a lost broker without a limit
-			int iError = sph_rd_kafka_commit ( m_pKafka, nullptr, 1 );
-			if ( iError )
-				sphWarning ( "kafka source '%s': commit failed: %s", GetSource().cstr(), sph_rd_kafka_err2str ( iError ) );
+			Commit ( dBatch );
 			Threads::CallCoroutine ( [&] { bStored = TruncateTable ( m_tSettings.m_sBuffer, sError ); } );
 			if ( !bStored )
 				sphWarning ( "kafka source '%s': %s", GetSource().cstr(), sError.cstr() );
@@ -735,7 +790,7 @@ bool KafkaConsumer_c::LoadBuffer ( VecTraits_T<KafkaRecord_t> dRecords, CSphStri
 	if ( !TruncateTable ( m_tSettings.m_sBuffer, sError ) )
 		return false;
 
-	KafkaStore_e eStored = InsertRows ( tStmt, sError );
+	KafkaStore_e eStored = InsertRows ( tStmt, sError, &m_bStop );
 	if ( eStored!=KafkaStore_e::VALUE_REFUSED )
 		return eStored==KafkaStore_e::STORED;
 
@@ -743,7 +798,7 @@ bool KafkaConsumer_c::LoadBuffer ( VecTraits_T<KafkaRecord_t> dRecords, CSphStri
 	{
 		dRows[iRow]->m_bSkip = true;
 		WarnSkipped ( *dRows[iRow], sRefused );
-	}, sError );
+	}, sError, &m_bStop );
 }
 
 static bool IsGrouping ( const CSphQuery & tQuery )
@@ -762,7 +817,7 @@ bool KafkaConsumer_c::StoreEachMessage ( const KafkaView_t & tView, CSphVector<K
 		{
 			sphWarning ( "kafka source '%s': row %d of the batch which starts at topic '%s', partition %d, offset " INT64_FMT ": %s; the row is skipped",
 				GetSource().cstr(), iRow+1, dBatch[0].m_sTopic.cstr(), dBatch[0].m_iPartition, dBatch[0].m_iOffset, sRefused.cstr() );
-		}, sError );
+		}, sError, &m_bStop );
 	}
 
 	for ( KafkaRecord_t & tRecord : dBatch )
@@ -776,7 +831,7 @@ bool KafkaConsumer_c::StoreEachMessage ( const KafkaView_t & tView, CSphVector<K
 		if ( !LoadBuffer ( VecTraits_T<KafkaRecord_t> ( &tRecord, 1 ), sError ) || !ReadViewRows ( tView, tRows, sError ) )
 			return false;
 
-		KafkaStore_e eStored = InsertRows ( tRows, sError );
+		KafkaStore_e eStored = InsertRows ( tRows, sError, &m_bStop );
 		if ( eStored==KafkaStore_e::FAILED )
 			return false;
 		if ( eStored==KafkaStore_e::VALUE_REFUSED )
@@ -802,7 +857,7 @@ bool KafkaConsumer_c::StoreBatch ( CSphVector<KafkaRecord_t> & dBatch, CSphVecto
 		if ( !ReadViewRows ( tView, tRows, sError ) )
 			return false;
 
-		KafkaStore_e eStored = InsertRows ( tRows, sError );
+		KafkaStore_e eStored = InsertRows ( tRows, sError, &m_bStop );
 		if ( eStored==KafkaStore_e::FAILED )
 			return false;
 		if ( eStored==KafkaStore_e::VALUE_REFUSED )

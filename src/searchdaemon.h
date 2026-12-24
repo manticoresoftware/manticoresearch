@@ -1431,6 +1431,8 @@ bool CheckCommandVersion ( WORD uVer, WORD uDaemonVersion, ISphOutputBuffer & tO
 bool IsMaxedOut ();
 bool IsReadOnly ();
 void sphFormatFactors ( StringBuilder_c& dOut, const unsigned int * pFactors, bool bJson );
+// makes writers which wait for a frozen table check whether they should give up
+void WakeLockWaits();
 void sphHandleMysqlInsert ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt );
 // auto schema: an insert creates its missing table
 bool IsAutoSchemaEnabled();

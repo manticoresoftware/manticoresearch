@@ -23,6 +23,8 @@ Define the schema using Manticore field types like `int`, `float`, `text`, `json
 CREATE SOURCE <source name> [(column type, ...)] [source_options]
 ```
 
+The option `type='kafka'` is required. Options may be separated by spaces or commas, and strings may be quoted with single or double quotes.
+
 All schema keys are case-insensitive, meaning `Products`, `products`, and `PrOdUcTs` are treated the same. They are all converted to lowercase.
 
 If your field names don't match the [table, field, and attribute name syntax](../Creating_a_table/Data_types.md#Table-and-field-name-syntax) allowed in Manticore Search (for example, if they contain special characters), you must define a schema mapping. For instance, `$keyName` is a valid key in JSON but not a valid unquoted field name in Manticore Search. If you try to use invalid field names without proper mapping, Manticore will return an error and the source creation will fail.
@@ -179,6 +181,10 @@ Query OK, 2 rows affected (0.02 sec)
 ```
 
 <!-- end -->
+
+The destination table may belong to a replication cluster: the rows are then replicated as with `INSERT INTO cluster:table`.
+
+If the stored query of a view cannot be parsed, for example after an upgrade, the search daemon logs a warning with the name of the view and runs the other views.
 
 Data is transferred from Kafka to Manticore Search in batches, which are cleared after each run. For calculations across batches, such as AVG, use caution, as these may not work as expected due to batch-by-batch processing.
 

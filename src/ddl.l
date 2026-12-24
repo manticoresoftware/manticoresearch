@@ -142,6 +142,8 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*				{ YYSTOREBOUNDS; return TOK_WITH_DATA; }
 "WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*[^ \t\n\r;]	{ yyless ( 4 ); YYSTOREBOUNDS; return TOK_TABLEIDENT; }
 
+\"([^"\\]|\\.|\\\\)*\" { YYSTOREBOUNDS; lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) ); return TOK_DQUOTED_STRING; } // only for Kafka sources
+
 '([^'\\]|\\.|\\\\)*' { YYSTOREBOUNDS; pParser->m_pLastTokenStart = yytext; lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) ); return TOK_QUOTED_STRING; }
 
 \-?[0-9]+			{ YYSTOREBOUNDS; lvalp->SetValueInt ( strtoull ( yytext, NULL, 10 ), false ); return TOK_CONST_INT; }

@@ -21,6 +21,7 @@
 %token	TOK_CONST_FLOAT "float"
 %token	TOK_CONST_INT "integer"
 %token	TOK_QUOTED_STRING "string"
+%token	TOK_DQUOTED_STRING "double-quoted string"
 
 %token	TOK_ADD
 %token	TOK_ALTER
@@ -873,9 +874,14 @@ import_table:
 //////////////////////////////////////////////////////////////////////////
 // Kafka sources and materialized views
 
+source_string:
+	TOK_QUOTED_STRING
+	| TOK_DQUOTED_STRING
+	;
+
 source_column:
 	create_table_item
-	| columnident TOK_QUOTED_STRING alter_col_type
+	| columnident source_string alter_col_type
 		{
 			if ( !pParser->AddSourceColumn ( $1, $2, $3 ) )
 			{
@@ -891,17 +897,24 @@ source_column_list:
 	;
 
 source_option:
-	ident '=' TOK_QUOTED_STRING		{ pParser->AddCreateTableOption ( $1, $3 ); }
+	ident '=' source_string		{ pParser->AddCreateTableOption ( $1, $3 ); }
 	| ident '=' TOK_CONST_INT		{ pParser->AddSourceNumber ( $1, $3 ); }
 	;
 
+// a comma between options may be left out
 source_option_list:
-	// empty
+	source_option
 	| source_option_list source_option
+	| source_option_list ',' source_option
+	;
+
+opt_source_option_list:
+	// empty
+	| source_option_list
 	;
 
 create_source:
-	TOK_CREATE TOK_SOURCE ident '(' source_column_list ')' source_option_list
+	TOK_CREATE TOK_SOURCE ident '(' source_column_list ')' opt_source_option_list
 		{
 			pParser->SetKafkaStmt ( STMT_CREATE_SOURCE, KAFKA_SOURCE_PREFIX, $3 );
 		}

@@ -33,11 +33,17 @@ ALTER MATERIALIZED VIEW missing batch=1;
 
 <!-- options are checked before anything is created -->
 CREATE SOURCE s (id bigint, term text) type='kafka';
-CREATE SOURCE s (id bigint) broker_list='b:9092' topic_list='t' num_consumers='0';
-CREATE SOURCE s (id bigint) broker_list='b:9092' topic_list='t' batch='x';
-CREATE SOURCE s (id bigint) broker_list='b:9092' topic_list='t' partition_list='0,-1';
-CREATE SOURCE s (id bigint) broker_list='b:9092' topic_list='t' partition_list='0' num_consumers=2;
-CREATE SOURCE s (id bigint) broker_list='b:9092' topic_list='t' color='red';
+CREATE SOURCE s (id bigint) broker_list='b:9092' topic_list='t';
+CREATE SOURCE s (id bigint) type='rabbitmq' broker_list='b:9092' topic_list='t';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' num_consumers='0';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' batch='x';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' partition_list='0,-1';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' partition_list='0' num_consumers=2;
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' color='red';
+<!-- double quotes and commas parse: the option check is reached -->
+CREATE SOURCE s (id bigint, n "key" text) type="kafka", broker_list="b:9092", topic_list="t", color="red";
+SELECT "1";
+CREATE TABLE q (id bigint "key" );
 CREATE SOURCE invalid-source (id bigint) type='kafka';
 
 CREATE TABLE dest (id bigint, term text);

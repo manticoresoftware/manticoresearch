@@ -9,7 +9,7 @@ chmod 600 /var/lib/manticore/auth.json; chown manticore:manticore /var/lib/manti
 0
 ––– block: ../base/start-searchd –––
 ––– input –––
-MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE SOURCE s (id bigint, term text) broker_list='127.0.0.1:1' topic_list='t'" 2>&1; echo $?
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE SOURCE s (id bigint, term text) type='kafka' broker_list='127.0.0.1:1' topic_list='t'" 2>&1; echo $?
 ––– output –––
 0
 ––– input –––

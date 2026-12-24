@@ -290,9 +290,14 @@ static bool BuildConsumerSettings ( const CSphString & sName, const KafkaSource_
 		if ( tView.m_bSuspended )
 			continue;
 
+		// one broken definition must not stop the other views
 		CSphVector<SqlStmt_t> dStmt;
-		if ( !ParseViewSelect ( tView.m_sSelect, dStmt, sError ) )
-			return false;
+		CSphString sViewError;
+		if ( !ParseViewSelect ( tView.m_sSelect, dStmt, sViewError ) )
+		{
+			sphWarning ( "kafka view '%s' is not run: %s", tView.m_sName.cstr(), sViewError.cstr() );
+			continue;
+		}
 
 		KafkaView_t & tTarget = tSettings.m_dViews.Add();
 		tTarget.m_sDestination = tView.m_sDestination;
@@ -313,6 +318,7 @@ static void StopSource ( const CSphString & sName ) REQUIRES ( g_tKafkaLock )
 	for ( const auto & pConsumer : g_dKafkaConsumers )
 		if ( pConsumer->GetSource()==sName )
 			pConsumer->RequestStop();
+	WakeLockWaits();
 
 	ARRAY_FOREACH ( i, g_dKafkaConsumers )
 		if ( g_dKafkaConsumers[i]->GetSource()==sName )
@@ -371,6 +377,7 @@ void StopKafkaSources()
 		Threads::ScopedCoroMutex_t tLock ( g_tKafkaLock );
 		for ( const auto & pConsumer : g_dKafkaConsumers )
 			pConsumer->RequestStop();
+		WakeLockWaits();
 		g_dKafkaConsumers.Reset();
 	});
 }
@@ -411,6 +418,7 @@ static bool ParsePartitions ( const char * szList, CSphVector<int> & dPartitions
 
 static bool ParseSourceOptions ( const CSphVector<NameValueStr_t> & dOptions, KafkaSourceOptions_t & tOptions, CSphString & sError )
 {
+	bool bTyped = false;
 	for ( const NameValueStr_t & tOption : dOptions )
 	{
 		const CSphString & sName = tOption.m_sName;
@@ -431,7 +439,11 @@ static bool ParseSourceOptions ( const CSphVector<NameValueStr_t> & dOptions, Ka
 		{
 			if ( !ParsePartitions ( szValue, tOptions.m_dPartitions, sError ) )
 				return false;
-		} else if ( sName!="type" )
+		} else if ( sName=="type" )
+		{
+			bTyped = strcmp ( szValue, "kafka" )==0;
+			bValid = bTyped;
+		} else
 		{
 			sError.SetSprintf ( "unknown source option '%s'", sName.cstr() );
 			return false;
@@ -442,6 +454,12 @@ static bool ParseSourceOptions ( const CSphVector<NameValueStr_t> & dOptions, Ka
 			sError.SetSprintf ( "invalid value of '%s': '%s'", sName.cstr(), szValue );
 			return false;
 		}
+	}
+
+	if ( !bTyped )
+	{
+		sError = "type='kafka' is required";
+		return false;
 	}
 
 	if ( tOptions.m_sBrokers.IsEmpty() || tOptions.m_sTopics.IsEmpty() )
@@ -567,19 +585,46 @@ static bool CreateSourceTables ( const CSphString & sName, const SqlStmt_t & tSt
 	return ReplaceDocs ( tStmt.m_sIndex, tRows, sError );
 }
 
+static CSphString BufferTable ( const CSphString & sName, int iConsumer )
+{
+	CSphString sTable;
+	sTable.SetSprintf ( "%s%s_%d", KAFKA_BUFFER_PREFIX, sName.cstr(), iConsumer );
+	return sTable;
+}
+
+// the source table goes last, so a DROP which failed can be run again
 static bool DropSourceTables ( const CSphString & sName, int iConsumers, CSphString & sError )
 {
-	if ( !DropKafkaTable ( KafkaTable ( KAFKA_SOURCE_PREFIX, sName ), sError ) )
-		return false;
-
 	for ( int i = 0; i<iConsumers; ++i )
 	{
-		CSphString sFullName;
-		sFullName.SetSprintf ( "%s_%d", sName.cstr(), i );
-		if ( !DropKafkaTable ( KafkaTable ( KAFKA_BUFFER_PREFIX, sFullName ), sError ) )
+		CSphString sBuffer = BufferTable ( sName, i );
+		// DROP waits until nobody holds the table, so don't keep the pointer which GetServed() returns
+		bool bExists = !!GetServed ( sBuffer );
+		if ( bExists && !DropKafkaTable ( sBuffer, sError ) )
 			return false;
 	}
-	return true;
+	return DropKafkaTable ( KafkaTable ( KAFKA_SOURCE_PREFIX, sName ), sError );
+}
+
+// a kill between the creation of a system table and the write of its rows leaves it empty
+static bool IsEmptyTable ( const CSphString & sTable )
+{
+	auto pServed = GetServed ( sTable );
+	return ServedDesc_t::IsMutable ( pServed ) && !RIdx_T<RtIndex_i *> ( pServed )->GetStats().m_iTotalDocuments;
+}
+
+// starts again the consumers which a statement stopped, also when the statement failed
+static bool ResumeSource ( const CSphString & sName, bool bDone, CSphString & sError ) REQUIRES ( g_tKafkaLock )
+{
+	CSphString sStartError;
+	if ( RestartSource ( sName, sStartError ) )
+		return bDone;
+
+	if ( bDone )
+		sError = sStartError;
+	else
+		sphWarning ( "kafka source '%s' is not started: %s", sName.cstr(), sStartError.cstr() );
+	return false;
 }
 
 static bool CreateSource ( const CSphString & sName, const SqlStmt_t & tStmt, const CSphString & sQuery, CSphString & sError ) REQUIRES ( g_tKafkaLock )
@@ -667,7 +712,7 @@ static bool CreateView ( const CSphString & sName, const SqlStmt_t & tStmt, cons
 	CSphString sDropError;
 	if ( !DropKafkaTable ( tStmt.m_sIndex, sDropError ) )
 		sphWarning ( "kafka view '%s': %s", sName.cstr(), sDropError.cstr() );
-	return false;
+	return ResumeSource ( tView.m_sSource, false, sError );
 }
 
 static bool AlterView ( const CSphString & sName, const SqlStmt_t & tStmt, int & iAffected, CSphString & sError ) REQUIRES ( g_tKafkaLock )
@@ -679,7 +724,10 @@ static bool AlterView ( const CSphString & sName, const SqlStmt_t & tStmt, int &
 	}
 
 	if ( !GetServed ( tStmt.m_sIndex ) )
-		return true;
+	{
+		sError.SetSprintf ( "no such materialized view '%s'", sName.cstr() );
+		return false;
+	}
 
 	KafkaViewRecord_t tView;
 	if ( !ReadView ( sName, tView, sError ) )
@@ -698,52 +746,94 @@ static bool AlterView ( const CSphString & sName, const SqlStmt_t & tStmt, int &
 		return false;
 	}
 
+	CSphVector<SqlStmt_t> dStmt;
+	if ( !bSuspend && !ParseViewSelect ( tView.m_sSelect, dStmt, sError ) )
+		return false;
+
 	CSphVector<KafkaSource_t> dSources;
 	if ( !ReadSource ( tView.m_sSource, dSources, sError ) )
 		return false;
 
 	tView.m_bSuspended = bSuspend;
 	StopSource ( tView.m_sSource );
-	if ( !WriteViewRows ( tView, dSources.GetLength(), sError ) )
-		return false;
-
-	iAffected = dSources.GetLength();
-	return RestartSource ( tView.m_sSource, sError );
+	bool bWritten = WriteViewRows ( tView, dSources.GetLength(), sError );
+	if ( bWritten )
+		iAffected = dSources.GetLength();
+	return ResumeSource ( tView.m_sSource, bWritten, sError );
 }
 
-static bool DropSource ( const CSphString & sName, const SqlStmt_t & tStmt, CSphString & sError ) REQUIRES ( g_tKafkaLock )
+static bool SuspendViews ( const CSphString & sName, int iConsumers, CSphString & sError )
 {
-	if ( !GetServed ( tStmt.m_sIndex ) )
-		return true;
-
-	CSphVector<KafkaSource_t> dSources;
-	if ( !ReadSource ( sName, dSources, sError ) )
-		return false;
-
-	StopSource ( sName );
-	if ( !DropSourceTables ( sName, dSources.GetLength(), sError ) )
-		return false;
-
 	for ( KafkaViewRecord_t & tView : ReadViewsOfSource ( sName ) )
 	{
 		tView.m_bSuspended = true;
-		if ( !WriteViewRows ( tView, dSources.GetLength(), sError ) )
+		if ( !WriteViewRows ( tView, iConsumers, sError ) )
 			return false;
 	}
 	return true;
 }
 
-static bool DropView ( const CSphString & sName, const SqlStmt_t & tStmt, CSphString & sError ) REQUIRES ( g_tKafkaLock )
+// DROP SOURCE changes its views, its buffers and its own table: it must not start when one of them can't be changed
+static bool CheckSourceWritable ( const CSphString & sName, int iConsumers, CSphString & sError )
+{
+	StrVec_t dTables;
+	dTables.Add ( KafkaTable ( KAFKA_SOURCE_PREFIX, sName ) );
+	for ( int i = 0; i<iConsumers; ++i )
+		dTables.Add ( BufferTable ( sName, i ) );
+	for ( const KafkaViewRecord_t & tView : ReadViewsOfSource ( sName ) )
+		dTables.Add ( KafkaTable ( KAFKA_VIEW_PREFIX, tView.m_sName ) );
+
+	for ( const CSphString & sTable : dTables )
+		if ( IsFrozen ( sTable ) )
+		{
+			sError.SetSprintf ( "table '%s' is frozen", sTable.cstr() );
+			return false;
+		}
+	return true;
+}
+
+static bool DropSource ( const CSphString & sName, const SqlStmt_t & tStmt, int & iAffected, CSphString & sError ) REQUIRES ( g_tKafkaLock )
 {
 	if ( !GetServed ( tStmt.m_sIndex ) )
 		return true;
+
+	if ( IsEmptyTable ( tStmt.m_sIndex ) )
+	{
+		int iBuffers = 0;
+		while ( GetServed ( BufferTable ( sName, iBuffers ) ) )
+			++iBuffers;
+		return DropSourceTables ( sName, iBuffers, sError );
+	}
+
+	CSphVector<KafkaSource_t> dSources;
+	if ( !ReadSource ( sName, dSources, sError ) || !CheckSourceWritable ( sName, dSources.GetLength(), sError ) )
+		return false;
+
+	StopSource ( sName );
+	if ( !SuspendViews ( sName, dSources.GetLength(), sError ) || !DropSourceTables ( sName, dSources.GetLength(), sError ) )
+		return ResumeSource ( sName, false, sError );
+
+	iAffected = dSources.GetLength();
+	return true;
+}
+
+static bool DropView ( const CSphString & sName, const SqlStmt_t & tStmt, int & iAffected, CSphString & sError ) REQUIRES ( g_tKafkaLock )
+{
+	if ( !GetServed ( tStmt.m_sIndex ) )
+		return true;
+
+	if ( IsEmptyTable ( tStmt.m_sIndex ) )
+		return DropKafkaTable ( tStmt.m_sIndex, sError );
 
 	KafkaViewRecord_t tView;
 	if ( !ReadView ( sName, tView, sError ) )
 		return false;
 
 	StopSource ( tView.m_sSource );
-	return DropKafkaTable ( tStmt.m_sIndex, sError ) && RestartSource ( tView.m_sSource, sError );
+	bool bDropped = DropKafkaTable ( tStmt.m_sIndex, sError );
+	if ( bDropped )
+		iAffected = tView.m_dIds.GetLength();
+	return ResumeSource ( tView.m_sSource, bDropped, sError );
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -896,11 +986,11 @@ static void ModifyKafka ( RowBuffer_i & tOut, const CSphString & sName, const Sq
 		break;
 
 	case STMT_DROP_SOURCE:
-		bOk = DropSource ( sName, tStmt, sError );
+		bOk = DropSource ( sName, tStmt, iAffected, sError );
 		break;
 
 	case STMT_DROP_VIEW:
-		bOk = DropView ( sName, tStmt, sError );
+		bOk = DropView ( sName, tStmt, iAffected, sError );
 		break;
 
 	default:

@@ -93,17 +93,19 @@ private:
 	SphThread_t				m_tThread;
 	std::atomic<bool>		m_bStop { false };
 	bool					m_bAssignAgain = false;
-	bool					m_bRevoked = false;
+	int						m_iRevokes = 0;	// how often partitions were taken away
+	CSphVector<KafkaRecord_t>	m_dBatch;	// messages polled and not yet delivered
 	// not a timed wait, as timers do not run during the shutdown
 	Threads::Coro::Waitable_T<bool>	m_tFinished { false };
 
 	int		Listen();	// subscribes to the topics or assigns the partitions; returns a librdkafka error code
 	static void OnRebalance ( rd_kafka_s * pKafka, int iEvent, rd_kafka_topic_partition_list_s * pPartitions, void * pConsumer );
-	void	Poll ( int iTimeoutMs, CSphVector<KafkaRecord_t> & dBatch );
+	void	Poll ( int iTimeoutMs );	// adds a message to m_dBatch
 	void	Consume();
 	void	Close();
 	void	WaitForRetry ( int iWaitMs );
 	void	Deliver ( CSphVector<KafkaRecord_t> & dBatch );
+	void	Commit ( const CSphVector<KafkaRecord_t> & dBatch );
 	bool	StoreBatch ( CSphVector<KafkaRecord_t> & dBatch, CSphVector<bool> & dDone, CSphString & sError ) const;
 	bool	StoreEachMessage ( const KafkaView_t & tView, CSphVector<KafkaRecord_t> & dBatch, CSphString & sError ) const;
 	bool	LoadBuffer ( VecTraits_T<KafkaRecord_t> dRecords, CSphString & sError ) const;
@@ -112,6 +114,9 @@ private:
 };
 
 bool LoadKafkaLibrary ( CSphString & sError );
+
+// a local table under FREEZE or BACKUP
+bool IsFrozen ( const CSphString & sTable );
 
 // columns of a local table, each with its own name as the message key
 bool GetKafkaColumns ( const CSphString & sTable, CSphVector<KafkaColumn_t> & dColumns, CSphString & sError );

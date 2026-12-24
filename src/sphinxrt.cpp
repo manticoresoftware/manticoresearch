@@ -1560,18 +1560,20 @@ public:
 	}
 
 	// sleep and return true when state is enabled.
-	// sleep and return false if index's shutdown happened, or the daemon shuts down while the state is locked.
-	bool WaitEnabledOrShutdown () const noexcept
+	// sleep and return false if index's shutdown happened, or the daemon shuts down while the state is locked,
+	// or the writer is told to stop (pStop; NotifyWaiters() makes a sleeping one look at it).
+	bool WaitEnabledOrShutdown ( const std::atomic<bool> * pStop=nullptr ) const noexcept
 	{
+		auto fnGiveUp = [pStop] { return sphInterrupted() || ( pStop && *pStop ); };
 		while (true) {
 			auto tVal = m_tValue.WaitForMs ( [&] ( const Value_t& tVal ) {
-				if ( tVal.m_bShutdown || sphInterrupted() )
+				if ( tVal.m_bShutdown || fnGiveUp() )
 					return true;
 				if ( tVal.m_eValue!=States_e::ENABLED )
 					return false;
 				return tVal.m_iDisabledCounter==0;
 			}, 10000 ); // time doesn't matter, as shutdown abandons all timers
-			if ( tVal.m_bShutdown || sphInterrupted() || tVal.m_iDisabledCounter==0 )
+			if ( tVal.m_bShutdown || fnGiveUp() || tVal.m_iDisabledCounter==0 )
 				return !tVal.m_bShutdown && tVal.m_iDisabledCounter==0;
 		}
 	}
@@ -4011,7 +4013,7 @@ int RtIndex_c::ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist )
 				if ( bNeedWait )
 				{
 					bNeedWait = false;
-					bEnabled = m_tSaving.WaitEnabledOrShutdown();
+					bEnabled = m_tSaving.WaitEnabledOrShutdown ( session::GetStopLockWait() );
 				}
 				return bEnabled;
 			});

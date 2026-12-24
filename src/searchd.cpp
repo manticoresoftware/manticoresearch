@@ -6888,6 +6888,13 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 		}
 	}
 
+	CSphString sError;
+	if ( bShowFields && !FilterShowRows ( dOut, tStmt, "SHOW COLUMNS", sError ) )
+	{
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( bFullColumns )
 		SendFullColumns ( tOut, dOut );
 	else
@@ -6986,7 +6993,14 @@ void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 	if ( pStmt->m_sShowDb=="information_schema" )
 		HandleShowSchemaTables ( tOut, *pStmt );
 	else
-		SendTables ( tOut, pStmt->m_sStringParam, GetVisibleTables ( pStmt->m_iIntParam==1 ) );
+	{
+		CSphVector<VisibleTable_t> dTables = GetVisibleTables ( pStmt->m_iIntParam==1 );
+		CSphString sError;
+		if ( !FilterShowTables ( dTables, *pStmt, sError ) )
+			tOut.Error ( sError.cstr() );
+		else
+			SendTables ( tOut, pStmt->m_sStringParam, dTables );
+	}
 }
 
 void SendTables ( RowBuffer_i & tOut, const CSphString & sLike, const VecTraits_T<VisibleTable_t> & dTables )
@@ -7007,11 +7021,21 @@ bool DescribeTableColumns ( VectorLike & dOut, const CSphString & sTable )
 	}
 
 	auto pDistr = GetDistr ( sTable );
-	auto pShard = pDistr ? AsShard ( pDistr.Ptr() ) : nullptr;
-	if ( !pShard )
+	if ( !pDistr )
 		return false;
 
-	DescribeLocalSchema ( dOut, pShard->m_tSchema, true );
+	if ( auto pShard = AsShard ( pDistr.Ptr() ) )
+	{
+		DescribeLocalSchema ( dOut, pShard->m_tSchema, true );
+		return true;
+	}
+
+	// a distributed table has the columns of its parts; only a local one can tell them without a request
+	auto pLocal = pDistr->m_dLocal.IsEmpty() ? cServedIndexRefPtr_c() : GetServed ( pDistr->m_dLocal.First() );
+	if ( !pLocal )
+		return false;
+
+	DescribeLocalSchema ( dOut, RIdx_c(pLocal)->GetMatchSchema(), true );
 	return true;
 }
 
@@ -11575,54 +11599,6 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 }
 
 
-void HandleMysqlShowCollations ( RowBuffer_i & tOut )
-{
-	// MySQL Connector/J really expects an answer here
-	// field packets
-	tOut.HeadBegin ();
-	tOut.HeadColumn ( "Collation" );
-	tOut.HeadColumn ( "Charset" );
-	tOut.HeadColumn ( "Id", MYSQL_COL_LONGLONG );
-	tOut.HeadColumn ( "Default" );
-	tOut.HeadColumn ( "Compiled" );
-	tOut.HeadColumn ( "Sortlen" );
-	tOut.HeadEnd();
-
-	// data packets
-	tOut.PutString ( "utf8_general_ci" );
-	tOut.PutString ( "utf8" );
-	tOut.PutInt64 ( 33 );
-	tOut.PutString ( "Yes" );
-	tOut.PutString ( "Yes" );
-	tOut.PutString ( "1" );
-	tOut.Commit();
-
-	// done
-	tOut.Eof();
-}
-
-void HandleMysqlShowCharacterSet ( RowBuffer_i & tOut )
-{
-	// MySQL Connector/J really expects an answer here
-	// field packets
-	tOut.HeadBegin ();
-	tOut.HeadColumn ( "Charset" );
-	tOut.HeadColumn ( "Description" );
-	tOut.HeadColumn ( "Default collation" );
-	tOut.HeadColumn ( "Maxlen" );
-	tOut.HeadEnd();
-
-	// data packets
-	tOut.PutString ( "utf8" );
-	tOut.PutString ( "UTF-8 Unicode" );
-	tOut.PutString ( "utf8_general_ci" );
-	tOut.PutString ( "3" );
-	tOut.Commit();
-
-	// done
-	tOut.Eof();
-}
-
 const char * sphCollationToName ( ESphCollation eColl )
 {
 	switch ( eColl )
@@ -11730,7 +11706,7 @@ void HandleMysqlShowVariables ( RowBuffer_i & dRows, const SqlStmt_t & tStmt )
 	}
 
 	CSphString sError;
-	if ( !FilterShowVariables ( dTable, tStmt, sError ) )
+	if ( !FilterShowRows ( dTable, tStmt, "SHOW VARIABLES", sError ) )
 	{
 		dRows.Error ( sError.cstr() );
 		return;
@@ -13928,11 +13904,11 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_SHOW_COLLATION:
-		HandleMysqlShowCollations ( tOut );
+		HandleShowCollation ( tOut, *pStmt );
 		return true;
 
 	case STMT_SHOW_CHARACTER_SET:
-		HandleMysqlShowCharacterSet ( tOut );
+		HandleShowCharacterSet ( tOut, *pStmt );
 		return true;
 
 	case STMT_SHOW_QUERIES:
@@ -13948,7 +13924,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_SHOW_CHARSET:
-		HandleShowCharset ( tOut );
+		HandleShowCharset ( tOut, *pStmt );
 		return true;
 
 	case STMT_SHOW_FULL_TABLES:

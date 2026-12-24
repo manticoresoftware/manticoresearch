@@ -62,16 +62,27 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 
 %%
 
-"/*"         		{ BEGIN(ccomment); }
-<ccomment>"*/"		{ BEGIN(INITIAL); return TOK_COMMENT; }
-<ccomment>[^*\n]+
-<ccomment>"*"[^/]
-<ccomment>"\n"
+"/*"         		{ pParser->m_bGotComment = true; BEGIN(ccomment); }
+<ccomment>"*/"		{ BEGIN(INITIAL); }
+<ccomment>[^*]+
+<ccomment>"*"
 
-^"--"         		{ BEGIN(acomment); }
-<acomment>"\n"		{ BEGIN(INITIAL); return TOK_COMMENT; }
-<acomment><<EOF>>   { BEGIN(INITIAL); return TOK_COMMENT; }
-<acomment>[^*\n]+
+^"--"         		{ pParser->m_bGotComment = true; BEGIN(acomment); }
+<acomment>"\n"		{ BEGIN(INITIAL); }
+<acomment><<EOF>>   { BEGIN(INITIAL); yyterminate(); }
+<acomment>[^\n]+
+
+"@@SESSION"			{ STORE_BOUNDS; return TOK_SESSION_VAR; }
+\"([^"\\\n]|\\.)*\"	{ STORE_BOUNDS; return TOK_QUOTED_STRING; }
+"!="				{ STORE_BOUNDS; return TOK_NE; }
+"<>"				{ STORE_BOUNDS; return TOK_NE; }
+"<="				{ STORE_BOUNDS; return TOK_LTE; }
+">="				{ STORE_BOUNDS; return TOK_GTE; }
+"AND"				{ STORE_BOUNDS; return TOK_AND; }
+"OR"				{ STORE_BOUNDS; return TOK_OR; }
+"COLLATION"			{ STORE_BOUNDS; return TOK_COLLATION; }
+"DISTINCT"			{ STORE_BOUNDS; return TOK_DISTINCT; }
+"SELECT"			{ STORE_BOUNDS; return TOK_SELECT; }
 
 '	                { Q_START; BEGIN (QSTR); }
 <QSTR>[^'\n\\]+
@@ -138,6 +149,7 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 `{ID}:{ID}`			{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_TABLE_IDENT; } // specific for table names
 `{ID}.{ID}`			{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_TABLE_IDENT; }
 `{ID}:{ID}.{ID}`	{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_TABLE_IDENT; }
+`[^`\n]+`			{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_QUOTED_NAME; }
 
 {SPACE}+
 .					{  return yytext[0]; }

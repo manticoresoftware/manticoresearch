@@ -579,6 +579,13 @@ GenericTableIndex_c::GenericTableIndex_c()
 	: CSphIndexStub ( "dynamic", nullptr )
 {}
 
+const CSphSourceStats & GenericTableIndex_c::GetStats () const
+{
+	static const CSphSourceStats tUnknown = [] { CSphSourceStats tStats; tStats.m_iTotalDocuments = INT_MAX; return tStats; }();
+	return tUnknown;
+}
+
+
 bool GenericTableIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery,
 		const VecTraits_T<ISphMatchSorter *> & dAllSorters, const CSphMultiQueryArgs &tArgs ) const
 {

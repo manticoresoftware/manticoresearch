@@ -1917,6 +1917,8 @@ void SqlParser_c::AddItem ( SqlNode_t * pExpr, ESphAggrFunc eAggrFunc, SqlNode_t
 	FixupLastBacktick ( pExpr );
 	tItem.m_sExpr.SetBinary ( m_pBuf + pExpr->m_iStart, pExpr->m_iEnd - pExpr->m_iStart );
 	sphColumnToLowercase ( const_cast<char *>( tItem.m_sExpr.cstr() ) );
+	if ( tItem.m_sExpr=="schema()" )	// MySQL has both names; SCHEMA is not a function name, a column may have it
+		tItem.m_sExpr = "database()";
 	tItem.m_eAggrFunc = eAggrFunc;
 	tItem.m_tAggrSettings.m_eAggrFunc = ToExtendedAggr ( eAggrFunc );
 	AutoAlias ( tItem, pStart?pStart:pExpr, pEnd?pEnd:pExpr );
@@ -3359,6 +3361,22 @@ bool SqlParser_c::SetJoin ( const SqlNode_t & tIdx )
 
 bool SqlParser_c::AddOnFilter ( const SqlNode_t & tAttr1, const SqlNode_t & tAttr2, int iTypeCast )
 {
+	// WHERE table_schema = DATABASE(), a common condition of MySQL clients: the right side is not a column
+	if ( !m_bJoinParseMode && iTypeCast<0 )
+	{
+		CSphString sCall;
+		ToString ( sCall, tAttr2 ).ToLower();
+		if ( sCall=="database()" || sCall=="schema()" )
+		{
+			CSphFilterSettings * pFilter = AddFilter ( tAttr1, SPH_FILTER_STRING );
+			if ( !pFilter )
+				return false;
+
+			pFilter->m_dStrings.Add ( "Manticore" );
+			return true;
+		}
+	}
+
 	if ( !m_bJoinParseMode )
 	{
 		*m_pParseError = "Unable to parse join filter outside of JOIN ON clause";
@@ -3443,6 +3461,7 @@ bool SqlParser_c::SetLimit ( int64_t iOffset, int64_t iLimit )
 
 	m_pQuery->m_iOffset = (int)iOffset;
 	m_pQuery->m_iLimit = (int)iLimit;
+	m_pQuery->m_bExplicitLimit = true;
 	return true;
 }
 

@@ -33,7 +33,7 @@ bool DescribeTableColumns ( VectorLike & dOut, const CSphString & sTable );
 
 void HandleShowVersion ( RowBuffer_i & tOut );
 void HandleShowEngines ( RowBuffer_i & tOut );
-void HandleShowCharset ( RowBuffer_i & tOut );
+void HandleShowCharset ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 void HandleShowFullTables ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 void HandleShowOpenTables ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 void HandleShowTableStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
@@ -41,5 +41,16 @@ void HandleShowTableStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 /// send rows of SHOW FIELDS in the shape of SHOW FULL COLUMNS
 void SendFullColumns ( RowBuffer_i & tOut, const VectorLike & dFields );
 
-/// apply WHERE Variable_name|Value = '..' | IN (..) to the rows of SHOW VARIABLES
-bool FilterShowVariables ( VectorLike & dVariables, const SqlStmt_t & tStmt, CSphString & sError );
+/// apply the WHERE of a SHOW statement to the rows of a reply; szShow names the statement in the error
+bool FilterShowRows ( VectorLike & dRows, const SqlStmt_t & tStmt, const char * szShow, CSphString & sError );
+
+/// WHERE of a SHOW statement: check the columns it names, then test each row (values in the order of the columns)
+bool CheckShowWhere ( const SqlStmt_t & tStmt, const VecTraits_T<CSphString> & dColumns, const char * szShow, CSphString & sError );
+bool MatchShowRow ( const SqlStmt_t & tStmt, const VecTraits_T<CSphString> & dColumns, const VecTraits_T<CSphString> & dRow );
+StrVec_t ShowColumns ( std::initializer_list<const char *> dNames );
+
+/// keep the tables which pass the WHERE of SHOW TABLES
+bool FilterShowTables ( CSphVector<VisibleTable_t> & dTables, const SqlStmt_t & tStmt, CSphString & sError );
+
+void HandleShowCharacterSet ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
+void HandleShowCollation ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );

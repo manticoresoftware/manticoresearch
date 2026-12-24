@@ -73,7 +73,16 @@
 %token	TOK_WHERE
 %token	TOK_WITH
 %token	TOK_WRITE
-%token	TOK_COMMENT
+%token	TOK_AND
+%token	TOK_COLLATION
+%token	TOK_DISTINCT
+%token	TOK_GTE
+%token	TOK_LTE
+%token	TOK_NE
+%token	TOK_OR
+%token	TOK_QUOTED_NAME
+%token	TOK_SELECT
+%token	TOK_SESSION_VAR
 
 %{
 
@@ -89,7 +98,13 @@
 %%
 
 statement:
+	statement_body
+	| statement_body ';'		// HTTP requests keep it
+	;
+
+statement_body:
 	set_global_stmt
+	| set_session_variable
 	| flush_tables
 	| unlock_tables
 	| lock_tables
@@ -97,12 +112,11 @@ statement:
 	| savepoint_sp
 	| show_fields
 	| show_sharding
-	| show_triggers
 	| show_replies
 	| show_tables
 	| show_statements
 	| create_database
-	| comments
+	| select_files
 	;
 
 //////////////////////////////////////////////////////////////////////////
@@ -116,12 +130,17 @@ ident:
 	| TOK_ENGINES | TOK_EVENTS | TOK_FULL | TOK_FUNCTION | TOK_IN
 	| TOK_INDEX | TOK_INDEXES | TOK_KEYS | TOK_OPEN | TOK_PRIVILEGES | TOK_PROCEDURE | TOK_PROCESSLIST
 	| TOK_QUERIES | TOK_SCHEMAS | TOK_VARIABLES | TOK_VERSION | TOK_WHERE
+	| TOK_AND | TOK_OR | TOK_COLLATION
 	; // no TOK_SESSION, no TOK_GLOBAL
 
 //////////////////////////////////////////////////////////////////////////
 param_ident: ident;
 savepoint_ident: ident;
-database_ident: ident;
+database_ident:
+	ident
+	| TOK_QUOTED_NAME		// as `abc def`
+	| TOK_TABLE_IDENT		// as `my-db`
+	;
 table_db_ident:
 	ident
 	| ident '.' ident { TRACK_BOUNDS ( $$, $1, $3 ); }
@@ -196,6 +215,39 @@ set_global_stmt:
 		}
 	;
 
+// SET @@session.name = <any expression>, ...: accepted without effect, so the rest is not read
+set_session_variable:
+	TOK_SET TOK_SESSION_VAR
+		{
+			pParser->DefaultOk();
+			YYACCEPT;
+		}
+	;
+
+//////////////////////////////////////////////////////////////////////////
+
+// information_schema.files is always empty, so any condition on it gives the same reply. mysqldump asks it
+// with subqueries which the main grammar does not have; only the column names are needed from such a query
+select_files:
+	TOK_SELECT opt_distinct file_columns TOK_FROM ident '.' ident TOK_WHERE
+		{
+			if ( !pParser->IsDb ( $5, "information_schema" ) || !pParser->IsDb ( $7, "files" ) )
+				YYERROR;
+			pParser->DefaultOk();
+			YYACCEPT;
+		}
+	;
+
+opt_distinct:
+	// empty
+	| TOK_DISTINCT
+	;
+
+file_columns:
+	ident				{ pParser->m_pStmt->m_dInsertSchema.Add ( pParser->StrFromNode ( $1 ) ); }
+	| file_columns ',' ident	{ pParser->m_pStmt->m_dInsertSchema.Add ( pParser->StrFromNode ( $3 ) ); }
+	;
+
 //////////////////////////////////////////////////////////////////////////
 
 flush_tables:
@@ -233,7 +285,7 @@ list_locked:
 	| list_locked ',' lock_table
 
 lock_table:
-	table_ident read_or_write opt_comment
+	table_ident read_or_write
 		{
 			pParser->AddStrval ( pParser->m_pStmt->m_dInsertValues, $1 );
 		}
@@ -254,13 +306,6 @@ opt_local:
 	// empty
 	| TOK_LOCAL
 	;
-
-opt_comment:
-	// empty
-	| comment
-	;
-
-//////////////////////////////////////////////////////////////////////////
 
 use_database:
 	TOK_USE database_ident
@@ -284,13 +329,13 @@ fields_or_columns:
 	;
 
 show_fields:
-	TOK_SHOW fields_or_columns TOK_FROM table_ident like_filter
+	TOK_SHOW fields_or_columns from_or_in table_ident opt_from_db show_filter
 		{
 			pParser->SetIndex ($4);
 			pParser->m_pStmt->m_eStmt = STMT_DESCRIBE;
 			pParser->m_pStmt->m_iIntParam = -2; // indicates we want show fields from
 		}
-	| TOK_SHOW TOK_FULL fields_or_columns TOK_FROM table_ident opt_from_db like_filter
+	| TOK_SHOW TOK_FULL fields_or_columns from_or_in table_ident opt_from_db show_filter
 		{
 			pParser->SetIndex ($5);
 			pParser->m_pStmt->m_eStmt = STMT_DESCRIBE;
@@ -298,9 +343,13 @@ show_fields:
 		}
 	;
 
+from_or_in:
+	TOK_FROM | TOK_IN
+	;
+
 opt_from_db:
 	// empty
-	| TOK_FROM database_ident		{ pParser->ToString ( pParser->m_pStmt->m_sShowDb, $2 ); }
+	| from_or_in database_ident		{ pParser->ToString ( pParser->m_pStmt->m_sShowDb, $2 ); }
 	;
 
 show_sharding:
@@ -320,34 +369,39 @@ show_sharding:
 
 //////////////////////////////////////////////////////////////////////////
 
-show_triggers:
-	TOK_SHOW TOK_TRIGGERS like_filter
+// statements of MySQL clients where the reply does not depend on the tail, mostly about things that Manticore does not have
+show_replies:
+	show_reply_head ignored_tail
+	;
+
+ignored_tail:
+	like_filter
+	| TOK_WHERE		{ YYACCEPT; }
+	;
+
+show_reply_head:
+	TOK_SHOW TOK_ENGINES		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_ENGINES; }	// its one row, whatever follows
+	| TOK_SHOW TOK_TRIGGERS
 		{
 			pParser->DefaultOk({"Trigger","Event","Table","Statement","Timing","Created"});
 		}
-	| TOK_SHOW TOK_TRIGGERS TOK_FROM database_ident
+	| TOK_SHOW TOK_TRIGGERS from_or_in database_ident
 		{
 			pParser->DefaultOk({"Trigger","Event","Table","Statement","Timing","Created","sql_mode","Definer","character_set_client","collation_connection","Database Collation"});
 		}
-	;
-
-//////////////////////////////////////////////////////////////////////////
-
-// statements of MySQL clients about things that Manticore does not have
-show_replies:
-	TOK_SHOW TOK_EVENTS TOK_FROM database_ident
+	| TOK_SHOW TOK_EVENTS opt_from_db
 		{
 			pParser->DefaultOk({"Db","Name","Definer","Time zone","Type","Execute at","Interval value","Interval field","Starts","Ends","Status","Originator","character_set_client","collation_connection","Database Collation"});
 		}
-	| TOK_SHOW function_or_procedure TOK_STATUS like_filter
+	| TOK_SHOW function_or_procedure TOK_STATUS
 		{
 			pParser->DefaultOk({"Db","Name","Type","Definer","Modified","Created","Security_type","Invoker","Comment","character_set_client","collation_connection","Database Collation"});
 		}
-	| TOK_SHOW TOK_GLOBAL TOK_STATUS like_filter	{ pParser->DefaultOk({"Variable_name","Value"}); }
-	| TOK_SHOW TOK_SESSION TOK_STATUS like_filter	{ pParser->DefaultOk({"Variable_name","Value"}); }
-	| TOK_SHOW TOK_FULL TOK_PROCESSLIST				{ pParser->DefaultOk({"Id","User","Host","db","Command","Time","State","Info"}); }
-	| TOK_SHOW TOK_PRIVILEGES						{ pParser->DefaultOk({"Privilege","Context","Comment"}); }
-	| TOK_SHOW index_or_keys TOK_FROM table_ident opt_from_db
+	| TOK_SHOW TOK_GLOBAL TOK_STATUS		{ pParser->DefaultOk({"Variable_name","Value"}); }
+	| TOK_SHOW TOK_SESSION TOK_STATUS		{ pParser->DefaultOk({"Variable_name","Value"}); }
+	| TOK_SHOW TOK_FULL TOK_PROCESSLIST		{ pParser->DefaultOk({"Id","User","Host","db","Command","Time","State","Info"}); }
+	| TOK_SHOW TOK_PRIVILEGES				{ pParser->DefaultOk({"Privilege","Context","Comment"}); }
+	| TOK_SHOW index_or_keys from_or_in table_ident opt_from_db
 		{
 			pParser->DefaultOk({"Table","Non_unique","Key_name","Column_name","Collation","Null"});
 		}
@@ -364,15 +418,15 @@ index_or_keys:
 //////////////////////////////////////////////////////////////////////////
 
 show_tables:
-	TOK_SHOW TOK_FULL TOK_TABLES opt_from_db like_filter opt_show_where
+	TOK_SHOW TOK_FULL TOK_TABLES opt_from_db show_filter
 		{
 			pParser->m_pStmt->m_eStmt = STMT_SHOW_FULL_TABLES;
 		}
-	| TOK_SHOW TOK_OPEN TOK_TABLES opt_from_db like_filter
+	| TOK_SHOW TOK_OPEN TOK_TABLES opt_from_db show_filter
 		{
 			pParser->m_pStmt->m_eStmt = STMT_SHOW_OPEN_TABLES;
 		}
-	| TOK_SHOW TOK_TABLES TOK_FROM database_ident like_filter
+	| TOK_SHOW TOK_TABLES from_or_in database_ident show_filter
 		{
 			if ( pParser->IsDb ( $4, "information_schema" ) )
 				pParser->m_pStmt->m_sShowDb = "information_schema";
@@ -380,7 +434,11 @@ show_tables:
 				YYERROR;
 			pParser->m_pStmt->m_eStmt = STMT_SHOW_TABLES;
 		}
-	| TOK_SHOW TOK_TABLE TOK_STATUS TOK_FROM table_status_of like_filter
+	| TOK_SHOW TOK_TABLES TOK_WHERE show_conditions
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_TABLES;
+		}
+	| TOK_SHOW TOK_TABLE TOK_STATUS from_or_in table_status_of show_filter
 		{
 			pParser->ToString ( pParser->m_pStmt->m_sShowDb, $5 );
 			pParser->m_pStmt->m_eStmt = STMT_SHOW_TABLE_STATUS;
@@ -399,22 +457,55 @@ show_statements:
 	TOK_SHOW TOK_QUERIES		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_QUERIES; }
 	| TOK_SHOW TOK_VERSION		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_VERSION; }
 	| TOK_SHOW TOK_SCHEMAS		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_DATABASES; }
-	| TOK_SHOW TOK_ENGINES		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_ENGINES; }
-	| TOK_SHOW TOK_CHARSET		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_CHARSET; }
-	| TOK_SHOW global_or_session TOK_VARIABLES TOK_WHERE show_condition
+	| TOK_SHOW TOK_CHARSET show_filter		{ pParser->m_pStmt->m_eStmt = STMT_SHOW_CHARSET; }
+	| TOK_SHOW TOK_CHARACTER TOK_SET show_filter	{ pParser->m_pStmt->m_eStmt = STMT_SHOW_CHARACTER_SET; }
+	| TOK_SHOW TOK_COLLATION show_filter	{ pParser->m_pStmt->m_eStmt = STMT_SHOW_COLLATION; }
+	| TOK_SHOW global_or_session TOK_VARIABLES TOK_WHERE show_conditions
 		{
 			pParser->m_pStmt->m_eStmt = STMT_SHOW_VARIABLES;
 		}
 	;
 
+//////////////////////////////////////////////////////////////////////////
+
+// conditions on the columns of a SHOW reply
+show_filter:
+	like_filter opt_show_where
+	;
+
 opt_show_where:
 	// empty
-	| TOK_WHERE show_condition
+	| TOK_WHERE show_conditions
+	;
+
+// AND binds tighter than OR, so a list is enough
+show_conditions:
+	show_condition
+	| show_conditions TOK_AND show_condition
+	| show_conditions TOK_OR { pParser->NextShowOr(); } show_condition
 	;
 
 show_condition:
-	ident '=' show_value			{ pParser->ToString ( pParser->m_pStmt->m_sShowWhereColumn, $1 ).Unquote(); }
-	| ident TOK_IN '(' show_values ')'	{ pParser->ToString ( pParser->m_pStmt->m_sShowWhereColumn, $1 ).Unquote(); }
+	show_column show_operator show_value				{ pParser->AddShowCondition ( $1, ShowOp_e($2.m_iType) ); }
+	| show_column TOK_LIKE show_value					{ pParser->AddShowCondition ( $1, ShowOp_e::LIKE ); }
+	| show_column TOK_NOT TOK_LIKE show_value			{ pParser->AddShowCondition ( $1, ShowOp_e::NOT_LIKE ); }
+	| show_column TOK_IN '(' show_values ')'			{ pParser->AddShowCondition ( $1, ShowOp_e::EQ ); }
+	| show_column TOK_NOT TOK_IN '(' show_values ')'	{ pParser->AddShowCondition ( $1, ShowOp_e::NE ); }
+	;
+
+show_column:
+	ident
+	| TOK_QUOTED_NAME
+	| TOK_TABLE_IDENT		// as `Default collation`
+	;
+
+show_operator:
+	'='				{ $$.m_iType = (int)ShowOp_e::EQ; }
+	| TOK_NE		{ $$.m_iType = (int)ShowOp_e::NE; }
+	| '<'			{ $$.m_iType = (int)ShowOp_e::LT; }
+	| '>'			{ $$.m_iType = (int)ShowOp_e::GT; }
+	| TOK_LTE		{ $$.m_iType = (int)ShowOp_e::LTE; }
+	| TOK_GTE		{ $$.m_iType = (int)ShowOp_e::GTE; }
 	;
 
 show_values:
@@ -423,7 +514,14 @@ show_values:
 	;
 
 show_value:
-	TOK_QUOTED_STRING		{ pParser->m_pStmt->m_dCallStrings.Add ( pParser->ToStringUnescape ( $1 ) ); }
+	TOK_QUOTED_STRING		{ pParser->AddShowValue ( pParser->ToStringUnescape ( $1 ) ); }
+	| TOK_IDENT				{ pParser->AddShowValue ( pParser->StrFromNode ( $1 ) ); }
+	| const_int				// a number has no place in the query, only the value
+		{
+			CSphString sNumber;
+			sNumber.SetSprintf ( INT64_FMT, $1.GetValueInt() );
+			pParser->AddShowValue ( std::move ( sNumber ) );
+		}
 	;
 
 like_filter:
@@ -433,7 +531,7 @@ like_filter:
 
 
 create_database:
-	TOK_CREATE TOK_DATABASE opt_comments database_name opt_database_options
+	TOK_CREATE TOK_DATABASE database_name opt_database_options
 		{
     		pParser->DefaultOk();
     	}
@@ -450,9 +548,9 @@ opt_database_options:
 	;
 
 database_option:
-	comment
-	| opt_default character_set opt_equal charset_name
+	opt_default character_set opt_equal charset_name
 	| opt_default TOK_COLLATE opt_equal charset_name
+	| opt_default TOK_IDENT opt_equal charset_name		// as ENCRYPTION='N'
 	;
 
 character_set:
@@ -475,22 +573,6 @@ charset_name:
 	| TOK_QUOTED_STRING
 	;
 
-opt_comments:
-	// empty
-	| comments
-	;
-
-comment:
-	TOK_COMMENT
-		{
-    		pParser->Comment($1);
-    	}
-    ;
-
-comments:
-	comments comment
-	| comment
-	;
 %%
 
 #if _WIN32

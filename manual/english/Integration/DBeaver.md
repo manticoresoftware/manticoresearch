@@ -38,6 +38,8 @@ In `information_schema.columns` the columns `data_type` and `column_type` hold M
 
 `SELECT DISTINCT` of one or more columns works on `information_schema` tables only; it is the same as `GROUP BY` over those columns. `SELECT * FROM mysql.user` returns an empty result, so the users of Manticore are never listed there.
 
+MySQL clients can also use the usual forms of their statements: comments, `WHERE table_schema = DATABASE()`, `LIKE` and `WHERE` in `SHOW` statements (for example `SHOW COLUMNS FROM t WHERE Field='a'`), and `SET @@session.name = value`, which is accepted and changes nothing. A `SELECT` from `information_schema` without `LIMIT` returns all rows.
+
 Some MySQL data types are not currently supported by Manticore and, therefore, cannot be used when creating a new table with DBeaver. Also, a few of the supported data types are converted to the most similar Manticore types with type precision being ignored in such conversion. Below is the list of supported MySQL data types as well as the Manticore types they are mapped to:
 
 - `BIGINT UNSIGNED` => `bigint`

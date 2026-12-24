@@ -28,6 +28,9 @@ class GenericTableIndex_c : public CSphIndexStub
 {
 public:
 	GenericTableIndex_c ();
+
+	// the rows are not counted before they are read, so only the query limits max_matches
+	const CSphSourceStats & GetStats () const final;
 	bool MultiQuery ( CSphQueryResult & , const CSphQuery & , const VecTraits_T<ISphMatchSorter *> &, const CSphMultiQueryArgs & ) const final;
 
 private:

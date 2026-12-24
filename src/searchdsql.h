@@ -297,6 +297,17 @@ private:
 
 namespace DebugCmd { struct DebugCommand_t; }
 
+/// comparisons of the columns of a SHOW reply; IN and NOT IN are EQ and NE with several values
+enum class ShowOp_e { EQ, NE, LT, GT, LTE, GTE, LIKE, NOT_LIKE };
+
+struct ShowCondition_t
+{
+	CSphString	m_sColumn;
+	ShowOp_e	m_eOp = ShowOp_e::EQ;
+	bool		m_bOr = false;	///< joined to the conditions before it by OR, not AND
+	StrVec_t	m_dValues;
+};
+
 /// parsing result
 /// one day, we will start subclassing this
 struct SqlStmt_t
@@ -386,9 +397,9 @@ public:
 
 	int						m_iSelectDistinct = -1;	///< position of DISTINCT of SELECT DISTINCT in the query
 
-	// SHOW ... [FROM db] WHERE column = .. | IN (..); the values are in m_dCallStrings
+	// SHOW ... [FROM db] [WHERE ...]
 	CSphString				m_sShowDb;
-	CSphString				m_sShowWhereColumn;
+	CSphVector<ShowCondition_t>	m_dShowWhere;
 
 	// SHOW THREADS specific
 	int						m_iThreadsCols = -1;

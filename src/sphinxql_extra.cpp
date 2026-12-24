@@ -33,6 +33,39 @@ public:
 		m_sErrorHeader = "P05:";
 	}
 
+	bool m_bGotToken = false;
+	bool m_bGotComment = false;
+
+	CSphString StrFromNode ( const SqlNode_t & tNode ) const
+	{
+		return GetString ( tNode );
+	}
+
+	void AddShowValue ( CSphString sValue )
+	{
+		m_dShowValues.Add ( std::move ( sValue ) );
+	}
+
+	void NextShowOr()
+	{
+		m_bShowOr = true;
+	}
+
+	void AddShowCondition ( const SqlNode_t & tColumn, ShowOp_e eOp )
+	{
+		ShowCondition_t & tCondition = m_pStmt->m_dShowWhere.Add();
+		ToString ( tCondition.m_sColumn, tColumn ).Unquote();
+		tCondition.m_eOp = eOp;
+		tCondition.m_bOr = std::exchange ( m_bShowOr, false );
+		tCondition.m_dValues.SwapData ( m_dShowValues );
+		m_dShowValues.Reset();
+	}
+
+private:
+	StrVec_t	m_dShowValues;
+	bool		m_bShowOr = false;
+
+public:
 	CSphString StrFromBlob ( BlobLocator_t tStr ) const
 	{
 		CSphString sResult;
@@ -132,19 +165,12 @@ static void yyerror ( SqlParserTraits_c* pParser, const char* szMessage )
 	pParser->ProcessParsingError ( szMessage );
 }
 
-#ifndef NDEBUG
-// using a proxy to be possible to debug inside yylex
 inline int yylex ( YYSTYPE * lvalp, SqlExtraParser_c * pParser )
 {
 	int res = flex_extraparser ( lvalp, pParser->m_pScanner, pParser );
+	pParser->m_bGotToken |= res!=0;
 	return res;
 }
-#else
-inline int yylex ( YYSTYPE * lvalp, SqlExtraParser_c * pParser )
-{
-	return flex_extraparser ( lvalp, pParser->m_pScanner, pParser );
-}
-#endif
 
 #include "bissphinxql_extra.c"
 
@@ -172,11 +198,7 @@ ParseResult_e ParseExtra ( Str_t sQuery, CSphVector<SqlStmt_t>& dStmt, CSphStrin
 	yy6lex_destroy ( tParser.m_pScanner );
 
 	// special case - processing single comment directive
-	if ( sQuery.second > 1
-		 && sQuery.first[0] == '/'
-		 && sQuery.first[1] == '*'
-		 && (sError == "P05: syntax error, unexpected $end near '(null)'" // usual old bison
-			  || sError == "P05: syntax error, unexpected end of file near '(null)'") ) // new bison from homebrew
+	if ( tParser.m_bGotComment && !tParser.m_bGotToken )
 	{
 		tParser.DefaultOk();
 		iRes = 0;

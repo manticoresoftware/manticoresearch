@@ -623,6 +623,7 @@ struct CSphQuery
 	int64_t			m_iRandSeed = -1;	///< random seed for ORDER BY RAND(), -1 means do not set
 	int				m_iMaxMatches = DEFAULT_MAX_MATCHES;	///< max matches to retrieve, default is 1000. more matches use more memory and CPU time to hold and sort them
 	bool			m_bExplicitMaxMatches = false; ///< did we specify the max_matches explicitly?
+	bool			m_bExplicitLimit = false;	///< did the SQL query have LIMIT?
 
 	CSphVector<KnnSearchSettings_t> m_dKnnSettings;
 	HybridSearchSettings_t m_tHybridSettings;

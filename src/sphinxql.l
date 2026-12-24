@@ -60,10 +60,12 @@ FLOAT_CONSTANT      {INT}\.{INT}?{EXP}?|{INT}?\.{INT}{EXP}|{INT}{EXP}
 %option align
 
 %x ccomment
+%s grantstmt
 %x BACKTICK
 
 %%
 
+<grantstmt>"/"/"*"[ \t\r\n]+("TO"|"FROM")[ \t\r\n]+"'"	{ YYSTOREBOUNDS; return '/'; }
 "/*"         		{ BLOCK_START; BEGIN(ccomment); }
 <ccomment>"*/"		{ BLOCK_END; BEGIN(INITIAL); lvalp->m_iEnd-=2; pParser->AddComment(lvalp); }
 <ccomment>[^*\n]+
@@ -163,7 +165,7 @@ FLOAT_CONSTANT      {INT}\.{INT}?{EXP}?|{INT}?\.{INT}{EXP}|{INT}{EXP}
 "LOGS"				{ YYSTOREBOUNDS; return TOK_LOGS; }
 "LOCKS"				{ YYSTOREBOUNDS; return TOK_LOCKS; }
 "FREEZE"			{ YYSTOREBOUNDS; return TOK_FREEZE; }
-"GRANT"				{ YYSTOREBOUNDS; return TOK_GRANT; }
+"GRANT"				{ YYSTOREBOUNDS; BEGIN(grantstmt); return TOK_GRANT; }
 "LIMIT"				{ YYSTOREBOUNDS; return TOK_LIMIT; }
 "MATCH"				{ YYSTOREBOUNDS; return TOK_MATCH; }
 "MAX"				{ YYSTOREBOUNDS; return TOK_MAX; }
@@ -201,7 +203,7 @@ FLOAT_CONSTANT      {INT}\.{INT}?{EXP}?|{INT}?\.{INT}{EXP}|{INT}{EXP}
 "RELOAD"			{ YYSTOREBOUNDS; return TOK_RELOAD; }
 "REPLACE"			{ YYSTOREBOUNDS; return TOK_REPLACE; }
 "REMAP"				{ YYSTOREBOUNDS; return TOK_REMAP; }
-"REVOKE"			{ YYSTOREBOUNDS; return TOK_REVOKE; }
+"REVOKE"			{ YYSTOREBOUNDS; BEGIN(grantstmt); return TOK_REVOKE; }
 "ROLLBACK"			{ YYSTOREBOUNDS; return TOK_ROLLBACK; }
 "SCROLL"			{ YYSTOREBOUNDS; return TOK_SCROLL; }
 "SECOND"			{ YYSTOREBOUNDS; return TOK_SECOND; }

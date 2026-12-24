@@ -189,6 +189,16 @@ In this example, `auditor` cannot read `logs_public` or any other table matching
 REVOKE read ON 'private_logs' FROM 'analyst';
 ```
 
+Kafka sources, materialized views, and chat models are stored in system tables. Permissions on them can be granted by resource name, written as `source/<name>`, `materialized view/<name>` (or `mva/<name>`), or `chat model/<name>` (or `chat_model/<name>`). A chat model grant also covers its history table. `*` in place of the name covers all resources of that kind. The `mysql` command-line client may treat `/*` as the start of a comment and cut the statement there; run it with `--comments` to grant on all resources of a kind.
+
+```sql
+GRANT read ON source/orders TO 'app_read';
+GRANT schema ON materialized view/orders_view TO 'maintainer';
+REVOKE read ON source/orders FROM 'app_read';
+```
+
+Creating a materialized view requires `schema` on the view, `read` on its source, and `write` on the destination table.
+
 `GRANT` can also store a budget JSON value:
 
 ```sql

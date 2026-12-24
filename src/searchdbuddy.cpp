@@ -49,8 +49,8 @@ static CSphString g_sStartArgs;
 
 // plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
 static const char * g_dReplacedPlugins[] = { "alias", "alter-column", "alter-distributed-table", "alter-rename-table", "autocomplete", "backup", "cli-table",
-	"conversational-search", "create-cluster", "create-table", "drop", "empty-string", "flush", "fuzzy", "insert", "knn", "metrics", "modify-table", "optimize",
-	"replace", "replace-select", "select", "show", "test", "truncate", "update" };
+	"conversational-search", "create-cluster", "create-table", "drop", "emulate-elastic", "empty-string", "flush", "fuzzy", "insert", "knn", "metrics",
+	"modify-table", "optimize", "queue", "replace", "replace-select", "select", "show", "test", "truncate", "update" };
 
 static const int PIPE_BUF_SIZE = 2048;
 static std::unique_ptr<boost::asio::io_context> g_pIOS;

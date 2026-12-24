@@ -203,6 +203,15 @@ enum SqlStmt_e : BYTE
 	STMT_SHOW_CHAT_MODELS,
 	STMT_DESCRIBE_CHAT_MODEL,
 	STMT_DROP_CHAT_MODEL,
+	STMT_CREATE_SOURCE,
+	STMT_CREATE_VIEW,
+	STMT_SHOW_SOURCES,
+	STMT_SHOW_VIEWS,
+	STMT_SHOW_SOURCE,
+	STMT_SHOW_VIEW,
+	STMT_ALTER_VIEW,
+	STMT_DROP_SOURCE,
+	STMT_DROP_VIEW,
 
 	STMT_TOTAL
 };
@@ -223,7 +232,7 @@ constexpr const char* SqlStmt2Str(SqlStmt_e eStmt)
 	"alter_index_settings", "alter_embeddings_api_key", "alter_embeddings_api_url", "alter_embeddings_api_timeout", "alter_embeddings_max_input_tokens", "join_cluster", "cluster_create", "cluster_delete", "cluster_exit", "cluster_index_add",
 	"cluster_index_delete", "cluster_update", "explain", "import_table", "rename_table", "freeze_indexes", "unfreeze_indexes",
 	"show_settings", "alter_rebuild_si", "kill", "show_locks", "show_scroll", "show_table_indexes", "alter_rebuild_knn", "alter_rebuild_embeddings", "lock_tables", "unlock_tables",
-	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge", "replace_set", "replace_select", "show_sharding_status", "show_sharding_master", "show_queries", "show_version", "show_engines", "show_charset", "show_full_tables", "show_open_tables", "show_table_status", "create_chat_model", "show_chat_models", "describe_chat_model", "drop_chat_model"
+	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge", "replace_set", "replace_select", "show_sharding_status", "show_sharding_master", "show_queries", "show_version", "show_engines", "show_charset", "show_full_tables", "show_open_tables", "show_table_status", "create_chat_model", "show_chat_models", "describe_chat_model", "drop_chat_model", "create_source", "create_view", "show_sources", "show_views", "show_source", "show_view", "alter_view", "drop_source", "drop_view"
 			};
 	return dNames[eStmt];
 }

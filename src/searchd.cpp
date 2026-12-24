@@ -53,6 +53,7 @@
 #include "daemon/crash_logger.h"
 #include "daemon/logger.h"
 #include "daemon/search_handler.h"
+#include "daemon/kafka_source.h"
 #include "daemon/sharding_ddl.h"
 #include "daemon/sharding_recovery.h"
 #include "daemon/sharding_show.h"
@@ -5517,7 +5518,7 @@ static bool AddDocument ( const SqlStmt_t & tStmt, cServedIndexRefPtr_c & pServe
 	if ( !sError.IsEmpty() )
 	{
 		pIndex->RollBack ( pAccum ); // clean up collected data
-		tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
+		tOut.ValueError ( sError.cstr() );
 		return false;
 	}
 
@@ -13535,7 +13536,6 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 {
 	auto& tSess = session::Info();
 	// reset per query buddy auth fallback
-	m_bAuthAllowBuddy = false;
 	m_bAuthErrorSkipBuddy = false;
 	// Buddy never runs a chat statement, not even one which does not parse
 	m_bSkipBuddy = IsChatStatement ( sQuery );
@@ -14286,6 +14286,18 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_BACKUP:
 		HandleMysqlBackup ( tOut, *pStmt, g_sConfigFile );
+		return true;
+
+	case STMT_CREATE_SOURCE:
+	case STMT_CREATE_VIEW:
+	case STMT_SHOW_SOURCES:
+	case STMT_SHOW_VIEWS:
+	case STMT_SHOW_SOURCE:
+	case STMT_SHOW_VIEW:
+	case STMT_ALTER_VIEW:
+	case STMT_DROP_SOURCE:
+	case STMT_DROP_VIEW:
+		HandleMysqlKafka ( tOut, *pStmt, sQuery );
 		return true;
 
 	default:
@@ -18035,6 +18047,8 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );
 	searchd::AddShutdownCb ( ShutdownBackups );
 	searchd::AddShutdownCb ( InterruptLockWaits ); // callbacks run in reverse order: this one goes first
+	searchd::AddShutdownCb ( StopKafkaSources );
+	Threads::CallCoroutine ( StartKafkaSources );
 	// --test should not guess buddy path
 	// otherwise daemon generates warning message that counts as bad daemon restart by ubertest
 	if ( bWithBuddy.value_or (!bTestMode) )

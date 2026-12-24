@@ -86,6 +86,10 @@ add_library ( daemon OBJECT
 		partial_replace.h
 		daemon_ipc.cpp
 		daemon_ipc.h
+		kafka_consumer.cpp
+		kafka_values.cpp
+		kafka_source.cpp
+		kafka_source.h
 )
 target_include_directories ( daemon PRIVATE "${MANTICORE_SOURCE_DIR}/src" )
 target_link_libraries ( daemon PRIVATE lextra nlohmann_json::nlohmann_json )

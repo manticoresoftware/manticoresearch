@@ -1363,6 +1363,8 @@ public:
 	virtual void Ok ( int iAffectedRows, const CSphString & sWarning, int64_t iLastInsertId ) = 0;
 	virtual void Ok ( int iAffectedRows, int nWarnings=0 ) = 0;
 	virtual void ErrorEx ( EMYSQL_ERR eErr, const char * sError ) = 0;
+	// a value of a row is refused, not the statement as a whole
+	virtual void ValueError ( const char * sError ) { ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError ); }
 
 	void Error ( const char * sTemplate, ... );
 

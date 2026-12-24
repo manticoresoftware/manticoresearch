@@ -18,6 +18,7 @@
 #include "auth_common.h"
 #include "auth_log.h"
 #include "daemon/logger.h"
+#include "daemon/kafka_source.h"
 #include "auth.h"
 
 static CSphMutex g_tAuthLock;
@@ -601,7 +602,7 @@ static CSphString GetFilterString ( const SqlStmt_t & tStmt, const char * sName 
 {
 	assert ( sName );
 
-	int iVal = tStmt.m_tQuery.m_dFilters.GetFirst ( [&sName] ( const auto & tFilter ) { return ( tFilter.m_sAttrName==sName && tFilter.m_eType==SPH_FILTER_STRING && tFilter.m_dStrings.GetLength()==1 ); } );
+	int iVal = tStmt.m_tQuery.m_dFilters.GetFirst ( [&sName] ( const auto & tFilter ) { return ( tFilter.m_sAttrName==sName && ( tFilter.m_eType==SPH_FILTER_STRING || tFilter.m_eType==SPH_FILTER_STRING_LIST ) && !tFilter.m_dStrings.IsEmpty() ); } );
 	if ( iVal!=-1 )
 		return tStmt.m_tQuery.m_dFilters[iVal].m_dStrings[0];
 	else
@@ -1144,19 +1145,35 @@ static void CommitPerm ( const VecTraits_T<BYTE> & dData, AuthUsersMutablePtr_t 
 	
 	AuthUserCred_t tUser;
 
-	CSphString sUser;
-	UserPerm_t tPerm;
-	PermRead ( tReader, sUser, tPerm );
+	// one GRANT may add several permissions
+	while ( tReader.GetPos()<dData.GetLength() )
+	{
+		CSphString sUser;
+		UserPerm_t tPerm;
+		PermRead ( tReader, sUser, tPerm );
 
-	UserPerms_t & dPerms = tAuth->m_hUserPerms.AddUnique ( sUser );
-		
-	int iReplaced = dPerms.GetFirst ( [&] ( const UserPerm_t & tItem ) { return ( tItem.m_eAction==tPerm.m_eAction && tItem.m_sTarget==tPerm.m_sTarget ); });
-	if ( iReplaced!=-1 )
-		dPerms[iReplaced] =  tPerm;
-	else
-		dPerms.Add ( tPerm );
+		UserPerms_t & dPerms = tAuth->m_hUserPerms.AddUnique ( sUser );
 
-	SortUserPerms ( tAuth->m_hUserPerms[ sUser ] );
+		int iReplaced = dPerms.GetFirst ( [&] ( const UserPerm_t & tItem ) { return ( tItem.m_eAction==tPerm.m_eAction && tItem.m_sTarget==tPerm.m_sTarget ); });
+		if ( iReplaced!=-1 )
+			dPerms[iReplaced] =  tPerm;
+		else
+			dPerms.Add ( tPerm );
+
+		SortUserPerms ( tAuth->m_hUserPerms[ sUser ] );
+	}
+}
+
+static bool ReplicateAuthAdd ( const CSphString & sIndex, const VecTraits_T<BYTE> & dData )
+{
+	RtAccum_t tAccum;
+	tAccum.m_dBlobs.Append ( dData );
+
+	auto pCmd = MakeReplicationCommand ( ReplCmd_e::AUTH_ADD, sIndex, GetFirstClusterName() );
+	pCmd->m_bCheckIndex = false;
+	tAccum.m_dCmd.Add ( std::move ( pCmd ) );
+
+	return HandleCmdReplicate ( tAccum );
 }
 
 bool InsertAuthDocuments ( const SqlStmt_t & tStmt, CSphString & sError )
@@ -1181,16 +1198,7 @@ bool InsertAuthDocuments ( const SqlStmt_t & tStmt, CSphString & sError )
 		bOk = ApplyPerm ( tStmt, bReplace, tWriter, sError, sUser, sPermAction, sPermTarget );
 
 	if ( bOk )
-	{
-		RtAccum_t tAccum;
-		tAccum.m_dBlobs.Append ( dBuf );
-
-		auto pCmd = MakeReplicationCommand ( ReplCmd_e::AUTH_ADD, tStmt.m_sIndex, GetFirstClusterName() );
-		pCmd->m_bCheckIndex = false;
-		tAccum.m_dCmd.Add ( std::move ( pCmd ) );
-
-		bOk = HandleCmdReplicate ( tAccum );
-	}
+		bOk = ReplicateAuthAdd ( tStmt.m_sIndex, dBuf );
 
 	if ( bOk )
 	{
@@ -1416,6 +1424,14 @@ static void AddAuthStringFilter ( SqlStmt_t & tStmt, const char * sAttr, const C
 	tFilter.m_dStrings.Add ( sValue );
 }
 
+static void AddAuthStringListFilter ( SqlStmt_t & tStmt, const char * sAttr, const StrVec_t & dValues )
+{
+	auto & tFilter = tStmt.m_tQuery.m_dFilters.Add();
+	tFilter.m_sAttrName = sAttr;
+	tFilter.m_eType = SPH_FILTER_STRING_LIST;
+	tFilter.m_dStrings = dValues;
+}
+
 static CSphString BuildAuthHashesJson ( const AuthUserCred_t & tUser )
 {
 	CSphString sHashes;
@@ -1518,7 +1534,44 @@ void HandleMysqlDropUser ( RowBuffer_i & tOut, const SqlStmt_t & tDrop )
 	MysqlAuthDelete ( tOut, tDelete );
 }
 
-static SqlStmt_t BuildGrantInsert ( const SqlStmt_t & tGrant )
+// GRANT and REVOKE name the system tables of sources, materialized views and chat models as <kind>/<name>
+static bool GetAuthTargets ( const SqlStmt_t & tStmt, StrVec_t & dTargets, CSphString & sError )
+{
+	const CSphString & sName = tStmt.m_sAuthTarget;
+	CSphString sKind = tStmt.m_sStringParam;
+	if ( sKind.IsEmpty() )
+	{
+		if ( strchr ( sName.scstr(), '/' ) )
+		{
+			sError = "unsupported auth target";
+			return false;
+		}
+		dTargets.Add ( sName );
+		return true;
+	}
+
+	sKind.ToLower();
+	StrVec_t dPrefixes;
+	if ( sKind=="source" )
+		dPrefixes.Add ( KAFKA_SOURCE_PREFIX );
+	else if ( sKind=="mva" || sKind=="materialized view" )
+		dPrefixes.Add ( KAFKA_VIEW_PREFIX );
+	else if ( sKind=="chat_model" || sKind=="chat model" )
+	{
+		dPrefixes.Add ( "system.chat_model_" );
+		dPrefixes.Add ( "system.chat_history_" );
+	} else
+	{
+		sError = "unsupported auth target";
+		return false;
+	}
+
+	for ( const CSphString & sPrefix : dPrefixes )
+		dTargets.Add().SetSprintf ( "%s%s", sPrefix.cstr(), sName.cstr() );
+	return true;
+}
+
+static SqlStmt_t BuildGrantInsert ( const SqlStmt_t & tGrant, const CSphString & sTarget )
 {
 	SqlStmt_t tInsert;
 	tInsert.m_eStmt = STMT_INSERT;
@@ -1527,58 +1580,66 @@ static SqlStmt_t BuildGrantInsert ( const SqlStmt_t & tGrant )
 	tInsert.m_iRowsAffected = 1;
 	tInsert.m_dInsertValues.Add ( MakeAuthInsertStringVal ( tGrant.m_sAuthUser ) );
 	tInsert.m_dInsertValues.Add ( MakeAuthInsertStringVal ( tGrant.m_sAuthAction ) );
-	tInsert.m_dInsertValues.Add ( MakeAuthInsertStringVal ( tGrant.m_sAuthTarget ) );
+	tInsert.m_dInsertValues.Add ( MakeAuthInsertStringVal ( sTarget ) );
 	tInsert.m_dInsertValues.Add ( MakeAuthInsertIntVal ( tGrant.m_iAuthAllow ) );
 	tInsert.m_dInsertValues.Add ( MakeAuthInsertStringVal ( tGrant.m_sAuthBudget ) );
 	return tInsert;
 }
 
-static SqlStmt_t BuildRevokeDelete ( const SqlStmt_t & tRevoke )
+static SqlStmt_t BuildRevokeDelete ( const SqlStmt_t & tRevoke, const StrVec_t & dTargets )
 {
 	SqlStmt_t tDelete;
 	tDelete.m_eStmt = STMT_DELETE;
 	tDelete.m_sIndex = GetIndexNameAuthPerms();
 	AddAuthStringFilter ( tDelete, AuthPermsIndex_c::GetColumnName ( AuthPermsIndex_c::SchemaColumn_e::Username ), tRevoke.m_sAuthUser );
 	AddAuthStringFilter ( tDelete, AuthPermsIndex_c::GetColumnName ( AuthPermsIndex_c::SchemaColumn_e::Action ), tRevoke.m_sAuthAction );
-	AddAuthStringFilter ( tDelete, AuthPermsIndex_c::GetColumnName ( AuthPermsIndex_c::SchemaColumn_e::Target ), tRevoke.m_sAuthTarget );
+	const char * szTarget = AuthPermsIndex_c::GetColumnName ( AuthPermsIndex_c::SchemaColumn_e::Target );
+	if ( dTargets.GetLength()==1 )
+		AddAuthStringFilter ( tDelete, szTarget, dTargets[0] );
+	else
+		AddAuthStringListFilter ( tDelete, szTarget, dTargets );
 	return tDelete;
 }
 
-static bool CheckAuthTargetForBuddy ( RowBuffer_i & tOut, const CSphString & sTarget, CSphString & sError )
+// adds the permissions on all targets in one change of the auth data
+static bool GrantPerms ( const SqlStmt_t & tGrantStmt, const StrVec_t & dTargets, CSphString & sError )
 {
-	if ( sTarget.IsEmpty() )
-		return false;
+	CSphVector<BYTE> dBuf;
+	MemoryWriter_c tWriter ( dBuf );
+	CSphString sUser, sAction, sTarget;
 
-	if ( !strchr ( sTarget.cstr(), '/' ) )
-		return false;
+	bool bOk = dTargets.all_of ( [&] ( const CSphString & sGrantTarget )
+	{
+		return ApplyPerm ( BuildGrantInsert ( tGrantStmt, sGrantTarget ), false, tWriter, sError, sUser, sAction, sTarget );
+	}) && ReplicateAuthAdd ( GetIndexNameAuthPerms(), dBuf );
 
-	sError = "unsupported auth target";
+	if ( !bOk )
+		AuthLog().ActionFailed ( AuthLogGetSessionCtx(), "grant permission", sUser, sError );
+	else
+		for ( const CSphString & sGrantTarget : dTargets )
+			AuthLog().PermissionGranted ( AuthLogGetSessionCtx(), sUser, sAction, sGrantTarget );
 
-	auto * pSession = session::GetClientSession();
-	if ( pSession )
-		pSession->m_bAuthAllowBuddy = true;
-
-	tOut.Error ( "unsupported auth target" );
-	return true;
+	return bOk;
 }
 
 void HandleMysqlGrant ( RowBuffer_i & tOut, const SqlStmt_t & tGrantStmt, CSphString & sError )
 {
-	if ( CheckAuthTargetForBuddy ( tOut, tGrantStmt.m_sAuthTarget, sError ) )
-		return;
-
-	SqlStmt_t tGrant = BuildGrantInsert ( tGrantStmt );
-	if ( !InsertAuthDocuments ( tGrant, sError ) )
+	StrVec_t dTargets;
+	if ( !GetAuthTargets ( tGrantStmt, dTargets, sError ) || !GrantPerms ( tGrantStmt, dTargets, sError ) )
 		tOut.Error ( sError.cstr() );
 	else
-		tOut.Ok ( tGrant.m_iRowsAffected );
+		tOut.Ok ( dTargets.GetLength() );
 }
 
 void HandleMysqlRevoke ( RowBuffer_i & tOut, const SqlStmt_t & tRevokeStmt, CSphString & sError )
 {
-	if ( CheckAuthTargetForBuddy ( tOut, tRevokeStmt.m_sAuthTarget, sError ) )
+	StrVec_t dTargets;
+	if ( !GetAuthTargets ( tRevokeStmt, dTargets, sError ) )
+	{
+		tOut.Error ( sError.cstr() );
 		return;
+	}
 
-	SqlStmt_t tRevoke = BuildRevokeDelete ( tRevokeStmt );
+	SqlStmt_t tRevoke = BuildRevokeDelete ( tRevokeStmt, dTargets );
 	MysqlAuthDelete ( tOut, tRevoke );
 }

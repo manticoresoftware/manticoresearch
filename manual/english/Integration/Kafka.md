@@ -1,6 +1,6 @@
 # Syncing from Kafka
 
-> NOTE: this functionality requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+> NOTE: Kafka sources require the [librdkafka](https://github.com/confluentinc/librdkafka) library (`librdkafka.so.1`, version 1.9 or newer) on the server. Manticore loads it when a source needs it.
 
 Manticore supports integration with [Apache Kafka](https://kafka.apache.org/) real-time data ingestion through Kafka sources and materialized views, allowing for real-time data indexing and search. Currently, **apache/kafka versions 3.7.0-4.1.0** are tested and supported.
 
@@ -558,6 +558,8 @@ Otherwise, Kafka will distribute messages based on its own internal rules, which
 #### Duplicate entries
 
 Kafka offsets commit after each batch or when processing times out. If the process stops unexpectedly during a materialized view query, you may see duplicate entries. To avoid this, include an `id` field in your schema, allowing Manticore Search to prevent duplicates in the table.
+
+A message which a table refuses, for example one with a negative `id` or a vector of the wrong size, is skipped with a warning in the daemon log that names its topic, partition and offset. If a table cannot take writes at all (it is missing, locked or frozen, or the disk is full), nothing is skipped: the batch is retried until it succeeds.
 
 ### How it works internally
 

@@ -2025,6 +2025,24 @@ grant_target:
 		{
 			pParser->m_pStmt->m_sAuthTarget = pParser->ToStringUnescape ( $1 );
 		}
+	| ident '/' grant_resource_name
+		{
+			pParser->ToString ( pParser->m_pStmt->m_sStringParam, $1 );
+			pParser->ToString ( pParser->m_pStmt->m_sAuthTarget, $3 );
+		}
+	| ident TOK_IDENT '/' grant_resource_name	// TOK_IDENT, as ident also matches TO and FROM
+		{
+			CSphString sKind, sSuffix;
+			pParser->ToString ( sKind, $1 );
+			pParser->ToString ( sSuffix, $2 );
+			pParser->m_pStmt->m_sStringParam.SetSprintf ( "%s %s", sKind.cstr(), sSuffix.cstr() );
+			pParser->ToString ( pParser->m_pStmt->m_sAuthTarget, $4 );
+		}
+	;
+
+grant_resource_name:
+	ident
+	| '*'
 	;
 
 opt_grant_options:

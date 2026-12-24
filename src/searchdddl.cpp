@@ -14,6 +14,7 @@
 
 #include "knnmisc.h"
 #include "conversion.h"
+#include "daemon/kafka_source.h"
 
 
 class DdlParser_c : public SqlParserTraits_c
@@ -113,6 +114,10 @@ public:
 	bool	SetupAlterTable ( const SqlNode_t & tAttr, ESphAttr eAttr, int iFieldFlags, int iBits=-1, bool bModify = false );
 
 	void	JoinClusterAt ( const SqlNode_t & tAt );
+
+	void	SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const SqlNode_t & tName );
+	bool	AddSourceColumn ( const SqlNode_t & tName, const SqlNode_t & tKey, const SqlNode_t & tCol );
+	void	AddSourceNumber ( const SqlNode_t & tName, const SqlNode_t & tValue );
 
 	void	AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & tNode );
 	CSphString	GetTableName ( const SqlNode_t& tName ) const noexcept;
@@ -873,6 +878,37 @@ void DdlParser_c::AddCreateTableOption ( const SqlNode_t & tName, const SqlNode_
 	ToString ( tOpt.m_sName, tName );
 	tOpt.m_sValue = ToStringUnescape(tValue);
 	tOpt.m_sName.ToLower();
+}
+
+
+void DdlParser_c::SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const SqlNode_t & tName )
+{
+	assert(m_pStmt);
+	CSphString sName;
+	ToString ( sName, tName ).ToLower();
+	m_pStmt->m_eStmt = eStmt;
+	m_pStmt->m_sIndex.SetSprintf ( "%s%s", szPrefix, sName.cstr() );
+}
+
+
+bool DdlParser_c::AddSourceColumn ( const SqlNode_t & tName, const SqlNode_t & tKey, const SqlNode_t & tCol )
+{
+	assert(m_pStmt);
+	if ( !AddCreateTableCol ( tName, tCol ) )
+		return false;
+
+	ToString ( m_pStmt->m_dCallOptNames.Add(), tName ).ToLower();
+	m_pStmt->m_dCallStrings.Add ( ToStringUnescape ( tKey ).ToLower() );
+	return true;
+}
+
+
+void DdlParser_c::AddSourceNumber ( const SqlNode_t & tName, const SqlNode_t & tValue )
+{
+	assert(m_pStmt);
+	NameValueStr_t & tOpt = m_pStmt->m_tCreateTable.m_dOpts.Add();
+	ToString ( tOpt.m_sName, tName ).ToLower();
+	ToString ( tOpt.m_sValue, tValue );
 }
 
 

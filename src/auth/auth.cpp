@@ -1604,6 +1604,9 @@ static SqlStmt_t BuildRevokeDelete ( const SqlStmt_t & tRevoke, const StrVec_t &
 // adds the permissions on all targets in one change of the auth data
 static bool GrantPerms ( const SqlStmt_t & tGrantStmt, const StrVec_t & dTargets, CSphString & sError )
 {
+	if ( !CheckAuthEnabled ( "grant permission", sError ) )
+		return false;
+
 	CSphVector<BYTE> dBuf;
 	MemoryWriter_c tWriter ( dBuf );
 	CSphString sUser, sAction, sTarget;

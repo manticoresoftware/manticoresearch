@@ -126,6 +126,8 @@ public:
 	bool		ValidateIdentifier ( const SqlNode_t & tName, int iMaxBytes = 0, bool bAllowCompatibilityNames = false );
 	bool		AddTableOfDb ( const SqlNode_t & tDb, const SqlNode_t & tTable );
 
+	bool		m_bDoubleQuotes = false;	///< the statement may have strings in double quotes
+
 private:
 	CSphString		m_sError;
 	ItemOptions_t	m_tItemOptions;

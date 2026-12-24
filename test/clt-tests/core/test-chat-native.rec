@@ -313,7 +313,7 @@ grep -h -c 'secret-' /var/log/manticore/searchd.log /var/log/manticore/query.log
 ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (model='openai:gpt', api_key="***********") oops'
 ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (API_KEY = ************, model='openai:gpt') oops'
 ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key='*************'
-ERROR 1064 (42000) at line 1: P03: syntax error, unexpected double-quoted string, expecting string near '"************")'
+ERROR 1064 (42000) at line 1: P03: syntax error, unexpected $undefined, expecting string near '"************")'
 0
 0
 ––– comment –––

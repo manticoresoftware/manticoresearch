@@ -121,7 +121,7 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "SECONDARY"			{ YYSTOREBOUNDS; return TOK_SECONDARY; }
 "SECONDARY_INDEX"	{ YYSTOREBOUNDS; return TOK_SECONDARY_INDEX; }
 "SHOW"				{ YYSTOREBOUNDS; return TOK_SHOW; }
-"SOURCE"			{ YYSTOREBOUNDS; return TOK_SOURCE; }
+"SOURCE"			{ YYSTOREBOUNDS; pParser->m_bDoubleQuotes = true; return TOK_SOURCE; }
 "SOURCES"			{ YYSTOREBOUNDS; return TOK_SOURCES; }
 "SONAME"			{ YYSTOREBOUNDS; return TOK_SONAME; }
 "STORED"			{ YYSTOREBOUNDS; return TOK_STORED; }
@@ -142,7 +142,18 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*				{ YYSTOREBOUNDS; return TOK_WITH_DATA; }
 "WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*[^ \t\n\r;]	{ yyless ( 4 ); YYSTOREBOUNDS; return TOK_TABLEIDENT; }
 
-\"([^"\\]|\\.|\\\\)*\" { YYSTOREBOUNDS; lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) ); return TOK_DQUOTED_STRING; } // only for Kafka sources
+ /* a string in double quotes is one only in the definition of a Kafka source */
+\"([^"\\]|\\.|\\\\)*\" {
+						if ( !pParser->m_bDoubleQuotes )
+						{
+							yyless ( 1 );
+							YYSTOREBOUNDS;
+							return yytext[0];
+						}
+						YYSTOREBOUNDS;
+						lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) );
+						return TOK_DQUOTED_STRING;
+					}
 
 '([^'\\]|\\.|\\\\)*' { YYSTOREBOUNDS; pParser->m_pLastTokenStart = yytext; lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) ); return TOK_QUOTED_STRING; }
 

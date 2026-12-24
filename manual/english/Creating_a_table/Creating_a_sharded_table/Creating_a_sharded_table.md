@@ -1,6 +1,6 @@
 # Creating a Sharded Table
 
-> NOTE: Auto-sharding requires [Manticore Buddy](../../Installation/Manticore_Buddy.md). If auto-sharding doesn't work, make sure Buddy is installed and running.
+> NOTE: Sharded tables on a single server work without any additional component. Replicated sharded tables on a replication cluster require [Manticore Buddy](../../Installation/Manticore_Buddy.md): if creating one doesn't work, make sure Buddy is installed and running.
 
 Manticore allows for the creation of **sharded tables**, a special table type (`type='shard'`) that transparently fans out reads and writes across multiple underlying physical shards. This feature proves invaluable when scaling your data. You can create both local sharded tables on a single server and replicated sharded tables on a multi-node replication cluster to optimize data distribution.
 
@@ -25,6 +25,8 @@ Here's an example that creates a table with 10 shards, with data automatically d
 ```sql
 CREATE TABLE local_sharded shards='10' rf='1'
 ```
+
+Do not add a cluster prefix, and note that a node whose sharded tables belong to a replication cluster does not accept new local sharded tables. A `CREATE TABLE` or `DROP TABLE` interrupted by a crash leaves either the whole table or nothing: the remains are removed at the next start, and the name can be used again.
 
 After this query you get a single sharded table with all its shards already set up. The underlying physical shards live under the `system` database and are hidden from `SHOW TABLES`; you interact with the sharded table by its public name and the system routes operations to the appropriate shards automatically.
 
@@ -91,6 +93,10 @@ Two extra commands are provided to inspect the state of the sharding subsystem:
    ```sql
    SHOW SHARDING MASTER
    ```
+
+Both commands list only the tables the user is allowed to read. For a local sharded table the node is this server, the status is `active`, `rf` is `1`, and `cluster` and `replication_cluster` are empty.
+
+On a server without replicated sharded tables, the read-only tables `system.sharding_table` (which shards of which table the server holds) and `system.sharding_state` show the same information to `SELECT`.
 
 <!-- proofread -->
 

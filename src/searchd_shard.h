@@ -166,7 +166,7 @@ private:
 // the document id of an INSERT value as AttributeConverter_c::SetAttrValue takes it; 0 asks for an auto-id there
 bool ConvertInsertDocId ( const SqlInsert_t & tVal, int iRow, int iQuerySchemaIdx, uint64_t & uDocID, CSphString & sError );
 
-ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings=nullptr );
+ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings=nullptr, const ShardLayout_t * pLayout=nullptr );
 
 int GetShardTargetOrdinal ( const ShardIndex_c & tShard, int64_t iDocID );
 

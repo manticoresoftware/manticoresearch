@@ -13,6 +13,7 @@
 
 #include "sphinxutils.h"
 #include "indexsettings.h"
+#include "daemon/sharding_placement.h"
 
 enum class IndexType_e
 {
@@ -82,6 +83,7 @@ struct IndexDesc_t
 	CSphString	m_sName;
 	CSphString	m_sPath;
 	IndexType_e	m_eType = IndexType_e::ERROR_;
+	int64_t		m_iShardLayoutVersion = 0;
 
 	IndexDescDistr_t m_tDistr;
 
@@ -120,9 +122,18 @@ CSphString	BuildCreateTableShard ( const CSphString & sName, const ShardIndex_c 
 bool		SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSphString & sError );
 bool		LoadShardMeta ( const char * szIndexName, const CSphString & sIndexPath, ShardIndex_c & tShard, StrVec_t & dWarnings, CSphString & sError );
 
-bool		CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError );
+/// pLayout: the layout that a shard table gets when it is made
+bool		CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig=true, const ShardLayout_t * pLayout=nullptr );
 bool		AddExistingIndexConfigless ( const CSphString & sIndex, IndexType_e eType, StrVec_t & dWarnings, CSphString & sError );
-bool		DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning=nullptr );
+/// drop a local table from the daemon's list of tables and from the config to be saved
+void		RemoveConfigIndex ( const CSphString & sIndex );
+/// the type of the table in the daemon config, as loaded or saved last; ERROR_ when it is not listed
+IndexType_e	GetDaemonConfigType ( const CSphString & sIndex );
+/// remove the files and the directory of a table, its meta file last
+bool		DeleteTableDirFiles ( const CSphString & sDir, CSphString & sError );
+/// write sFile through a temporary file, so that after a crash it is either whole or as it was
+bool		WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CSphString & sError );
+bool		DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning=nullptr, bool bSaveConfig=true );
 bool		CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError );
 bool		IsDistrTableHasSystem ( const DistributedIndex_t & tDistr, bool bForce );
 

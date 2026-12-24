@@ -407,6 +407,8 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_SHOW_VARIABLES:
 	case STMT_SHOW_COLLATION:
 	case STMT_SHOW_CHARACTER_SET:
+	case STMT_SHOW_SHARDING_STATUS: // lists only the tables that the user can read
+	case STMT_SHOW_SHARDING_MASTER:
 		return true;
 
 	case STMT_SHOW_STATUS:

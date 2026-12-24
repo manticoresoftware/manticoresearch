@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>sharded tables of one node</name>
+
+<requires>
+	<force-rt/>
+</requires>
+
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path path="data0"/>
+}
+</config>
+
+<queries>
+	<sphinxql>
+		create table t(title text, gid int) shards='3' rf='1';
+		create table t(title text, gid int) shards='3' rf='1';
+		create table if not exists t(title text, gid int) shards='3' rf='1';
+		create table d(title text) rf='1' timeout='5';
+		insert into t(id, title, gid) values (1, 'one', 10), (2, 'two', 20), (3, 'three', 30), (4, 'four', 40), (5, 'five', 50);
+		select * from t order by id asc;
+		select id from t where match('two | four') order by id asc;
+		show create table t;
+		show create table d;
+		show tables;
+		show tables from system;
+		show sharding status;
+		show sharding status T;
+		show sharding status nosuch;
+		show sharding status c:t;
+		show sharding master;
+		select table, shards from system.sharding_table;
+		select table, shards from system.sharding_table where table='d';
+		select key from system.sharding_state;
+	</sphinxql>
+
+	<!-- the layout and the shards survive a restart -->
+	<sphinxql system="restart-daemon"/>
+	<sphinxql>
+		select * from t order by id asc;
+		show create table t;
+		show sharding status t;
+		drop table t;
+		drop table t;
+		drop table if exists t;
+		show tables from system;
+		show sharding status;
+		drop table d;
+		show sharding master;
+		select table, shards from system.sharding_table;
+		create table t(title text) shards='1' rf='1';
+		insert into t(id, title) values (1, 'again');
+		select * from t;
+		drop table t;
+	</sphinxql>
+
+	<!-- refused statements leave nothing behind -->
+	<sphinxql>
+		create table e shards='2';
+		create table e shards='2' rf='2';
+		create table e shards='0' rf='1';
+		create table e shards='2' rf='0';
+		create table e shards='-1' rf='1';
+		create table e shards='1.5' rf='1';
+		create table e shards='' rf='1';
+		create table e shards='2' shards='3' rf='1';
+		create table e shards='3001' rf='1';
+		create table e shards='2' rf='1' timeout='0';
+		create table system.e_s0(title text);
+		create table e shards='2' rf='1';
+		drop table system.e_s0;
+		show tables;
+		show tables from system;
+	</sphinxql>
+</queries>
+
+</test>

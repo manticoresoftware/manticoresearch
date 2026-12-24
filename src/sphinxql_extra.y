@@ -46,6 +46,9 @@
 %token	TOK_SESSION
 %token	TOK_SET
 %token	TOK_SHOW
+%token	TOK_SHARDING
+%token	TOK_STATUS
+%token	TOK_MASTER
 %token	TOK_TABLE
 %token	TOK_TABLES
 %token	TOK_TRIGGERS
@@ -76,6 +79,7 @@ statement:
 	| use_database
 	| savepoint_sp
 	| show_fields
+	| show_sharding
 	| show_triggers
 	| create_database
 	| comments
@@ -88,7 +92,7 @@ ident:
 	TOK_FIELDS | TOK_FLUSH | TOK_FROM | TOK_LOCAL | TOK_LOCK | TOK_READ | TOK_RELOAD | TOK_SAVEPOINT
 	| TOK_SET | TOK_SHOW | TOK_TABLE | TOK_TABLES | TOK_UNLOCK | TOK_USE | TOK_WITH | TOK_IDENT
 	| TOK_TRIGGERS | TOK_LIKE | TOK_CREATE | TOK_DATABASE | TOK_COLUMNS | TOK_CHARACTER | TOK_CHARSET | TOK_COLLATE
-	| TOK_DEFAULT | TOK_EXISTS | TOK_IF | TOK_NOT
+	| TOK_DEFAULT | TOK_EXISTS | TOK_IF | TOK_NOT | TOK_SHARDING | TOK_STATUS | TOK_MASTER
 	; // no TOK_SESSION, no TOK_GLOBAL
 
 //////////////////////////////////////////////////////////////////////////
@@ -262,6 +266,21 @@ show_fields:
 			pParser->SetIndex ($4);
 			pParser->m_pStmt->m_eStmt = STMT_DESCRIBE;
 			pParser->m_pStmt->m_iIntParam = -2; // indicates we want show fields from
+		}
+	;
+
+show_sharding:
+	TOK_SHOW TOK_SHARDING TOK_STATUS
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_SHARDING_STATUS;
+		}
+	| TOK_SHOW TOK_SHARDING TOK_STATUS table_ident
+		{
+			pParser->ShowShardingStatus ($4);
+		}
+	| TOK_SHOW TOK_SHARDING TOK_MASTER
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_SHARDING_MASTER;
 		}
 	;
 

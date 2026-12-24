@@ -1,0 +1,104 @@
+––– comment –––
+helpers: run a statement, start, stop and kill -9 the daemon
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+D=/var/log/manticore-1; q() { mysql --no-defaults -h0 -P1306 -N -B -e "$1" 2>&1; }
+––– output –––
+––– input –––
+up() { stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; for i in $(seq 300); do q 'select 1' >/dev/null && return; sleep 0.1; done; echo START FAILED; }
+––– output –––
+––– input –––
+down() { kill $(cat $D/searchd.pid); timeout 60 sh -c "while [ -e $D/searchd.pid ]; do sleep 0.1; done" || echo STOP FAILED; }
+––– output –––
+––– input –––
+dirs() { ls $D | grep -cE "^$1$|$(printf 'system.%s_s' "$1" | od -An -tx1 | tr -d ' \n')"; }
+––– output –––
+––– input –––
+marks() { ls $D | grep -c shard_change$; }
+––– output –––
+––– input –––
+big=$(head -c 1000000 /dev/zero | tr '\0' a); fill() { for i in $(seq $1); do printf "insert into t(id,s) values($i,'$big');\n"; done | mysql --no-defaults -h0 -P1306 -N -B; }
+––– output –––
+––– input –––
+x="regex(s,'[a-c]0')"; for i in $(seq 1 39); do x="$x+regex(s,'[a-c]$((i % 10))$i')"; done; slow="select id, $x as m from t where m>0 limit 1000"
+––– output –––
+––– comment –––
+what the daemon says for an ordinary table: CREATE of the name of a table that DROP still waits for
+––– input –––
+q "create table t(s string)"; fill 100; (q "$slow" > /tmp/slow.out; echo "query rc:$?" >> /tmp/slow.out) & S=$!; sleep 1; (q "drop table t"; echo "rc:$?") > /tmp/drop.out & P=$!; sleep 1
+––– output –––
+––– input –––
+q "create table t(a text)"; kill -0 $S && kill -0 $P && echo "query and drop still run"
+––– output –––
+ERROR 1064 (42000) at line 1: table 't': CREATE TABLE failed: table 't' already exists
+query and drop still run
+––– input –––
+wait $S $P; cat /tmp/drop.out
+––– output –––
+rc:0
+––– input –––
+q "create table t(s string) shards='2' rf='1'"; fill 100; q "select count(*) from t"
+––– output –––
+100
+––– comment –––
+a sharded table: DROP waits for the query; CREATE of other names does not wait for it, the name itself is refused the same way
+––– input –––
+(q "$slow" > /tmp/slow.out; echo "query rc:$?" >> /tmp/slow.out) & S=$!; sleep 1; (q "drop table t"; echo "rc:$?") > /tmp/drop.out & P=$!; sleep 1
+––– output –––
+––– input –––
+q "create table other(a text) shards='2' rf='1'; create table plain(a text)"; kill -0 $S && kill -0 $P && echo "query and drop still run"
+––– output –––
+query and drop still run
+––– input –––
+q "create table t(a text)"
+––– output –––
+ERROR 1064 (42000) at line 1: table 't': CREATE TABLE failed: table 't' already exists
+––– input –––
+q "create table if not exists t(a text)"; echo "rc:$?"
+––– output –––
+rc:0
+––– input –––
+q "create table t(a text) shards='2' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: table 't': CREATE TABLE failed: table 't' already exists
+––– input –––
+q "select * from t"
+––– output –––
+ERROR 1064 (42000) at line 1: unknown local table(s) 't' in search request
+––– comment –––
+a second DROP waits for the first and finds nothing
+––– input –––
+(q "drop table if exists t"; echo "rc:$?") > /tmp/drop2.out & Q=$!; sleep 1; kill -0 $S && kill -0 $P && kill -0 $Q && echo "query and drops still run"
+––– output –––
+query and drops still run
+––– comment –––
+the query gets its answer, then the files go and the name is free
+––– input –––
+wait $S $P $Q; cat /tmp/slow.out /tmp/drop.out /tmp/drop2.out; echo "dirs:$(dirs t) marks:$(marks)"
+––– output –––
+query rc:0
+rc:0
+rc:0
+dirs:0 marks:0
+––– input –––
+q "create table t(a text) shards='2' rf='1'; insert into t(id,a) values(1,'x'); select id from t; drop table t"
+––– output –––
+1
+––– comment –––
+kill -9 while DROP waits for the query: the next start removes the rest and the name is free
+––– input –––
+q "create table t(s string) shards='2' rf='1'"; fill 100; (q "$slow" >/dev/null) & S=$!; sleep 1; (q "drop table t" >/dev/null) & P=$!; sleep 1; kill -0 $S && kill -0 $P && echo "query and drop still run"
+––– output –––
+query and drop still run
+––– input –––
+kill -9 $(cat $D/searchd.pid); wait $S $P; up; echo "dirs:$(dirs t) marks:$(marks)"; q "show tables" | grep -cx t
+––– output –––
+dirs:0 marks:0
+0
+––– input –––
+q "create table t(a text) shards='2' rf='1'; insert into t(id,a) values(1,'x'); select id from t; drop table t"
+––– output –––
+1

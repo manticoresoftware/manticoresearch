@@ -1,0 +1,91 @@
+––– comment –––
+kill -9 in the middle of CREATE or DROP of a sharded table must leave the whole table or nothing, and a free name
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– comment –––
+CREATE: kill the daemon when some of the shard directories exist
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "create table big(a text) shards='1000' rf='1'" >/dev/null 2>&1 & timeout 30 sh -c 'while [ $(ls /var/log/manticore-1 | grep -cE "^big$|626967") -lt 20 ]; do :; done' || echo "no partial state in 30 s"; kill -9 $(cat /var/log/manticore-1/searchd.pid); timeout 60 tail --pid=$! -f /dev/null; echo killed
+––– output –––
+killed
+––– input –––
+stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
+––– output –––
+––– input –––
+for i in $(seq 300); do mysql --no-defaults -h0 -P1306 -N -B -e "select 1" >/dev/null 2>&1 && break; sleep 0.1; done; echo up
+––– output –––
+up
+––– input –––
+echo "tables: $(mysql --no-defaults -h0 -P1306 -N -B -e "show tables; show tables from system" | grep -c big), directories: $(ls /var/log/manticore-1 | grep -cE "^big$|626967")"
+––– output –––
+tables: 0, directories: 0
+––– input –––
+grep -c "removed the remains of an interrupted change" /var/log/manticore-1/searchd.log
+––– output –––
+1
+––– comment –––
+the name can be used again
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "create table big(a text) shards='1000' rf='1'; insert into big(id,a) values(1,'x'); select id from big"
+––– output –––
+1
+––– comment –––
+DROP: kill the daemon when some of the shard directories are gone
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "drop table big" >/dev/null 2>&1 & timeout 30 sh -c 'while [ $(find /var/log/manticore-1 -name "*626967*.meta" 2>/dev/null | wc -l) -gt 980 ]; do :; done' || echo "no partial state in 30 s"; kill -9 $(cat /var/log/manticore-1/searchd.pid); timeout 60 tail --pid=$! -f /dev/null; echo killed
+––– output –––
+killed
+––– input –––
+stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
+––– output –––
+––– input –––
+for i in $(seq 300); do mysql --no-defaults -h0 -P1306 -N -B -e "select 1" >/dev/null 2>&1 && break; sleep 0.1; done; echo up
+––– output –––
+up
+––– input –––
+echo "tables: $(mysql --no-defaults -h0 -P1306 -N -B -e "show tables; show tables from system" | grep -c big), directories: $(ls /var/log/manticore-1 | grep -cE "^big$|626967")"
+––– output –––
+tables: 0, directories: 0
+––– input –––
+grep -c "removed the remains of an interrupted change" /var/log/manticore-1/searchd.log
+––– output –––
+2
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "create table big(a text) shards='2' rf='1'; insert into big(id,a) values(1,'x'); select id from big; drop table big"
+––– output –––
+1
+––– comment –––
+a directory of the user's own with the name of the new table is refused and kept
+––– input –––
+mkdir /var/log/manticore-1/mine && echo data > /var/log/manticore-1/mine/data.txt; mysql --no-defaults -h0 -P1306 -N -B -e "create table mine(a text) shards='2' rf='1'" 2>&1 | grep -c "is not empty"; ls /var/log/manticore-1/mine
+––– output –––
+1
+data.txt
+––– comment –––
+a mark left after the daemon config got the table removes nothing, even when a shard cannot be loaded
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "create table kept(a text) shards='2' rf='1'"
+––– output –––
+––– input –––
+kill $(cat /var/log/manticore-1/searchd.pid); timeout 60 sh -c 'while [ -e /var/log/manticore-1/searchd.pid ]; do sleep 0.1; done'; echo stopped
+––– output –––
+stopped
+––– input –––
+echo "create 2" > /var/log/manticore-1/kept.shard_change; for f in /var/log/manticore-1/*6b6570745f7330/*.meta; do echo damaged > $f; done; echo ok
+––– output –––
+ok
+––– input –––
+stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
+––– output –––
+––– input –––
+for i in $(seq 300); do mysql --no-defaults -h0 -P1306 -N -B -e "select 1" >/dev/null 2>&1 && break; sleep 0.1; done; echo up
+––– output –––
+up
+––– input –––
+ls /var/log/manticore-1 | grep -cE "^kept$|6b657074"; ls /var/log/manticore-1/*6b6570745f7330/ | grep -c meta; ls /var/log/manticore-1 | grep -c shard_change
+––– output –––
+3
+1
+0

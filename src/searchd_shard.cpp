@@ -106,6 +106,9 @@ DistributedIndex_t * ShardIndex_c::Clone() const
 	pShard->m_tDictSettings = m_tDictSettings;
 	pShard->m_tFieldFilterSettings = m_tFieldFilterSettings;
 	pShard->m_dRouteTargets = m_dRouteTargets;
+	pShard->m_dLayout = m_dLayout;
+	pShard->m_iLayoutVersion = m_iLayoutVersion;
+	pShard->m_dShardVersions = m_dShardVersions;
 	return pShard;
 }
 
@@ -1924,7 +1927,7 @@ static bool ConfigureShardMetadataFromConfig ( ShardIndex_c & tShard, const char
 	return true;
 }
 
-ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings )
+ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings, const ShardLayout_t * pLayout )
 {
 	if ( !IsConfigless() )
 	{
@@ -1982,6 +1985,13 @@ ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSecti
 
 	if ( !CaptureLocalShardTargetsGuards ( *pShard, szIndexName, sError ) )
 		return { ADD_ERROR, nullptr };
+
+	// set before anyone can see the table, so it never exists without its layout
+	if ( pLayout )
+	{
+		UpdateShardVersions ( pShard->m_dLayout, *pLayout, ++pShard->m_iLayoutVersion, pShard->m_dShardVersions );
+		pShard->m_dLayout = *pLayout;
+	}
 
 	if ( !g_pDistIndexes->Add ( pIdx, szIndexName ) )
 	{

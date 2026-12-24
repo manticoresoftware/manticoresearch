@@ -1,0 +1,60 @@
+––– comment –––
+Permissions on a sharded table of one node: CREATE and DROP need the schema right, SHOW SHARDING lists only what the user can read
+––– block: ../../base/start-searchd-with-auth –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'alice' IDENTIFIED BY 'alicepass123'" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE shop(id bigint) shards='2' rf='1'"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "CREATE TABLE x1(id bigint) shards='2' rf='1'"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'alice'
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "DROP TABLE shop"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'alice'
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "SHOW SHARDING STATUS; SHOW SHARDING MASTER"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "SELECT * FROM system.sharding_table"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'alice'
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON 'shop' TO 'alice'"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "SHOW SHARDING STATUS" | cut -f1,2,4
+––– output –––
+shop	0	active
+shop	1	active
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "SHOW SHARDING MASTER" | cut -f2
+––– output –––
+active
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "DROP TABLE shop"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'alice'
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE hidden(id bigint) shards='2' rf='1'; GRANT read ON 'system.sharding_table' TO 'alice'; GRANT read ON 'system.sharding_state' TO 'alice'"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=alicepass123 mysql --no-defaults -ualice -h0 -P9306 -N -B -e "SELECT table, shards FROM system.sharding_table" | cut -f1,2
+––– output –––
+shop	0,1
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "DROP TABLE hidden"; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "DROP TABLE shop"; echo $?
+––– output –––
+0

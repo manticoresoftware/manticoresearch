@@ -53,6 +53,9 @@
 #include "daemon/crash_logger.h"
 #include "daemon/logger.h"
 #include "daemon/search_handler.h"
+#include "daemon/sharding_ddl.h"
+#include "daemon/sharding_recovery.h"
+#include "daemon/sharding_show.h"
 #include "daemon/api_commands.h"
 #include "dict/stem/sphinxstem.h"
 #include "tdigest_aggr_utils.h"
@@ -7029,17 +7032,15 @@ static bool CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, 
 	return true;
 }
 
-static int CheckShardIntOpt ( const char * sName, const CSphString & sIndex, const CSphVector<NameValueStr_t> & dOpts, CSphString & sError )
+static void CheckShardIntOpt ( const char * sName, const CSphString & sIndex, const CSphVector<NameValueStr_t> & dOpts, CSphString & sError )
 {
 	int iPos = dOpts.GetFirst ( [&]( const auto & tItem ) { return tItem.m_sName==sName; } );
 	if ( iPos==-1 )
-		return iPos;
+		return;
 
 	CSphVariant tVal ( dOpts[iPos].m_sValue.cstr() );
 	if ( tVal.int64val()<0 )
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: negative '%s' option is not allowed", sIndex.cstr(), sName );
-
-	return iPos;
 }
 
 static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
@@ -7094,28 +7095,84 @@ static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSetti
 	const CSphVector<NameValueStr_t> & dOpts = tCreateTable.m_dOpts;
 	if ( dOpts.GetLength() )
 	{
-		int iShardsPos = CheckShardIntOpt ( "shards", sIndex, dOpts, sError );
+		CheckShardIntOpt ( "shards", sIndex, dOpts, sError );
 		if ( !sError.IsEmpty() )
 			return false;
-		int iRfPos = CheckShardIntOpt ( "rf", sIndex, dOpts, sError );
+		CheckShardIntOpt ( "rf", sIndex, dOpts, sError );
 		if ( !sError.IsEmpty() )
 			return false;
-
-		if ( iShardsPos!=-1 || iRfPos!=-1 )
-		{
-			sError.SetSprintf ( "table '%s': CREATE TABLE failed: 'shards' and 'rf' options require Buddy", sIndex.cstr() );
-			return false;
-		}
 	}
 
 	return true;
 }
 
-static Threads::Coro::Mutex_c g_tCreateTableMutex;
+static Threads::Coro::Mutex_c g_tTableNamesLock;
+static Threads::Coro::ConditionVariable_c g_tNameReleased;
+static SmallStringHash_T<NameUse_e> g_hReservedNames GUARDED_BY ( g_tTableNamesLock );
 
-static bool IsKnownTable ( const CSphString & sIndex )
+
+bool TableNameReservation_c::Reserve ( const StrVec_t & dNames, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld )
 {
-	return GetServed ( sIndex ) || GetDistr ( sIndex );
+	Threads::ScopedCoroMutex_t tLock ( g_tTableNamesLock );
+	while ( true )
+	{
+		bool bWait = false;
+		for ( const auto & sName : dNames )
+		{
+			const NameUse_e * pUse = g_hReservedNames ( sName );
+			if ( !pUse || m_dNames.Contains ( sName ) )
+				continue;
+
+			// a CREATE ends soon, and DROP after DROP finds what the first one left
+			if ( *pUse==NameUse_e::CREATE || ( *pUse==NameUse_e::DROP && eUse==NameUse_e::DROP ) )
+			{
+				bWait = true;
+				break;
+			}
+
+			// the answers of these statements while an IMPORT, or a DROP that waits for queries, runs
+			if ( *pUse==NameUse_e::IMPORT )
+				sError.SetSprintf ( "directory is not empty: %s", sphGetConfiglessTablePath ( GetDataDirInt(), sName ).cstr() );
+			else
+				sError.SetSprintf ( "table '%s' already exists", sName.cstr() );
+
+			if ( pHeld )
+				*pHeld = *pUse;
+			return false;
+		}
+
+		if ( !bWait )
+			break;
+
+		g_tNameReleased.Wait ( tLock );
+	}
+
+	for ( const auto & sName : dNames )
+		if ( g_hReservedNames.Add ( eUse, sName ) )
+			m_dNames.Add ( sName );
+
+	return true;
+}
+
+
+bool TableNameReservation_c::Reserve ( const CSphString & sName, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld )
+{
+	StrVec_t dNames;
+	dNames.Add ( sName );
+	return Reserve ( dNames, eUse, sError, pHeld );
+}
+
+
+TableNameReservation_c::~TableNameReservation_c()
+{
+	if ( m_dNames.IsEmpty() )
+		return;
+
+	Threads::ScopedCoroMutex_t tLock ( g_tTableNamesLock );
+	for ( const auto & sName : m_dNames )
+		g_hReservedNames.Delete ( sName );
+
+	g_tNameReleased.NotifyAll();
 }
 
 // whether an insert has to create its table first. An unknown name is lower-cased, as CREATE TABLE does,
@@ -7123,11 +7180,11 @@ static bool IsKnownTable ( const CSphString & sIndex )
 bool NeedsAutoSchema ( CSphString & sIndex )
 {
 	// Buddy expects the daemon's own error
-	if ( session::GetBuddy() || ( IsConfigless() && !g_bAutoSchema ) || IsKnownTable ( sIndex ) )
+	if ( session::GetBuddy() || ( IsConfigless() && !g_bAutoSchema ) || IndexIsServed ( sIndex ) )
 		return false;
 
 	sIndex.ToLower();
-	return !IsKnownTable ( sIndex );
+	return !IndexIsServed ( sIndex );
 }
 
 bool CreateAutoSchemaTable ( const CSphString & sIndex, const AutoSchema_c & tSchema, CSphString & sError )
@@ -7148,7 +7205,10 @@ bool CreateAutoSchemaTable ( const CSphString & sIndex, const AutoSchema_c & tSc
 	if ( !tSchema.MakeCreateTable ( tCreateTable, sError ) )
 		return false;
 
-	Threads::ScopedCoroMutex_t tCreateTableLock ( g_tCreateTableMutex );
+	TableNameReservation_c tName;
+	if ( !tName.Reserve ( sIndex, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sIndex ) && !FinishShardingChange ( sIndex, tName, sError ) ) )
+		return false;
+
 	StrVec_t dWarnings;
 	if ( !CheckCreateTable ( sIndex, tCreateTable, sError ) || !CreateNewIndexConfigless ( sIndex, tCreateTable, dWarnings, sError ) )
 		return false;
@@ -7233,8 +7293,30 @@ static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt
 		return;
 	}
 
-	// only one create table at the time allowed and multiple concurent CREATE TABLE if not exists passes well
-	Threads::ScopedCoroMutex_t tCreateTableLock ( g_tCreateTableMutex );
+	// concurrent CREATE TABLE of one name wait for each other, so CREATE TABLE IF NOT EXISTS passes well
+	TableNameReservation_c tName;
+	NameUse_e eHeld = NameUse_e::CREATE;
+	if ( !tName.Reserve ( tStmt.m_sIndex, NameUse_e::CREATE, sError, &eHeld ) )
+	{
+		// a table that a DROP is removing still counts as there, a table being imported does not
+		if ( eHeld==NameUse_e::DROP && tExpandedSettings.m_bIfNotExists )
+		{
+			tOut.Ok();
+			return;
+		}
+		sError.SetSprintf ( eHeld==NameUse_e::DROP ? "table '%s': CREATE TABLE failed: %s" : "error adding table '%s': %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	// a sharded table of this name whose CREATE or DROP did not finish: its mark must not be overwritten
+	if ( !IndexIsServed ( tStmt.m_sIndex ) && !FinishShardingChange ( tStmt.m_sIndex, tName, sError ) )
+	{
+		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( !ExpandCreateTableProfiles ( tExpandedSettings, sError ) )
 	{
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), sError.cstr() );
@@ -7246,6 +7328,12 @@ static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt
 	{
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), sError.cstr() );
 		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	if ( IsShardedCreate ( tExpandedSettings ) )
+	{
+		CreateShardedTable ( tOut, tStmt.m_sIndex, tExpandedSettings, tName, sWarning );
 		return;
 	}
 
@@ -7385,6 +7473,16 @@ static void HandleMysqlDropTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, 
 		sError = "DROP TABLE requires data_dir to be set in the config file";
 		tOut.Error ( sError.cstr() );
 		return;
+	}
+
+	// a sharded table is several tables, which CREATE TABLE must not see half dropped. A name that is
+	// not served may be what is left of one. Other tables must not wait here: IMPORT TABLE holds the lock for long
+	auto pDist = GetDistr ( tStmt.m_sIndex );
+	if ( pDist ? AsShard ( pDist.Ptr() )!=nullptr : !GetServed ( tStmt.m_sIndex ) )
+	{
+		pDist = nullptr;
+		if ( DropShardedTable ( tOut, tStmt.m_sIndex ) )
+			return;
 	}
 
 	bool bDropped = DropIndexInt ( tStmt.m_sIndex.cstr(), tStmt.m_bIfExists, tStmt.m_bForce, sError, &sWarning );
@@ -12957,6 +13055,15 @@ void HandleMysqlImportTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphS
 		return;
 	}
 
+	// no other statement may create or drop the table while its files are copied
+	TableNameReservation_c tName;
+	if ( !tName.Reserve ( tStmt.m_sIndex, NameUse_e::IMPORT, sError ) )
+	{
+		sError.SetSprintf ( "unable to import table '%s': %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( IndexIsServed ( tStmt.m_sIndex ) )
 	{
 		sError.SetSprintf ( "table '%s' already exists", tStmt.m_sIndex.cstr() );
@@ -13896,6 +14003,14 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_SHOW_LOCKS:
 		HandleMysqlShowLocks ( tOut );
+		return true;
+
+	case STMT_SHOW_SHARDING_STATUS:
+		HandleShowShardingStatus ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_SHARDING_MASTER:
+		HandleShowShardingMaster ( tOut );
 		return true;
 
 	case STMT_SHOW_TABLE_INDEXES:
@@ -14999,6 +15114,7 @@ bool ConfigureLocalIndex ( ServedDesc_t * pIdx, const CSphConfigSection & hIndex
 		return false;
 
 	pIdx->m_sGlobalIDFPath = pIdx->m_tSettings.m_sGlobalIDFPath;
+	pIdx->m_iShardLayoutVersion = hIndex.GetInt ( "shard_layout_version", 0 );
 	return true;
 }
 
@@ -15390,7 +15506,7 @@ static ResultAndIndex_t LoadTemplateIndex ( const char * szIndexName, const CSph
 // ServiceMain() -> TickHead() -> CheckRotate() -> ReloadConfigAndRotateIndexes() -> AddIndex()
 // ConfigureAndPreloadIndex() -> AddIndex() // maybe from non-main thread!
 // 		ClientSession_c::Execute -> HandleMysqlImportTable -> AddExistingIndexConfigless -> ConfiglessPreloadIndex -> ConfigureAndPreloadIndex -> AddIndex
-ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError )
+ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError, const ShardLayout_t * pLayout )
 {
 	// check name
 	if ( bCheckDupe && IndexIsServed ( szIndexName ) )
@@ -15405,7 +15521,7 @@ ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & 
 		case IndexType_e::DISTR:
 			return AddDistributedIndex ( szIndexName, hIndex, sError, pWarnings );
 		case IndexType_e::SHARD:
-			return AddShardIndex ( szIndexName, hIndex, bShardLoadMeta, sError, pWarnings );
+			return AddShardIndex ( szIndexName, hIndex, bShardLoadMeta, sError, pWarnings, pLayout );
 		case IndexType_e::RT:
 			return LoadRTPercolate ( true, szIndexName, hIndex, bMutableOpt, pWarnings, sError );
 		case IndexType_e::PERCOLATE:
@@ -16740,6 +16856,7 @@ static void ConfigureAndPreloadOnStartup ( const CSphConfig & hConf, const StrVe
 	} else {
 		assert ( IsConfigless() );
 		ConfigureAndPreloadConfiglessIndexes ( iValidIndexes, iCounter );
+		RecoverShardedTables();
 	}
 
 	InitPersistentPool();
@@ -17708,6 +17825,7 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	else if ( bNewCluster )
 		eBs = RplBootstrap_e::ON;
 	PrepareClustersOnStartup ( dListenerDescs, eBs );
+	FinishShardingRecovery();
 
 	g_dNetLoops.Resize ( g_iNetWorkers );
 	for ( auto & pNetLoop : g_dNetLoops )

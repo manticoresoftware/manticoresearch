@@ -1,0 +1,246 @@
+––– comment –––
+helpers: run a statement, start, stop and kill -9 the daemon
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+D=/var/log/manticore-1; q() { mysql --no-defaults -h0 -P1306 -N -B -e "$1" 2>&1; }
+––– output –––
+––– input –––
+up() { stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; for i in $(seq 300); do q 'select 1' >/dev/null && return; sleep 0.1; done; echo START FAILED; }
+––– output –––
+––– input –––
+down() { kill $(cat $D/searchd.pid); timeout 60 sh -c "while [ -e $D/searchd.pid ]; do sleep 0.1; done" || echo STOP FAILED; }
+––– output –––
+––– input –––
+dirs() { ls $D | grep -cE "^$1$|$(printf 'system.%s_s' "$1" | od -An -tx1 | tr -d ' \n')"; }
+––– output –––
+––– input –––
+marks() { ls $D | grep -c shard_change$; }
+––– output –––
+––– comment –––
+1. type=rt is accepted; every other type, local= and agent= are refused before anything is made
+––– input –––
+q "create table t(a text) type='rt' shards='1' rf='1'; insert into t(id,a) values(1,'x'); select id from t; drop table t"
+––– output –––
+1
+––– input –––
+q "create table t(a text) type='pq' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Sharded table requires type='rt'
+––– input –––
+q "create table t(a text) type='percolate' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Sharded table requires type='rt'
+––– input –––
+q "create table t(a text) type='distributed' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Sharded table requires type='rt'
+––– input –––
+q "create table t(a text) type='shard' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Sharded table requires type='rt'
+––– input –––
+q "create table t(a text) type='RT' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Sharded table requires type='rt'
+––– input –––
+q "create table t(a text) type='rt' type='pq' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Sharded table requires type='rt'
+––– input –––
+q "create table t(a text) local='x' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Parameter 'local' is not allowed for a sharded table
+––– input –––
+q "create table t(a text) agent='x' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Parameter 'agent' is not allowed for a sharded table
+––– input –––
+q "create table t(a text) agent_persistent='x' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Parameter 'agent_persistent' is not allowed for a sharded table
+––– input –––
+q "create table t(a text) agent_blackhole='x' shards='1' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Parameter 'agent_blackhole' is not allowed for a sharded table
+––– input –––
+echo "tables:$(q "show tables; show tables from system" | wc -l) dirs:$(dirs t) marks:$(marks)"
+––– output –––
+tables:0 dirs:0 marks:0
+––– comment –––
+2a. an error before anything is removed leaves the table whole and no mark
+––– input –––
+q "create table t(a text) shards='2' rf='1'; insert into t(id,a) values(1,'x')"
+––– output –––
+––– input –––
+mkdir $D/t.shard_change.new; q "drop table t" | grep -c ERROR; rmdir $D/t.shard_change.new; q "select id from t"; marks
+––– output –––
+1
+1
+0
+––– comment –––
+2b. the config cannot be saved after the removal: the DROP is final, and a repeated DROP TABLE finishes it
+––– input –––
+mkdir $D/manticore.json.new; echo "$(q "drop table t" | grep -c "dropped in part") $(q "select id from t" | grep -c ERROR) $(marks)"
+––– output –––
+1 1 1
+––– input –––
+rmdir $D/manticore.json.new; q "drop table t"; echo "rc:$? marks:$(marks) dirs:$(dirs t)"
+––– output –––
+rc:0 marks:0 dirs:0
+––– comment –––
+2b and 4. after such a DROP the user makes an ordinary table of the same name: the next start keeps it
+––– input –––
+q "create table t(a text) shards='2' rf='1'"; mkdir $D/manticore.json.new; q "drop table t" | grep -c "dropped in part"; rmdir $D/manticore.json.new
+––– output –––
+1
+––– input –––
+q "create table t(a text); insert into t(id,a) values(7,'mine')"; down; up; q "select id from t"; echo "shard tables:$(q 'show tables from system' | wc -l) marks:$(marks)"; q "drop table t"
+––– output –––
+7
+shard tables:0 marks:0
+––– comment –––
+a failed save during CREATE leaves nothing, at once or after the next start
+––– input –––
+mkdir $D/manticore.json.new; q "create table t(a text) shards='2' rf='1'" | grep -c "CREATE TABLE failed"; rmdir $D/manticore.json.new; q "show tables; show tables from system" | cut -f1 | tr '\n' ' '; echo
+––– output –––
+1
+––– input –––
+down; up; echo "dirs:$(dirs t) marks:$(marks)"
+––– output –––
+dirs:0 marks:0
+––– comment –––
+4. a drop mark does not touch an ordinary table, nor a shard table without a layout and what it routes to
+––– input –––
+q "create table t(a text); insert into t(id,a) values(7,'mine')"; down; echo "drop 2" > $D/t.shard_change; up; q "select id from t"; marks; q "drop table t"
+––– output –––
+7
+0
+––– input –––
+q "create table system.t_s0(a text)"; q "create table t(a text) type='shard' local='system.t_s0'"; down; echo "drop 1" > $D/t.shard_change; up; q "show tables; show tables from system" | cut -f1 | tr '\n' ' '; echo; marks; q "drop table t option force=1"
+––– output –––
+t system.t_s0
+0
+––– comment –––
+4. a create mark takes the shards, not someone else's table that is listed under the name
+––– input –––
+q "drop table if exists system.t_s0"; q "create table t(a text); insert into t(id,a) values(7,'mine'); create table system.t_s0(a text)"; down; echo "create 1" > $D/t.shard_change; up; q "select id from t"; q "show tables; show tables from system" | cut -f1 | tr '\n' ' '; echo; q "drop table t"
+––– output –––
+7
+t
+––– comment –––
+4. an empty or damaged mark is removed with a warning
+––– input –––
+down; : > $D/t.shard_change; echo garbage > $D/u.shard_change; echo "drop 100000" > $D/v.shard_change; up; marks; grep -c "shard_change' is damaged and is removed" $D/searchd.log
+––– output –––
+0
+3
+––– comment –––
+6. a shard that fails to load does not block the name
+––– input –––
+q "create table t(a text) shards='2' rf='1'"; down; for f in $D/*$(printf system.t_s0 | od -An -tx1 | tr -d ' \n')/*.meta; do echo damaged > $f; done; up
+––– output –––
+––– input –––
+q "show tables" | wc -l; q "create table t(a text) shards='2' rf='1'" | grep -c ERROR
+––– output –––
+0
+1
+––– input –––
+q "drop table t"; echo "rc:$? dirs:$(dirs t) marks:$(marks) listed:$(grep -c system.t_s $D/manticore.json)"
+––– output –––
+rc:0 dirs:0 marks:0 listed:0
+––– input –––
+q "create table t(a text) shards='2' rf='1'; insert into t(id,a) values(1,'x'); select id from t; drop table t"
+––– output –––
+1
+––– input –––
+q "create table t(a text) shards='2' rf='1'"; down; for f in $D/*$(printf system.t_s0 | od -An -tx1 | tr -d ' \n')/*.meta; do echo damaged > $f; done; up
+––– output –––
+––– input –––
+q "show tables" | wc -l; q "create table t(a text) shards='2' rf='1'" | grep -c ERROR
+––– output –––
+0
+1
+––– input –––
+q "drop table if exists t"; echo "rc:$? dirs:$(dirs t) marks:$(marks) listed:$(grep -c system.t_s $D/manticore.json)"
+––– output –––
+rc:0 dirs:0 marks:0 listed:0
+––– input –––
+q "create table t(a text) shards='2' rf='1'; insert into t(id,a) values(1,'x'); select id from t; drop table t"
+––– output –––
+1
+––– comment –––
+wrapper with copies of word lists: a shard that fails to load must not block the name
+––– input –––
+echo 'aa > bb' > /tmp/wf.txt; echo the > /tmp/st.txt
+––– output –––
+––– input –––
+new="create table t(a text) wordforms='/tmp/wf.txt' stopwords='/tmp/st.txt' shards='2' rf='1'"
+––– output –––
+––– input –––
+q "$new"; ls $D/t | grep -c _chunk; down; for f in $D/*$(printf system.t_s0 | od -An -tx1 | tr -d ' \n')/*.meta; do echo damaged > $f; done; up; q "show tables" | wc -l
+––– output –––
+2
+0
+––– input –––
+q "drop table t"; echo "rc:$? dirs:$(dirs t) marks:$(marks)"; q "$new; drop table t"; echo $?
+––– output –––
+rc:0 dirs:0 marks:0
+0
+––– comment –––
+kill after the wrapper was made and before the config was saved: the old config and the create mark are what is left
+––– input –––
+cp $D/manticore.json /tmp/before.json; q "$new"; down; cp /tmp/before.json $D/manticore.json; echo "create 2" > $D/t.shard_change; up; echo "dirs:$(dirs t) marks:$(marks)"; q "$new; drop table t"; echo $?
+––– output –––
+dirs:0 marks:0
+0
+––– comment –––
+a listed wrapper whose layout cannot be read: nothing is removed at the start, DROP TABLE removes it
+––– input –––
+q "create table t(a text) shards='2' rf='1'"; down; echo damaged > $D/t/t.meta; echo "create 2" > $D/t.shard_change; up; echo "dirs:$(dirs t) marks:$(marks) warned:$(grep -c 'cannot be read, everything is kept' $D/searchd.log)"
+––– output –––
+dirs:3 marks:1 warned:1
+––– input –––
+q "create table t(a text) shards='2' rf='1'" | grep -c "cannot be read, everything is kept"; echo "dirs:$(dirs t) marks:$(marks)"
+––– output –––
+1
+dirs:3 marks:1
+––– input –––
+q "drop table t"; echo "rc:$? dirs:$(dirs t) marks:$(marks)"
+––– output –––
+rc:0 dirs:0 marks:0
+––– comment –––
+5. a mark that was left over does not cost the cluster, even when the daemon is killed right after the start
+––– input –––
+q "create cluster c"; down; echo "create 1" > $D/zz.shard_change; up; kill -9 $(cat $D/searchd.pid); sleep 1; up; q "show status like 'cluster_name'" | cut -f2; marks
+––– output –––
+c
+0
+––– input –––
+q "delete cluster c"
+––– output –––
+––– comment –––
+a DROP that did not finish, then CREATE with fewer shards: the remains are removed first, or the CREATE is refused and the mark stays
+––– input –––
+q "create table t(a text) shards='4' rf='1'"; mkdir $D/manticore.json.new; q "drop table t" | grep -c "dropped in part"; q "create table t(a text) shards='2' rf='1'" | grep -c "CREATE TABLE failed"; marks; rmdir $D/manticore.json.new
+––– output –––
+1
+1
+1
+––– input –––
+q "create table t(a text) shards='2' rf='1'"; q "show tables from system" | cut -f1; marks; q "drop table t"
+––– output –––
+system.t_s0
+system.t_s1
+0
+––– comment –––
+shards that are still there under the mark of an unfinished DROP
+––– input –––
+for i in 0 1 2 3; do q "create table system.t_s$i(a text)"; done; echo "drop 4" > $D/t.shard_change; q "create table t(a text) shards='2' rf='1'"; q "show tables from system" | cut -f1; marks; q "drop table t"; echo "dirs:$(dirs t)"
+––– output –––
+system.t_s0
+system.t_s1
+0
+dirs:0

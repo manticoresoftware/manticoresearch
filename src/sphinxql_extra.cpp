@@ -81,6 +81,23 @@ public:
 		m_pStmt->m_eStmt = STMT_LOCK_TABLES;
 	}
 
+	void ShowShardingStatus ( const SqlNode_t & tTable )
+	{
+		m_pStmt->m_eStmt = STMT_SHOW_SHARDING_STATUS;
+		CSphString sName;
+		ToString ( sName, tTable ).ToLower();
+		const char * szColon = strchr ( sName.cstr(), ':' );
+		if ( !szColon )
+		{
+			m_pStmt->m_sIndex = sName;
+			return;
+		}
+
+		int iCluster = int ( szColon - sName.cstr() );
+		m_pStmt->m_sCluster = sName.SubString ( 0, iCluster );
+		m_pStmt->m_sIndex = sName.SubString ( iCluster+1, sName.Length()-iCluster-1 );
+	}
+
 	void UnlockStatement()
 	{
 		m_pStmt->m_eStmt = STMT_UNLOCK_TABLES;

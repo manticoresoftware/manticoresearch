@@ -189,6 +189,8 @@ enum SqlStmt_e : BYTE
 	STMT_PURGE,
 	STMT_REPLACE_SET,
 	STMT_REPLACE_SELECT,
+	STMT_SHOW_SHARDING_STATUS,
+	STMT_SHOW_SHARDING_MASTER,
 
 	STMT_TOTAL
 };
@@ -209,7 +211,7 @@ constexpr const char* SqlStmt2Str(SqlStmt_e eStmt)
 	"alter_index_settings", "alter_embeddings_api_key", "alter_embeddings_api_url", "alter_embeddings_api_timeout", "alter_embeddings_max_input_tokens", "join_cluster", "cluster_create", "cluster_delete", "cluster_exit", "cluster_index_add",
 	"cluster_index_delete", "cluster_update", "explain", "import_table", "freeze_indexes", "unfreeze_indexes",
 	"show_settings", "alter_rebuild_si", "kill", "show_locks", "show_scroll", "show_table_indexes", "alter_rebuild_knn", "alter_rebuild_embeddings", "lock_tables", "unlock_tables",
-	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge", "replace_set", "replace_select"
+	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge", "replace_set", "replace_select", "show_sharding_status", "show_sharding_master"
 			};
 	return dNames[eStmt];
 }

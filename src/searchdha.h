@@ -28,6 +28,7 @@ bool LoadExFunctions ();
 #include "searchdaemon.h"
 #include "timeout_queue.h"
 #include "auth/auth_proto_api.h"
+#include "daemon/sharding_placement.h"
 
 /////////////////////////////////////////////////////////////////////////////
 // SOME SHARED GLOBAL VARIABLES
@@ -725,6 +726,9 @@ struct ShardIndex_c : public DistributedIndex_t
 	CSphDictSettings		m_tDictSettings;
 	CSphFieldFilterSettings	m_tFieldFilterSettings;
 	CSphVector<RouteTarget_t> m_dRouteTargets; // shard-only runtime order used for write routing
+	ShardLayout_t			m_dLayout;	// empty when the table was not created with shards=
+	int64_t					m_iLayoutVersion = 0;
+	CSphVector<int64_t>		m_dShardVersions;	// layout version in which the nodes of each shard last changed
 
 	IndexType_e GetType() const override { return IndexType_e::SHARD; }
 	DistributedIndex_t * Clone() const override;

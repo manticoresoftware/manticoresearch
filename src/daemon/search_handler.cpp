@@ -11,6 +11,7 @@
 //
 
 #include "search_handler.h"
+#include "sharding_show.h"
 
 #include "sphinxdefs.h"
 #include "hybridexecutor.h"
@@ -1866,6 +1867,8 @@ bool SearchHandler_c::BuildIndexList ( int & iDivideLimits, VecRefPtrsAgentConn_
 //		bSysVar = bSysVar || StrEqN ( FROMS ("information_schema"), tQuery.m_sIndexes.cstr() );
 	bool bAuthTbl = tQuery.m_sIndexes.Begins ( GetPrefixAuth().cstr() );
 
+	bool bShardingView = false;
+
 	// search through specified local indexes
 	StrVec_t dIdxNames;
 	if ( bSysVar || bAuthTbl )
@@ -1877,6 +1880,7 @@ bool SearchHandler_c::BuildIndexList ( int & iDivideLimits, VecRefPtrsAgentConn_
 		for ( auto & sIndex : dIdxNames )
 			CanonicalizeIndexName ( sIndex );
 		CanonicalizeIndexName ( tQuery.m_sJoinIdx );
+		bShardingView = dIdxNames.GetLength()==1 && !GetServed ( dIdxNames[0] ) && GetShardingViewFeeder ( dIdxNames[0] );
 	}
 
 	const int iQueries = m_dNQueries.GetLength ();
@@ -1952,7 +1956,7 @@ bool SearchHandler_c::BuildIndexList ( int & iDivideLimits, VecRefPtrsAgentConn_
 	else
 		m_dLocal.SwapData ( dLocals );
 
-	return !( bSysVar || bAuthTbl );
+	return !( bSysVar || bAuthTbl || bShardingView );
 }
 
 // generate warning about slow full text expansion for queries there

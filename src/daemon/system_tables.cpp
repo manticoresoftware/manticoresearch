@@ -12,6 +12,7 @@
 // declared to be used in ParseSysVarsAndTables
 
 #include "search_handler.h"
+#include "sharding_show.h"
 #include "dynamic_idx.h"
 #include "searchdsql.h"
 #include "debug_cmds.h"
@@ -90,6 +91,13 @@ bool SearchHandler_c::ParseSysVarsAndTables ()
 			return false;
 
 		m_dAcquired.AddIndex ( sName, std::move ( pIndex ) );
+		return true;
+	}
+
+	if ( TableFeeder_fn fnView = GetShardingViewFeeder ( sName ) )
+	{
+		cServedIndexRefPtr_c pView { MakeDynamicIndex ( std::move ( fnView ) ) };
+		m_dAcquired.AddIndex ( sName, std::move ( pView ) );
 		return true;
 	}
 

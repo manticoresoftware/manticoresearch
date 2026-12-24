@@ -913,7 +913,7 @@ static void SendKafkaNames ( RowBuffer_i & tOut, const char * szPrefix )
 
 static void ShowSource ( RowBuffer_i & tOut, const CSphString & sName, const SqlStmt_t & tStmt )
 {
-	if ( !GetServed ( tStmt.m_sIndex ) )
+	if ( !GetServed ( tStmt.m_sIndex ) || IsEmptyTable ( tStmt.m_sIndex ) )
 	{
 		tOut.Ok();
 		return;
@@ -936,7 +936,7 @@ static void ShowSource ( RowBuffer_i & tOut, const CSphString & sName, const Sql
 
 static void ShowView ( RowBuffer_i & tOut, const CSphString & sName, const SqlStmt_t & tStmt )
 {
-	if ( !GetServed ( tStmt.m_sIndex ) )
+	if ( !GetServed ( tStmt.m_sIndex ) || IsEmptyTable ( tStmt.m_sIndex ) )
 	{
 		tOut.Ok();
 		return;

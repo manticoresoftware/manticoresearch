@@ -14,6 +14,7 @@
 
 #include "search_handler.h"
 #include "attribute.h"
+#include "client_session.h"
 #include "client_task_info.h"
 #include "docidlookup.h"
 #include "searchdha.h"
@@ -136,7 +137,9 @@ static bool CheckStatement ( const SqlStmt_t & tStmt, CSphString & sError )
 		}
 	}
 
-	if ( session::IsInTrans() || !session::IsAutoCommit() )
+	// with autocommit off, which some client libraries do for every session, a transaction starts with the first write
+	ClientSession_c * pSession = session::GetClientSession();
+	if ( pSession->m_bInTransaction || pSession->m_tAcc.GetIndex() || pSession->m_tShardTxn.HasPendingData() )
 	{
 		sError = "REPLACE SELECT is not supported inside a transaction";
 		return false;
@@ -490,6 +493,12 @@ static bool CopyRows ( const SqlStmt_t & tStmt, const CSphVector<Column_t> & dTa
 {
 	CSphQuery tFirst = MakePageQuery ( tStmt.m_tQuery );
 	int64_t iLimit = tFirst.m_iLimit;
+
+	// each batch is committed by itself, or all copied rows would wait in memory for the COMMIT
+	const bool bAutoCommit = session::IsAutoCommit();
+	session::SetAutoCommit ( true );
+	AT_SCOPE_EXIT ( [bAutoCommit] { session::SetAutoCommit ( bAutoCommit ); } );
+
 	CSphQuery tPage = tFirst;
 	CopyPlan_t tPlan;
 	CSphString sPrevScroll;

@@ -18,6 +18,8 @@
 #include "sphinxjsonquery.h"
 #include "search_handler.h"
 #include "sphinxutils.h"
+#include "sphinxrt.h"
+#include "secondaryindex.h"
 #include "http/es_replies.h"
 
 static CSphString g_sKibanaVersion = "7.6.0";
@@ -28,6 +30,11 @@ static int g_iEsNodePort = 0;
 
 static constexpr int ES_HNSW_M = 16;
 static constexpr int ES_HNSW_EF_CONSTRUCTION = 100;
+
+// _field_caps learns the members of JSON attributes from so many documents,
+// and then reads at most so many single documents for members which only the secondary indexes know
+static constexpr int ES_CAPS_DOCUMENTS = 100;
+static constexpr int ES_CAPS_LOOKUPS = 100;
 
 void SetKibanaVersion ( const CSphString & sVersion )
 {
@@ -303,14 +310,21 @@ static void CollectEsSubFields ( const EsJson_t & tObject, const std::string & s
 		else if ( tValue.is_object() )
 			CollectEsSubFields ( tValue, sName, hFields );
 
-		hFields[sName] = szType;
+		// a null is an "object" too, until another document has a value
+		auto [ tField, bAdded ] = hFields.emplace ( sName, szType );
+		if ( !bAdded && !strcmp ( tField->second, "object" ) )
+			tField->second = szType;
 	}
 }
 
-// the members of JSON attributes are those of the first document
-static bool GetEsFirstDocument ( const CSphString & sTable, EsJson_t & tDoc, CSphString & sError )
+// adds the members which the JSON attributes of the documents have; with sMember, only of documents where it is not null
+static bool AddEsMembers ( const CSphString & sTable, const StrVec_t & dJson, const CSphString & sMember, int iDocuments, std::map<std::string, const char *> & hFields, CSphString & sError )
 {
-	const std::string sRequest = EsJson_t ( { { "table", sTable.cstr() }, { "limit", 1 } } ).dump();
+	EsJson_t dSource = EsJson_t::array();
+	for ( const CSphString & sAttr : dJson )
+		dSource.push_back ( sAttr.cstr() );
+
+	const std::string sRequest = EsJson_t ( { { "table", sTable.cstr() }, { "limit", iDocuments }, { "_source", dSource } } ).dump();
 	ParsedJsonQuery_t tParsed;
 	tParsed.m_tQuery.m_eQueryType = QUERY_JSON;
 	tParsed.m_tQuery.m_sRawQuery = sRequest.c_str();
@@ -320,17 +334,84 @@ static bool GetEsFirstDocument ( const CSphString & sTable, EsJson_t & tDoc, CSp
 		return false;
 	}
 
+	tParsed.m_tQuery.m_iCutoff = iDocuments;
+	if ( !sMember.IsEmpty() )
+	{
+		CSphFilterSettings & tFilter = tParsed.m_tQuery.m_dFilters.Add();
+		tFilter.m_sAttrName = sMember;
+		tFilter.m_eType = SPH_FILTER_NULL;
+		tFilter.m_bIsNull = false;
+	}
+
 	auto tHandler = CreateMsearchHandler ( sphCreateJsonQueryParser(), QUERY_JSON, tParsed, sError );
 	if ( !sError.IsEmpty() )
 		return false;
 
 	tHandler.RunQueries();
 	const CSphString sReply = sphEncodeResultJson ( tHandler.m_dAggrResults, tParsed.m_tQuery, nullptr, ResultSetFormat_e::MntSearch );
-	const EsJson_t tReply = EsJson_t::parse ( sReply.cstr(), nullptr, false );
-	if ( tReply.is_object() && tReply.contains ( "hits" ) && !tReply["hits"]["hits"].empty() )
-		tDoc = tReply["hits"]["hits"][0]["_source"];
+	EsJson_t tReply = EsJson_t::parse ( sReply.cstr(), nullptr, false );
+	if ( tReply.is_discarded() )
+	{
+		// a broken UTF-8 character in one document must not hide the members of all others
+		std::string sAscii = sReply.cstr();
+		for ( char & cByte : sAscii )
+			if ( (BYTE)cByte>=0x80 )
+				cByte = '?';
+		tReply = EsJson_t::parse ( sAscii, nullptr, false );
+	}
+
+	if ( !tReply.is_object() || !tReply.contains ( "hits" ) )
+		return true;
+
+	for ( const EsJson_t & tHit : tReply["hits"]["hits"] )
+		for ( const auto & tAttr : tHit["_source"].items() )
+			if ( tAttr.value().is_object() )
+				CollectEsSubFields ( tAttr.value(), tAttr.key(), hFields );
 
 	return true;
+}
+
+// the members of JSON attributes in the secondary indexes, as j['a']['b']
+static StrVec_t GetEsIndexedMembers ( const cServedIndexRefPtr_c & pServed, const StrVec_t & dJson )
+{
+	std::vector<SI::IndexAttrInfo_t> dInfo;
+	auto fnCollect = [&dInfo] ( const CSphIndex * pIndex )
+	{
+		if ( pIndex && pIndex->GetSI() )
+			pIndex->GetSI()->GetIndexAttrInfo ( dInfo );
+		return !!pIndex;
+	};
+
+	if ( pServed->m_eType==IndexType_e::RT )
+	{
+		RIdx_T<const RtIndex_i *> pRt ( pServed );
+		bool bMore = true;
+		for ( int iChunk = 0; bMore; ++iChunk )
+			pRt->ProcessDiskChunk ( iChunk, [&bMore,&fnCollect] ( const CSphIndex * pChunk ) { bMore = fnCollect ( pChunk ); } );
+	} else
+		fnCollect ( RIdx_c ( pServed ) );
+
+	StrVec_t dMembers;
+	for ( const SI::IndexAttrInfo_t & tInfo : dInfo )
+	{
+		const size_t iAttrLen = tInfo.m_sName.find ( "['" );
+		if ( iAttrLen!=std::string::npos && dJson.Contains ( CSphString ( tInfo.m_sName.substr ( 0, iAttrLen ).c_str() ) ) )
+			dMembers.Add ( tInfo.m_sName.c_str() );
+	}
+
+	dMembers.Uniq();
+	return dMembers;
+}
+
+// j['a']['b'] is j.a.b for Elasticsearch clients
+static std::string EsMemberName ( const CSphString & sMember )
+{
+	std::string sName = sMember.cstr();
+	for ( size_t iPos; ( iPos = sName.find ( "['" ) )!=std::string::npos; )
+		sName.replace ( iPos, 2, "." );
+	for ( size_t iPos; ( iPos = sName.find ( "']" ) )!=std::string::npos; )
+		sName.erase ( iPos, 2 );
+	return sName;
 }
 
 static bool AddEsTableCaps ( const CSphString & sTable, const StrVec_t & dRequested, EsFieldCaps_t & tCaps, CSphString & sError )
@@ -370,22 +451,22 @@ static bool AddEsTableCaps ( const CSphString & sTable, const StrVec_t & dReques
 	if ( dJson.IsEmpty() )
 		return true;
 
-	EsJson_t tDoc;
-	if ( !GetEsFirstDocument ( sTable, tDoc, sError ) )
+	std::map<std::string, const char *> hFields;
+	if ( !AddEsMembers ( sTable, dJson, CSphString(), ES_CAPS_DOCUMENTS, hFields, sError ) )
 		return false;
 
-	for ( const CSphString & sAttr : dJson )
-	{
-		if ( !tDoc.is_object() || !tDoc.contains ( sAttr.cstr() ) || !tDoc[sAttr.cstr()].is_object() )
-			continue;
+	// the index keeps an object or a boolean as a number, so the type comes from a document;
+	// a member that can't be looked up, for example with a quote in its name, is left out
+	int iLookups = 0;
+	CSphString sLookupError;
+	for ( const CSphString & sMember : GetEsIndexedMembers ( pServed, dJson ) )
+		if ( !hFields.count ( EsMemberName ( sMember ) ) && iLookups++<ES_CAPS_LOOKUPS )
+			AddEsMembers ( sTable, dJson, sMember, 1, hFields, sLookupError );
 
-		std::map<std::string, const char *> hFields;
-		CollectEsSubFields ( tDoc[sAttr.cstr()], sAttr.cstr(), hFields );
-		for ( const auto & tField : hFields )
-		{
-			const bool bLeaf = strcmp ( tField.second, "object" )!=0;
-			tCaps.Add ( tField.first, tField.second, bLeaf, bLeaf, sTable );
-		}
+	for ( const auto & tField : hFields )
+	{
+		const bool bLeaf = strcmp ( tField.second, "object" )!=0;
+		tCaps.Add ( tField.first, tField.second, bLeaf, bLeaf, sTable );
 	}
 
 	return true;

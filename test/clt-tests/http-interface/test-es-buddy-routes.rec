@@ -126,3 +126,27 @@ curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localho
 ––– input –––
 searchd -c /tmp/plain/s.conf --stopwait > /dev/null
 ––– output –––
+––– comment –––
+The members of a JSON column come from its documents. One which only a later document has is found through the secondary index
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE jt (j json secondary_index='1'); INSERT INTO jt (id,j) VALUES $(seq -s, -f "(%.0f,'{\"a\":1}')" 1 150),(200,'{\"late\":{\"ok\":true,\"n\":1.5},\"it\'s\":1}'); FLUSH RAMCHUNK jt"
+––– output –––
+––– input –––
+curl -s -X GET -H 'content-type: application/json' 'localhost:9308/jt/_field_caps?fields=*' | grep -o '"j[a-z.]*":{"[a-z]*"'
+––– output –––
+"j":{"object"
+"j.a":{"integer"
+"j.late":{"object"
+"j.late.n":{"float"
+"j.late.ok":{"boolean"
+––– comment –––
+PUT works like POST for an alias and for a partial replace
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"actions":[{"add":{"index":"logs","alias":"logs_alias"}}]}' 'localhost:9308/_aliases'
+––– output –––
+{"acknowledged":"true"} 200
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE part (title text, n int); INSERT INTO part (id,title,n) VALUES (1,'one',1)"; curl -s -o /dev/null -w '%{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"doc":{"n":2}}' 'localhost:9308/part/_update/1'; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id, title, n FROM part"
+––– output –––
+200
+1	one	2

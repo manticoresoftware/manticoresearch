@@ -9386,6 +9386,7 @@ static int LocalIndexDoDeleteDocuments ( const CSphString & sName, const char * 
 		if ( !HandleCmdReplicateDelete ( *pAccum, iAffected ) )
 		{
 			dErrors.Submit ( sName, sDistributed, TlsMsg::szError() );
+			RIdx_T<RtIndex_i *> ( pServed )->RollBack ( pAccum ); // or the next write of the session would delete the rows
 			return 0;
 		}
 	}

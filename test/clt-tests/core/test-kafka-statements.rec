@@ -102,6 +102,10 @@ mysql -h0 -P9306 -vv -e "TRUNCATE TABLE system.source_s" 2>&1 | grep -E "ERROR|^
 ––– output –––
 Query OK, 0 rows affected
 ––– input –––
+mysql -h0 -P9306 -vv -e "SHOW SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
 mysql -h0 -P9306 -vv -e "CREATE SOURCE s (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'" 2>&1 | grep -E "ERROR|^Query OK"; true
 ––– output –––
 ERROR 1064 (42000) at line 1: Source s already exist
@@ -119,6 +123,10 @@ mysql -h0 -P9306 -vv -e "CREATE MATERIALIZED VIEW v TO d AS SELECT id FROM s" 2>
 Query OK, 0 rows affected
 ––– input –––
 mysql -h0 -P9306 -vv -e "TRUNCATE TABLE system.materialized_view_v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "SHOW MV v" 2>&1 | grep -E "ERROR|^Query OK"; true
 ––– output –––
 Query OK, 0 rows affected
 ––– input –––

@@ -29,3 +29,12 @@ curl -s -w '\n' localhost:9308/sql?mode=raw -d 'query=replace into b select id, 
 mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*) FROM b" 2>&1
 ––– output –––
 0
+––– comment –––
+Many client libraries switch autocommit off. Then a copy works as long as no change waits for its COMMIT
+––– input –––
+printf 'create table c(t text);\nset autocommit=0;\nreplace into c select * from a;\nrollback;\nselect count(*) from c;\nreplace into c(id) values(3);\nreplace into c select * from a;\nrollback;\nselect count(*) from c;\n' | mysql --no-defaults -h0 -P9306 -N -B -f 2>&1 | cut -f1-3
+––– output –––
+2	1	1000
+2
+ERROR 1064 (42000) at line 7: REPLACE SELECT is not supported inside a transaction
+2

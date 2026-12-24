@@ -1956,10 +1956,10 @@ static bool IsInsertDocRequest ( int iReqType, const StrVec_t & dUrlParts )
 	return dUrlParts[1]=="_doc" || ( dUrlParts[1]=="_create" && dUrlParts.GetLength()==3 );
 }
 
-// POST of <table>/_update/<id>, with the same rule for names
+// POST or PUT of <table>/_update/<id>, with the same rule for names
 static bool IsPartialReplaceRequest ( int iReqType, const StrVec_t & dUrlParts )
 {
-	return iReqType==HTTP_POST && dUrlParts.GetLength()==3 && dUrlParts[1]=="_update"
+	return ( iReqType==HTTP_POST || iReqType==HTTP_PUT ) && dUrlParts.GetLength()==3 && dUrlParts[1]=="_update"
 		&& !dUrlParts[0].Begins ( "." ) && !dUrlParts[0].Begins ( "_" );
 }
 
@@ -2412,7 +2412,7 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 	if ( bRead && iParts==2 && sFirst=="_alias" )
 		return Reply ( GetEsAlias ( sLast ) );
 
-	if ( bPost && iParts==1 && sFirst=="_aliases" )
+	if ( bWrite && iParts==1 && sFirst=="_aliases" )
 	{
 		CSphString sIndex, sAlias, sError;
 		if ( !ParseEsAliasRequest ( GetBody(), sIndex, sAlias, sError ) )
@@ -2543,7 +2543,7 @@ bool HttpCompatHandler_c::ProcessEndpoints()
 		}
 	}
 
-	if ( GetRequestType()==HTTP_POST && m_dUrlParts.GetLength()==3 && m_dUrlParts[1]=="_update" )
+	if ( ( GetRequestType()==HTTP_POST || GetRequestType()==HTTP_PUT ) && m_dUrlParts.GetLength()==3 && m_dUrlParts[1]=="_update" )
 		return ProcessPartialReplace();
 
 	if ( IsInsertDocRequest ( GetRequestType(), m_dUrlParts ) )

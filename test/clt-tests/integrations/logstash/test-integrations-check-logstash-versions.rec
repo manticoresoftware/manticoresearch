@@ -34,11 +34,12 @@ TESTED_VERSIONS="7.17
 9.2
 9.3
 9.4
-9.5"
+9.5
+9.6"
 
 # Check for NEW versions (after latest tested)
 # WARNING: Also update LOGSTASH_LATEST below when changing this!
-LATEST_TESTED_VERSION="9.5"
+LATEST_TESTED_VERSION="9.6"
 NEW_VERSIONS=$(curl -s "https://hub.docker.com/v2/repositories/library/logstash/tags/?page_size=100" \
 | jq -r ".results[].name" \
 | grep "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" \
@@ -73,7 +74,7 @@ echo "Using tested versions:"
 echo "$TESTED_VERSIONS"
 SCRIPT
 ––– output –––
-✅ No new versions found after 9.5
+✅ No new versions found after 9.6
 Using tested versions:
 7.17
 8.0
@@ -102,6 +103,7 @@ Using tested versions:
 9.3
 9.4
 9.5
+9.6
 ––– input –––
 bash << 'SCRIPT'
 # Check documentation versions for Logstash
@@ -109,7 +111,7 @@ echo "Checking Logstash version references in documentation..."
 echo ""
 
 # Must match LATEST_TESTED_VERSION above
-LOGSTASH_LATEST="9.5"
+LOGSTASH_LATEST="9.6"
 
 # 1. Check manual documentation (local file mounted via workflow)
 echo "=== Checking manual documentation ==="
@@ -138,23 +140,23 @@ echo "=== Checking website blog post ==="
 BLOG_URL="https://manticoresearch.com/blog/integration-of-manticore-with-logstash-filebeat/"
 echo "✓ Fetching $BLOG_URL"
 
-# Try curl first, fallback to wget
-if command -v curl > /dev/null 2>&1; then
-    BLOG_CONTENT=$(curl -s "$BLOG_URL")
-elif command -v wget > /dev/null 2>&1; then
-    BLOG_CONTENT=$(wget -qO- "$BLOG_URL")
-else
-    echo "❌ Neither curl nor wget available" >&2
+if ! BLOG_CONTENT=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 "$BLOG_URL") || [ -z "$BLOG_CONTENT" ]; then
+    echo "❌ Failed to fetch website blog: $BLOG_URL" >&2
     exit 1
 fi
-if [ -z "$BLOG_CONTENT" ]; then
-    echo "⚠️  WARNING: Blog fetch failed - skipping" >&2
-elif echo "$BLOG_CONTENT" | grep -E "Logstash versions.*(up to |-|–)${LOGSTASH_LATEST}" > /dev/null; then
-    echo "✅ Blog: contains ${LOGSTASH_LATEST}"
+
+# Match only the product-specific version range, not unrelated versions on the same HTML line.
+BLOG_VERSION=$(printf '%s\n' "$BLOG_CONTENT" | grep -oE 'Logstash versions [0-9]+(\.[0-9]+)+-[0-9]+(\.[0-9]+)+' | head -1 || true)
+EXPECTED_BLOG_VERSION="Logstash versions 7.6-${LOGSTASH_LATEST}"
+
+if [ "$BLOG_VERSION" = "$EXPECTED_BLOG_VERSION" ]; then
+    echo "✅ Blog: $BLOG_VERSION"
 else
-    BLOG_VERSION=$(echo "$BLOG_CONTENT" | grep -o "Logstash versions [0-9.–-]* " | head -1 | sed 's/Logstash versions //')
-    echo "⚠️  WARNING: Blog does NOT contain ${LOGSTASH_LATEST} (found: ${BLOG_VERSION})" >&2
-    echo "   Update: site/content/english/blog/integration-of-manticore-with-logstash-filebeat/index.md" >&2
+    echo "❌ Website blog has an outdated or missing Logstash version range" >&2
+    echo "   Found: ${BLOG_VERSION:-not found}" >&2
+    echo "   Expected: $EXPECTED_BLOG_VERSION" >&2
+    echo "   Update: manticoresoftware/site: content/english/blog/integration-of-manticore-with-logstash-filebeat/index.md (and translations)" >&2
+    exit 1
 fi
 
 echo ""
@@ -164,9 +166,8 @@ SCRIPT
 Checking Logstash version references in documentation...
 === Checking manual documentation ===
 ✓ Checking /manual/english/Integration/Logstash.md
-✅ Manual: versions 7.6-9.5 are supported
+✅ Manual: versions 7.6-9.6 are supported
 === Checking website blog post ===
 ✓ Fetching https://manticoresearch.com/blog/integration-of-manticore-with-logstash-filebeat/
-⚠️  WARNING: Blog does NOT contain 9.5 (found: 7.6-9.4 )
-   Update: site/content/english/blog/integration-of-manticore-with-logstash-filebeat/index.md
+✅ Blog: Logstash versions 7.6-9.6
 ✅ Documentation validation complete

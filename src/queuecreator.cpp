@@ -28,8 +28,6 @@
 #include "hybridexecutor.h"
 #include "sorterscroll.h"
 #include "indexsettings.h"
-
-#include <cctype>
 #include "sphinxquery/sphinxquery.h"
 
 static const char g_sIntAttrPrefix[] = "@int_attr_";
@@ -847,73 +845,6 @@ bool QueueCreator_c::Err ( const char * sFmt, ... ) const
 }
 
 
-// An expression filter can use a projected columnar attribute before its
-// materialized SELECT value has been calculated. Detect attribute references
-// outside string literals (e.g. REGEX(s, 's') refers to s only once).
-static bool ExpressionFilterUsesAttr ( const CSphFilterSettings & tFilter, const CSphString & sAttr )
-{
-	if ( tFilter.m_eType!=SPH_FILTER_EXPRESSION )
-		return false;
-
-	const char * p = tFilter.m_sAttrName.cstr();
-	while ( *p )
-	{
-		if ( *p=='\'' || *p=='"' )
-		{
-			char cQuote = *p++;
-			while ( *p )
-			{
-				if ( *p=='\\' && p[1] )
-				{
-					p += 2;
-					continue;
-				}
-
-				if ( *p==cQuote )
-				{
-					if ( p[1]==cQuote )
-					{
-						p += 2;
-						continue;
-					}
-
-					++p;
-					break;
-				}
-				++p;
-			}
-			continue;
-		}
-
-		if ( *p=='_' || std::isalpha ( static_cast<unsigned char>(*p) ) )
-		{
-			const char * pStart = p++;
-			while ( *p=='_' || std::isalnum ( static_cast<unsigned char>(*p) ) )
-				++p;
-
-			if ( p-pStart==sAttr.Length() )
-			{
-				bool bSame = true;
-				for ( int i=0; i<sAttr.Length(); ++i )
-					if ( std::tolower ( static_cast<unsigned char>(pStart[i]) )!=std::tolower ( static_cast<unsigned char>(sAttr.cstr()[i]) ) )
-					{
-						bSame = false;
-						break;
-					}
-
-				if ( bSame )
-					return true;
-			}
-			continue;
-		}
-
-		++p;
-	}
-
-	return false;
-}
-
-
 void QueueCreator_c::SelectStageForColumnarExpr ( CSphColumnInfo & tExprCol )
 {
 	if ( !tExprCol.IsColumnarExpr() )
@@ -1215,11 +1146,36 @@ void QueueCreator_c::SelectExprEvalStage ( CSphColumnInfo & tExprCol )
 			break;
 		}
 
-	// Plain filters can read columnar storage directly. Expression filters,
-	// however, may resolve a selected columnar attribute through its sorter
-	// slot; materialize that attribute before evaluating the filter.
-	if ( tExprCol.IsColumnarExpr() && m_tQuery.m_dFilters.any_of ( [&tExprCol]( const CSphFilterSettings & tFilter ) { return ExpressionFilterUsesAttr ( tFilter, tExprCol.m_sName ); } ) )
-		tExprCol.m_eStage = SPH_EVAL_PREFILTER;
+	// A filter expression may use a columnar attribute materialized by SELECT.
+	// Resolve its dependencies with the expression parser instead of treating
+	// the filter text as a list of attribute names.
+	if ( tExprCol.IsColumnarExpr() && tExprCol.m_eStage>SPH_EVAL_PREFILTER )
+		for ( const auto & tFilter : m_tQuery.m_dFilters )
+		{
+			if ( tFilter.m_eType!=SPH_FILTER_EXPRESSION )
+				continue;
+
+			ExprParseArgs_t tArgs;
+			tArgs.m_eCollation = m_tQuery.m_eCollation;
+			if ( m_tSettings.m_pJoinArgs )
+			{
+				tArgs.m_pJoinIdx = &m_tSettings.m_pJoinArgs->m_sIndex2;
+				tArgs.m_pJoinIdxLeft = &m_tSettings.m_pJoinArgs->m_sIndex1;
+			}
+
+			CSphString sError;
+			ISphExprRefPtr_c pFilterExpr { sphExprParse ( tFilter.m_sAttrName.cstr(), *m_pSorterSchema, sError, tArgs ) };
+			if ( !pFilterExpr )
+				continue; // report parse errors when constructing the actual filter
+
+			StrVec_t dDeps;
+			pFilterExpr->Command ( SPH_EXPR_GET_DEPENDENT_COLS, &dDeps );
+			if ( dDeps.any_of ( [&tExprCol]( const CSphString & sDep ) { return sDep==tExprCol.m_sName; } ) )
+			{
+				tExprCol.m_eStage = SPH_EVAL_PREFILTER;
+				break;
+			}
+		}
 }
 
 

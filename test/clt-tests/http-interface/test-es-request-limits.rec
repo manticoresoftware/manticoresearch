@@ -1,0 +1,62 @@
+––– comment –––
+Requests of Elasticsearch clients: the table of a mapping and its letter case, first saves of saved objects
+sent at once, JSON nested deeper than the limit in places which are read apart from the whole body,
+and a partial replace with an id which does not fit into 64 bits.
+––– block: ../base/start-searchd –––
+––– input –––
+grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort > /tmp/pids; echo saved
+––– output –––
+saved
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/Products/_mapping' -d '{"properties":{"title":{"type":"text"},"price":{"type":"integer"}}}'
+––– output –––
+[{"total":0,"error":"","warning":""}] 200
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/Products/_doc' -d '{"title":"lamp","price":7}'
+––– output –––
+200
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SHOW TABLES; SELECT title, price FROM products"
+––– output –––
+products	rt
+lamp	7
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/products/_update/99999999999999999999' -d '{"doc":{"price":1}}'
+––– output –––
+{"error":"document id must be an integer, got '99999999999999999999'"} 400
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*), MAX(price) FROM products"
+––– output –––
+1	7
+––– comment –––
+None of the tables of the saved objects exists before these requests, so all of them try to create it
+––– input –––
+rm -f /tmp/save*; ( for i in 1 2 3 4 5 6 7 8; do curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' "localhost:9308/.kibana/_doc/dashboard%3Ad$i" -d '{"type":"dashboard"}' > /tmp/save$i & done; wait ); cat /tmp/save* | grep -c '"result":"created".* 200$'
+––– output –––
+8
+––– comment –––
+A saved object imported through /_bulk is not read by the parser of the other documents, which has its own limit
+––– input –––
+python3 -c 'n=200000; print("{\"index\":{\"_index\":\".kibana\",\"_id\":\"a\"}}"); print("{\"type\":\"dashboard\",\"id\":\"deep\",\"attributes\":" + "["*n + "]"*n + "}")' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_bulk'
+––– output –––
+{"error":{"type":"parse_exception","reason":"request body is nested deeper than 1000 levels"},"status":400} 400
+––– comment –––
+The first line opens a string which hides the second one from a check of the whole body
+––– input –––
+python3 -c 'n=200000; print("{\"a\":\""); print("{\"a\":" + "["*n + "]"*n + "}")' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_msearch'
+––– output –––
+{"error":{"type":"parse_exception","reason":"request body is nested deeper than 1000 levels"},"status":400} 400
+––– comment –––
+A string named _raw in a found document is read as JSON
+––– input –––
+python3 -c 'n=100000; print("{\"table\":\"raw_strings\",\"id\":1,\"doc\":{\"_raw\":\"" + "["*n + "]"*n + "\"}}")' | curl -s -o /dev/null -w '%{http_code}\n' -H 'content-type: application/json' --data-binary @- 'localhost:9308/insert'
+––– output –––
+200
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/raw_strings/_search' -d '{"query":{"match_all":{}}}'
+––– output –––
+200
+––– input –––
+diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
+––– output –––
+same processes

@@ -19,6 +19,8 @@
 #include "sphinxutils.h"
 #include "sphinxrt.h"
 #include "secondaryindex.h"
+#include "sharding_recovery.h"
+#include "table_name_reservation.h"
 #include "http/es_replies.h"
 
 static CSphString g_sKibanaVersion = "7.6.0";
@@ -654,8 +656,11 @@ EsReply_t CreateEsMappingTable ( const CSphString & sName, Str_t sBody )
 	if ( !sphCheckWeCanModify() )
 		return EsError ( EHTTP_STATUS::_400, "connection is read-only" );
 
+	// not CreateLocalTable(): CREATE TABLE refuses names such as 'good.name-1', which this request accepts
+	TableNameReservation_c tName;
 	StrVec_t dWarnings;
-	if ( !CreateNewIndexConfigless ( sName, tSettings, dWarnings, sError ) )
+	if ( !tName.Reserve ( sName, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sName ) && !FinishShardingChange ( sName, tName, sError ) )
+		|| !CreateNewIndexConfigless ( sName, tSettings, dWarnings, sError ) )
 		return EsError ( EHTTP_STATUS::_400, sError.cstr() );
 
 	return EsOk ( EsJson_t::array ( { { { "total", 0 }, { "error", "" }, { "warning", "" } } } ) );

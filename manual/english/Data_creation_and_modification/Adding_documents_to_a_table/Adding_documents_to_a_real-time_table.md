@@ -558,7 +558,7 @@ In JSON requests (`/insert`, `/replace`, `/_bulk` and the Elasticsearch-like end
 - `%Y-%m-%dT%H:%M`
 - `%Y-%m-%dT%H:%M:%S`, with or without milliseconds (`.123`)
 
-Any other string is stored as text. This includes a value with a time zone (`Z` or `+02:00`) and a date and time separated by a space instead of `T`. In SQL `INSERT` and `REPLACE`, a date in quotes creates a `text` column. A column named `@timestamp` is a `timestamp` in both cases.
+Any other string, including a value with a time zone (`Z` or `+02:00`) and a date and time separated by a space instead of `T`, creates a `text` column. The one exception is an email address, which creates a `string` column. `/_bulk` and the other Elasticsearch-like endpoints create a `string attribute indexed` column instead of either of the two. In SQL `INSERT` and `REPLACE`, a date in quotes creates a `text` column. A column named `@timestamp` is a `timestamp` in both cases.
 
 
 A negative integer creates a `bigint` column, and a list with a negative integer creates a `multi64` column, as `int` and `multi` are unsigned. A JSON `true` or `false` creates a `bool` column. A column which is `null` in every row of the first request is not created.

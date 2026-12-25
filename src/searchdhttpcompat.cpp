@@ -1297,11 +1297,19 @@ bool HttpCompatHandler_c::ProcessMSearch ()
 	//bool bRestTotalHitsInt = IsTrue ( hOpts, "rest_total_hits_as_int" );
 
 	bool bParsedOk = true;
+	bool bTooDeep = false;
 	CSphVector<nljson> tSourceReq;
 	int iSourceLine = 0;
 	SplitNdJson ( GetBody(),
 		[&] ( const char * sLine, int iLen )
 		{
+			// each line is a document of its own; a broken line can hide the depth of the next ones from the check of the whole body
+			if ( IsJsonNestedTooDeep ( { sLine, iLen }, MAX_JSON_NESTING ) )
+			{
+				bTooDeep = true;
+				return;
+			}
+
 			nljson tItem = nljson::parse ( sLine, nullptr, false );
 			if ( tItem.is_discarded() )
 				bParsedOk = false;
@@ -1316,6 +1324,12 @@ bool HttpCompatHandler_c::ProcessMSearch ()
 			iSourceLine++;
 		}
 	);
+
+	if ( bTooDeep )
+	{
+		ReportError ( JsonNestingError().cstr(), HttpErrorType_e::Parse, EHTTP_STATUS::_400 );
+		return false;
+	}
 
 	if ( iSourceLine<2 || !bParsedOk )
 	{
@@ -1492,6 +1506,13 @@ bool HttpCompatHandler_c::ProcessKbnTableDoc()
 	if ( !GetIndexDoc ( pIndex, sId.cstr(), tSession.GetUID(), dField, m_sError ) )
 	{
 		CompatWarning ( "%s", m_sError.cstr() );
+		return false;
+	}
+
+	// the stored text is what a client has sent as a string, so no depth check has seen it
+	if ( IsJsonNestedTooDeep ( B2S ( dField ), MAX_JSON_NESTING ) )
+	{
+		CompatWarning ( "document %s is nested too deep", sId.cstr() );
 		return false;
 	}
 
@@ -1730,6 +1751,10 @@ static void ProcessKbnResult ( const CSphString * sSourceFilter, const CSphStrin
 		const auto tRawStr = tRaw.get<std::string>();
 		if ( tRawStr.empty() )
 			continue;
+
+		// a string of a stored document, so no depth check has seen what is inside
+		if ( IsJsonNestedTooDeep ( FromStd ( tRawStr ), MAX_JSON_NESTING ) )
+			return;
 
 		nljson tRawObj = nljson::parse ( tRawStr, nullptr, false );
 		if ( tRawObj.is_discarded() )
@@ -1972,7 +1997,13 @@ bool HttpCompatHandler_c::ProcessInsertDoc()
 	JsonObj_c tRequest;
 	tRequest.AddStr ( "table", sTable );
 	// an id which is not a number gives an automatic one
+	errno = 0;
 	int64_t iDocid = GetUrlParts().GetLength()==3 ? strtoll ( GetUrlParts()[2].cstr(), nullptr, 10 ) : 0;
+	if ( errno==ERANGE )
+	{
+		FormatError ( EHTTP_STATUS::_400, "document id '%s' is out of range", GetUrlParts()[2].cstr() );
+		return false;
+	}
 	if ( iDocid )
 		tRequest.AddInt ( "id", iDocid );
 	tRequest.AddItem ( "doc", tDoc );
@@ -2095,8 +2126,9 @@ bool HttpCompatHandler_c::ProcessPartialReplace()
 
 	const char * szId = GetUrlParts()[2].cstr();
 	char * pIdEnd = nullptr;
+	errno = 0;
 	const DocID_t tDocId = (DocID_t)strtoull ( szId, &pIdEnd, 10 );
-	if ( pIdEnd==szId || *pIdEnd )
+	if ( pIdEnd==szId || *pIdEnd || errno==ERANGE )
 	{
 		FormatError ( EHTTP_STATUS::_400, "document id must be an integer, got '%s'", szId );
 		return false;
@@ -2459,7 +2491,12 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 		return Reply ( ResolveEsIndex ( sLast ) );
 
 	if ( bWrite && iParts==2 && sLast=="_mapping" )
-		return CheckIndexPerms ( AuthAction_e::SCHEMA, sFirst ) ? Reply ( CreateEsMappingTable ( sFirst, GetBody() ) ) : Refused();
+	{
+		// the name which CREATE TABLE gives it: documents are written to the table of that name
+		CSphString sTable = sFirst;
+		CanonicalizeIndexName ( sTable );
+		return CheckIndexPerms ( AuthAction_e::SCHEMA, sTable ) ? Reply ( CreateEsMappingTable ( sTable, GetBody() ) ) : Refused();
+	}
 
 	EsReply_t tFixed;
 	const bool bPutSettings = GetRequestType()==HTTP_PUT && iParts==2 && sFirst=="_cluster" && sLast=="settings";

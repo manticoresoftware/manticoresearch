@@ -14,6 +14,7 @@
 #include "searchdsql.h"
 #include "searchdconfig.h"
 #include "sphinxjsonquery.h"
+#include "table_ops.h"
 #include "table_rows.h"
 #include "digest_sha256.h"
 #include "http/es_replies.h"
@@ -114,8 +115,7 @@ static bool CreateEsSystemTable ( const char * szTable, const VecTraits_T<const 
 	if ( szOption )
 		tSettings.m_dOpts.Add ( { szOption, "2" } );
 
-	StrVec_t dWarnings;
-	return CreateNewIndexConfigless ( szTable, tSettings, dWarnings, sError );
+	return CreateLocalTable ( szTable, tSettings, sError );
 }
 
 static bool CreateEsEntityTable ( CSphString & sError )

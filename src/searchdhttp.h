@@ -122,7 +122,11 @@ void SplitNdJson ( Str_t sBody, SplitAction_fn && fnAction);
 bool HttpSetLogVerbosity ( const CSphString & sVal );
 void LogReplyStatus100();
 bool Ends ( const Str_t tVal, const char * sSuffix );
+// the compatible requests are read by a parser without a limit and then walked recursively on a coroutine stack.
+// cJSON, which reads all others, has the same limit
+static constexpr int MAX_JSON_NESTING = 1000;
 bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth );
+CSphString JsonNestingError();
 enum class HttpErrorType_e;
 
 class HttpHandler_c

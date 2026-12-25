@@ -16,8 +16,7 @@
 #include "searchdconfig.h"
 #include "searchd_shard.h"
 #include "client_session.h"
-#include "sharding_recovery.h"
-#include "table_name_reservation.h"
+#include "table_ops.h"
 #include "auth/auth.h"
 #include "auth/auth_perms.h"
 
@@ -461,21 +460,7 @@ bool CreateAutoSchemaTable ( const CSphString & sIndex, const AutoSchema_c & tSc
 		return false;
 
 	CreateTableSettings_t tCreateTable;
-	if ( !tSchema.MakeCreateTable ( tCreateTable, sError ) )
-		return false;
-
-	TableNameReservation_c tName;
-	if ( !tName.Reserve ( sIndex, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sIndex ) && !FinishShardingChange ( sIndex, tName, sError ) ) )
-		return false;
-
-	StrVec_t dWarnings;
-	if ( !CheckCreateTable ( sIndex, tCreateTable, sError ) || !CreateNewIndexConfigless ( sIndex, tCreateTable, dWarnings, sError ) )
-		return false;
-
-	for ( const CSphString & sWarning : dWarnings )
-		sphWarning ( "table '%s': %s", sIndex.cstr(), sWarning.cstr() );
-
-	return true;
+	return tSchema.MakeCreateTable ( tCreateTable, sError ) && CreateLocalTable ( sIndex, tCreateTable, sError );
 }
 
 // a bad document id would fail the insert and leave the just created table empty

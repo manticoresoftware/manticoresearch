@@ -18,6 +18,23 @@
 #include "daemon/sharding_recovery.h"
 #include "sphinxrt.h"
 
+bool CreateLocalTable ( const CSphString & sTable, const CreateTableSettings_t & tSettings, CSphString & sError )
+{
+	TableNameReservation_c tName;
+	if ( !tName.Reserve ( sTable, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sTable ) && !FinishShardingChange ( sTable, tName, sError ) ) )
+		return false;
+
+	StrVec_t dWarnings;
+	if ( !CheckCreateTable ( sTable, tSettings, sError ) || !CreateNewIndexConfigless ( sTable, tSettings, dWarnings, sError ) )
+		return false;
+
+	for ( const CSphString & sWarning : dWarnings )
+		sphWarning ( "table '%s': %s", sTable.cstr(), sWarning.cstr() );
+
+	return true;
+}
+
+
 bool IsDistrDefinitionAlter ( const SqlStmt_t & tStmt )
 {
 	const auto & dOpts = tStmt.m_tCreateTable.m_dOpts;

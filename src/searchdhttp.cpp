@@ -2977,10 +2977,6 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 	return nullptr;
 }
 
-// the compatible requests are read by a parser without a limit and then walked recursively on a coroutine stack.
-// cJSON, which reads all others, has the same limit
-static constexpr int MAX_JSON_NESTING = 1000;
-
 bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth )
 {
 	int iDepth = 0;
@@ -3005,6 +3001,13 @@ bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth )
 	}
 
 	return false;
+}
+
+CSphString JsonNestingError()
+{
+	CSphString sError;
+	sError.SetSprintf ( "request body is nested deeper than %d levels", MAX_JSON_NESTING );
+	return sError;
 }
 
 static bool ProcessHttpQuery ( CharStream_c & tSource, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed )
@@ -3079,9 +3082,7 @@ static bool ProcessHttpQuery ( CharStream_c & tSource, OptionsHash_t & hOptions,
 
 	if ( eEndpoint==EHTTP_ENDPOINT::TOTAL && IsJsonNestedTooDeep ( sQuery, MAX_JSON_NESTING ) )
 	{
-		CSphString sError;
-		sError.SetSprintf ( "request body is nested deeper than %d levels", MAX_JSON_NESTING );
-		sphHttpErrorReply ( dResult, EHTTP_STATUS::_400, sError.cstr() );
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_400, JsonNestingError().cstr() );
 		return false;
 	}
 
@@ -4059,8 +4060,15 @@ bool HttpHandlerEsBulk_c::Process()
 	int iDocs = 0;
 	for ( const BulkDoc_t & tDoc : dDocs )
 		if ( IsKibanaImport ( tDoc ) )
+		{
+			// unlike the other documents these are not read by cJSON, so nothing else limits their depth
+			if ( IsJsonNestedTooDeep ( tDoc.m_tDocLine, MAX_JSON_NESTING ) )
+			{
+				ReportLogError ( JsonNestingError().cstr(), HttpErrorType_e::Parse, EHTTP_STATUS::_400, false );
+				return false;
+			}
 			dKibana.Add ( tDoc.m_tDocLine );
-		else
+		} else
 			dDocs[iDocs++] = tDoc;
 	dDocs.Resize ( iDocs );
 

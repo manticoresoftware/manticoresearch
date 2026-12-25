@@ -1,6 +1,6 @@
 # Moving Buddy into the daemon
 
-Status: phases 0 to 8 are done and committed, except sharded tables in a cluster (phase 7), which are in their last tests. Phase 9, the removal of Buddy, is written and being tested; it is merged after phase 7. Branch: `feature/buddy-to-daemon`, based on `e16fcfed1` of `origin/main`; most checks before 2026-12-24 ran on `d6b1f607f`.
+Status: phases 0 to 9 are done and committed; Buddy is removed. One item is open: the tests which call a real language model or embedding service need API keys, so they have to run once in CI before the merge (phase 9). Branch: `feature/buddy-to-daemon`, based on `e16fcfed1` of `origin/main`; most checks before 2026-12-24 ran on `d6b1f607f`.
 Sources: `src/` of this repo, `../manticoresearch-buddy` at `81fe3065` (version 4.4.16), and test runs on dev2 against `manticoresearch/manticore:dev` 32.2.27.
 
 Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process and the bridge between them can be removed. The PHP runtime (`manticore-executor`) stays a package for now, because `manticore-backup` and `manticore-load` run on it (section 12).
@@ -185,7 +185,7 @@ Order, from small and independent to large. Later plugins use what earlier ones 
 
 "Pattern to follow" is a starting point from reading the code; step 3 confirms or changes it.
 
-Skipped as redundant, still to be proven in phase 0: `ModifyTable`, `Update`, `Test`, and `Plugin`.
+Skipped as redundant: `ModifyTable`, `Update`, `Test`, and `Plugin`. The table of plugins above gives the reasons, and the comparison of every branch in phase 9 confirmed them.
 
 ### 6.3 Audit before each commit
 

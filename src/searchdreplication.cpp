@@ -4620,7 +4620,14 @@ static bool RestartClusterProvider ( const CSphString & sCluster, bool bAskedNew
 	}
 	// by its own finding a shard cluster keeps its history: who may restart it, and whose copies stay current, is
 	// recorded by its tables. A new one asked for by the statement is for a node which may lack writes of it
-	return StartClusterAsPrimary ( sCluster, bAskedNewHistory || ( bNewHistory && !IsShardClusterName ( sCluster ) ) );
+	if ( !StartClusterAsPrimary ( sCluster, bAskedNewHistory || ( bNewHistory && !IsShardClusterName ( sCluster ) ) ) )
+		return false;
+
+	// Galera may still count the other members to the primary component of the provider which was closed here, and such a
+	// member joins no other. The leader makes a member of a shard cluster which stays out join again
+	if ( !IsShardClusterName ( sCluster ) )
+		sphWarning ( "cluster '%s': restart a node which stays non-primary, it may not join by itself", sCluster.cstr() );
+	return true;
 }
 
 
@@ -4705,7 +4712,7 @@ StrVec_t ClusterGetAllNodes ( const CSphString & sCluster ) EXCLUDES ( g_tCluste
 	sph::StringSet hNodes;
 	for_each ( pCluster->GetViewNodes(), [&hNodes] ( const auto& sNode ) { hNodes.Add ( sNode ); } );
 	for_each ( pCluster->m_dClusterNodes, [&hNodes] ( const auto& sNode ) { hNodes.Add ( sNode ); } );
-	// every start takes new ports, and a node which had no view since then knows old ones only, never its own of now:
+	// a start may take another port, and a node which had no view since then knows old ones only, never its own of now:
 	// without it the node which asks may not find this one. By the port: two nodes which start at once ask each other
 	// before either has a provider, and Galera keeps trying an address
 	const int iPort = pCluster->m_iListenPort;

@@ -277,7 +277,7 @@ It's possible for replicated nodes to diverge from one another, leading to a sta
 
 To identify the node that needs to be promoted, you should compare the `last_committed` cluster status variable value on all nodes. If all the servers are currently running, there's no need to restart the cluster. Instead, you can simply promote the node with the highest last_committed value to the `primary component` using the `SET` statement (as demonstrated in the example).
 
-The other nodes will then reconnect to the primary component and resynchronize their data based on this node.
+The other nodes will then reconnect to the primary component and resynchronize their data based on this node. Restart a node which still shows `non-primary` a minute later: it may not be able to reconnect by itself.
 
 
 <!-- intro -->

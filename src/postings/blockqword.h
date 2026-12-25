@@ -37,8 +37,8 @@ public:
 
 	const std::array<uint64_t,postings::COLUMNS> & GetDecodeCounts() const { return m_tReader.GetDecodeCounts(); }
 
-	std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext ) override;
-	std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_t & tContext ) override;
+	std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_c & tContext ) override;
+	std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_c & tContext ) override;
 
 private:
 	template<bool> friend class BlockPostingWindow_T;

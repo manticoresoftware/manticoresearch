@@ -9064,6 +9064,9 @@ static bool PerformFullTextSearch ( const RtSegVec_c & dRamChunks, RtQwordSetup_
 	// query matching
 	ARRAY_FOREACH ( iSeg, dRamChunks )
 	{
+		if ( tTermSetup.m_tExecution.IsStopped() )
+			break;
+
 		const RtSegment_t * pSeg = dRamChunks[iSeg];
 		SccRL_t rLock ( pSeg->m_tLock );
 		SwitchProfile ( pProfiler, SPH_QSTATE_INIT_SEGMENT );

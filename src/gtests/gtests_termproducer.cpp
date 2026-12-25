@@ -145,7 +145,7 @@ public:
 	}
 
 
-	std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_t & ) final
+	std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_c & ) final
 	{
 		if ( !m_bBlock )
 			return nullptr;

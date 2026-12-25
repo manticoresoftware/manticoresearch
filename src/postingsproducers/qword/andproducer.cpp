@@ -39,7 +39,7 @@ public:
 		assert ( iCapacity>0 && iCapacity<=m_tSetup.m_iCapacity );
 		m_iCount = 0;
 		int iCount = 0;
-		if ( m_bEOF || m_tHint>=m_tSetup.m_uEnd || ( m_tSetup.m_tContext.m_fnContinue && !m_tSetup.m_tContext.m_fnContinue(m_tSetup.m_tContext.m_pContext) ) )
+		if ( m_bEOF || m_tHint>=m_tSetup.m_uEnd || !m_tSetup.m_tContext.CheckContinue() )
 			return {};
 
 		if ( m_bFirst || ( m_dTerms[0].m_tRowID!=INVALID_ROWID && m_dTerms[0].m_tRowID<m_tHint ) )
@@ -62,8 +62,8 @@ public:
 		}
 
 		m_bEOF = m_dTerms[0].m_tRowID==INVALID_ROWID;
-		if ( m_tSetup.m_tContext.m_pStats )
-			m_tSetup.m_tContext.m_pStats->m_iFetchedDocs += iCount;
+		if ( auto * pStats = m_tSetup.m_tContext.GetStats() )
+			pStats->m_iFetchedDocs += iCount;
 
 		m_iCount = iCount;
 		return { m_dRows.data(), nullptr, iCount };
@@ -107,8 +107,8 @@ public:
 		StorePayloads ( tRow, 0 );
 		m_iCount = 1;
 		m_tHint = tRow+1;
-		if ( m_tSetup.m_tContext.m_pStats )
-			++m_tSetup.m_tContext.m_pStats->m_iFetchedDocs;
+		if ( auto * pStats = m_tSetup.m_tContext.GetStats() )
+			++pStats->m_iFetchedDocs;
 
 		return tRow;
 	}
@@ -195,8 +195,7 @@ private:
 			return true;
 
 		m_uChecksLeft = 32;
-		const auto & tContext = m_tSetup.m_tContext;
-		return !tContext.m_fnContinue || tContext.m_fnContinue(tContext.m_pContext);
+		return m_tSetup.m_tContext.CheckContinue();
 	}
 
 

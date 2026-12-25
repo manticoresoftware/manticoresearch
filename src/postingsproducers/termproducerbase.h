@@ -38,7 +38,6 @@ protected:
 
 	bool CheckContinue() const
 	{
-		const auto & tContext = m_tSetup.m_tContext;
-		return !tContext.m_fnContinue || tContext.m_fnContinue(tContext.m_pContext);
+		return m_tSetup.m_tContext.CheckContinue();
 	}
 };

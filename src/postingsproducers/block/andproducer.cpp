@@ -336,7 +336,7 @@ bool BlockAndProducer_c::FillCandidates ( uint64_t uEnd )
 {
 	while ( m_tNext<uEnd )
 	{
-		if ( m_tSetup.m_tContext.m_fnContinue && !m_tSetup.m_tContext.m_fnContinue(m_tSetup.m_tContext.m_pContext) )
+		if ( !m_tSetup.m_tContext.CheckContinue() )
 			return false;
 
 		RowID_t tFirst = m_tSetup.m_pFilter ? m_tSetup.m_pFilter->AdvanceTo(m_tNext) : m_tNext;

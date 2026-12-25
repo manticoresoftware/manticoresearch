@@ -21,7 +21,7 @@ constexpr int POSTING_BATCH_SIZE = 128;
 class BufferedPostingWindow_c final : public QwordWindow_i
 {
 public:
-	BufferedPostingWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext )
+	BufferedPostingWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_c & tContext )
 		: m_tWord(tWord)
 		, m_uFields(uFields)
 	{
@@ -30,7 +30,7 @@ public:
 
 	MatchWindowResult_t AdvanceTo ( RowID_t tMin ) override
 	{
-		if ( CheckContinue() )
+		if ( m_tContext.CanRead(m_bStopped) )
 			EnsureCandidate(tMin);
 
 		return Result();
@@ -53,7 +53,7 @@ public:
 
 	MatchProbeResult_t Probe ( RowID_t tRow ) override
 	{
-		if ( CheckContinue() )
+		if ( m_tContext.CanRead(m_bStopped) )
 			while ( EnsureCandidate(tRow) && m_dBatch[m_iPos].m_tRowID==tRow )
 			{
 				if ( m_dBatch[m_iPos].m_uFields & m_uFields )
@@ -64,7 +64,7 @@ public:
 		return { Result(), false };
 	}
 
-	void Reset ( bool bHasDocs, const PostingWindowContext_t & tContext ) override
+	void Reset ( bool bHasDocs, const PostingWindowContext_c & tContext ) override
 	{
 		m_tContext = tContext;
 		m_iPos = m_iLength = 0;
@@ -76,21 +76,13 @@ public:
 private:
 	ISphQword &				m_tWord;
 	const DWORD				m_uFields;
-	PostingWindowContext_t	m_tContext;
+	PostingWindowContext_c	m_tContext;
 	QwordDoc_t				m_dBatch[POSTING_BATCH_SIZE];
 	int						m_iPos = 0;
 	int						m_iLength = 0;
 	bool					m_bEOF = false;
 	bool					m_bStopped = false;
 	RowID_t					m_tLastEmitted = INVALID_ROWID;
-
-	bool CheckContinue()
-	{
-		if ( !m_bStopped && m_tContext.m_fnContinue && !m_tContext.m_fnContinue(m_tContext.m_pContext) )
-			m_bStopped = true;
-
-		return !m_bStopped;
-	}
 
 	MatchWindowResult_t Result ( int iRows=0 ) const
 	{
@@ -107,7 +99,7 @@ private:
 			if ( m_iPos<m_iLength )
 				return m_dBatch[m_iPos].m_tRowID!=INVALID_ROWID;
 
-			if ( m_bEOF || !CheckContinue() )
+			if ( m_bEOF || !m_tContext.CheckCursor(m_bStopped) )
 				return false;
 
 			// GetNextDocs positions the underlying qword at the LAST decoded row.
@@ -115,15 +107,15 @@ private:
 			if ( tMin && (!m_iLength || m_dBatch[m_iLength-1].m_tRowID<tMin) )
 			{
 				m_tWord.HintRowID(tMin);
-				if ( m_tContext.m_pStats )
-					++m_tContext.m_pStats->m_iSkips;
+				if ( auto * pStats = m_tContext.GetStats() )
+					++pStats->m_iSkips;
 			}
 
 			m_iPos = 0;
 			m_iLength = m_tWord.GetNextDocs ( m_dBatch, POSTING_BATCH_SIZE );
 			m_bEOF = m_iLength<POSTING_BATCH_SIZE;
-			if ( m_tContext.m_pStats )
-				m_tContext.m_pStats->m_iFetchedDocs += m_iLength;
+			if ( auto * pStats = m_tContext.GetStats() )
+				pStats->m_iFetchedDocs += m_iLength;
 		}
 
 		return false;
@@ -136,7 +128,7 @@ private:
 		assert ( tWindow.m_uEnd<=uint64_t(tWindow.m_tBase)+MatchWindow_t::ROWS );
 		assert ( tWindow.m_uEnd<=uint64_t(INVALID_ROWID)+1 );
 
-		if ( !CheckContinue() )
+		if ( !m_tContext.CanRead(m_bStopped) )
 			return Result();
 
 		int iRows = 0;
@@ -190,13 +182,13 @@ private:
 class PackedExpansionWindow_c final : public QwordWindow_i
 {
 public:
-							PackedExpansionWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
+							PackedExpansionWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_c & tContext );
 
 	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) final;
 	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) final;
 	MatchWindowResult_t		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) final;
 	MatchProbeResult_t		Probe ( RowID_t tRow ) final;
-	void					Reset ( bool bHasDocs, const PostingWindowContext_t & tContext ) final;
+	void					Reset ( bool bHasDocs, const PostingWindowContext_c & tContext ) final;
 
 private:
 	ISphQword &			m_tWord;			// Reads the constituent terms' doclists one after another.
@@ -209,7 +201,7 @@ private:
 };
 
 
-PackedExpansionWindow_c::PackedExpansionWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext )
+PackedExpansionWindow_c::PackedExpansionWindow_c ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_c & tContext )
 	: m_tWord(tWord)
 	, m_uFields(uFields)
 {
@@ -217,7 +209,7 @@ PackedExpansionWindow_c::PackedExpansionWindow_c ( ISphQword & tWord, DWORD uFie
 }
 
 
-void PackedExpansionWindow_c::Reset ( bool bHasDocs, const PostingWindowContext_t & tContext )
+void PackedExpansionWindow_c::Reset ( bool bHasDocs, const PostingWindowContext_c & tContext )
 {
 	m_iPos = 0;
 	m_bStopped = false;
@@ -231,15 +223,15 @@ void PackedExpansionWindow_c::Reset ( bool bHasDocs, const PostingWindowContext_
 	int iDocs;
 	do
 	{
-		if ( tContext.m_fnContinue && !tContext.m_fnContinue(tContext.m_pContext) )
+		if ( !tContext.CheckContinue() )
 		{
 			m_bStopped = true;
 			return;
 		}
 
 		iDocs = m_tWord.GetNextDocs ( dBatch, POSTING_BATCH_SIZE );
-		if ( tContext.m_pStats )
-			tContext.m_pStats->m_iFetchedDocs += iDocs;
+		if ( auto * pStats = tContext.GetStats() )
+			pStats->m_iFetchedDocs += iDocs;
 
 		for ( int i=0; i<iDocs; ++i )
 			if ( dBatch[i].m_uFields & m_uFields )
@@ -306,20 +298,20 @@ MatchProbeResult_t PackedExpansionWindow_c::Probe ( RowID_t tRow )
 }
 
 
-std::unique_ptr<QwordWindow_i> ISphQword::CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext )
+std::unique_ptr<QwordWindow_i> ISphQword::CreatePostingWindow ( DWORD uFields, const PostingWindowContext_c & tContext )
 {
 	return CreateBufferedPostingWindow ( *this, uFields, tContext );
 }
 
 
-std::unique_ptr<QwordWindow_i> CreateBufferedPostingWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext )
+std::unique_ptr<QwordWindow_i> CreateBufferedPostingWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_c & tContext )
 {
 	tWord.SetPayloadRequirements ( false, false );
 	return std::make_unique<BufferedPostingWindow_c> ( tWord, uFields, tContext );
 }
 
 
-std::unique_ptr<QwordWindow_i> CreatePackedExpansionWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext )
+std::unique_ptr<QwordWindow_i> CreatePackedExpansionWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_c & tContext )
 {
 	return std::make_unique<PackedExpansionWindow_c> ( tWord, uFields, tContext );
 }
@@ -370,7 +362,7 @@ PostingQuorum_c::PostingQuorum_c ( int iThreshold ) : m_iThreshold(iThreshold)
 void PostingQuorum_c::Reset()
 {
 	m_iTerms = 0;
-	for ( int i=0; i<(m_iThreshold==2 ? 2 : 6); ++i )
+	for ( int i=0; i<(m_iThreshold==2 ? 2 : COUNT_BITS); ++i )
 		std::fill_n ( m_dCounts[i], MatchWindow_t::WORDS, 0 );
 }
 
@@ -408,7 +400,7 @@ bool PostingQuorum_c::Finish ( DWORD * pBits ) const
 		{
 			DWORD uEqual = UINT32_MAX;
 			uMatch = 0;
-			for ( int j=5; j>=0; --j )
+			for ( int j=COUNT_BITS-1; j>=0; --j )
 				if ( m_iThreshold & (1<<j) )
 					uEqual &= m_dCounts[j][i];
 				else

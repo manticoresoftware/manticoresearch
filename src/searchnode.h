@@ -96,10 +96,12 @@ class ExtNode_i;
 struct PositionalMatcher_t
 {
 	using Next_fn = int (*) ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
+	using FillOr_fn = MatchWindowResult_t (*) ( ExtNode_i * pNode, const MatchWindow_t & tWindow, DWORD * pBits, ExtDoc_t * pNext, const PostingWindowContext_c & tContext );
 	using Probe_fn = std::optional<MatchProbeResult_t> (*) ( ExtNode_i * pNode, RowID_t tRow );
 
 	Next_fn		m_fnNext = nullptr;		// Produce a batch of verified phrase or proximity matches.
 	Probe_fn	m_fnProbe = nullptr;	// Verify an exact phrase at one candidate row.
+	FillOr_fn	m_fnFillOr = nullptr;	// Set verified phrase bits and retain the next batch of matches.
 };
 
 
@@ -158,11 +160,11 @@ public:
 	void						Reset ( const ISphQwordSetup & tSetup ) final;
 
 	// Inspect the intended traversal before binding, without opening a cursor or reading postings.
-	virtual MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_t & ) const { return {}; }
+	virtual MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_c & ) const { return {}; }
 
 	// Bind once before using the membership operations below. Reset before switching to documents.
 	// If a child declines, discard or reset the whole plan before trying another traversal.
-	bool						BindWindow ( const PostingWindowContext_t & tContext );
+	bool						BindWindow ( const PostingWindowContext_c & tContext );
 	MatchWindowResult_t			AdvanceTo ( RowID_t tMin ) final { return m_pMembership->AdvanceTo(tMin); }
 	MatchProbeResult_t			Probe ( RowID_t tRow ) final { return m_pMembership->Probe(tRow); }
 	MatchWindowResult_t			FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) final { return m_pMembership->FillOr ( tWindow, pBits ); }
@@ -171,7 +173,7 @@ public:
 	MatchWindowResult_t			ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) final { return m_pMembership->ReadRows ( tWindow, pRows, iCapacity ); }
 
 	virtual const ExtDoc_t *	GetDocsChunk() = 0;
-	virtual bool				WasStopped() const { return false; }	// child-local interruption during document production
+	virtual bool				WasStopped() const { return false; }	// document production stopped before EOF
 	virtual const ExtHit_t *	GetHits ( const ExtDoc_t * pDocs ) = 0;
 	virtual void				SetCollectHits() {}
 	virtual PositionalMatcher_t	GetPositionalMatcher ( bool bProximity ) const { return {}; }
@@ -179,7 +181,7 @@ public:
 protected:
 	void						ReleaseWindow() { m_pMembership.reset(); }
 	virtual void				ResetNode ( const ISphQwordSetup & tSetup ) = 0;
-	virtual std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_t & tContext );
+	virtual std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & tContext );
 
 private:
 	std::unique_ptr<MatchWindow_c> m_pMembership;
@@ -200,7 +202,7 @@ public:
 	virtual std::unique_ptr<QueryNode_i> ReleaseSource() = 0;
 
 private:
-	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_t & ) final { return nullptr; }
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & ) final { return nullptr; }
 };
 
 // Caller must guarantee disk qwords and a membership-only consumer (ranker=none).

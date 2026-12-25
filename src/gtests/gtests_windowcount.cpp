@@ -143,7 +143,7 @@ public:
 			++m_iPos;
 		return true;
 	}
-	std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext ) override
+	std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_c & tContext ) override
 	{
 		++m_iWindowCalls;
 		if ( m_bDecline )
@@ -152,7 +152,7 @@ public:
 		return ISphQword::CreatePostingWindow ( uFields, tContext );
 	}
 
-	std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_t & ) override
+	std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_c & ) override
 	{
 		if ( !m_bBlock )
 			return nullptr;
@@ -368,7 +368,7 @@ public:
 	WindowTestQword_c m_tWord;
 
 private:
-	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_t & tContext ) override
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & tContext ) override
 	{
 		return CreateBufferedPostingWindow ( m_tWord, 1, tContext );
 	}
@@ -674,7 +674,7 @@ TEST ( DocsWindow, Interruption )
 	DocsTestNode_c tNode ( dDocs, 3 );
 	CSphQueryStats tStats;
 	auto fnContinue = [] ( void * p ) { return static_cast<DocsTestNode_c*>(p)->m_iReads<2; };
-	PostingWindowContext_t tContext { &tNode, fnContinue, &tStats };
+	PostingWindowContext_c tContext { &tNode, fnContinue, &tStats };
 	MatchWindow_t tWindow { 0, 0, 32 };
 	for ( auto fnFill : { &MatchWindow_c::FillOr, &MatchWindow_c::FillAnd, &MatchWindow_c::FillAndNot } )
 	{
@@ -721,6 +721,24 @@ TEST ( DocsWindow, Interruption )
 	EXPECT_EQ ( tRows.m_iRows, 3 );
 	EXPECT_TRUE ( tNode.AdvanceTo(0).m_bStopped );
 	EXPECT_EQ ( tNode.m_iReads, 2 );
+}
+
+
+TEST ( DocsWindow, IndependentExecutions )
+{
+	Threads::CallCoroutine ( [] {
+		WindowTestSetup_c tFirst, tSecond;
+		CSphString sWarning;
+		tFirst.m_pWarning = &sWarning;
+		tFirst.m_iMaxTimer = sph::MicroTimer()-10000;
+
+		PostingWindowContext_c tContext ( tFirst.m_tExecution, nullptr );
+		EXPECT_FALSE ( tContext.CheckContinue() );
+		tFirst.m_tExecution.Stop ( "another stop" );
+		EXPECT_STREQ ( sWarning.cstr(), "query time exceeded max_query_time" );
+		EXPECT_TRUE ( tSecond.m_tExecution.CheckContinue() );
+		EXPECT_FALSE ( tSecond.m_tExecution.IsStopped() );
+	} );
 }
 
 
@@ -772,7 +790,7 @@ TEST ( DocsWindow, VerifiedDocumentNodes )
 				pReference->Reset(tSetup);
 
 				auto fnDecline = [] ( ExtNode_i *, RowID_t ) -> std::optional<MatchProbeResult_t> { return std::nullopt; };
-				auto pWindow = CreatePhraseWindow ( *pReference, {}, *pReference, fnDecline );
+				auto pWindow = CreatePhraseWindow ( *pReference, {}, *pReference, { nullptr, fnDecline } );
 				EXPECT_TRUE ( pWindow->Probe(dExpected.front()).m_bMatch );
 				EXPECT_TRUE ( pWindow->Probe(dExpected.back()).m_bMatch );
 			}
@@ -787,7 +805,14 @@ TEST ( DocsWindow, VerifiedDocumentNodes )
 			EXPECT_TRUE ( pChild->WasStopped() );
 			EXPECT_STREQ ( sError.cstr(), "query time exceeded max_query_time" );
 
+			// A sibling sees the same stop, even if the deadline has since been cleared.
 			tSetup.m_iMaxTimer = 0;
+			EXPECT_TRUE ( pReference->WasStopped() );
+			pChild->Reset(tSetup);
+			EXPECT_TRUE ( pChild->WasStopped() );
+			EXPECT_FALSE ( pChild->GetDocsChunk() );
+
+			tSetup.m_tExecution.Reset();
 			sError = "";
 			pChild->Reset(tSetup);
 			EXPECT_FALSE ( pChild->WasStopped() );
@@ -865,8 +890,44 @@ TEST ( DocsWindow, ExactPhraseProbe )
 
 			const auto tCaps = pNode->GetMatchCapabilities({});
 			EXPECT_TRUE ( tCaps.m_bNativeProbe );
-			EXPECT_FALSE ( tCaps.m_bNativeFill );
+			EXPECT_TRUE ( tCaps.m_bNativeFill );
 			EXPECT_FALSE ( tCaps.m_bNativeRows );
+
+			// Compare partial, pre-populated ranges across batch boundaries with the document adapter.
+			std::unique_ptr<ExtNode_i> pReference ( ExtNode_i::Create ( &tRoot, tSetup, false, nullptr ) );
+			auto pDocs = CreateDocsToWindowAdapter ( *pReference, {} );
+			ASSERT_TRUE ( pNode->BindWindow({}) );
+
+			RowID_t tStart = 0;
+			for ( RowID_t tEnd : { 0U, 31U, 32U, 33U, 129U, 191U, 192U } )
+			{
+				MatchWindow_t tWindow { 0, tStart, tEnd };
+				DWORD dActual[7], dExpected[7];
+				std::fill_n ( dActual, 7, 0x01010101U );
+				std::fill_n ( dExpected, 7, 0x01010101U );
+
+				const auto tActual = pNode->FillOr ( tWindow, dActual );
+				const auto tExpected = pDocs->FillOr ( tWindow, dExpected );
+				EXPECT_EQ ( tActual.m_iRows, tExpected.m_iRows );
+				EXPECT_EQ ( tActual.m_tNext, tExpected.m_tNext );
+				EXPECT_FALSE ( tActual.m_bStopped );
+				EXPECT_TRUE ( std::equal ( std::begin(dActual), std::end(dActual), std::begin(dExpected) ) );
+				tStart = tEnd;
+			}
+
+			pNode->Reset(tSetup);
+
+			// Cancellation during a fill must stop subsequent probes and reads too.
+			int iChecks = 0;
+			PostingWindowContext_c tContext { &iChecks, [] ( void * p ) { return ++*static_cast<int *>(p)<3; } };
+			ASSERT_TRUE ( pNode->BindWindow(tContext) );
+
+			DWORD dPartial[6] = {};
+			EXPECT_TRUE ( pNode->FillOr ( { 0, 0, 192 }, dPartial ).m_bStopped );
+			EXPECT_TRUE ( pNode->Probe(180).m_tState.m_bStopped );
+			EXPECT_TRUE ( pNode->AdvanceTo(180).m_bStopped );
+			tSetup.m_tExecution.Reset();
+			pNode->Reset(tSetup);
 
 			// A reversed phrase fails at row 1. The adapter verifies later rows too.
 			tStats = {};
@@ -919,10 +980,12 @@ TEST ( DocsWindow, ExactPhraseProbe )
 			EXPECT_TRUE ( pNode->Probe(12).m_tState.m_bStopped );
 			EXPECT_TRUE ( pNode->Probe(12).m_tState.m_bStopped );
 			tSetup.m_iMaxTimer = 0;
+			tSetup.m_tExecution.Reset();
 
 			pNode->Reset(tSetup);
 			pNode->SetCollectHits();
 			EXPECT_FALSE ( pNode->GetMatchCapabilities({}).m_bNativeProbe );
+			EXPECT_FALSE ( pNode->GetMatchCapabilities({}).m_bNativeFill );
 		}
 
 		// A gap can overshoot several probe targets. Resume batching at the
@@ -939,6 +1002,57 @@ TEST ( DocsWindow, ExactPhraseProbe )
 		EXPECT_EQ ( uBits, 3U );
 		EXPECT_TRUE ( pSparse->Probe(INVALID_ROWID-1).m_bMatch );
 		EXPECT_FALSE ( pSparse->Probe(INVALID_ROWID).m_bMatch );
+
+		// A fill retains every verified row past the exclusive end, even after a repeated probe.
+		pSparse->Reset(tSetup);
+		ASSERT_TRUE ( pSparse->BindWindow({}) );
+
+		DWORD dBits[] = { 2, 0xabcdef };
+		auto tFill = pSparse->FillOr ( { 0, 1, 32 }, dBits );
+		EXPECT_EQ ( tFill.m_iRows, 1 );
+		EXPECT_EQ ( tFill.m_tNext, 4096U );
+		EXPECT_EQ ( dBits[0], 2U );
+		EXPECT_EQ ( dBits[1], 0xabcdefU );
+
+		const auto uHits = tStats.m_iFetchedHits;
+		EXPECT_TRUE ( pSparse->Probe(4096).m_bMatch );
+		EXPECT_TRUE ( pSparse->Probe(4096).m_bMatch );
+
+		RowID_t dRows[2];
+		ASSERT_EQ ( pSparse->ReadRows ( { 4096, 4096, 4098 }, dRows, 2 ).m_iRows, 2 );
+		EXPECT_EQ ( dRows[0], 4096U );
+		EXPECT_EQ ( dRows[1], 4097U );
+		EXPECT_EQ ( tStats.m_iFetchedHits, uHits );
+
+		uBits = 0;
+		tFill = pSparse->FillOr ( { INVALID_ROWID-2, INVALID_ROWID-1, uint64_t(INVALID_ROWID)+1 }, &uBits );
+		EXPECT_EQ ( uBits, 2U );
+		EXPECT_EQ ( tFill.m_iRows, 1 );
+		EXPECT_EQ ( tFill.m_tNext, INVALID_ROWID );
+
+		// Exercise repeated terms, a full candidate batch and several refills.
+		tSetup.m_dPhraseRows.clear();
+		for ( RowID_t i=0; i<128; ++i )
+			tSetup.m_dPhraseRows.push_back(i);
+
+		for ( int iTerms : { 3, 8 } )
+		{
+			XQNode_t tRepeated(tSpec);
+			tRepeated.SetOp(SPH_QUERY_PHRASE);
+			for ( int i=0; i<iTerms; ++i )
+				tRepeated.AddDirtyWord ( { i%2 ? "alpha" : "beta", i+1 } );
+
+			std::unique_ptr<ExtNode_i> pRepeated ( ExtNode_i::Create ( &tRepeated, tSetup, false, nullptr ) );
+			ASSERT_TRUE(pRepeated);
+			ASSERT_TRUE ( pRepeated->GetMatchCapabilities({}).m_bNativeFill );
+			ASSERT_TRUE ( pRepeated->BindWindow({}) );
+
+			DWORD dRange[4] = {};
+			EXPECT_EQ ( pRepeated->FillOr ( { 0, 3, 125 }, dRange ).m_iRows, 122 );
+			EXPECT_EQ ( dRange[0], 0xfffffff8U );
+			EXPECT_EQ ( dRange[3], 0x1fffffffU );
+			EXPECT_TRUE ( pRepeated->Probe(125).m_bMatch );
+		}
 	} );
 }
 
@@ -1352,7 +1466,7 @@ TEST ( PostingWindow, BoundsEmptyAndInterruption )
 	WindowTestQword_c tWord(dDocs);
 	tWord.m_iDocs = int(dDocs.size());
 	int iChecks = 0;
-	PostingWindowContext_t tContext { &iChecks, [] ( void * p ) { return ++*static_cast<int *>(p)<3; }, nullptr };
+	PostingWindowContext_c tContext { &iChecks, [] ( void * p ) { return ++*static_cast<int *>(p)<3; }, nullptr };
 	auto p = CreateBufferedPostingWindow ( tWord, 1, tContext );
 	DWORD dBits[MatchWindow_t::WORDS] = {};
 	auto tFill = p->FillOr ( { 0, 0, 4096 }, dBits );
@@ -1643,8 +1757,8 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		ASSERT_TRUE(pReference);
 
 		// Planning uses the same continuation context as binding and must not consume postings.
-		PostingWindowContext_t tWindowCtx { nullptr, [] ( void * ) { return true; } };
-		EXPECT_FALSE ( pReference->GetMatchCapabilities({}).m_bNativeFill );
+		PostingWindowContext_c tWindowCtx { nullptr, [] ( void * ) { return true; } };
+		EXPECT_TRUE ( pReference->GetMatchCapabilities({}).m_bNativeFill );
 		const auto tCaps = pReference->GetMatchCapabilities(tWindowCtx);
 		EXPECT_TRUE ( tCaps.m_bNativeFill );
 		EXPECT_TRUE ( tCaps.m_bNativeProbe );
@@ -1712,6 +1826,7 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 		EXPECT_TRUE ( ReadWindows(*pNode).empty() );
 		EXPECT_STREQ ( sWarning.cstr(), "query time exceeded max_query_time" );
 		tSetup.m_iMaxTimer = 0;
+		tSetup.m_tExecution.Reset();
 		sWarning = "";
 		pNode->Reset(tSetup);
 		EXPECT_EQ ( ReadWindows(*pNode), dExpected );
@@ -1930,6 +2045,7 @@ TEST ( WindowCount, MixedPhraseOrTerm )
 			EXPECT_TRUE ( session::GetKilled() );
 			EXPECT_STREQ ( sWarning.cstr(), "query was killed" );
 			session::SetKilled(false);
+			tSetup.m_tExecution.Reset();
 			tSetup.m_bCancel = false;
 			sWarning = "";
 		}
@@ -2131,6 +2247,7 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 			EXPECT_TRUE ( session::GetKilled() );
 			EXPECT_STREQ ( sWarning.cstr(), "query was killed" );
 			session::SetKilled(false);
+			tSetup.m_tExecution.Reset();
 			tSetup.m_bCancel = false;
 			sWarning = "";
 		}
@@ -2175,6 +2292,7 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 			EXPECT_EQ ( pDocs->GetMatches(), 0 );
 			EXPECT_STREQ ( sWarning.cstr(), "query time exceeded max_query_time" );
 			tSetup.m_iMaxTimer = 0;
+			tSetup.m_tExecution.Reset();
 			sWarning = "";
 			pDocs->Reset(tSetup);
 
@@ -2286,12 +2404,29 @@ TEST ( WindowCount, MixedPhraseAndTerm )
 			EXPECT_TRUE ( ReadWindows(*pInterrupted).empty() );
 			EXPECT_TRUE ( session::GetKilled() );
 			session::SetKilled(false);
+			tSetup.m_tExecution.Reset();
 			tSetup.m_bCancel = false;
 		}
 
 		// Even a sparse term should not drive probes into a rarer phrase.
 		tSetup.m_dPhraseRows.resize(100);
 		EXPECT_FALSE ( Create() );
+
+		// A sparse phrase still supports probes. Its fills reuse verified document batches.
+		std::unique_ptr<ExtNode_i> pSparsePhrase ( ExtNode_i::Create ( pPhrase, tSetup, false, nullptr ) );
+		ASSERT_TRUE(pSparsePhrase);
+		EXPECT_TRUE ( pSparsePhrase->GetMatchCapabilities({}).m_bNativeProbe );
+		EXPECT_FALSE ( pSparsePhrase->GetMatchCapabilities({}).m_bNativeFill );
+		ASSERT_TRUE ( pSparsePhrase->BindWindow({}) );
+		EXPECT_TRUE ( pSparsePhrase->Probe(0).m_bMatch );
+
+		DWORD uBits = 0;
+		EXPECT_EQ ( pSparsePhrase->FillOr ( { 0, 0, 32 }, &uBits ).m_iRows, 32 );
+		EXPECT_EQ ( uBits, UINT32_MAX );
+
+		tSparse.m_tStats.m_iTotalDocuments = 1000;
+		pSparsePhrase->Reset(tSetup);
+		EXPECT_TRUE ( pSparsePhrase->GetMatchCapabilities({}).m_bNativeFill );
 	} );
 }
 
@@ -2639,6 +2774,13 @@ TEST ( WindowCount, FilteredCountingCancellationPreservesPartialCount )
 			EXPECT_EQ ( pFilter->m_iEvaluated, 4096+32 );
 
 			session::SetKilled(false);
+
+			// An RT segment change reuses the setup. It must not restart a cancelled search.
+			pRanker->Reset(tSetup);
+			EXPECT_EQ ( pRanker->CountDocs(nullptr), 0 );
+			EXPECT_EQ ( pFilter->m_iEvaluated, 4096+32 );
+
+			tSetup.m_tExecution.Reset();
 			Threads::Coro::SetThrottlingPeriodMS(60000);
 			Threads::Coro::RestartRuntime();
 			pFilter->m_iStopAt = 0;
@@ -2777,7 +2919,7 @@ TEST ( WindowCount, IteratorCancellation )
 	for ( RowID_t tRow=0; tRow<100; ++tRow )
 		tIterator.m_dRows.push_back(tRow);
 
-	PostingWindowContext_t tContext { &tIterator, [] ( void * p ) { return !static_cast<WindowTestIterator_c *>(p)->GetNumProcessed(); } };
+	PostingWindowContext_c tContext { &tIterator, [] ( void * p ) { return !static_cast<WindowTestIterator_c *>(p)->GetNumProcessed(); } };
 	auto pCursor = CreateIteratorWindow ( tIterator, tContext );
 	DWORD dBits[4] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
 	auto tState = pCursor->FillAnd ( { 0, 0, 100 }, dBits );
@@ -3155,6 +3297,7 @@ TEST ( ExtOr, FlatMergeMatchesBinaryAndResets )
 			EXPECT_EQ ( pFlat->GetDocsChunk(), nullptr );
 			EXPECT_STREQ ( sError.cstr(), "query time exceeded max_query_time" );
 			tSetup.m_iMaxTimer = 0;
+			tSetup.m_tExecution.Reset();
 			pFlat->Reset(tSetup);
 			Check ( Read(*pFlat), dExpected );
 			pFlat->Reset(tSetup);

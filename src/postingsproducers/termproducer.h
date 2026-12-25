@@ -15,7 +15,7 @@
 struct TermProducerSetup_t
 {
 	FieldMask_t					m_tFields;
-	PostingWindowContext_t		m_tContext;
+	PostingWindowContext_c		m_tContext;
 	PostingPayloadRequirements_t	m_tPayloads;
 	PostingCandidateFilter_c *	m_pFilter = nullptr;
 

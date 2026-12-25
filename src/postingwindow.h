@@ -11,6 +11,7 @@
 #pragma once
 
 #include "matchwindow.h"
+#include "queryexecution.h"
 #include <memory>
 #include <array>
 #include <vector>
@@ -20,11 +21,55 @@ class ISphQword;
 struct CSphQueryStats;
 struct QwordDoc_t;
 
-struct PostingWindowContext_t
+// Supplies query statistics and continuation checks to posting producers and window cursors.
+class PostingWindowContext_c
 {
-	void * m_pContext = nullptr;
-	bool (*m_fnContinue) ( void * ) = nullptr; // checked at entry and before refills
-	CSphQueryStats * m_pStats = nullptr;
+public:
+	using Continue_fn = bool (*) ( void * );
+
+	PostingWindowContext_c() = default;
+	PostingWindowContext_c ( QueryExecution_c & tExecution, CSphQueryStats * pStats ) : m_pStats(pStats), m_pExecution(&tExecution) {}
+
+	// Standalone cursors can be driven by a caller with its own continuation policy.
+	PostingWindowContext_c ( void * pContext, Continue_fn fnContinue, CSphQueryStats * pStats=nullptr ) : m_pStats(pStats), m_pContext(pContext), m_fnContinue(fnContinue) {}
+
+	CSphQueryStats *	GetStats() const { return m_pStats; }
+	QueryExecution_c *	GetExecution() const { return m_pExecution; }
+	bool				HasControl() const { return m_pExecution || m_fnContinue; }
+
+	// The parent checks the deadline before requesting work. Buffered reads only
+	// need the shared stop flag. Refills and long loops still poll the scheduler.
+	bool CanRead ( bool & bStopped ) const
+	{
+		if ( !m_pExecution )
+			return CheckCursor(bStopped);
+
+		bStopped |= m_pExecution->IsStopped();
+		return !bStopped;
+	}
+
+	// A cursor stays stopped until reset, even if a standalone caller later resumes.
+	bool CheckCursor ( bool & bStopped ) const
+	{
+		if ( !bStopped && !CheckContinue() )
+			bStopped = true;
+
+		return !bStopped;
+	}
+
+	bool CheckContinue() const
+	{
+		if ( m_pExecution )
+			return m_pExecution->CheckContinue();
+
+		return !m_fnContinue || m_fnContinue(m_pContext);
+	}
+
+private:
+	CSphQueryStats *	m_pStats = nullptr;
+	QueryExecution_c *	m_pExecution = nullptr;
+	void *				m_pContext = nullptr;
+	Continue_fn			m_fnContinue = nullptr;
 };
 
 // A membership cursor over a single qword. The owner keeps the qword alive
@@ -33,11 +78,11 @@ class QwordWindow_i : public MatchWindow_c
 {
 public:
 	// Discard lookahead and restore cursor state after the owner has run QwordSetup.
-	virtual void Reset ( bool bHasDocs, const PostingWindowContext_t & tContext ) = 0;
+	virtual void Reset ( bool bHasDocs, const PostingWindowContext_c & tContext ) = 0;
 };
 
-std::unique_ptr<QwordWindow_i> CreateBufferedPostingWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
-std::unique_ptr<QwordWindow_i> CreatePackedExpansionWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_t & tContext );
+std::unique_ptr<QwordWindow_i> CreateBufferedPostingWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_c & tContext );
+std::unique_ptr<QwordWindow_i> CreatePackedExpansionWindow ( ISphQword & tWord, DWORD uFields, const PostingWindowContext_c & tContext );
 
 // The current leaf remains available until Prepare advances into another leaf.
 struct PostingLeaf_t
@@ -150,7 +195,10 @@ public:
 	bool	Finish ( DWORD * pBits ) const;
 
 private:
-	DWORD	m_dCounts[6][MatchWindow_t::WORDS];
+	// Each bitmap stores one bit of the per-row match count. Counting from 0 to 32 inclusive requires 6 bits.
+	static constexpr int COUNT_BITS = 6;
+
+	DWORD	m_dCounts[COUNT_BITS][MatchWindow_t::WORDS];
 	int		m_iThreshold;
 	int		m_iTerms = 0;
 };

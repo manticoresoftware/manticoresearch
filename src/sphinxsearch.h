@@ -119,8 +119,8 @@ public:
 	virtual Hitpos_t			GetNextHit () = 0;
 	// Select payload columns before reading; hit consumers also require term frequencies.
 	virtual void				SetPayloadRequirements ( bool bTF, bool bHits ) {}
-	virtual std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext );
-	virtual std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_t & tContext ) { return nullptr; }
+	virtual std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_c & tContext );
+	virtual std::unique_ptr<PostingBlock_i> CreatePostingBlock ( DWORD uFields, const PostingWindowContext_c & tContext ) { return nullptr; }
 	virtual bool				WantHitPrefetch() { return false; }
 	virtual void				PrefetchHits ( const SphOffset_t * pOffsets, const DWORD * pHits, int iCount ) {}
 	virtual void				CollectHitMask ();
@@ -139,6 +139,7 @@ struct CSphQueryStats;
 class ISphQwordSetup : ISphNoncopyable
 {
 public:
+	mutable QueryExecution_c m_tExecution { *this };
 	const CSphIndex *		m_pIndex		{nullptr};
 	int						m_iDynamicRowitems {0};
 	int64_t					m_iMaxTimer		{0};

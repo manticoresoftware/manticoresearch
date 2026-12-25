@@ -14,9 +14,6 @@
 #include "sphinxint.h"
 #include <algorithm>
 #include "sphinxsearch.h"
-#include "mini_timer.h"
-#include "coroutine.h"
-#include "client_task_info.h"
 
 
 namespace
@@ -26,7 +23,7 @@ namespace
 class DocsToWindow_c : public MatchWindow_c
 {
 public:
-	DocsToWindow_c ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )
+	DocsToWindow_c ( ExtNode_i & tNode, const PostingWindowContext_c & tContext )
 		: m_tNode(tNode), m_tContext(tContext) {}
 
 	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) override;
@@ -36,13 +33,12 @@ public:
 
 protected:
 	ExtNode_i &				m_tNode;
-	PostingWindowContext_t	m_tContext;
+	PostingWindowContext_c	m_tContext;
 	const ExtDoc_t *		m_pDoc = nullptr;	// first unread document in the child's current batch
 	bool					m_bEOF = false;
 	bool					m_bStopped = false;
 
 	bool					HasDoc() const { return m_pDoc && m_pDoc->m_tRowID!=INVALID_ROWID; }
-	bool					CheckContinue();
 	bool					SeekBuffered ( RowID_t tMin );
 	MatchWindowResult_t		Result ( int iRows=0 ) const;
 
@@ -55,20 +51,11 @@ private:
 };
 
 
-bool DocsToWindow_c::CheckContinue()
-{
-	if ( !m_bStopped && m_tContext.m_fnContinue && !m_tContext.m_fnContinue(m_tContext.m_pContext) )
-		m_bStopped = true;
-
-	return !m_bStopped;
-}
-
-
 bool DocsToWindow_c::Refill ( RowID_t tHint )
 {
 	assert ( !HasDoc() );
 	m_pDoc = nullptr;
-	if ( m_bEOF || !CheckContinue() )
+	if ( m_bEOF || !m_tContext.CheckCursor(m_bStopped) )
 		return false;
 
 	// Both calls can invalidate the previous batch. Only hint after draining it.
@@ -81,7 +68,7 @@ bool DocsToWindow_c::Refill ( RowID_t tHint )
 	{
 		// A failed fetch can also mean cancellation during the child's work.
 		m_bStopped |= m_tNode.TimeExceeded();
-		CheckContinue();
+		m_tContext.CheckCursor(m_bStopped);
 		m_bEOF = !m_bStopped;
 		return false;
 	}
@@ -101,7 +88,7 @@ bool DocsToWindow_c::SeekBuffered ( RowID_t tMin )
 
 bool DocsToWindow_c::PositionAt ( RowID_t tMin )
 {
-	if ( !CheckContinue() )
+	if ( !m_tContext.CanRead(m_bStopped) )
 		return false;
 
 	// A hint is advisory. Even after seeking, skip any rows below the target.
@@ -182,32 +169,38 @@ MatchWindowResult_t DocsToWindow_c::FillOr ( const MatchWindow_t & tWindow, DWOR
 }
 
 
-// Probe one phrase candidate without requesting a batch of later phrase matches.
+// Combines phrase probes, bitmap fills and document reads in one forward traversal.
 class PhraseWindow_c final : public DocsToWindow_c
 {
 public:
-	PhraseWindow_c ( ExtNode_i & tPhrase, const PostingWindowContext_t & tContext, ExtNode_i & tAnd, PositionalMatcher_t::Probe_fn fnProbe )
-		: DocsToWindow_c ( tPhrase, tContext ), m_tAnd(tAnd), m_fnProbe(fnProbe) {}
+	PhraseWindow_c ( ExtNode_i & tPhrase, const PostingWindowContext_c & tContext, ExtNode_i & tAnd, const PositionalMatcher_t & tMatcher )
+		: DocsToWindow_c ( tPhrase, tContext ), m_tAnd(tAnd), m_tMatcher(tMatcher) {}
 
-	MatchProbeResult_t	Probe ( RowID_t tRow ) override;
+	MatchProbeResult_t		Probe ( RowID_t tRow ) override;
+	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
 
 private:
 	ExtNode_i &			m_tAnd;
-	PositionalMatcher_t::Probe_fn m_fnProbe;
-	ExtDoc_t			m_dMatch[2] = { {}, { INVALID_ROWID, 0, 0.0f } };
+	PositionalMatcher_t	m_tMatcher;
+	ExtDoc_t			m_dMatches[MAX_BLOCK_DOCS];	// verified rows beyond a fill or a retained probe match
+
+	int					FillBufferedMatches ( const MatchWindow_t & tWindow, DWORD * pBits );
 };
 
 
 MatchProbeResult_t PhraseWindow_c::Probe ( RowID_t tRow )
 {
-	if ( !CheckContinue() || m_bEOF )
+	if ( !m_tContext.CanRead(m_bStopped) || m_bEOF )
 		return { Result(), false };
 
 	// A fill may have verified rows beyond its range. Never seek past them.
 	if ( SeekBuffered(tRow) )
 		return { Result(), m_pDoc->m_tRowID==tRow };
 
-	const auto tResult = m_fnProbe ( &m_tAnd, tRow );
+	if ( !m_tMatcher.m_fnProbe )
+		return DocsToWindow_c::Probe(tRow);
+
+	const auto tResult = m_tMatcher.m_fnProbe ( &m_tAnd, tRow );
 	if ( !tResult )
 		return DocsToWindow_c::Probe(tRow);
 
@@ -218,11 +211,56 @@ MatchProbeResult_t PhraseWindow_c::Probe ( RowID_t tRow )
 	{
 		// The conjunction consumed the candidate. Retain the verified row
 		// for a repeated probe or for the next document-based operation.
-		m_dMatch[0].m_tRowID = tRow;
-		m_pDoc = m_dMatch;
+		m_dMatches[0].m_tRowID = tRow;
+		m_dMatches[1].m_tRowID = INVALID_ROWID;
+		m_pDoc = m_dMatches;
 	}
 
 	return tProbe;
+}
+
+
+// An earlier probe, fill or document read may have already verified part of this range.
+int PhraseWindow_c::FillBufferedMatches ( const MatchWindow_t & tWindow, DWORD * pBits )
+{
+	if ( !SeekBuffered(tWindow.m_tMin) )
+	{
+		if ( tWindow.m_tMin )
+			m_tAnd.HintRowID(tWindow.m_tMin);
+
+		return 0;
+	}
+
+	int iRows = 0;
+	while ( HasDoc() && m_pDoc->m_tRowID<tWindow.m_uEnd )
+	{
+		const DWORD uBit = m_pDoc->m_tRowID-tWindow.m_tBase;
+		pBits[uBit>>5] |= DWORD(1)<<(uBit&31);
+		++m_pDoc;
+		++iRows;
+	}
+
+	return iRows;
+}
+
+
+MatchWindowResult_t PhraseWindow_c::FillOr ( const MatchWindow_t & tWindow, DWORD * pBits )
+{
+	if ( !m_tMatcher.m_fnFillOr )
+		return DocsToWindow_c::FillOr ( tWindow, pBits );
+
+	if ( !m_tContext.CanRead(m_bStopped) || m_bEOF )
+		return Result();
+
+	const int iRows = FillBufferedMatches ( tWindow, pBits );
+	if ( HasDoc() )
+		return Result(iRows);
+
+	const auto tResult = m_tMatcher.m_fnFillOr ( &m_tAnd, tWindow, pBits, m_dMatches, m_tContext );
+	m_pDoc = m_dMatches;
+	m_bStopped = tResult.m_bStopped;
+	m_bEOF = m_tContext.CanRead(m_bStopped) && tResult.m_tNext==INVALID_ROWID;
+	return Result ( iRows+tResult.m_iRows );
 }
 
 
@@ -230,7 +268,7 @@ MatchProbeResult_t PhraseWindow_c::Probe ( RowID_t tRow )
 class IteratorWindow_c final : public MatchWindow_c
 {
 public:
-							IteratorWindow_c ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext );
+							IteratorWindow_c ( RowidIterator_i & tIterator, const PostingWindowContext_c & tContext );
 
 	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) override;
 	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
@@ -239,13 +277,12 @@ public:
 
 private:
 	RowidIterator_i &		m_tIterator;
-	PostingWindowContext_t	m_tContext;
+	PostingWindowContext_c	m_tContext;
 	RowIdBlock_t			m_dRows;
 	int						m_iPos = 0;
 	bool					m_bEOF = false;
 	bool					m_bStopped = false;
 
-	bool					CheckContinue();
 	bool					Refill ( RowID_t tMin );
 	MatchWindowResult_t		Result ( int iRows=0 ) const;
 
@@ -254,26 +291,17 @@ private:
 };
 
 
-IteratorWindow_c::IteratorWindow_c ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext )
+IteratorWindow_c::IteratorWindow_c ( RowidIterator_i & tIterator, const PostingWindowContext_c & tContext )
 	: m_tIterator ( tIterator )
 	, m_tContext ( tContext )
 {}
-
-
-bool IteratorWindow_c::CheckContinue()
-{
-	if ( !m_bStopped && m_tContext.m_fnContinue && !m_tContext.m_fnContinue(m_tContext.m_pContext) )
-		m_bStopped = true;
-
-	return !m_bStopped;
-}
 
 
 bool IteratorWindow_c::Refill ( RowID_t tMin )
 {
 	assert ( m_iPos==m_dRows.GetLength() );
 
-	while ( !m_bEOF && CheckContinue() )
+	while ( !m_bEOF && m_tContext.CheckCursor(m_bStopped) )
 	{
 		// The iterator can replace the borrowed block on either call.
 		m_dRows = {};
@@ -300,7 +328,7 @@ MatchWindowResult_t IteratorWindow_c::Result ( int iRows ) const
 
 MatchWindowResult_t IteratorWindow_c::AdvanceTo ( RowID_t tMin )
 {
-	if ( m_iPos<m_dRows.GetLength() && !CheckContinue() )
+	if ( m_iPos<m_dRows.GetLength() && !m_tContext.CanRead(m_bStopped) )
 		return { INVALID_ROWID, 0, true };
 
 	// A hint can land before the requested row. Search only the unread suffix.
@@ -468,7 +496,7 @@ std::unique_ptr<CountWindowIterator_i> CreateFilteredWindows ( QueryNode_i & tRo
 	if ( !pSource )
 		return nullptr;
 
-	PostingWindowContext_t tContext { pSource, [] ( void * p ) { return static_cast<CountWindowIterator_i *>(p)->CheckContinue(); } };
+	PostingWindowContext_c tContext { pSource, [] ( void * p ) { return static_cast<CountWindowIterator_i *>(p)->CheckContinue(); } };
 	auto pFilter = CreateIteratorWindow ( tIterator, tContext );
 	if ( !pFilter )
 		return nullptr;
@@ -477,7 +505,7 @@ std::unique_ptr<CountWindowIterator_i> CreateFilteredWindows ( QueryNode_i & tRo
 }
 
 
-std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext )
+std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_c & tContext )
 {
 	if ( !tIterator.IsRowIdOrdered() )
 		return nullptr;
@@ -486,15 +514,15 @@ std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterato
 }
 
 
-std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_t & tContext )
+std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_c & tContext )
 {
 	return std::make_unique<DocsToWindow_c> ( tNode, tContext );
 }
 
 
-std::unique_ptr<MatchWindow_c> CreatePhraseWindow ( ExtNode_i & tPhrase, const PostingWindowContext_t & tContext, ExtNode_i & tAnd, PositionalMatcher_t::Probe_fn fnProbe )
+std::unique_ptr<MatchWindow_c> CreatePhraseWindow ( ExtNode_i & tPhrase, const PostingWindowContext_c & tContext, ExtNode_i & tAnd, const PositionalMatcher_t & tMatcher )
 {
-	return std::make_unique<PhraseWindow_c> ( tPhrase, tContext, tAnd, fnProbe );
+	return std::make_unique<PhraseWindow_c> ( tPhrase, tContext, tAnd, tMatcher );
 }
 
 
@@ -556,13 +584,7 @@ int WindowToDocs_c::ReadBitmap ( ExtDoc_t * pDocs, int iDocs, const RowIdBoundar
 }
 
 
-WindowTraversal_c::WindowTraversal_c()
-	: m_iCheckTimePoint ( Threads::Coro::GetNextTimePointUS() )
-{}
-
-
 WindowTraversal_c::WindowTraversal_c ( const ISphQwordSetup & tSetup )
-	: WindowTraversal_c()
 {
 	ResetWindow(tSetup);
 }
@@ -571,7 +593,7 @@ WindowTraversal_c::WindowTraversal_c ( const ISphQwordSetup & tSetup )
 void WindowTraversal_c::ResetWindow ( const ISphQwordSetup & tSetup )
 {
 	m_iMaxTimer = tSetup.m_iMaxTimer;
-	m_pWarning = tSetup.m_pWarning;
+	m_pExecution = &tSetup.m_tExecution;
 	m_pStats = tSetup.m_pStats;
 	m_bStopped = false;
 	m_iSingleChild = -1;
@@ -584,34 +606,11 @@ void WindowTraversal_c::ResetWindow ( const ISphQwordSetup & tSetup )
 
 bool WindowTraversal_c::CheckInterrupted()
 {
-	if ( m_bStopped )
-		return false;
-
-	const char * sWarning = nullptr;
-	if ( sph::TimeExceeded(m_iMaxTimer) )
-		sWarning = "query time exceeded max_query_time";
-
-	else if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
-	{
-		if ( sphInterrupted() )
-			sWarning = "Server shutdown in progress";
-		else if ( session::GetKilled() )
-			sWarning = "query was killed";
-		else
-			Threads::Coro::RescheduleAndKeepCrashQuery();
-	}
-	if ( !sWarning )
-		return true;
-
-	if ( m_pWarning )
-		*m_pWarning = sWarning;
-
-	m_bStopped = true;
-	return false;
+	return !m_bStopped && m_pExecution->CheckContinue();
 }
 
 
-PostingWindowContext_t WindowTraversal_c::CursorContext()
+PostingWindowContext_c WindowTraversal_c::CursorContext()
 {
-	return { this, [] ( void * pContext ) { return static_cast<WindowTraversal_c *>(pContext)->CheckInterrupted(); }, m_pStats };
+	return { *m_pExecution, m_pStats };
 }

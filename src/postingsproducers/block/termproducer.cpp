@@ -116,7 +116,7 @@ PostingCandidateBatch_t BlockTermProducer_c::ReadRows ( RowID_t tMin, uint64_t u
 	uEnd = std::min ( uEnd, uint64_t(INVALID_ROWID) );
 	while ( true )
 	{
-		if ( m_tSetup.m_tContext.m_fnContinue && !m_tSetup.m_tContext.m_fnContinue(m_tSetup.m_tContext.m_pContext) )
+		if ( !m_tSetup.m_tContext.CheckContinue() )
 			return {};
 
 		RowID_t tFirst = m_iRead<m_iCount ? m_dRows[m_iRead] : m_tNext;

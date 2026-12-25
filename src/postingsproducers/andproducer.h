@@ -23,7 +23,7 @@ struct AndProducerSetup_t
 {
 	std::vector<AndProducerTerm_t>	m_dTerms;
 	std::vector<AndProducerTerm_t>	m_dExcluded;
-	PostingWindowContext_t		m_tContext;
+	PostingWindowContext_c		m_tContext;
 	PostingPayloadRequirements_t	m_tPayloads;
 	PostingCandidateFilter_c *	m_pFilter = nullptr;
 

@@ -21,15 +21,15 @@ std::unique_ptr<CountWindowIterator_i> CreateFilteredWindows ( QueryNode_i & tRo
 
 
 // Exposes a filter iterator's ordered row ID blocks as a forward-only membership cursor.
-std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_t & tContext );
+std::unique_ptr<MatchWindow_c> CreateIteratorWindow ( RowidIterator_i & tIterator, const PostingWindowContext_c & tContext );
 
 
 // Exposes verified document chunks as a forward-only membership cursor.
-std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_t & tContext );
+std::unique_ptr<MatchWindow_c> CreateDocsToWindowAdapter ( ExtNode_i & tNode, const PostingWindowContext_c & tContext );
 
 
-// Combine single-row phrase checks with the phrase node's verified document batches.
-std::unique_ptr<MatchWindow_c> CreatePhraseWindow ( ExtNode_i & tPhrase, const PostingWindowContext_t & tContext, ExtNode_i & tAnd, PositionalMatcher_t::Probe_fn fnProbe );
+// Expose native phrase operations and verified document batches through one membership cursor.
+std::unique_ptr<MatchWindow_c> CreatePhraseWindow ( ExtNode_i & tPhrase, const PostingWindowContext_c & tContext, ExtNode_i & tAnd, const PositionalMatcher_t & tMatcher );
 
 
 // Converts matching row IDs from window bitmaps or row batches into sorted, unranked document chunks.
@@ -79,7 +79,7 @@ protected:
 	CountWindow_t			m_tWindow;
 	RowIdBoundaries_t		m_tBounds;
 	RowIdBoundaries_t		m_tInitialBounds;
-	CSphString *			m_pWarning = nullptr;
+	QueryExecution_c *		m_pExecution = nullptr;
 	CSphQueryStats *		m_pStats = nullptr;
 	RowID_t					m_dSingleRows[128];
 	int						m_iSingleChild = -1;
@@ -87,14 +87,13 @@ protected:
 	bool					m_bOrPositioned = false;
 	bool					m_bStopped = false;
 	int64_t					m_iMaxTimer = 0;
-	const int64_t &			m_iCheckTimePoint;
 
-							WindowTraversal_c();
+							WindowTraversal_c() = default;
 	explicit				WindowTraversal_c ( const ISphQwordSetup & tSetup );
 
 	void					ResetWindow ( const ISphQwordSetup & tSetup );
 	bool					CheckInterrupted();
-	PostingWindowContext_t	CursorContext();
+	PostingWindowContext_c	CursorContext();
 
 	MatchWindow_t WindowRange() const
 	{

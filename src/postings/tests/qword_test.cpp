@@ -64,9 +64,9 @@ public:
 	CountingQword_c() : BlockIndexQword_c ( false, false, 0 ) {}
 
 	unsigned	m_uCalls = 0;
-	const PostingWindowContext_t * m_pWindowContext = nullptr;
+	const PostingWindowContext_c * m_pWindowContext = nullptr;
 
-	std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_t & tContext ) final
+	std::unique_ptr<QwordWindow_i> CreatePostingWindow ( DWORD uFields, const PostingWindowContext_c & tContext ) final
 	{
 		return BlockIndexQword_c::CreatePostingWindow ( uFields, m_pWindowContext ? *m_pWindowContext : tContext );
 	}
@@ -388,7 +388,7 @@ static void TestWindows ( const char * sFile, unsigned uShape, unsigned uFieldCo
 
 	a.SeekDocReader ( postings::FILE_HEADER_SIZE, 0 );
 	int iChecks = 0;
-	PostingWindowContext_t tContext { &iChecks, [] ( void * p ) { return ++*static_cast<int *>(p)<=2; }, nullptr };
+	PostingWindowContext_c tContext { &iChecks, [] ( void * p ) { return ++*static_cast<int *>(p)<=2; }, nullptr };
 	pNative->Reset ( true, tContext );
 	DWORD dBits[MatchWindow_t::WORDS] = {};
 	MatchWindow_t tWindow { tBase, tBase, std::min ( uint64_t(INVALID_ROWID)+1, uint64_t(tBase)+4096 ) };
@@ -842,7 +842,7 @@ static void TestBlockPayloads ( const char * sFile, unsigned uShape, FileAccess_
 		tNegative.SeekDocReader ( dStarts[1], 0 );
 
 		int iCalls = 0;
-		PostingWindowContext_t tStop { &iCalls, [] ( void * p ) { ++*static_cast<int *>(p); return false; }, nullptr };
+		PostingWindowContext_c tStop { &iCalls, [] ( void * p ) { ++*static_cast<int *>(p); return false; }, nullptr };
 		tNegative.m_pWindowContext = &tStop;
 		FieldMask_t tFields;
 		tFields.SetAll();
@@ -905,7 +905,7 @@ static void TestBlockPayloads ( const char * sFile, unsigned uShape, FileAccess_
 	}
 
 	int iCalls = 0;
-	PostingWindowContext_t tContext { &iCalls, [] ( void * p ) { return ++*static_cast<int *>(p)<3; }, nullptr };
+	PostingWindowContext_c tContext { &iCalls, [] ( void * p ) { return ++*static_cast<int *>(p)<3; }, nullptr };
 	tWord.Reset();
 	tWord.m_iDocs = int(dExpected[0].size());
 	tWord.SeekDocReader ( dStarts[0], 0 );

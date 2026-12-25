@@ -43,10 +43,10 @@ static bool IsInetAddrFree ( DWORD uAddr, int iPort )
 		return false;
 	}
 
-#if !_WIN32
+#ifdef __linux__
 	// Galera listens with this option, so a port which only has closed connections left is free for it. A probe without
 	// the option takes such a port for a used one, and the other nodes of a cluster do not know the port taken instead.
-	// On Windows the option would let two programs listen on one port
+	// On other systems the option would also find a port free on which another program listens
 	sphSetSockReuseAddr ( iSock );
 #endif
 	int iRes = bind ( iSock, (struct sockaddr*)&iaddr, sizeof ( iaddr ) );

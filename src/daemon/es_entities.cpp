@@ -9,10 +9,12 @@
 //
 
 #include "es_compat.h"
+#include "auth/auth_perms.h"
 #include "search_handler.h"
 #include "searchdsql.h"
 #include "searchdconfig.h"
 #include "sphinxjsonquery.h"
+#include "table_rows.h"
 #include "digest_sha256.h"
 #include "http/es_replies.h"
 
@@ -106,11 +108,7 @@ static bool CreateEsSystemTable ( const char * szTable, const VecTraits_T<const 
 			tAttr.m_eAttrType = tColumn.m_eAttr;
 		}
 		if ( tColumn.m_bField )
-		{
-			auto & tField = tSettings.m_dFields.Add();
-			tField.m_sName = tColumn.m_szName;
-			tField.m_uFieldFlags = CSphColumnInfo::FIELD_INDEXED | ( tColumn.m_eAttr==SPH_ATTR_NONE ? CSphColumnInfo::FIELD_STORED : 0 );
-		}
+			tSettings.AddField ( tColumn.m_szName, CSphColumnInfo::FIELD_INDEXED | ( tColumn.m_eAttr==SPH_ATTR_NONE ? CSphColumnInfo::FIELD_STORED : 0 ) );
 	}
 
 	if ( szOption )
@@ -127,19 +125,8 @@ static bool CreateEsEntityTable ( CSphString & sError )
 	return CreateEsSystemTable ( ES_ENTITY_TABLE, { dColumns, (int)std::size ( dColumns ) }, nullptr, sError );
 }
 
-// rows of a table as {"_id":docid,"_source":{columns}}; no rows when the table is absent
-static bool SelectEsRows ( const char * szTable, const EsJson_t & tFilter, EsJson_t & dRows, CSphString & sError )
+bool RunEsSearch ( const std::string & sRequest, CSphString & sReply, CSphString & sError, const CSphFilterSettings * pFilter, int iCutoff )
 {
-	dRows = EsJson_t::array();
-	if ( !GetServed ( szTable ) )
-		return true;
-
-	EsJson_t tRequest = { { "table", szTable }, { "limit", ES_MAX_ROWS }, { "max_matches", ES_MAX_ROWS } };
-	if ( !tFilter.is_null() )
-		tRequest["query"] = tFilter;
-	// values from the URL may be invalid UTF-8
-	const std::string sRequest = tRequest.dump ( -1, ' ', false, EsJson_t::error_handler_t::replace );
-
 	ParsedJsonQuery_t tParsed;
 	tParsed.m_tQuery.m_eQueryType = QUERY_JSON;
 	tParsed.m_tQuery.m_sRawQuery = sRequest.c_str();
@@ -148,6 +135,11 @@ static bool SelectEsRows ( const char * szTable, const EsJson_t & tFilter, EsJso
 		sError = TlsMsg::szError();
 		return false;
 	}
+
+	if ( iCutoff>0 )
+		tParsed.m_tQuery.m_iCutoff = iCutoff;
+	if ( pFilter )
+		tParsed.m_tQuery.m_dFilters.Add ( *pFilter );
 
 	auto tHandler = CreateMsearchHandler ( sphCreateJsonQueryParser(), QUERY_JSON, tParsed, sError );
 	if ( !sError.IsEmpty() )
@@ -161,7 +153,27 @@ static bool SelectEsRows ( const char * szTable, const EsJson_t & tFilter, EsJso
 		return false;
 	}
 
-	const CSphString sReply = sphEncodeResultJson ( tHandler.m_dAggrResults, tParsed.m_tQuery, nullptr, ResultSetFormat_e::MntSearch );
+	sReply = sphEncodeResultJson ( tHandler.m_dAggrResults, tParsed.m_tQuery, nullptr, ResultSetFormat_e::MntSearch );
+	return true;
+}
+
+// rows of a table as {"_id":docid,"_source":{columns}}; no rows when the table is absent
+static bool SelectEsRows ( const char * szTable, const EsJson_t & tFilter, EsJson_t & dRows, CSphString & sError )
+{
+	dRows = EsJson_t::array();
+	if ( !GetServed ( szTable ) )
+		return true;
+
+	EsJson_t tRequest = { { "table", szTable }, { "limit", ES_MAX_ROWS }, { "max_matches", ES_MAX_ROWS } };
+	if ( !tFilter.is_null() )
+		tRequest["query"] = tFilter;
+	// values from the URL may be invalid UTF-8
+	const std::string sRequest = tRequest.dump ( -1, ' ', false, EsJson_t::error_handler_t::replace );
+
+	CSphString sReply;
+	if ( !RunEsSearch ( sRequest, sReply, sError ) )
+		return false;
+
 	const EsJson_t tReply = EsJson_t::parse ( sReply.cstr(), nullptr, false );
 	if ( !tReply.is_object() || !tReply.contains ( "hits" ) )
 	{
@@ -194,10 +206,7 @@ static bool DeleteEsRow ( const char * szTable, DocID_t tDocid, CSphString & sEr
 	SqlStmt_t tStmt;
 	tStmt.m_sIndex = szTable;
 	tStmt.m_tQuery.m_sIndexes = szTable;
-	CSphFilterSettings & tFilter = tStmt.m_tQuery.m_dFilters.Add();
-	tFilter.m_sAttrName = sphGetDocidName();
-	tFilter.m_eType = SPH_FILTER_VALUES;
-	tFilter.m_dValues.Add ( tDocid );
+	tStmt.m_tQuery.m_dFilters.Add ( MakeDocIdFilter ( tDocid, false ) );
 
 	std::unique_ptr<StmtErrorReporter_i> pReporter ( CreateHttpErrorReporter() );
 	sphHandleMysqlDelete ( *pReporter, tStmt, Str_t() );
@@ -882,11 +891,6 @@ EsReply_t MgetEsEntities ( Str_t sBody )
 //////////////////////////////////////////////////////////////////////////
 // templates
 
-static bool LoadEsTemplates ( const EsJson_t & tFilter, EsJson_t & dRows, CSphString & sError )
-{
-	return SelectEsRows ( ES_TEMPLATE_TABLE, tFilter, dRows, sError );
-}
-
 EsReply_t PutEsTemplate ( const CSphString & sName, Str_t sBody )
 {
 	EsJson_t tRequest;
@@ -906,7 +910,7 @@ EsReply_t PutEsTemplate ( const CSphString & sName, Str_t sBody )
 		return EsBadRequest ( sError );
 
 	EsJson_t dRows;
-	if ( !LoadEsTemplates ( EsEquals ( "name", sName.cstr() ), dRows, sError ) )
+	if ( !SelectEsRows ( ES_TEMPLATE_TABLE, EsEquals ( "name", sName.cstr() ), dRows, sError ) )
 		return EsBadRequest ( sError );
 
 	const DocID_t tDocid = dRows.empty() ? EsDocid ( sName, sName ) : dRows[0]["_id"].get<DocID_t>();
@@ -921,7 +925,7 @@ EsReply_t CatEsTemplates ( const CSphString & sPattern )
 {
 	CSphString sError;
 	EsJson_t dRows;
-	if ( !LoadEsTemplates ( EsJson_t(), dRows, sError ) )
+	if ( !SelectEsRows ( ES_TEMPLATE_TABLE, EsJson_t(), dRows, sError ) )
 		return EsBadRequest ( sError );
 
 	EsJson_t dRes = EsJson_t::array();

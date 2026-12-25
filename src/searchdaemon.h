@@ -101,6 +101,7 @@
 #include "client_task_info.h"
 #include "coroutine.h"
 #include "conversion.h"
+#include "daemon/table_name_reservation.h"
 
 constexpr int SPHINXAPI_PORT	= 9312;
 constexpr int SPHINXQL_PORT		= 9306;
@@ -158,7 +159,7 @@ enum SearchdCommandV_e : WORD
 	VER_COMMAND_PING		= 0x100,
 	VER_COMMAND_UVAR		= 0x100,
 	VER_COMMAND_CALLPQ		= 0x100,
-	VER_COMMAND_CLUSTER		= 0x111,
+	VER_COMMAND_CLUSTER		= 0x112,
 	VER_COMMAND_GETFIELD	= 0x100,
 	VER_COMMAND_SUGGEST		= 0x102,
 	VER_COMMAND_SHARD_WRITE	= 0x101,
@@ -172,7 +173,6 @@ enum SearchdCommandMinV_e : WORD
 {
 	VER_COMMAND_SHARD_WRITE_HEARTBEAT = 0x101,
 	VER_COMMAND_OPTIMIZE_HEARTBEAT = 0x101,
-	VER_COMMAND_OPTIMIZE_NOWAIT = 0x102,
 	VER_COMMAND_CLUSTER_HEARTBEAT = 0x10F,
 };
 
@@ -1195,31 +1195,6 @@ ESphAddIndex ConfigureAndPreloadIndex ( const CSphConfigSection & hIndex, const 
 cServedIndexRefPtr_c DetachLocalTable ( const CSphString & sIndex, CSphString & sError );
 bool EraseDetachedTable ( cServedIndexRefPtr_c pServed, CSphString & sError );
 
-/// what a statement that holds a table name does with it
-enum class NameUse_e
-{
-	CREATE,
-	IMPORT,
-	DROP
-};
-
-/// A statement that creates or drops tables holds their names until it ends. So long work needs no lock, and only
-/// statements about the same name are affected
-class TableNameReservation_c : public ISphNoncopyable
-{
-public:
-	~TableNameReservation_c();
-
-	/// Takes the names, all or none, in addition to those already taken. Waits while another statement creates one of
-	/// them, or drops it when this one is a DROP too. False, with the error of the statement, when a name is held otherwise;
-	/// pHeld then says what for
-	bool Reserve ( const StrVec_t & dNames, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld=nullptr );
-	bool Reserve ( const CSphString & sName, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld=nullptr );
-
-private:
-	StrVec_t m_dNames;
-};
-
 ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError, const ShardLayouts_t * pLayouts=nullptr );
 bool PreallocNewIndex ( ServedIndex_c & tIdx, const CSphConfigSection * pConfig, const char * szIndexName, StrVec_t & dWarnings, CSphString & sError );
 
@@ -1441,6 +1416,8 @@ bool CreateAutoSchemaTable ( const CSphString & sIndex, const class AutoSchema_c
 bool CheckAutoSchemaDocid ( const SqlStmt_t & tStmt, CSphString & sError );
 // creates the table of a JSON insert request from its "doc"
 bool AutoCreateTableForDocument ( SqlStmt_t & tStmt, Str_t sRequest, bool bElasticLike, CSphString & sError );
+// creates the table of an SQL insert from its rows; an error is reported to tOut
+bool AutoCreateTableForSql ( SqlStmt_t & tStmt, StmtErrorReporter_i & tOut );
 void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery );
 void sphHandleMysqlDelete ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery );
 void sphHandleMysqlBegin ( StmtErrorReporter_i& tOut, Str_t sQuery );
@@ -1448,6 +1425,7 @@ void sphHandleMysqlCommitRollback ( StmtErrorReporter_i& tOut, Str_t sQuery, boo
 bool sphCheckWeCanModify ();
 bool sphCheckWeCanModify ( StmtErrorReporter_i & tOut );
 bool sphCheckWeCanModify ( RowBuffer_i& tOut );
+bool sphCheckWeCanModify ( CSphString & sError );
 bool PollOptimizeRunning ( const CSphString & sIndex );
 void FixPathAbsolute ( CSphString & sPath );
 

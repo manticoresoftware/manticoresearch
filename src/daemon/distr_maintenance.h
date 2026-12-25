@@ -27,5 +27,5 @@ void SendDistributedResult ( RowBuffer_i & tOut, SearchFailuresLog_c & dFailures
 /// truncate every local table with fnLocal and forward the statement to the agents. Warnings of agents are added to dWarnings
 void TruncateDistributed ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, const DistributedIndex_t & tDistr, const LocalTableAction_fn & fnLocal, StrVec_t & dWarnings );
 
-/// flush every local table with fnLocal and forward the statement to every mirror of the agents
-void FlushRamchunkDistributed ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, const DistributedIndex_t & tDistr, const LocalTableAction_fn & fnLocal );
+/// for a statement which is not replicated: run fnLocal for every local table and forward the statement to every mirror of the agents
+void ForwardToAllMirrors ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, const DistributedIndex_t & tDistr, const LocalTableAction_fn & fnLocal );

@@ -1349,14 +1349,13 @@ static bool CheckShardCluster ( const ShardIndex_c & tShard )
 bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVector<int64_t> * pCommittedDocIDs, int * pDeletedCount, const ShardIndex_c * pStatement )
 {
 	auto & tShardTxn = tSession.m_tShardTxn;
+	if ( pCommittedDocIDs )
+		pCommittedDocIDs->Resize ( 0 );
+	if ( pDeletedCount )
+		*pDeletedCount = 0;
+
 	if ( !tShardTxn.HasPendingData() )
-	{
-		if ( pCommittedDocIDs )
-			pCommittedDocIDs->Resize ( 0 );
-		if ( pDeletedCount )
-			*pDeletedCount = 0;
 		return true;
-	}
 
 	auto pDist = GetDistr ( tShardTxn.m_sShard );
 	// a statement which commits by itself finishes with the definition it started with: its caller holds it, and a change
@@ -1366,10 +1365,6 @@ bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVecto
 	{
 		sError.SetSprintf ( pShard ? "table '%s' is locked" : "table '%s' absent", tShardTxn.m_sShard.cstr() );
 		tShardTxn.Cleanup();
-		if ( pCommittedDocIDs )
-			pCommittedDocIDs->Resize ( 0 );
-		if ( pDeletedCount )
-			*pDeletedCount = 0;
 		return false;
 	}
 
@@ -1378,21 +1373,11 @@ bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVecto
 	{
 		TlsMsg::MoveError ( sError );
 		tShardTxn.Cleanup();
-		if ( pCommittedDocIDs )
-			pCommittedDocIDs->Resize ( 0 );
-		if ( pDeletedCount )
-			*pDeletedCount = 0;
 		return false;
 	}
 
 	if ( tShardTxn.m_iShardInstance && tShardTxn.m_iShardInstance!=pShard->m_iInstance )
-	{
-		if ( pCommittedDocIDs )
-			pCommittedDocIDs->Resize ( 0 );
-		if ( pDeletedCount )
-			*pDeletedCount = 0;
 		return InvalidateChangedShardTxn ( tShardTxn, sError, true );
-	}
 
 	for ( auto & tTarget : tShardTxn.m_dTargets )
 		tTarget.m_bCommitted = false;
@@ -1429,7 +1414,6 @@ bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVecto
 	// Shard commits can partially succeed across targets; on failure expose only IDs that were actually committed.
 	if ( pCommittedDocIDs )
 	{	
-		pCommittedDocIDs->Resize ( 0 );
 		CollectShardTxnDocIds ( pShard->m_tSchema, tShardTxn, !bOk, false, [&] ( int64_t iDocID )
 		{
 			pCommittedDocIDs->Add ( iDocID );

@@ -17,6 +17,9 @@
 #include "http/http_parser.h"
 
 class AsyncNetInputBuffer_c;
+class JsonObj_c;
+struct SqlStmt_t;
+enum class ResultSetFormat_e : bool;
 
 class HttpRequestParser_c : public ISphNoncopyable
 {
@@ -79,6 +82,9 @@ private:
 };
 
 void HttpBuildReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, Str_t sReply, const StrVec_t & dHeaderFields );
+
+// runs an INSERT or REPLACE statement; tResult is the reply of the JSON endpoints, tDocId the id of the first row
+bool ProcessInsert ( SqlStmt_t & tStmt, DocID_t & tDocId, JsonObj_c & tResult, CSphString & sError, ResultSetFormat_e eFormat );
 
 ///////////////////////////////////////////////////////////////////////
 /// Stream reader

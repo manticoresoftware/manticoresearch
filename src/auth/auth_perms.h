@@ -51,6 +51,10 @@ bool CheckChatModelPerms ( const CSphString & sUser, AuthAction_e eAction, const
 
 bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError );
 bool CheckPermsOrBackup ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError, AuthAction_e eBackupAlsoRequires=AuthAction_e::UNKNOWN );
+
+/// table lists skip tables which the user of the session can not read, as SHOW TABLES does
+bool CanReadTable ( const CSphString & sTable );
+
 bool CheckUnrestrictedPerms ( const CSphString & sUser, AuthAction_e eAction, CSphString & sError );
 AuthAction_e ReadAction ( Str_t sAction );
 const char * GetActionName (  AuthAction_e eAction );

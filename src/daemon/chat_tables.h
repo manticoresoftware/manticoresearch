@@ -19,6 +19,7 @@
 #include "sphinxint.h"
 #include "sphinxjsonquery.h"
 #include "sphinxquery/xqparser.h"
+#include "table_rows.h"
 #include <initializer_list>
 
 /// the system tables of chat models: their names, and reading and writing them from inside the daemon
@@ -105,21 +106,12 @@ public:
 
 	CSphString GetString ( const CSphMatch & tMatch, const char * szColumn ) const
 	{
-		CSphString sValue;
 		const CSphColumnInfo * pColumn = Result().m_tSchema.GetAttr ( szColumn );
 		if ( !pColumn || ( pColumn->m_eAttrType!=SPH_ATTR_STRINGPTR && pColumn->m_eAttrType!=SPH_ATTR_JSON_PTR ) )
-			return sValue;
+			return {};
 
-		const ByteBlob_t dBlob = sphUnpackPtrAttr ( (const BYTE *)tMatch.GetAttr ( pColumn->m_tLocator ) );
-		if ( pColumn->m_eAttrType==SPH_ATTR_STRINGPTR )
-			sValue.SetBinary ( (const char *)dBlob.first, dBlob.second );
-		else if ( dBlob.second )
-		{
-			JsonEscapedBuilder sJson;
-			sphJsonFormat ( sJson, dBlob.first );
-			sJson.MoveTo ( sValue );
-		}
-		return sValue;
+		const TableRow_t tRow { Result().m_tSchema, tMatch };
+		return pColumn->m_eAttrType==SPH_ATTR_STRINGPTR ? tRow.GetStr ( szColumn ) : tRow.GetJsonText ( szColumn );
 	}
 
 private:

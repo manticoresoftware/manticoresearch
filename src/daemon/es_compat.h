@@ -30,7 +30,6 @@ EsReply_t EsOk ( const EsJson_t & tBody );
 EsReply_t EsError ( EHTTP_STATUS eStatus, const char * szError );
 
 // defined by the HTTP compatibility handler
-bool CanReadTable ( const CSphString & sTable );
 bool InsertDoc ( Str_t sSrc, bool bReplace, CSphString & sError );
 
 // startup settings
@@ -50,10 +49,10 @@ EsReply_t DeleteEsEntity ( const CSphString & sAlias, const CSphString & sId );
 EsReply_t SearchEsEntities ( Str_t sBody );
 bool ParseEsMgetIndexes ( Str_t sBody, StrVec_t & dIndexes, CSphString & sError );
 EsReply_t MgetEsEntities ( Str_t sBody );
-/// stores the saved objects of the source lines of /_bulk actions; lines with other objects are skipped
 // Kibana's own tables: recreated at start from the stored mappings, so their names may break the usual rule
 bool IsKbnTableName ( const CSphString & sName );
 
+/// stores the saved objects of the source lines of /_bulk actions; lines with other objects are skipped
 bool ImportEsObjects ( const VecTraits_T<Str_t> & dSources, int & iImported, CSphString & sError );
 
 EsReply_t PutEsTemplate ( const CSphString & sName, Str_t sBody );
@@ -68,6 +67,9 @@ EsReply_t ResolveEsIndex ( const CSphString & sPattern );
 EsReply_t CreateEsMappingTable ( const CSphString & sName, Str_t sBody );
 
 // shared by the files above
+// runs a request written as for /search, optionally with one more filter and a cutoff; sReply is what /search would send
+bool RunEsSearch ( const std::string & sRequest, CSphString & sReply, CSphString & sError, const CSphFilterSettings * pFilter=nullptr, int iCutoff=-1 );
+
 struct EsAlias_t
 {
 	CSphString	m_sIndex;

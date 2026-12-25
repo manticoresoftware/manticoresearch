@@ -15,3 +15,6 @@
 /// the text of the /metrics reply, in the Prometheus exposition format.
 /// Tables the current user can not read are left out
 void BuildMetrics ( StringBuilder_c & sReply );
+
+/// appends name="value" to a label list
+void AddMetricLabel ( StringBuilder_c & sLabels, const char * szName, const char * szValue );

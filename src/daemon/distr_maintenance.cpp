@@ -135,9 +135,8 @@ void TruncateDistributed ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQ
 	SendDistributedResult ( tOut, dFailures, iWarnings );
 }
 
-void FlushRamchunkDistributed ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, const DistributedIndex_t & tDistr, const LocalTableAction_fn & fnLocal )
+void ForwardToAllMirrors ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, const DistributedIndex_t & tDistr, const LocalTableAction_fn & fnLocal )
 {
-	// flush is not replicated, so every mirror has to do it
 	VecRefPtrsAgentConn_t dAgents;
 	tDistr.GetAllHosts ( dAgents );
 

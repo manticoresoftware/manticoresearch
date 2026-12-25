@@ -19,6 +19,9 @@ static constexpr int MAX_SHARDS = 3000;
 
 CSphString ShardName ( const CSphString & sTable, int iShard );
 
+/// false when sName is not what ShardName() makes
+bool ParseShardName ( const CSphString & sName, CSphString & sTable, int & iShard );
+
 /// the numbers of the shards, when the table routes to its own shards on this node only
 std::optional<CSphVector<int>> GetLocalShards ( const CSphString & sTable );
 

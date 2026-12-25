@@ -25,6 +25,9 @@ struct VisibleTable_t
 /// tables (or system tables) that the session user can read, sorted by name
 CSphVector<VisibleTable_t> GetVisibleTables ( bool bSystem );
 
+/// names of the local tables which start with the prefix, without it, sorted
+StrVec_t ListNamesByPrefix ( const char * szPrefix );
+
 /// reply to SHOW TABLES with a list from GetVisibleTables(); does not use the session, so may feed a virtual table
 void SendTables ( RowBuffer_i & tOut, const CSphString & sLike, const VecTraits_T<VisibleTable_t> & dTables );
 

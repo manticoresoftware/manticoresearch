@@ -14,6 +14,7 @@
 #include "compressed_http.h"
 #include "crash_log.h"
 #include "daemon/logger.h"
+#include "daemon/metrics.h"
 #include "digest_sha256.h"
 #include "fileutils.h"
 #include "netfetch.h"
@@ -152,20 +153,8 @@ public:
 	{
 		CSphString sValue ( szValue );
 		sValue.Trim();
-		if ( sValue.IsEmpty() )
-			return;
-
-		m_sLabels << ( m_sLabels.IsEmpty() ? "" : ", " ) << szName << "=\"";
-		for ( const char * p = sValue.cstr(); *p; ++p )
-		{
-			if ( *p=='"' || *p=='\\' )
-				m_sLabels << "\\";
-			if ( *p=='\n' )
-				m_sLabels << "\\n";
-			else
-				m_sLabels.AppendRawChunk ( { p, 1 } );
-		}
-		m_sLabels << "\"";
+		if ( !sValue.IsEmpty() )
+			AddMetricLabel ( m_sLabels, szName, sValue.cstr() );
 	}
 
 	void Add ( const char * szName, bool bValue )

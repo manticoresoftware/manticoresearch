@@ -69,7 +69,6 @@
 #include "std/tdigest.h"
 #include "std/tdigest_runtime.h"
 #include "daemon/notifier.h"
-#include "daemon/autoschema.h"
 #include "daemon/replace_select.h"
 #include "facetutils.h"
 #include "indexer_rt_bulk.h"
@@ -7118,7 +7117,7 @@ static void CheckShardIntOpt ( const char * sName, const CSphString & sIndex, co
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: negative '%s' option is not allowed", sIndex.cstr(), sName );
 }
 
-static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
+bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
 {
 	if ( !CheckExistingTables ( sIndex, tCreateTable.m_bIfNotExists, tCreateTable.m_bNameQuoted, sError ) )
 		return false;
@@ -7181,179 +7180,9 @@ static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSetti
 	return true;
 }
 
-static Threads::Coro::Mutex_c g_tTableNamesLock;
-static Threads::Coro::ConditionVariable_c g_tNameReleased;
-static SmallStringHash_T<NameUse_e> g_hReservedNames GUARDED_BY ( g_tTableNamesLock );
-
-
-bool TableNameReservation_c::Reserve ( const StrVec_t & dNames, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld )
-{
-	Threads::ScopedCoroMutex_t tLock ( g_tTableNamesLock );
-	while ( true )
-	{
-		bool bWait = false;
-		for ( const auto & sName : dNames )
-		{
-			const NameUse_e * pUse = g_hReservedNames ( sName );
-			if ( !pUse || m_dNames.Contains ( sName ) )
-				continue;
-
-			// a CREATE ends soon, and DROP after DROP finds what the first one left
-			if ( *pUse==NameUse_e::CREATE || ( *pUse==NameUse_e::DROP && eUse==NameUse_e::DROP ) )
-			{
-				bWait = true;
-				break;
-			}
-
-			// the answers of these statements while an IMPORT, or a DROP that waits for queries, runs
-			if ( *pUse==NameUse_e::IMPORT )
-				sError.SetSprintf ( "directory is not empty: %s", sphGetConfiglessTablePath ( GetDataDirInt(), sName ).cstr() );
-			else
-				sError.SetSprintf ( "table '%s' already exists", sName.cstr() );
-
-			if ( pHeld )
-				*pHeld = *pUse;
-			return false;
-		}
-
-		if ( !bWait )
-			break;
-
-		g_tNameReleased.Wait ( tLock );
-	}
-
-	for ( const auto & sName : dNames )
-		if ( g_hReservedNames.Add ( eUse, sName ) )
-			m_dNames.Add ( sName );
-
-	return true;
-}
-
-
-bool TableNameReservation_c::Reserve ( const CSphString & sName, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld )
-{
-	StrVec_t dNames;
-	dNames.Add ( sName );
-	return Reserve ( dNames, eUse, sError, pHeld );
-}
-
-
-TableNameReservation_c::~TableNameReservation_c()
-{
-	if ( m_dNames.IsEmpty() )
-		return;
-
-	Threads::ScopedCoroMutex_t tLock ( g_tTableNamesLock );
-	for ( const auto & sName : m_dNames )
-		g_hReservedNames.Delete ( sName );
-
-	g_tNameReleased.NotifyAll();
-}
-
 bool IsAutoSchemaEnabled()
 {
 	return IsConfigless() && g_bAutoSchema;
-}
-
-// whether an insert has to create its table first. An unknown name is lower-cased, as CREATE TABLE does,
-// so that the next request finds the table which the first one created
-bool NeedsAutoSchema ( CSphString & sIndex )
-{
-	if ( ( IsConfigless() && !g_bAutoSchema ) || IndexIsServed ( sIndex ) )
-		return false;
-
-	sIndex.ToLower();
-	return !IndexIsServed ( sIndex );
-}
-
-bool CreateAutoSchemaTable ( const CSphString & sIndex, const AutoSchema_c & tSchema, CSphString & sError )
-{
-	if ( !IsConfigless() )
-	{
-		sError = "Cannot create the table automatically in Plain mode. Make sure the table exists before inserting into it";
-		return false;
-	}
-
-	if ( !sphCheckWeCanModify ( sError ) )
-		return false;
-
-	if ( IsAuthEnabled() && !CheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sIndex, false, sError ) )
-		return false;
-
-	CreateTableSettings_t tCreateTable;
-	if ( !tSchema.MakeCreateTable ( tCreateTable, sError ) )
-		return false;
-
-	TableNameReservation_c tName;
-	if ( !tName.Reserve ( sIndex, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sIndex ) && !FinishShardingChange ( sIndex, tName, sError ) ) )
-		return false;
-
-	StrVec_t dWarnings;
-	if ( !CheckCreateTable ( sIndex, tCreateTable, sError ) || !CreateNewIndexConfigless ( sIndex, tCreateTable, dWarnings, sError ) )
-		return false;
-
-	for ( const CSphString & sWarning : dWarnings )
-		sphWarning ( "table '%s': %s", sIndex.cstr(), sWarning.cstr() );
-
-	return true;
-}
-
-// a bad document id would fail the insert and leave the just created table empty
-bool CheckAutoSchemaDocid ( const SqlStmt_t & tStmt, CSphString & sError )
-{
-	int iDocid = tStmt.m_dInsertSchema.GetFirst ( [] ( const CSphString & sName ) { return sName==sphGetDocidName(); } );
-	if ( iDocid==-1 )
-		return true;
-
-	for ( int iRow = 0; iRow<tStmt.m_iRowsAffected; ++iRow )
-	{
-		uint64_t uDocid = 0;
-		if ( !ConvertInsertDocId ( tStmt.m_dInsertValues[iRow*tStmt.m_iSchemaSz + iDocid], iRow, iDocid, uDocid, sError ) )
-			return false;
-	}
-
-	return true;
-}
-
-bool AutoCreateTableForDocument ( SqlStmt_t & tStmt, Str_t sRequest, bool bElasticLike, CSphString & sError )
-{
-	// cluster writes never create tables
-	if ( !tStmt.m_sCluster.IsEmpty() || !NeedsAutoSchema ( tStmt.m_sIndex ) )
-		return true;
-
-	JsonObj_c tRequest ( sRequest );
-	AutoSchema_c tSchema ( bElasticLike );
-	if ( !tSchema.AddDocument ( tRequest.GetItem ( "doc" ), sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) || !CreateAutoSchemaTable ( tStmt.m_sIndex, tSchema, sError ) )
-		return false;
-
-	tSchema.RemoveNullColumns ( tStmt );
-	return true;
-}
-
-// false means the missing table could not be created, and the error is already reported
-static bool AutoCreateTableForSql ( SqlStmt_t & tStmt, StmtErrorReporter_i & tOut )
-{
-	if ( session::GetClientSession()->m_tIndexerRtBulk.IsEnabled() || !NeedsAutoSchema ( tStmt.m_sIndex ) )
-		return true;
-
-	AutoSchema_c tSchema ( false );
-	CSphString sError;
-	if ( tSchema.AddRows ( tStmt, sError ) )
-	{
-		// cluster writes never create tables
-		if ( !tStmt.m_sCluster.IsEmpty() )
-			return true;
-
-		// the insert would fail in a transaction which already writes another table, leaving the new one empty
-		auto * pSession = session::GetClientSession();
-		if ( auto * pTxnIndex = pSession->m_tAcc.GetIndex() )
-			sError.SetSprintf ( "current txn is working with another table ('%s')", pTxnIndex->GetName() );
-		else if ( EnsureNoPendingShardTxn ( *pSession, sError ) && CheckAutoSchemaDocid ( tStmt, sError ) && CreateAutoSchemaTable ( tStmt.m_sIndex, tSchema, sError ) )
-			return true;
-	}
-
-	tOut.Error ( "%s", sError.cstr() );
-	return false;
 }
 
 static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString & sWarning )
@@ -10862,7 +10691,7 @@ void HandleMysqlFlushRamchunk ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str
 	if ( !GetServed ( tStmt.m_sIndex ) )
 		if ( const cDistributedIndexRefPtr_t pDistr = GetDistr ( tStmt.m_sIndex ) )
 		{
-			FlushRamchunkDistributed ( tOut, tStmt, sQuery, *pDistr,
+			ForwardToAllMirrors ( tOut, tStmt, sQuery, *pDistr,
 				[&pDistr] ( int iLocal, CSphString & sError ) { return FlushLocalRamchunk ( pDistr->m_dLocal[iLocal], sError ); } );
 			return;
 		}
@@ -11224,10 +11053,9 @@ static bool StartOptimizeWithoutWait ( const cServedIndexRefPtr_c & pIndex, int 
 	return true;
 }
 
-// a zero heartbeat interval asks the agent to start the optimize and not to wait for it
 void BuildRemoteOptimizeRequest ( ISphOutputBuffer & tOut, DWORD uHeartbeatIntervalMs, const CSphString & sIndexes, int iCutoff )
 {
-	auto tHeader = APIHeader ( tOut, SEARCHD_COMMAND_OPTIMIZE, uHeartbeatIntervalMs ? VER_COMMAND_OPTIMIZE : VER_COMMAND_OPTIMIZE_NOWAIT );
+	auto tHeader = APIHeader ( tOut, SEARCHD_COMMAND_OPTIMIZE, VER_COMMAND_OPTIMIZE );
 	tOut.SendDword ( uHeartbeatIntervalMs );
 	tOut.SendString ( sIndexes.cstr() );
 	tOut.SendInt ( iCutoff );
@@ -11273,7 +11101,7 @@ static bool IsRtOptimizeTarget ( const cServedIndexRefPtr_c & pIndex )
 
 void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffer_c & tReq )
 {
-	if ( !CheckCommandVersion ( uVer, VER_COMMAND_OPTIMIZE_NOWAIT, tOut ) )
+	if ( !CheckCommandVersion ( uVer, VER_COMMAND_OPTIMIZE, tOut ) )
 		return;
 	if ( uVer<VER_COMMAND_OPTIMIZE_HEARTBEAT )
 	{
@@ -11290,7 +11118,7 @@ void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 		return;
 	}
 
-	if ( !uHeartbeatIntervalMs && uVer<VER_COMMAND_OPTIMIZE_NOWAIT )
+	if ( !uHeartbeatIntervalMs )
 	{
 		SendErrorReply ( tOut, "optimize request requires a positive heartbeat interval" );
 		return;
@@ -11333,24 +11161,16 @@ void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 		}
 	}
 
+	ApiReplyStream_c tStream ( uHeartbeatIntervalMs, uVer, tOut );
+	tStream.Start ();
+
 	SearchFailuresLog_c dFailures;
-	if ( uHeartbeatIntervalMs )
-	{
-		ApiReplyStream_c tStream ( uHeartbeatIntervalMs, uVer, tOut );
-		tStream.Start ();
+	ARRAY_FOREACH ( i, dTargets )
+		if ( !RunSynchronousOptimize ( dIndexes[i], dTargets[i], iCutoff, sError ) )
+			dFailures.Submit ( dIndexes[i], nullptr, sError.cstr() );
 
-		ARRAY_FOREACH ( i, dTargets )
-			if ( !RunSynchronousOptimize ( dIndexes[i], dTargets[i], iCutoff, sError ) )
-				dFailures.Submit ( dIndexes[i], nullptr, sError.cstr() );
-
-		if ( !tStream.StopAndHandoff () )
-			return;
-	} else
-	{
-		ARRAY_FOREACH ( i, dTargets )
-			if ( !StartOptimizeWithoutWait ( dTargets[i], iCutoff, sError ) )
-				dFailures.Submit ( dIndexes[i], nullptr, sError.cstr() );
-	}
+	if ( !tStream.StopAndHandoff () )
+		return;
 
 	if ( !dFailures.IsEmpty () )
 	{
@@ -11366,7 +11186,7 @@ void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 }
 
 
-void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
+void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery )
 {
 	if ( !sphCheckWeCanModify ( tOut ) )
 		return;
@@ -11380,7 +11200,7 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		CSphString sError;
 		if ( !bSync )
 		{
-			// a frozen table is not reported here, as before
+			// a frozen table is not reported without sync
 			StartOptimizeWithoutWait ( pIndex, iCutoff, sError );
 			tOut.Ok ();
 			return;
@@ -11410,8 +11230,6 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		return;
 	}
 
-	const DWORD uHeartbeatIntervalMs = bSync ? CalcRemoteHeartbeatIntervalMs ( pRouted->GetAgentQueryTimeoutMs () ) : 0;
-
 	CSphVector<cServedIndexRefPtr_c> dLocalTargets;
 	dLocalTargets.Resize ( pRouted->m_dLocal.GetLength() );
 	ARRAY_FOREACH ( i, pRouted->m_dLocal )
@@ -11426,13 +11244,19 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		}
 	}
 
+	if ( !bSync )
+	{
+		ForwardToAllMirrors ( tOut, tStmt, sQuery, *pRouted,
+			[&dLocalTargets, iCutoff] ( int iLocal, CSphString & sError ) { return StartOptimizeWithoutWait ( dLocalTargets[iLocal], iCutoff, sError ); } );
+		return;
+	}
+
 	VecRefPtrsAgentConn_t dAgents;
 	pRouted->GetAllHosts ( dAgents );
 	int iRemoteTargets = 0;
 	for ( AgentConn_t * pAgent : dAgents )
 	{
-		if ( bSync )
-			pAgent->EnableRemoteReplyHeartbeats ();
+		pAgent->EnableRemoteReplyHeartbeats ();
 		if ( pAgent->IsBlackhole () )
 			continue;
 
@@ -11447,14 +11271,11 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 
 	auto fnOptimizeLocal = [&] ( int iLocal, CSphString & sError )
 	{
-		if ( bSync )
-			return RunSynchronousOptimize ( pRouted->m_dLocal[iLocal], dLocalTargets[iLocal], iCutoff, sError );
-
-		return StartOptimizeWithoutWait ( dLocalTargets[iLocal], iCutoff, sError );
+		return RunSynchronousOptimize ( pRouted->m_dLocal[iLocal], dLocalTargets[iLocal], iCutoff, sError );
 	};
 
 	SearchFailuresLog_c dFailures;
-	RemoteOptimizeRequestBuilder_c tRequest ( uHeartbeatIntervalMs, iCutoff );
+	RemoteOptimizeRequestBuilder_c tRequest ( CalcRemoteHeartbeatIntervalMs ( pRouted->GetAgentQueryTimeoutMs () ), iCutoff );
 	RemoteOptimizeReplyParser_c tParser;
 	RunOnDistributedParts ( sIndex, pRouted->m_dLocal, dAgents, tRequest, tParser, fnOptimizeLocal, dFailures );
 	SendDistributedResult ( tOut, dFailures );
@@ -13946,7 +13767,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_OPTIMIZE_INDEX:
-		HandleMysqlOptimize ( tOut, *pStmt );
+		HandleMysqlOptimize ( tOut, *pStmt, sQuery );
 		return true;
 
 	case STMT_SELECT_COLUMNS:

@@ -23,6 +23,7 @@
 #include "sphinxjson.h"
 #include "sorterscroll.h"
 #include "sphinxquery/xqparser.h"
+#include "table_rows.h"
 
 // rows read by one SELECT and written by one REPLACE
 static const int REPLACE_SELECT_BATCH = 1000;
@@ -87,8 +88,8 @@ static bool GetTargetColumns ( const CSphString & sTable, CSphVector<Column_t> &
 
 static CSphString StripCluster ( const CSphString & sTable )
 {
-	const char * szColon = strchr ( sTable.cstr(), ':' );
-	CSphString sName = szColon ? szColon+1 : sTable.cstr();
+	CSphString sName = sTable;
+	SqlParser_SplitClusterIndex ( sName, nullptr );
 	sName.Trim();
 	CanonicalizeIndexName ( sName );
 	return sName;
@@ -321,53 +322,13 @@ static bool MakeCopyPlan ( const SqlStmt_t & tStmt, const ISphSchema & tResult, 
 	return true;
 }
 
-template<typename T>
-static void AddMvaValues ( AttrValueVec_t & dValues, ByteBlob_t dBlob )
-{
-	for ( int i = 0; i<dBlob.second/(int)sizeof(T); ++i )
-	{
-		auto iValue = (int64_t)sphUnalignedRead ( ( (const T*)dBlob.first )[i] );
-		dValues.Add ( { iValue, (float)iValue, false } );
-	}
-}
-
-static void AddFloatValues ( AttrValueVec_t & dValues, const float * pValues, int iCount )
-{
-	for ( int i = 0; i<iCount; ++i )
-	{
-		float fValue = sphUnalignedRead ( pValues[i] );
-		dValues.Add ( { (int64_t)fValue, fValue, true } );
-	}
-}
-
-// whether "id" in the result is something the SELECT computes, and not the document id
-static bool ComputesId ( const CSphQuery & tQuery )
-{
-	return tQuery.m_dItems.any_of ( [] ( const CSphQueryItem & tItem ) { return tItem.m_sAlias==sphGetDocidName() && tItem.m_sExpr!=sphGetDocidName() && tItem.m_sExpr!="*"; } );
-}
-
 // the value of a match as the SQL parser would pass it to the insert
-static SqlInsert_t GetInsertValue ( const CSphMatch & tMatch, const CSphColumnInfo & tAttr, bool bComputedId )
+static SqlInsert_t GetInsertValue ( const CSphMatch & tMatch, const CSphColumnInfo & tAttr, Docid_e eDocid )
 {
 	SqlInsert_t tValue;
 	const CSphAttrLocator & tLoc = tAttr.m_tLocator;
 
-	switch ( tAttr.m_eAttrType )
-	{
-	case SPH_ATTR_FLOAT:
-		tValue.m_iType = SqlInsert_t::CONST_FLOAT;
-		tValue.m_fVal = tMatch.GetAttrFloat ( tLoc );
-		return tValue;
-
-	case SPH_ATTR_STRINGPTR:
-	{
-		auto dString = sphUnpackPtrAttr ( (const BYTE*)tMatch.GetAttr ( tLoc ) );
-		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
-		tValue.m_sVal.SetBinary ( (const char*)dString.first, dString.second );
-		return tValue;
-	}
-
-	case SPH_ATTR_JSON_FIELD_PTR:
+	if ( tAttr.m_eAttrType==SPH_ATTR_JSON_FIELD_PTR )
 	{
 		// a key which the document doesn't have gives NULL
 		const auto * pField = (const BYTE*)tMatch.GetAttr ( tLoc );
@@ -386,54 +347,13 @@ static SqlInsert_t GetInsertValue ( const CSphMatch & tMatch, const CSphColumnIn
 		return tValue;
 	}
 
-	case SPH_ATTR_JSON_PTR:
+	if ( !SetStoredValue ( tValue, tMatch, tAttr, eDocid, true ) )
 	{
-		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
-		const auto * pJson = (const BYTE*)tMatch.GetAttr ( tLoc );
-		if ( pJson )
-		{
-			JsonEscapedBuilder sJson;
-			sphJsonFormat ( sJson, sphUnpackPtrAttr ( pJson ).first, true );
-			tValue.m_sVal = sJson.cstr();
-		}
-		return tValue;
-	}
-
-	case SPH_ATTR_UINT32SET_PTR:
-	case SPH_ATTR_INT64SET_PTR:
-	case SPH_ATTR_FLOAT_VECTOR_PTR:
-	case SPH_ATTR_FLOAT_VECTOR_ARRAY_PTR:
-	{
-		tValue.m_iType = SqlInsert_t::CONST_MVA;
-		tValue.m_pVals = new RefcountedVector_c<AttrValue_t>;
-		ByteBlob_t dBlob = sphUnpackPtrAttr ( (const BYTE*)tMatch.GetAttr ( tLoc ) );
-		if ( tAttr.m_eAttrType==SPH_ATTR_UINT32SET_PTR )
-			AddMvaValues<DWORD> ( *tValue.m_pVals, dBlob );
-		else if ( tAttr.m_eAttrType==SPH_ATTR_INT64SET_PTR )
-			AddMvaValues<int64_t> ( *tValue.m_pVals, dBlob );
-		else if ( tAttr.m_eAttrType==SPH_ATTR_FLOAT_VECTOR_PTR )
-			AddFloatValues ( *tValue.m_pVals, (const float*)dBlob.first, dBlob.second/(int)sizeof(float) );
-		else if ( dBlob.second )
-		{
-			// the blob is the number of dimensions and then the vectors
-			int iDims = (int)sphUnalignedRead ( *(const DWORD*)dBlob.first );
-			int iFloats = ( dBlob.second - (int)sizeof(DWORD) ) / (int)sizeof(float);
-			AddFloatValues ( *tValue.m_pVals, (const float*)( dBlob.first + sizeof(DWORD) ), iFloats );
-			for ( int i = 0; i<iFloats; i += iDims )
-				tValue.m_dGroupLens.Add ( iDims );
-		}
-		return tValue;
-	}
-
-	default:
+		// any other type is written as the number it is
 		tValue.m_iType = SqlInsert_t::CONST_INT;
-		// a document id is unsigned; a number computed as "id" keeps its sign, and a negative one is refused
-		if ( tAttr.m_eAttrType==SPH_ATTR_BIGINT && ( bComputedId || tAttr.m_sName!=sphGetDocidName() ) )
-			tValue.SetValueInt ( (int64_t)tMatch.GetAttr ( tLoc ) );
-		else
-			tValue.SetValueInt ( (uint64_t)tMatch.GetAttr ( tLoc ), false );
-		return tValue;
+		tValue.SetValueInt ( (uint64_t)tMatch.GetAttr ( tLoc ), false );
 	}
+	return tValue;
 }
 
 static bool WriteRows ( const SqlStmt_t & tStmt, const CopyPlan_t & tPlan, const ISphSchema & tSchema, const VecTraits_T<CSphMatch> & dMatches, CSphString & sError )
@@ -446,12 +366,12 @@ static bool WriteRows ( const SqlStmt_t & tStmt, const CopyPlan_t & tPlan, const
 	tReplace.m_iSchemaSz = tPlan.m_dColumns.GetLength();
 	tReplace.m_iRowsAffected = dMatches.GetLength();
 	tReplace.m_dInsertValues.Reserve ( tReplace.m_iRowsAffected*tReplace.m_iSchemaSz );
-	const bool bComputedId = ComputesId ( tStmt.m_tQuery );
+	const Docid_e eDocid = GetDocidKind ( tStmt.m_tQuery );
 	for ( const CSphMatch & tMatch : dMatches )
 		ARRAY_FOREACH ( i, tPlan.m_dSource )
 		{
 			SqlInsert_t & tValue = tReplace.m_dInsertValues.Add();
-			tValue = GetInsertValue ( tMatch, tSchema.GetAttr ( tPlan.m_dSource[i] ), bComputedId );
+			tValue = GetInsertValue ( tMatch, tSchema.GetAttr ( tPlan.m_dSource[i] ), eDocid );
 			if ( tPlan.m_dFrom[i]!=tPlan.m_dTo[i] && !ConvertToColumnType ( tValue, tPlan.m_dTo[i], true ) )
 			{
 				sError = TypeMismatch ( tPlan.m_dColumns[i], tPlan.m_dFrom[i], tPlan.m_dTo[i] );

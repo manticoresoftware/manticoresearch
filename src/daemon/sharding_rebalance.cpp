@@ -37,31 +37,9 @@ static CSphMutex g_tJobsLock;
 static SmallStringHash_T<bool> g_hJobs GUARDED_BY ( g_tJobsLock );
 // by cluster, the node which led at the last run
 static SmallStringHash_T<CSphString> g_hLeaders GUARDED_BY ( g_tJobsLock );
-// shard clusters which were reported to be read-only
-static SmallStringHash_T<CSphString> g_hReported GUARDED_BY ( g_tJobsLock ); // read-only shard cluster to the reason said last
+static LastSaid_c g_tReadOnlyReasons; // by read-only shard cluster
 // by table, the problem which was said last, so that a retry does not say it again
-static SmallStringHash_T<CSphString> g_hProblems GUARDED_BY ( g_tJobsLock );
-
-
-// false when the table has this problem already
-static bool IsNewProblem ( const CSphString & sTable, const CSphString & sProblem )
-{
-	ScopedMutex_t tLock ( g_tJobsLock );
-	const CSphString * pSaid = g_hProblems ( sTable );
-	if ( pSaid && *pSaid==sProblem )
-		return false;
-
-	g_hProblems.Delete ( sTable );
-	g_hProblems.Add ( sProblem, sTable );
-	return true;
-}
-
-
-static void ForgetProblem ( const CSphString & sTable )
-{
-	ScopedMutex_t tLock ( g_tJobsLock );
-	g_hProblems.Delete ( sTable );
-}
+static LastSaid_c g_tProblems;
 
 
 // what the job reads of a table. It does not hold the table itself, which a change waits to be released
@@ -89,31 +67,41 @@ static std::optional<ShardTableState_t> ReadShardTable ( const CSphString & sClu
 }
 
 
-// sharded tables of the cluster; dUsed gets the shard clusters of all but sSkip
-static StrVec_t GetShardedTables ( const CSphString & sCluster, const CSphString & sSkip, StrVec_t * pUsed=nullptr )
+// sharded tables of the cluster
+static StrVec_t GetShardedTables ( const CSphString & sCluster )
 {
 	StrVec_t dTables;
 	auto pDistributed = g_pDistIndexes->GetHash();
 	for ( const auto & tIt : *pDistributed )
 	{
 		const ShardIndex_c * pShard = AsShard ( tIt.second.Ptr() );
-		if ( !pShard || pShard->m_sCluster.IsEmpty() )
-			continue;
-
-		if ( pShard->m_sCluster==sCluster )
+		if ( pShard && pShard->m_sCluster==sCluster )
 			dTables.Add ( tIt.first );
-		if ( pUsed && tIt.first!=sSkip )
-			pUsed->Append ( GetUsedShardClusters ( { pShard->m_dLayout, pShard->m_tTarget } ) );
 	}
 
 	return dTables;
 }
 
 
+// shard clusters of the sharded tables of every cluster but sSkip
+static StrVec_t GetClustersUsedByOtherTables ( const CSphString & sSkip )
+{
+	StrVec_t dUsed;
+	auto pDistributed = g_pDistIndexes->GetHash();
+	for ( const auto & tIt : *pDistributed )
+	{
+		const ShardIndex_c * pShard = AsShard ( tIt.second.Ptr() );
+		if ( pShard && !pShard->m_sCluster.IsEmpty() && tIt.first!=sSkip )
+			dUsed.Append ( GetUsedShardClusters ( { pShard->m_dLayout, pShard->m_tTarget } ) );
+	}
+
+	return dUsed;
+}
+
+
 // shard clusters which nothing can restart: said once for each reason, until they are back
 static void ReportReadOnly ( const CSphString & sTable, const CSphString & sTableCluster, const CSphVector<StrVec_t> & dSets, const CSphVector<ShardNodeState_t> & dStates, const StrVec_t & dBlocked, const StrVec_t & dView )
 {
-	ScopedMutex_t tLock ( g_tJobsLock );
 	for ( const auto & dNodes : dSets )
 	{
 		if ( dNodes.GetLength()<2 )
@@ -122,7 +110,7 @@ static void ReportReadOnly ( const CSphString & sTable, const CSphString & sTabl
 		CSphString sCluster = ShardClusterName ( dNodes );
 		if ( !dBlocked.Contains ( sCluster ) )
 		{
-			g_hReported.Delete ( sCluster );
+			g_tReadOnlyReasons.Forget ( sCluster );
 			continue;
 		}
 
@@ -139,12 +127,9 @@ static void ReportReadOnly ( const CSphString & sTable, const CSphString & sTabl
 
 		CSphString sReason;
 		sReason.SetSprintf ( "%s/%s", sLacking.scstr(), sMissing.IsEmpty() ? "" : sMissing.cstr() );
-		const CSphString * pSaid = g_hReported ( sCluster );
-		if ( pSaid && *pSaid==sReason )
+		if ( !g_tReadOnlyReasons.IsNew ( sCluster, sReason ) )
 			continue;
 
-		g_hReported.Delete ( sCluster );
-		g_hReported.Add ( sReason, sCluster );
 		if ( !sLacking.IsEmpty() )
 		{
 			sphWarning ( "sharded table '%s': shard cluster %s is not restarted: node %s has later writes than the others, but lacks rows of the cluster "
@@ -245,7 +230,7 @@ static bool StartChange ( const CSphString & sCluster, const CSphString & sTable
 	if ( ePlan!=ShardPlan_e::CHANGE )
 	{
 		const char * szWhy = ePlan==ShardPlan_e::RF1_LOST ? "RF=1 and nodes are inactive" : "fewer living nodes than replicas";
-		if ( IsNewProblem ( sTable, szWhy ) )
+		if ( g_tProblems.IsNew ( sTable, szWhy ) )
 			sphInfo ( "Skipping rebalance for table %s: %s", sTable.cstr(), szWhy );
 		return false;
 	}
@@ -253,7 +238,7 @@ static bool StartChange ( const CSphString & sCluster, const CSphString & sTable
 	// a shard which has no copy with all rows can not be copied
 	if ( !PickShardSources ( tTable.m_tLayouts, dStates, tTarget.m_dLayout, tTarget.m_dSources ) )
 	{
-		if ( IsNewProblem ( sTable, "no source" ) )
+		if ( g_tProblems.IsNew ( sTable, "no source" ) )
 			sphWarning ( "sharded table '%s': a shard has no copy with all rows on the living nodes, so nothing is moved", sTable.cstr() );
 		return false;
 	}
@@ -263,7 +248,7 @@ static bool StartChange ( const CSphString & sCluster, const CSphString & sTable
 	CSphString sError;
 	if ( PrepareShardChange ( sCluster, sTable, tTable.m_iVersion, 0, tTarget, sError ) )
 		LogNewLayout ( dLayout, dView );
-	else if ( IsNewProblem ( sTable, sError ) )
+	else if ( g_tProblems.IsNew ( sTable, sError ) )
 		sphWarning ( "sharded table '%s': %s", sTable.cstr(), sError.cstr() );
 
 	return false;
@@ -368,8 +353,8 @@ static bool ReconcileTable ( const CSphString & sCluster, const CSphString & sTa
 			dStates.Add ( tReport.m_tState );
 
 		CSphVector<ShardWanted_t> dWanted = GetWantedShards ( tTable->m_tLayouts, tTable->m_dVersions, tTable->m_iVersion );
-		StrVec_t dUsed, dBlocked;
-		GetShardedTables ( sCluster, sTable, &dUsed );
+		StrVec_t dUsed = GetClustersUsedByOtherTables ( sTable );
+		StrVec_t dBlocked;
 		CSphVector<ShardAction_t> dActions;
 		// a change may need a cluster which only the current layout has as its source: a node of it is gone, or both members of
 		// that cluster were restarted
@@ -409,7 +394,7 @@ static bool ReconcileTable ( const CSphString & sCluster, const CSphString & sTa
 			&& ( dActions.IsEmpty() ? FinishChange ( sCluster, sTable, *tTable, dWanted, dStates, dView, bDone, sError ) : RunShardActions ( sCluster, sTable, dActions, sError ) );
 		if ( bDone || !bOk )
 		{
-			if ( !bOk && IsNewProblem ( sTable, sError ) )
+			if ( !bOk && g_tProblems.IsNew ( sTable, sError ) )
 				sphWarning ( "sharded table '%s': %s", sTable.cstr(), sError.cstr() );
 			return false;
 		}
@@ -436,7 +421,7 @@ static bool ReconcileCluster ( const CSphString & sCluster )
 	bool bRemoved = RemoveTablesDroppedWhileAway ( sCluster, dView );
 
 	// the first node of the view leads
-	if ( dView.IsEmpty() || ( GetShardedTables ( sCluster, "" ).IsEmpty() && GetBuddyTables().IsEmpty() ) )
+	if ( dView.IsEmpty() || ( GetShardedTables ( sCluster ).IsEmpty() && GetBuddyTables().IsEmpty() ) )
 	{
 		sphLogDebug ( "cluster '%s': there are no sharded tables to look after", sCluster.cstr() );
 		return bRemoved;
@@ -447,8 +432,7 @@ static bool ReconcileCluster ( const CSphString & sCluster )
 		ScopedMutex_t tLock ( g_tJobsLock );
 		if ( const CSphString * pLeader = g_hLeaders ( sCluster ) )
 			sBefore = *pLeader;
-		g_hLeaders.Delete ( sCluster );
-		g_hLeaders.Add ( dView[0], sCluster );
+		g_hLeaders.AddUnique ( sCluster ) = dView[0];
 	}
 
 	if ( dView[0]!=szIncomingProto() )
@@ -464,10 +448,10 @@ static bool ReconcileCluster ( const CSphString & sCluster )
 		sphInfo ( "cluster '%s': this node is becoming master", sCluster.cstr() );
 
 	bool bDone = TakeOverClusterTables ( sCluster, dView ) && bRemoved;
-	for ( const auto & sTable : GetShardedTables ( sCluster, "" ) )
+	for ( const auto & sTable : GetShardedTables ( sCluster ) )
 	{
 		if ( ReconcileTable ( sCluster, sTable, dView ) )
-			ForgetProblem ( sTable );
+			g_tProblems.Forget ( sTable );
 		else
 			bDone = false;
 	}

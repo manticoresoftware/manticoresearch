@@ -22,6 +22,7 @@ static constexpr int64_t DEFAULT_TIMEOUT_SEC = 30;
 static constexpr int64_t MAX_TIMEOUT_SEC = INT_MAX/1000;
 static constexpr int64_t IMPORT_WAIT_SEC = 10;
 static constexpr int IMPORT_CHECK_MS = 1;
+static const char * SHARD_NAME_PREFIX = "system.";
 
 struct ShardingOptions_t
 {
@@ -115,7 +116,25 @@ bool ParseShardingDropOptions ( const CSphVector<NameValueStr_t> & dOpts, std::o
 
 CSphString ShardName ( const CSphString & sTable, int iShard )
 {
-	return SphSprintf ( "system.%s_s%d", sTable.cstr(), iShard );
+	return SphSprintf ( "%s%s_s%d", SHARD_NAME_PREFIX, sTable.cstr(), iShard );
+}
+
+
+bool ParseShardName ( const CSphString & sName, CSphString & sTable, int & iShard )
+{
+	if ( !sName.Begins ( SHARD_NAME_PREFIX ) )
+		return false;
+
+	const char * szTable = sName.cstr() + strlen ( SHARD_NAME_PREFIX );
+	const char * szNumber = nullptr;
+	for ( const char * szFound = szTable; ( szFound = strstr ( szFound, "_s" ) )!=nullptr; ++szFound )
+		szNumber = szFound;
+	if ( !szNumber )
+		return false;
+
+	sTable.SetBinary ( szTable, int ( szNumber-szTable ) );
+	iShard = atoi ( szNumber + strlen ( "_s" ) );
+	return ShardName ( sTable, iShard )==sName;
 }
 
 
@@ -154,14 +173,15 @@ std::optional<CSphVector<int>> GetLocalShards ( const CSphString & sTable )
 	if ( !AsShard ( pDist.Ptr() ) || !pDist->m_dAgents.IsEmpty() || pDist->m_dLocal.IsEmpty() )
 		return std::nullopt;
 
-	CSphString sPrefix = SphSprintf ( "system.%s_s", sTable.cstr() );
 	CSphVector<int> dShards;
 	for ( const auto & sLocal : pDist->m_dLocal )
 	{
-		if ( !sLocal.Begins ( sPrefix.cstr() ) )
+		CSphString sOwner;
+		int iShard = 0;
+		if ( !ParseShardName ( sLocal, sOwner, iShard ) || sOwner!=sTable )
 			return std::nullopt;
 
-		dShards.Add ( atoi ( sLocal.cstr() + sPrefix.Length() ) );
+		dShards.Add ( iShard );
 	}
 
 	return dShards;

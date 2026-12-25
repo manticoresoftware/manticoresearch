@@ -22,6 +22,19 @@ struct SqlStmt_t;
 
 /// sharded tables which belong to a replication cluster
 
+/// what was said last about each key, so that a thing tried again and again is logged only when it changes
+class LastSaid_c
+{
+public:
+	/// false when sText was said about the key already
+	bool IsNew ( const CSphString & sKey, const CSphString & sText );
+	void Forget ( const CSphString & sKey );
+
+private:
+	CSphMutex						m_tLock;
+	SmallStringHash_T<CSphString>	m_hSaid GUARDED_BY ( m_tLock );
+};
+
 struct ClusterShardedCreate_t
 {
 	CSphString				m_sTable;
@@ -79,6 +92,9 @@ void CancelShardCreate ( const CSphString & sCluster, const CSphString & sTable,
 /// DROP TABLE of a table which this node kept when it left the cluster: the node leaves the shard clusters which no other
 /// table here uses. Copies in a cluster which is still used stay, marked, until RemoveLeftShards finds them free
 bool DropExitedShardedTable ( const CSphString & sTable, int iShards, CSphString & sError );
+
+/// the layout of the table, or the target while the table is only prepared
+const ShardLayout_t & GetPlacedLayout ( const ShardIndex_c & tShard );
 
 /// a sharded table of one node which ALTER CLUSTER ADD took into the cluster, along with its shards
 bool IsAddedWithShards ( const ShardIndex_c & tShard );
@@ -153,22 +169,6 @@ bool StartShardCluster ( const CSphString & sCluster );
 
 /// send the wrapper of a sharded table of a cluster to the nodes which join
 bool SendShardedTable ( const CSphString & sCluster, const CSphString & sTable, const ShardIndex_c & tShard, const CSphString & sUser, const VecTraits_T<AgentDesc_t> & dNodes );
-
-/// one row of SHOW SHARDING STATUS
-struct ShardStatusRow_t
-{
-	CSphString		m_sTable;
-	int				m_iShard = 0;
-	CSphString		m_sNode;
-	const char *	m_szStatus = "";
-	CSphString		m_sCluster;
-	CSphString		m_sReplicationCluster;
-	int				m_iReplicas = 0;
-	const char *	m_szReplicaStatus = "";
-};
-
-/// rows of a sharded table of a cluster; asks the nodes which of its shards they serve
-void AddClusterShardRows ( const CSphString & sTable, const ShardIndex_c & tShard, CSphVector<ShardStatusRow_t> & dRows );
 
 /// API addresses of the members of the cluster which are in its view, sorted; the first one leads changes
 StrVec_t GetShardingNodes ( const CSphString & sCluster );

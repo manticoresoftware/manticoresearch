@@ -12,6 +12,14 @@
 #include "sphinxutils.h"
 #include "datetime.h"
 #include "json/cJSON.h"
+#include "searchdaemon.h"
+#include "searchdconfig.h"
+#include "searchd_shard.h"
+#include "client_session.h"
+#include "sharding_recovery.h"
+#include "table_name_reservation.h"
+#include "auth/auth.h"
+#include "auth/auth_perms.h"
 
 static const char * AutoTypeName ( AutoType_e eType )
 {
@@ -375,13 +383,6 @@ static void AddAutoAttr ( CreateTableSettings_t & tCreateTable, const CSphString
 	tAttr.m_bIndexed = bIndexed;
 }
 
-static void AddAutoField ( CreateTableSettings_t & tCreateTable, const CSphString & sName, DWORD uFlags )
-{
-	CSphColumnInfo & tField = tCreateTable.m_dFields.Add();
-	tField.m_sName = sName;
-	tField.m_uFieldFlags = uFlags;
-}
-
 bool AutoSchema_c::MakeCreateTable ( CreateTableSettings_t & tCreateTable, CSphString & sError ) const
 {
 	// there would be nothing to insert into the new table
@@ -422,12 +423,115 @@ bool AutoSchema_c::MakeCreateTable ( CreateTableSettings_t & tCreateTable, CSphS
 		case AutoType_e::STRING: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_STRING ); break;
 		case AutoType_e::INDEXED_STRING:
 			AddAutoAttr ( tCreateTable, sName, SPH_ATTR_STRING );
-			AddAutoField ( tCreateTable, sName, CSphColumnInfo::FIELD_INDEXED );
+			tCreateTable.AddField ( sName, CSphColumnInfo::FIELD_INDEXED );
 			break;
-		case AutoType_e::TEXT: AddAutoField ( tCreateTable, sName, CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED ); break;
+		case AutoType_e::TEXT: tCreateTable.AddField ( sName, CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED ); break;
 		case AutoType_e::NONE: break;
 		}
 	}
 
 	return true;
+}
+
+//////////////////////////////////////////////////////////////////////////
+
+// whether an insert has to create its table first. An unknown name is lower-cased, as CREATE TABLE does,
+// so that the next request finds the table which the first one created
+bool NeedsAutoSchema ( CSphString & sIndex )
+{
+	if ( ( IsConfigless() && !IsAutoSchemaEnabled() ) || IndexIsServed ( sIndex ) )
+		return false;
+
+	sIndex.ToLower();
+	return !IndexIsServed ( sIndex );
+}
+
+bool CreateAutoSchemaTable ( const CSphString & sIndex, const AutoSchema_c & tSchema, CSphString & sError )
+{
+	if ( !IsConfigless() )
+	{
+		sError = "Cannot create the table automatically in Plain mode. Make sure the table exists before inserting into it";
+		return false;
+	}
+
+	if ( !sphCheckWeCanModify ( sError ) )
+		return false;
+
+	if ( IsAuthEnabled() && !CheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sIndex, false, sError ) )
+		return false;
+
+	CreateTableSettings_t tCreateTable;
+	if ( !tSchema.MakeCreateTable ( tCreateTable, sError ) )
+		return false;
+
+	TableNameReservation_c tName;
+	if ( !tName.Reserve ( sIndex, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sIndex ) && !FinishShardingChange ( sIndex, tName, sError ) ) )
+		return false;
+
+	StrVec_t dWarnings;
+	if ( !CheckCreateTable ( sIndex, tCreateTable, sError ) || !CreateNewIndexConfigless ( sIndex, tCreateTable, dWarnings, sError ) )
+		return false;
+
+	for ( const CSphString & sWarning : dWarnings )
+		sphWarning ( "table '%s': %s", sIndex.cstr(), sWarning.cstr() );
+
+	return true;
+}
+
+// a bad document id would fail the insert and leave the just created table empty
+bool CheckAutoSchemaDocid ( const SqlStmt_t & tStmt, CSphString & sError )
+{
+	int iDocid = tStmt.m_dInsertSchema.GetFirst ( [] ( const CSphString & sName ) { return sName==sphGetDocidName(); } );
+	if ( iDocid==-1 )
+		return true;
+
+	for ( int iRow = 0; iRow<tStmt.m_iRowsAffected; ++iRow )
+	{
+		uint64_t uDocid = 0;
+		if ( !ConvertInsertDocId ( tStmt.m_dInsertValues[iRow*tStmt.m_iSchemaSz + iDocid], iRow, iDocid, uDocid, sError ) )
+			return false;
+	}
+
+	return true;
+}
+
+bool AutoCreateTableForDocument ( SqlStmt_t & tStmt, Str_t sRequest, bool bElasticLike, CSphString & sError )
+{
+	// cluster writes never create tables
+	if ( !tStmt.m_sCluster.IsEmpty() || !NeedsAutoSchema ( tStmt.m_sIndex ) )
+		return true;
+
+	JsonObj_c tRequest ( sRequest );
+	AutoSchema_c tSchema ( bElasticLike );
+	if ( !tSchema.AddDocument ( tRequest.GetItem ( "doc" ), sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) || !CreateAutoSchemaTable ( tStmt.m_sIndex, tSchema, sError ) )
+		return false;
+
+	tSchema.RemoveNullColumns ( tStmt );
+	return true;
+}
+
+// false means the missing table could not be created, and the error is already reported
+bool AutoCreateTableForSql ( SqlStmt_t & tStmt, StmtErrorReporter_i & tOut )
+{
+	if ( session::GetClientSession()->m_tIndexerRtBulk.IsEnabled() || !NeedsAutoSchema ( tStmt.m_sIndex ) )
+		return true;
+
+	AutoSchema_c tSchema ( false );
+	CSphString sError;
+	if ( tSchema.AddRows ( tStmt, sError ) )
+	{
+		// cluster writes never create tables
+		if ( !tStmt.m_sCluster.IsEmpty() )
+			return true;
+
+		// the insert would fail in a transaction which already writes another table, leaving the new one empty
+		auto * pSession = session::GetClientSession();
+		if ( auto * pTxnIndex = pSession->m_tAcc.GetIndex() )
+			sError.SetSprintf ( "current txn is working with another table ('%s')", pTxnIndex->GetName() );
+		else if ( EnsureNoPendingShardTxn ( *pSession, sError ) && CheckAutoSchemaDocid ( tStmt, sError ) && CreateAutoSchemaTable ( tStmt.m_sIndex, tSchema, sError ) )
+			return true;
+	}
+
+	tOut.Error ( "%s", sError.cstr() );
+	return false;
 }

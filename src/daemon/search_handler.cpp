@@ -637,7 +637,7 @@ bool SearchHandler_c::PopulateJoinedIndexes ( CSphVector<CSphVector<JoinedServed
 		{
 			for ( auto & sIdx : pServedDistIndex->m_dLocal )
 				if ( !AddJoinedIndex ( sIdx, dJoinedServed[i], dJoinedServed, tQuery.m_sJoinIdx, dFailuresSet ) )
-					return false;
+					return false;			
 		}
 		else
 			if ( !AddJoinedIndex ( tQuery.m_sJoinIdx, dJoinedServed[i], dJoinedServed, "", dFailuresSet ) )
@@ -2751,6 +2751,12 @@ static CSphString GetBucketKeyName ( const JsonAggr_t & tBucket, int iAggrId )
 	return tBucket.m_eAggrFunc==Aggr_e::NONE ? tBucket.m_sCol : GetAggrName ( iAggrId, tBucket.m_sCol );
 }
 
+static void SetBucketKeyItem ( CSphQueryItem & tKey, const JsonAggr_t & tBucket, int iAggrId )
+{
+	tKey.m_sExpr = tBucket.m_eAggrFunc==Aggr_e::NONE ? tBucket.m_sCol : DumpAggr ( tBucket.m_sCol.cstr(), tBucket );
+	tKey.m_sAlias = GetBucketKeyName ( tBucket, iAggrId );
+}
+
 // "_key" and the names of nested metrics mean something in the request only; the sorter needs the columns behind them
 static CSphString FormatAggrOrder ( const JsonAggr_t & tBucket, int iAggrId )
 {
@@ -2846,16 +2852,7 @@ static bool SetBucketQuery ( SearchHandler_c & tHandler, const JsonQuery_c & tHe
 	CSphVector<CSphQueryItem> dKeys;
 	dKeys.Append ( dParentKeys );
 	if ( !bMetric )
-	{
-		CSphQueryItem & tKey = dKeys.Add();
-		if ( tNested.m_eAggrFunc==Aggr_e::NONE )
-			tKey.m_sExpr = tKey.m_sAlias = tNested.m_sCol;
-		else
-		{
-			tKey.m_sExpr = DumpAggr ( tNested.m_sCol.cstr(), tNested );
-			tKey.m_sAlias = GetAggrName ( tNested.m_iAggrId, tNested.m_sCol );
-		}
-	}
+		SetBucketKeyItem ( dKeys.Add(), tNested, tNested.m_iAggrId );
 
 	StringBuilder_c sGroupBy ( "," );
 	for ( const CSphQueryItem & tKey : dKeys )
@@ -2902,9 +2899,7 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 
 	int iQueries = ( 1 + tQuery.m_dAggs.GetLength() );
 	if ( eQueryType==QueryType_e::QUERY_JSON )
-	{
 		iQueries = SetupJsonFacetResultSets ( tQuery );
-	}
 
 	// make single grouper / sorter to match plain query with only group by (wo FACET) if single aggs set and main query limit=0
 	if ( CanUseSingleAgg ( tQuery, eQueryType ) )
@@ -3179,14 +3174,7 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 			continue;
 
 		CSphVector<CSphQueryItem> dKeys;
-		CSphQueryItem & tKey = dKeys.Add();
-		if ( tBucket.m_eAggrFunc==Aggr_e::NONE )
-			tKey.m_sExpr = tKey.m_sAlias = tBucket.m_sCol;
-		else
-		{
-			tKey.m_sExpr = DumpAggr ( tBucket.m_sCol.cstr(), tBucket );
-			tKey.m_sAlias = GetAggrName ( i, tBucket.m_sCol );
-		}
+		SetBucketKeyItem ( dKeys.Add(), tBucket, i );
 
 		if ( !SetNestedQueries ( tHandler, tHeadFacetQuery, tBucket, dKeys, {}, sError ) )
 			break;

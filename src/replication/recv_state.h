@@ -70,6 +70,8 @@ private:
 	bool CmdCopyBuffer ( int64_t iOffFile, const VecTraits_T<BYTE>& dBuf, int iOffBuf, int64_t iSize ) REQUIRES ( m_tLock );
 	WriteResult_e CmdVerifyFile ( int iFile ) REQUIRES ( m_tLock );
 	bool VerifyHashWriter () REQUIRES ( m_tLock );
+	// Close() which keeps the written file; false, with TlsMsg, when it could not be written
+	bool CloseKeepingFile() REQUIRES ( m_tLock );
 	void Close() REQUIRES ( m_tLock );
 	bool CheckFiles ( bool bSeekReader, int64_t iOff ) REQUIRES ( m_tLock );
 	[[nodiscard]] inline const char* GetFilename() const noexcept REQUIRES ( m_tLock )

@@ -124,6 +124,19 @@ bool MatchShowRow ( const SqlStmt_t & tStmt, const VecTraits_T<CSphString> & dCo
 }
 
 
+StrVec_t ListNamesByPrefix ( const char * szPrefix )
+{
+	const int iPrefix = (int)strlen ( szPrefix );
+	StrVec_t dNames;
+	ServedSnap_t hLocal = g_pLocalIndexes->GetHash();
+	for ( const auto & tTable : *hLocal )
+		if ( tTable.first.Begins ( szPrefix ) )
+			dNames.Add ( tTable.first.SubString ( iPrefix, tTable.first.Length()-iPrefix ) );
+	dNames.Sort();
+	return dNames;
+}
+
+
 StrVec_t ShowColumns ( std::initializer_list<const char *> dNames )
 {
 	StrVec_t dColumns;
@@ -271,15 +284,12 @@ void HandleShowTableStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	CSphString sMaxDataLength;
 	sMaxDataLength.SetSprintf ( INT64_FMT, MYSQL_MAX_DATA_LENGTH );
 
+	// Version and the columns from Rows to Auto_increment
+	auto fnNumber = [] ( int iColumn ) { return iColumn==2 || ( iColumn>=4 && iColumn<=10 ); };
+
 	tOut.HeadBegin();
-	tOut.HeadColumn ( "Name" );
-	tOut.HeadColumn ( "Engine" );
-	tOut.HeadColumn ( "Version", MYSQL_COL_LONGLONG );
-	tOut.HeadColumn ( "Row_format" );
-	for ( const char * szColumn : { "Rows", "Avg_row_length", "Data_length", "Max_data_length", "Index_length", "Data_free", "Auto_increment" } )
-		tOut.HeadColumn ( szColumn, MYSQL_COL_LONGLONG );
-	for ( const char * szColumn : { "Create_time", "Update_time", "Check_time", "Collation", "Checksum", "Create_options", "Comment" } )
-		tOut.HeadColumn ( szColumn );
+	ARRAY_FOREACH ( i, dColumns )
+		tOut.HeadColumn ( dColumns[i].cstr(), fnNumber(i) ? MYSQL_COL_LONGLONG : MYSQL_COL_STRING );
 	tOut.HeadEnd();
 
 	CheckLike tLike ( tStmt.m_sStringParam.cstr() );
@@ -294,23 +304,20 @@ void HandleShowTableStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		if ( !tLike.Match ( tTable.m_sShownName.cstr() ) )
 			continue;
 
-		if ( !MatchShowRow ( tStmt, dColumns, ShowColumns ( { tTable.m_sShownName.cstr(), "MyISAM", "10", "Dynamic", "0", "0", "0", sMaxDataLength.cstr(),
-			"0", "0", "1", nullptr, nullptr, nullptr, "utf8mb4_0900_ai_ci", nullptr, "", "" } ) ) )
+		// WHERE sees the row as it is sent; a value without text is NULL
+		const StrVec_t dRow = ShowColumns ( { tTable.m_sShownName.cstr(), "MyISAM", "10", "Dynamic", "0", "0", "0", sMaxDataLength.cstr(),
+			"0", "0", "1", nullptr, nullptr, nullptr, "utf8mb4_0900_ai_ci", nullptr, "", "" } );
+		if ( !MatchShowRow ( tStmt, dColumns, dRow ) )
 			continue;
 
-		tOut.PutString ( tTable.m_sShownName );
-		tOut.PutString ( "MyISAM" );
-		tOut.PutInt64 ( 10 );
-		tOut.PutString ( "Dynamic" );
-		for ( int64_t iValue : { int64_t(0), int64_t(0), int64_t(0), MYSQL_MAX_DATA_LENGTH, int64_t(0), int64_t(0), int64_t(1) } )
-			tOut.PutInt64 ( iValue );
-		tOut.PutNULL(); // Create_time
-		tOut.PutNULL(); // Update_time
-		tOut.PutNULL(); // Check_time
-		tOut.PutString ( "utf8mb4_0900_ai_ci" );
-		tOut.PutNULL(); // Checksum
-		tOut.PutString ( "" );
-		tOut.PutString ( "" );
+		ARRAY_FOREACH ( i, dRow )
+			if ( !dRow[i].cstr() )
+				tOut.PutNULL();
+			else if ( fnNumber(i) )
+				tOut.PutInt64 ( atoll ( dRow[i].cstr() ) );
+			else
+				tOut.PutString ( dRow[i] );
+
 		if ( !tOut.Commit() )
 			break;
 	}

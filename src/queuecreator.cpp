@@ -848,11 +848,11 @@ bool QueueCreator_c::Err ( const char * sFmt, ... ) const
 // LIKE is the filter regex(column,'pattern'), so the column must be ready before the filter as for any comparison
 static bool IsLikeOf ( const CSphFilterSettings & tFilter, const CSphString & sColumn )
 {
-	if ( tFilter.m_eType!=SPH_FILTER_EXPRESSION || !tFilter.m_sAttrName.Begins ( "regex(" ) )
+	if ( tFilter.m_eType!=SPH_FILTER_EXPRESSION )
 		return false;
 
-	const char * szColumn = tFilter.m_sAttrName.cstr()+6;
-	return strncasecmp ( szColumn, sColumn.cstr(), sColumn.Length() )==0 && szColumn[sColumn.Length()]==',';
+	const Str_t tColumn = GetLikeColumn ( tFilter.m_sAttrName );
+	return tColumn.first && tColumn.second==sColumn.Length() && strncasecmp ( tColumn.first, sColumn.cstr(), sColumn.Length() )==0;
 }
 
 

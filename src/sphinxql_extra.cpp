@@ -36,11 +36,6 @@ public:
 	bool m_bGotToken = false;
 	bool m_bGotComment = false;
 
-	CSphString StrFromNode ( const SqlNode_t & tNode ) const
-	{
-		return GetString ( tNode );
-	}
-
 	void AddShowValue ( CSphString sValue )
 	{
 		m_dShowValues.Add ( std::move ( sValue ) );
@@ -122,16 +117,8 @@ public:
 	void ShowShardingStatus ( const SqlNode_t & tTable )
 	{
 		m_pStmt->m_eStmt = STMT_SHOW_SHARDING_STATUS;
-		CSphString sName;
-		ToString ( sName, tTable );
-		const char * szColon = strchr ( sName.cstr(), ':' );
-		if ( szColon )
-		{
-			int iCluster = int ( szColon - sName.cstr() );
-			m_pStmt->m_sCluster = sName.SubString ( 0, iCluster );
-			m_pStmt->m_sIndex = sName.SubString ( iCluster+1, sName.Length()-iCluster-1 );
-		} else
-			m_pStmt->m_sIndex = sName;
+		ToString ( m_pStmt->m_sIndex, tTable );
+		SqlParser_SplitClusterIndex ( m_pStmt->m_sIndex, &m_pStmt->m_sCluster );
 
 		// table names are stored in lower case, cluster names as they are written
 		m_pStmt->m_sIndex.ToLower();

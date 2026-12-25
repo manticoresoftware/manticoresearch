@@ -2455,9 +2455,18 @@ optimize_system_tablename:
 	;
 
 optimize_tablename:
-	single_manticore_tablename
+	single_tablename
 		{
 			pParser->SetIndex ( $1 );
+			pParser->SetListPosition ( $1 );
+		}
+	| TOK_MANTICORE_DOT single_tablename
+		{
+			// agents get their own table name instead of the prefix too: it can be system.t_s0, which takes no prefix
+			pParser->SetIndex ( $2 );
+			SqlNode_t tName = $2;
+			tName.m_iStart = $1.m_iStart;
+			pParser->SetListPosition ( tName );
 		}
 	| optimize_system_tablename
 	;

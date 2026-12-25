@@ -401,6 +401,18 @@ ERROR 1064 (42000) at line 1: Failed to create model: table 'system.chat_history
 ERROR 1064 (42000) at line 1: chat model 'half' not found
 half
 ––– comment –––
+Document ids are unsigned: in the sources, in the context for the model and in the ids of a conversation which are left out
+––– input –––
+$M -e "CREATE TABLE wide (content TEXT, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='content')"
+$M -e "INSERT INTO wide (id, content) VALUES (9223372036854775813, 'Vector search uses embeddings'), (18446744073709551615, 'Vector search uses embeddings')"
+$M -e "INSERT INTO system.chat_history_local (conversation_uuid, model_name, created_at, role, message, ttl) VALUES ('wide1', 'local', 1, 'excluded_ids:wide', '[\"18446744073709551615\"]', 0), ('wide2', 'local', 1, 'excluded_ids:wide', '[\"9223372036854775813\"]', 0)"
+for c in wide1 wide2; do chat "'what is vector search', 'wide', 'local', '$c'"; grep -o '"id":"[0-9]*"' /tmp/llm.prompt; done
+––– output –––
+wide1 | what is vector search | answer to what is vector search | ids: 9223372036854775813
+"id":"9223372036854775813"
+wide2 | what is vector search | answer to what is vector search | ids: 18446744073709551615
+"id":"18446744073709551615"
+––– comment –––
 A numeric conversation id, spaces around the model name, and an address which is not http or https
 ––– input –––
 $M -e "CREATE CHAT MODEL num (model=' openai:gpt ', base_url='http://127.0.0.1:18087/v1/responses')"

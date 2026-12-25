@@ -328,9 +328,7 @@ struct WordGroup_t
 static bool FetchWordGroups ( const CSphString & sPhrase, const StrVec_t & dTables, const FuzzySettings_t & tSettings, CSphVector<WordGroup_t> & dGroups, CSphString & sError )
 {
 	StrVec_t dPhrases;
-	if ( tSettings.m_dLayouts.IsEmpty() )
-		dPhrases.Add ( sPhrase );
-	else if ( !CombineLayouts ( sPhrase, tSettings.m_dLayouts, dPhrases, sError ) )
+	if ( !CombineLayouts ( sPhrase, tSettings.m_dLayouts, dPhrases, sError ) )
 		return false;
 
 	const int iTables = dTables.GetLength();

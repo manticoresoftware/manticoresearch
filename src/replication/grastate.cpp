@@ -51,20 +51,26 @@ static bool FilterGrastate ( const CSphString& sPath, std::function<bool ( Str_t
 	return true;
 }
 
+// trimmed key and value of a "key: value" line of grastate.dat; both are empty for any other line
+static std::pair<CSphString, CSphString> SplitGrastateLine ( Str_t sLine )
+{
+	auto dKeyVal = sphSplit ( sLine.first, sLine.second, ":" );
+	if ( dKeyVal.GetLength() < 2 )
+		return {};
+
+	dKeyVal.Apply ( [] ( CSphString& sVal ) { sVal.Trim(); } );
+	return { std::move ( dKeyVal[0] ), std::move ( dKeyVal[1] ) };
+}
+
 bool CheckClusterNew ( const CSphString& sPath )
 {
 	std::optional<int> iVal;
 	FilterGrastate ( sPath, [&iVal] ( Str_t sLine ) {
-		auto dKeyVal = sphSplit ( sLine.first, sLine.second, ":" );
-		if ( dKeyVal.GetLength() < 2 )
+		const auto [sKey, sValue] = SplitGrastateLine ( sLine );
+		if ( sKey != sSafePattern )
 			return true;
 
-		dKeyVal.Apply ( [] ( CSphString& sVal ) { sVal.Trim(); } );
-		if ( dKeyVal[0] != sSafePattern )
-			return true;
-
-		assert ( dKeyVal.GetLength() >= 2 );
-		iVal = atoi ( dKeyVal[1].cstr() );
+		iVal = atoi ( sValue.cstr() );
 
 		return false;
 	} );
@@ -80,17 +86,13 @@ void ReadGrastate ( const CSphString& sPath, Wsrep::GlobalTid_t& tPosition, bool
 	tPosition = {};
 	bSafeToBootstrap = false;
 	FilterGrastate ( sPath, [&tPosition, &bSafeToBootstrap] ( Str_t sLine ) {
-		auto dKeyVal = sphSplit ( sLine.first, sLine.second, ":" );
-		if ( dKeyVal.GetLength() < 2 )
-			return true;
-
-		dKeyVal.Apply ( [] ( CSphString& sVal ) { sVal.Trim(); } );
-		if ( dKeyVal[0] == sUuidPattern )
-			tPosition.m_tUuid = Wsrep::Str2Uuid ( dKeyVal[1] );
-		else if ( dKeyVal[0] == sSeqNoPattern )
-			tPosition.m_iSeqNo = strtoll ( dKeyVal[1].cstr(), nullptr, 10 );
-		else if ( dKeyVal[0] == sSafePattern )
-			bSafeToBootstrap = atoi ( dKeyVal[1].cstr() )==1;
+		const auto [sKey, sValue] = SplitGrastateLine ( sLine );
+		if ( sKey == sUuidPattern )
+			tPosition.m_tUuid = Wsrep::Str2Uuid ( sValue );
+		else if ( sKey == sSeqNoPattern )
+			tPosition.m_iSeqNo = strtoll ( sValue.cstr(), nullptr, 10 );
+		else if ( sKey == sSafePattern )
+			bSafeToBootstrap = atoi ( sValue.cstr() )==1;
 
 		return true;
 	} );
@@ -133,22 +135,11 @@ static bool RewriteGrastate ( const CSphString& sPath, std::function<void ( Str_
 }
 
 
-static bool IsGrastateKey ( Str_t sLine, Str_t sKey )
-{
-	auto dKeyVal = sphSplit ( sLine.first, sLine.second, ":" );
-	if ( dKeyVal.GetLength() < 2 )
-		return false;
-
-	dKeyVal[0].Trim();
-	return dKeyVal[0] == sKey;
-}
-
-
 // set safe_to_bootstrap: 1 at cluster/grastate.dat for Galera to start properly
 bool NewClusterForce ( const CSphString& sPath )
 {
 	return RewriteGrastate ( sPath, [] ( Str_t& sLine ) {
-		if ( IsGrastateKey ( sLine, sSafePattern ) )
+		if ( SplitGrastateLine ( sLine ).first == sSafePattern )
 			sLine = sSafeMsg;
 	} );
 }
@@ -163,9 +154,10 @@ bool SaveGrastatePosition ( const CSphString& sPath, const Wsrep::GlobalTid_t& t
 	sUuid.SetSprintf ( "uuid:    %s", Wsrep::Uuid2Str ( tPosition.m_tUuid ).cstr() );
 	sSeqNo.SetSprintf ( "seqno:   " INT64_FMT, tPosition.m_iSeqNo );
 	return RewriteGrastate ( sPath, [&sUuid, &sSeqNo] ( Str_t& sLine ) {
-		if ( IsGrastateKey ( sLine, sUuidPattern ) )
+		const CSphString sKey = SplitGrastateLine ( sLine ).first;
+		if ( sKey == sUuidPattern )
 			sLine = FromStr ( sUuid );
-		else if ( IsGrastateKey ( sLine, sSeqNoPattern ) )
+		else if ( sKey == sSeqNoPattern )
 			sLine = FromStr ( sSeqNo );
 	} );
 }

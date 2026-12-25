@@ -53,6 +53,9 @@ using ClusterFileReserve_c = ClusterCommand_T<E_CLUSTER::FILE_RESERVE, FileReser
 
 bool IsReplicationFileName ( const CSphString & sName );
 
+// the count, then each string
+void SendArray ( const VecTraits_T<CSphString>& dBuf, ISphOutputBuffer& tOut );
+
 void SendSyncSrcLayout ( ISphOutputBuffer & tOut, const SyncSrc_t & tSrc );
 void GetSyncSrcLayout ( InputBuffer_c & tIn, SyncSrc_t & tSrc );
 bool SendClusterFileReserve ( VecRefPtrs_t<AgentConn_t*>& dAgents );

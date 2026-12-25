@@ -16,8 +16,10 @@
 #include "searchdaemon.h"
 #include "searchdconfig.h"
 #include "searchdha.h"
+#include "show_mysql.h"
 #include "sphinxrt.h"
 #include "sphinxutils.h"
+#include "table_rows.h"
 
 static constexpr const char * KAFKA_DEFAULT_GROUP = "manticore";
 static constexpr int KAFKA_DEFAULT_BATCH = 100;
@@ -66,67 +68,24 @@ static CSphString KafkaName ( const char * szPrefix, const CSphString & sTable )
 	return sTable.SubString ( iPrefix, sTable.Length()-iPrefix );
 }
 
-static StrVec_t ListKafkaNames ( const char * szPrefix )
+// name of one consumer of a source
+static CSphString ConsumerName ( const CSphString & sName, int iConsumer )
 {
-	StrVec_t dNames;
-	ServedSnap_t hLocal = g_pLocalIndexes->GetHash();
-	for ( const auto & tTable : *hLocal )
-		if ( tTable.first.Begins ( szPrefix ) )
-			dNames.Add ( KafkaName ( szPrefix, tTable.first ) );
-	dNames.Sort();
-	return dNames;
+	CSphString sConsumer;
+	sConsumer.SetSprintf ( "%s_%d", sName.cstr(), iConsumer );
+	return sConsumer;
 }
 
-// a row of a system table
-struct KafkaRow_t
+static CSphString BufferTable ( const CSphString & sName, int iConsumer )
 {
-	const ISphSchema &	m_tSchema;
-	const CSphMatch &	m_tMatch;
+	return KafkaTable ( KAFKA_BUFFER_PREFIX, ConsumerName ( sName, iConsumer ) );
+}
 
-	CSphString GetStr ( const char * szName ) const
-	{
-		const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
-		if ( !pColumn )
-			return "";
-
-		ByteBlob_t dValue = m_tMatch.FetchAttrData ( pColumn->m_tLocator, nullptr );
-		CSphString sValue;
-		sValue.SetBinary ( (const char *)dValue.first, dValue.second );
-		return sValue;
-	}
-
-	int64_t GetInt ( const char * szName ) const
-	{
-		const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
-		return pColumn ? m_tMatch.GetAttr ( pColumn->m_tLocator ) : 0;
-	}
-
-	JsonObj_c GetJson ( const char * szName ) const
-	{
-		JsonEscapedBuilder sJson;
-		const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
-		if ( pColumn )
-		{
-			ByteBlob_t dValue = m_tMatch.FetchAttrData ( pColumn->m_tLocator, nullptr );
-			if ( dValue.second )
-				sphJsonFormat ( sJson, dValue.first );
-		}
-		return JsonObj_c ( sJson.cstr() );
-	}
-};
-
-static bool ReadRows ( const CSphString & sTable, const std::function<void ( const KafkaRow_t & )> & fnRow, CSphString & sError )
+// the rows of a system table; there must be some
+static bool ReadRows ( const CSphString & sTable, const std::function<void ( const TableRow_t & )> & fnRow, CSphString & sError )
 {
-	CSphQuery tQuery;
-	tQuery.m_sIndexes = sTable;
-	tQuery.m_sSelect = "*";
-	tQuery.m_iLimit = DEFAULT_MAX_MATCHES;
-	CSphQueryItem & tItem = tQuery.m_dItems.Add();
-	tItem.m_sExpr = "*";
-	tItem.m_sAlias = "*";
-
 	int iRows = 0;
-	bool bOk = SelectRows ( tQuery, [&] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
+	bool bOk = SelectRows ( AllRowsQuery ( sTable, DEFAULT_MAX_MATCHES ), [&] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
 	{
 		for ( const CSphMatch & tMatch : dMatches )
 			fnRow ( { tRes.m_tSchema, tMatch } );
@@ -139,7 +98,7 @@ static bool ReadRows ( const CSphString & sTable, const std::function<void ( con
 	return bOk && iRows;
 }
 
-static KafkaSource_t ReadSourceRow ( const KafkaRow_t & tRow )
+static KafkaSource_t ReadSourceRow ( const TableRow_t & tRow )
 {
 	KafkaSource_t tSource;
 	tSource.m_sFullName = tRow.GetStr ( "full_name" );
@@ -163,13 +122,13 @@ static KafkaSource_t ReadSourceRow ( const KafkaRow_t & tRow )
 
 static bool ReadSource ( const CSphString & sName, CSphVector<KafkaSource_t> & dSources, CSphString & sError )
 {
-	return ReadRows ( KafkaTable ( KAFKA_SOURCE_PREFIX, sName ), [&] ( const KafkaRow_t & tRow ) { dSources.Add ( ReadSourceRow ( tRow ) ); }, sError );
+	return ReadRows ( KafkaTable ( KAFKA_SOURCE_PREFIX, sName ), [&] ( const TableRow_t & tRow ) { dSources.Add ( ReadSourceRow ( tRow ) ); }, sError );
 }
 
 static bool ReadView ( const CSphString & sName, KafkaViewRecord_t & tView, CSphString & sError )
 {
 	// the rows differ only in the number of the consumer
-	return ReadRows ( KafkaTable ( KAFKA_VIEW_PREFIX, sName ), [&] ( const KafkaRow_t & tRow )
+	return ReadRows ( KafkaTable ( KAFKA_VIEW_PREFIX, sName ), [&] ( const TableRow_t & tRow )
 	{
 		CSphString sSourceName = tRow.GetStr ( "source_name" );
 		const char * szIndex = strrchr ( sSourceName.scstr(), '_' );
@@ -186,7 +145,7 @@ static bool ReadView ( const CSphString & sName, KafkaViewRecord_t & tView, CSph
 static CSphVector<KafkaViewRecord_t> ReadViewsOfSource ( const CSphString & sSource )
 {
 	CSphVector<KafkaViewRecord_t> dViews;
-	for ( const CSphString & sName : ListKafkaNames ( KAFKA_VIEW_PREFIX ) )
+	for ( const CSphString & sName : ListNamesByPrefix ( KAFKA_VIEW_PREFIX ) )
 	{
 		KafkaViewRecord_t tView;
 		CSphString sError;
@@ -204,13 +163,10 @@ static bool WriteViewRows ( const KafkaViewRecord_t & tView, int iConsumers, CSp
 	// after a source is created anew with fewer consumers, the rows over are kept equal to the others
 	for ( int i = 0; i<Max ( iConsumers, tView.m_dIds.GetLength() ); ++i )
 	{
-		CSphString sSourceName;
-		sSourceName.SetSprintf ( "%s_%d", tView.m_sSource.cstr(), i );
-
 		JsonObj_c tRow;
 		tRow.AddInt ( "id", i<tView.m_dIds.GetLength() ? tView.m_dIds[i] : 0 );
 		tRow.AddStr ( "name", tView.m_sName );
-		tRow.AddStr ( "source_name", sSourceName );
+		tRow.AddStr ( "source_name", ConsumerName ( tView.m_sSource, i ) );
 		tRow.AddStr ( "destination_name", tView.m_sDestination );
 		tRow.AddStr ( "query", tView.m_sSelect );
 		tRow.AddStr ( "original_query", tView.m_sQuery );
@@ -252,8 +208,15 @@ bool GetKafkaColumns ( const CSphString & sTable, CSphVector<KafkaColumn_t> & dC
 	for ( int i = 0; i<tSchema.GetAttrsCount(); ++i )
 	{
 		const CSphColumnInfo & tAttr = tSchema.GetAttr(i);
-		if ( !sphIsInternalAttr ( tAttr ) && !tSchema.GetField ( tAttr.m_sName.cstr() ) )
-			dColumns.Add ( { tAttr.m_sName, tAttr.m_sName, tAttr.IsUuidLinkedDocid() ? SPH_ATTR_STRING : tAttr.m_eAttrType } );
+		if ( sphIsInternalAttr ( tAttr ) || tSchema.GetField ( tAttr.m_sName.cstr() ) )
+			continue;
+
+		ESphAttr eType = tAttr.m_eAttrType;
+		if ( tAttr.IsUuidLinkedDocid() )
+			eType = SPH_ATTR_STRING;
+		else if ( tAttr.m_sName==sphGetDocidName() )
+			eType = SPH_ATTR_UINT64; // the schema calls it a bigint, but document ids are unsigned
+		dColumns.Add ( { tAttr.m_sName, tAttr.m_sName, eType } );
 	}
 	for ( int i = 0; i<tSchema.GetFieldsCount(); ++i )
 		dColumns.Add ( { tSchema.GetFieldName(i), tSchema.GetFieldName(i), SPH_ATTR_STRING } );
@@ -378,7 +341,7 @@ static bool RestartSource ( const CSphString & sName, CSphString & sError ) REQU
 void StartKafkaSources()
 {
 	Threads::ScopedCoroMutex_t tLock ( g_tKafkaLock );
-	for ( const CSphString & sName : ListKafkaNames ( KAFKA_SOURCE_PREFIX ) )
+	for ( const CSphString & sName : ListNamesByPrefix ( KAFKA_SOURCE_PREFIX ) )
 	{
 		CSphString sError;
 		if ( !RestartSource ( sName, sError ) )
@@ -580,9 +543,8 @@ static bool CreateSourceTables ( const CSphString & sName, const SqlStmt_t & tSt
 	JsonObj_c tRows ( true );
 	for ( int i = 0; i<tOptions.m_iConsumers; ++i )
 	{
-		CSphString sFullName;
-		sFullName.SetSprintf ( "%s_%d", sName.cstr(), i );
-		CSphString sBuffer = KafkaTable ( KAFKA_BUFFER_PREFIX, sFullName );
+		CSphString sFullName = ConsumerName ( sName, i );
+		CSphString sBuffer = BufferTable ( sName, i );
 		if ( !CreateKafkaTable ( sBuffer, tBufferSettings, sError ) )
 			return false;
 
@@ -599,13 +561,6 @@ static bool CreateSourceTables ( const CSphString & sName, const SqlStmt_t & tSt
 		tRows.AddItem ( tRow );
 	}
 	return ReplaceDocs ( tStmt.m_sIndex, tRows, sError );
-}
-
-static CSphString BufferTable ( const CSphString & sName, int iConsumer )
-{
-	CSphString sTable;
-	sTable.SetSprintf ( "%s%s_%d", KAFKA_BUFFER_PREFIX, sName.cstr(), iConsumer );
-	return sTable;
 }
 
 // the source table goes last, so a DROP which failed can be run again
@@ -902,7 +857,7 @@ static CSphString FormatCreateSource ( const CSphString & sQuery )
 static void SendKafkaNames ( RowBuffer_i & tOut, const char * szPrefix )
 {
 	tOut.HeadOfStrings ( { "name" } );
-	for ( const CSphString & sName : ListKafkaNames ( szPrefix ) )
+	for ( const CSphString & sName : ListNamesByPrefix ( szPrefix ) )
 	{
 		tOut.PutString ( sName );
 		if ( !tOut.Commit() )

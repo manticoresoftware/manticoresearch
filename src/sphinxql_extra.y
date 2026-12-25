@@ -256,8 +256,8 @@ opt_distinct:
 	;
 
 file_columns:
-	ident				{ pParser->m_pStmt->m_dInsertSchema.Add ( pParser->StrFromNode ( $1 ) ); }
-	| file_columns ',' ident	{ pParser->m_pStmt->m_dInsertSchema.Add ( pParser->StrFromNode ( $3 ) ); }
+	ident				{ pParser->m_pStmt->m_dInsertSchema.Add ( pParser->GetString ( $1 ) ); }
+	| file_columns ',' ident	{ pParser->m_pStmt->m_dInsertSchema.Add ( pParser->GetString ( $3 ) ); }
 	;
 
 //////////////////////////////////////////////////////////////////////////
@@ -538,7 +538,7 @@ show_values:
 
 show_value:
 	TOK_QUOTED_STRING		{ pParser->AddShowValue ( pParser->ToStringUnescape ( $1 ) ); }
-	| TOK_IDENT				{ pParser->AddShowValue ( pParser->StrFromNode ( $1 ) ); }
+	| TOK_IDENT				{ pParser->AddShowValue ( pParser->GetString ( $1 ) ); }
 	| const_int				// a number has no place in the query, only the value
 		{
 			CSphString sNumber;

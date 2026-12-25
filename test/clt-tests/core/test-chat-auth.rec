@@ -241,6 +241,18 @@ Permission denied for user 'bob'
 0
 0
 local
+––– comment –––
+GRANT and REVOKE take the name of a chat model in any letter case
+––– input –––
+$A -e "CREATE USER 'dave' IDENTIFIED BY 'davepass1'" > /dev/null
+E="env MYSQL_PWD=davepass1 mysql --no-defaults -h0 -P9306 -N -B -udave"
+$A -e "GRANT read ON 'docs' TO 'dave'; GRANT read ON chat_model/LOCAL TO 'dave'; GRANT write ON chat_model/Local TO 'dave'"
+$E -e "CALL CHAT('hello', 'docs', 'local', 'd1')" 2>&1 | cut -f4
+$A -e "REVOKE write ON chat_model/LoCaL FROM 'dave'"
+$E -e "CALL CHAT('hello', 'docs', 'local', 'd1')" 2>&1 | cut -f4
+––– output –––
+hello
+ERROR 1045 (42000) at line 1: Permission denied for user 'dave'
 ––– input –––
 timeout 30 searchd --stopwait > /dev/null; echo $?; pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.out
 ––– output –––

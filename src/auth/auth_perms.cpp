@@ -157,6 +157,13 @@ bool CheckPermsOrBackup ( const CSphString & sUser, AuthAction_e eAction, const 
 }
 
 
+bool CanReadTable ( const CSphString & sTable )
+{
+	CSphString sError;
+	return !IsAuthEnabled() || CheckPerms ( session::GetUser(), AuthAction_e::READ, sTable, false, sError );
+}
+
+
 bool CheckUnrestrictedPerms ( const CSphString & sUser, AuthAction_e eAction, CSphString & sError )
 {
 	assert ( IsAuthEnabled() );

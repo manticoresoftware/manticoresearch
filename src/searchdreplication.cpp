@@ -72,7 +72,7 @@ enum class PrepareMode_e : bool { STARTUP, RUNTIME };
 struct ReplicationCluster_t;
 
 static void StartClusterRejoin ( const CSphString & sCluster, bool bNewFault );
-static void StartJoinWatch ( const CSphString & sCluster, const ReplicationCluster_t * pJoining, uint64_t uJoinId );
+static void StartJoinWatch ( const CSphString & sCluster, uint64_t uObject, uint64_t uJoinId );
 
 // numbers the objects of clusters; 0 is none
 static std::atomic<uint64_t> g_uClusterObjects { 0 };
@@ -602,16 +602,22 @@ CSphString WaitClusterReady ( const CSphString& sCluster, int64_t iTimeoutS )
 	return szNodeState ( eState );
 }
 
+// calls fnVisit for the status variable of this name, when the provider has one
+static void VisitStatsVar ( Wsrep::Provider_i & tProvider, const char * szName, const Wsrep::StatsVarsVisitorFN & fnVisit )
+{
+	tProvider.EnumFindStatsVar ( [szName,&fnVisit] ( const Wsrep::StatsVars_t & tVar ) -> bool {
+		if ( 0!=strcmp ( tVar.m_szName, szName ) )
+			return false;
+		fnVisit ( tVar );
+		return true;
+	} );
+}
+
 // -1 when the provider does not know it
 static int64_t GetLastCommitted ( Wsrep::Provider_i & tProvider )
 {
 	int64_t iVal = -1;
-	tProvider.EnumFindStatsVar ( [&iVal] ( const Wsrep::StatsVars_t& tVar ) -> bool {
-		if ( 0 != strcmp ( tVar.m_szName, "last_committed" ) )
-			return false;
-		iVal = tVar.m_tValue.iVal64;
-		return true;
-	} );
+	VisitStatsVar ( tProvider, "last_committed", [&iVal] ( const Wsrep::StatsVars_t & tVar ) { iVal = tVar.m_tValue.iVal64; } );
 	return iVal;
 }
 
@@ -720,7 +726,7 @@ void ReplicationCluster_t::ChangeView ( const Wsrep::ViewInfo_t* pView, const ch
 	*pSstReqLen = uRequestLen;
 	m_tmStateAnswered = 0;
 	SetState ( ClusterState_e::JOINING );
-	StartJoinWatch ( m_sName, this, uJoinId );
+	StartJoinWatch ( m_sName, m_uObject, uJoinId );
 }
 
 // callback for Galera synced_cb that cluster fully synced and could accept transactions
@@ -2296,12 +2302,7 @@ static Wsrep::GlobalTid_t ReadSavedPosition ( const ReplicationCluster_t & tClus
 static Wsrep::UUID_t GetStateUuid ( Wsrep::Provider_i & tProvider )
 {
 	Wsrep::UUID_t tUuid {};
-	tProvider.EnumFindStatsVar ( [&tUuid] ( const Wsrep::StatsVars_t & tVar ) -> bool {
-		if ( 0 != strcmp ( tVar.m_szName, "local_state_uuid" ) )
-			return false;
-		tUuid = Wsrep::Str2Uuid ( tVar.m_tValue.szString );
-		return true;
-	} );
+	VisitStatsVar ( tProvider, "local_state_uuid", [&tUuid] ( const Wsrep::StatsVars_t & tVar ) { tUuid = Wsrep::Str2Uuid ( tVar.m_tValue.szString ); } );
 	return tUuid;
 }
 
@@ -2714,7 +2715,7 @@ static bool StartClusterAsPrimary ( const CSphString & sCluster, bool bNewHistor
 
 	// the start takes the mark away: the data of the first node of a cluster is the data of the cluster from now on, and
 	// a node which keeps the mark would give it to nobody
-	bool bLacksRows = pOld->WithRlockedIndexes ( [&pOld] ( const auto & ) { return pOld->m_bLacksRows; } );
+	bool bLacksRows = pOld->LacksRows();
 	if ( bLacksRows )
 		sphWarning ( "cluster '%s': this node lacks rows of the cluster; the other nodes will copy what it has", sCluster.cstr() );
 
@@ -2848,12 +2849,7 @@ static constexpr int ONE_NODE_WEIGHT = 1;
 static int GetGroupWeight ( Wsrep::Provider_i & tProvider )
 {
 	int iWeight = -1;
-	tProvider.EnumFindStatsVar ( [&iWeight] ( const Wsrep::StatsVars_t & tVar ) -> bool {
-		if ( 0!=strcmp ( tVar.m_szName, "cluster_weight" ) )
-			return false;
-		iWeight = atoi ( tVar.m_tValue.szString );
-		return true;
-	} );
+	VisitStatsVar ( tProvider, "cluster_weight", [&iWeight] ( const Wsrep::StatsVars_t & tVar ) { iWeight = atoi ( tVar.m_tValue.szString ); } );
 	return iWeight;
 }
 
@@ -2910,7 +2906,7 @@ static void EndStalledJoin ( ReplicationCluster_t & tCluster, const char * szSta
 
 // ends a state transfer which can not end by itself. Galera keeps waiting when the donor goes away before the files are
 // sent, or before the first event of an IST
-static void CoWatchJoin ( const CSphString & sCluster, const ReplicationCluster_t * pJoining, uint64_t uJoinId )
+static void CoWatchJoin ( const CSphString & sCluster, uint64_t uObject, uint64_t uJoinId )
 {
 	SstProgressStatus_t tSeen; // what the donor said last about the files it sends
 	int64_t tmSeen = sphMicroTimer();
@@ -2918,7 +2914,7 @@ static void CoWatchJoin ( const CSphString & sCluster, const ReplicationCluster_
 	auto fnStillJoining = [&] ()
 	{
 		pCluster = ClusterByName ( sCluster, nullptr );
-		return !sphInterrupted() && pCluster.Ptr()==pJoining && !pCluster->IsExiting() && pCluster->m_uJoinId==uJoinId
+		return !sphInterrupted() && pCluster && pCluster->m_uObject==uObject && !pCluster->IsExiting() && pCluster->m_uJoinId==uJoinId
 			&& pCluster->GetState()==ClusterState_e::JOINING;
 	};
 	const char * szStall = nullptr;
@@ -2971,7 +2967,7 @@ static void CoWatchJoin ( const CSphString & sCluster, const ReplicationCluster_
 
 // the join of a statement until it asks for its state, CoWatchJoin takes over there. A node which is left without a
 // majority before that waits for ever, and the statement holds the lock of all cluster operations meanwhile
-static void CoWatchStatementJoin ( const CSphString & sCluster, const ReplicationCluster_t * pJoining )
+static void CoWatchStatementJoin ( const CSphString & sCluster, uint64_t uObject )
 {
 	int64_t tmWithWeight = sphMicroTimer();
 	ReplicationClusterRefPtr_c pCluster;
@@ -2980,7 +2976,7 @@ static void CoWatchStatementJoin ( const CSphString & sCluster, const Replicatio
 		pCluster = nullptr;
 		Threads::Coro::SleepMsec ( JOIN_WATCH_MS );
 		pCluster = ClusterByName ( sCluster, nullptr );
-		if ( sphInterrupted() || pCluster.Ptr()!=pJoining || pCluster->IsExiting() || pCluster->GetState()==ClusterState_e::SYNCED
+		if ( sphInterrupted() || !pCluster || pCluster->m_uObject!=uObject || pCluster->IsExiting() || pCluster->GetState()==ClusterState_e::SYNCED
 			|| pCluster->GetState()==ClusterState_e::DESTROYED )
 			return;
 		if ( GetGroupWeight ( *pCluster->m_pProvider )!=0 )
@@ -2993,9 +2989,9 @@ static void CoWatchStatementJoin ( const CSphString & sCluster, const Replicatio
 	EndStalledJoin ( *pCluster, "no majority before the state transfer", "the cluster lost its majority before the state transfer" );
 }
 
-static void StartJoinWatch ( const CSphString & sCluster, const ReplicationCluster_t * pJoining, uint64_t uJoinId )
+static void StartJoinWatch ( const CSphString & sCluster, uint64_t uObject, uint64_t uJoinId )
 {
-	Threads::StartJob ( [sCluster,pJoining,uJoinId] () { CoWatchJoin ( sCluster, pJoining, uJoinId ); } );
+	Threads::StartJob ( [sCluster,uObject,uJoinId] () { CoWatchJoin ( sCluster, uObject, uJoinId ); } );
 }
 
 // the rejoin disconnects the live provider itself; its receiver then ends with success and starts nothing more
@@ -3335,7 +3331,7 @@ bool ClusterJoin ( const CSphString & sCluster, const StrVec_t & dNames, const C
 		return false;
 
 	pCluster->m_bUserRequest = false;
-	Threads::StartJob ( [sCluster,pJoining=pCluster.Ptr()] () { CoWatchStatementJoin ( sCluster, pJoining ); } );
+	Threads::StartJob ( [sCluster,uObject=pCluster->m_uObject] () { CoWatchStatementJoin ( sCluster, uObject ); } );
 
 	bool bOk = IsSyncedOrDonor ( pCluster->WaitReady() );
 	pCluster->m_bStatementWaits = false;
@@ -4352,17 +4348,17 @@ std::optional<CSphString> IsPartOfCluster ( const ServedDesc_t * pDesc )
 }
 
 // a change which every member has to see is refused unless the cluster is whole
-bool CheckClusterAllAlive ( const CSphString & sCluster, CSphString & sError )
+bool CheckClusterAllAlive ( const CSphString & sCluster, const char * szRefused, CSphString & sError )
 {
 	auto pCluster = ClusterByName ( sCluster, nullptr );
 	if ( !pCluster || !pCluster->m_pProvider )
 		sError.SetSprintf ( "cluster '%s' is not started", sCluster.cstr() );
 	else if ( !pCluster->IsPrimary() )
-		sError.SetSprintf ( "cluster '%s' is not in primary view (status='%s'): refusing to DROP — retry when the cluster is fully synced", sCluster.cstr(), Wsrep::GetViewStatus ( pCluster->m_eStatus ) );
+		sError.SetSprintf ( "cluster '%s' is not in primary view (status='%s'): refusing to %s — retry when the cluster is fully synced", sCluster.cstr(), Wsrep::GetViewStatus ( pCluster->m_eStatus ), szRefused );
 	else if ( pCluster->GetState()!=ClusterState_e::SYNCED )
-		sError.SetSprintf ( "cluster '%s' local node is not synced (node_state='%s'): refusing to DROP — retry when the cluster is fully synced", sCluster.cstr(), pCluster->szState() );
+		sError.SetSprintf ( "cluster '%s' local node is not synced (node_state='%s'): refusing to %s — retry when the cluster is fully synced", sCluster.cstr(), pCluster->szState(), szRefused );
 	else if ( pCluster->m_iSize<pCluster->m_dClusterNodes.GetLength() )
-		sError.SetSprintf ( "cluster '%s' has unreachable members (%d of %d alive): refusing to DROP — retry when the cluster is fully synced", sCluster.cstr(), pCluster->m_iSize, pCluster->m_dClusterNodes.GetLength() );
+		sError.SetSprintf ( "cluster '%s' has unreachable members (%d of %d alive): refusing to %s — retry when the cluster is fully synced", sCluster.cstr(), pCluster->m_iSize, pCluster->m_dClusterNodes.GetLength(), szRefused );
 	else
 		return true;
 
@@ -4377,12 +4373,11 @@ std::optional<ClusterStatus_t> ClusterGetStatus ( const CSphString & sCluster )
 
 	ClusterStatus_t tStatus;
 	ClusterState_e eState = pCluster->GetState();
-	tStatus.m_bPrimary = pCluster->IsPrimary();
-	tStatus.m_bSynced = tStatus.m_bPrimary && IsSyncedOrDonor ( eState );
+	tStatus.m_bSynced = pCluster->IsPrimary() && IsSyncedOrDonor ( eState );
 	tStatus.m_bStarting = eState==ClusterState_e::JOINING || pCluster->m_bRejoinDue || pCluster->m_iRejoinAttempts>0;
 	int64_t tmOut = pCluster->m_tmOutOfPrimary;
 	tStatus.m_iOutOfPrimaryUs = tmOut ? sphMicroTimer()-tmOut : 0;
-	tStatus.m_bLacksRows = pCluster->WithRlockedIndexes ( [&pCluster] ( const auto & ) { return pCluster->m_bLacksRows; } );
+	tStatus.m_bLacksRows = pCluster->LacksRows();
 	const Wsrep::GlobalTid_t tPosition = pCluster->m_pProvider ? GetClusterPosition ( *pCluster ) : ReadSavedPosition ( *pCluster, tStatus.m_bLastToLeave );
 	tStatus.m_iSeqNo = tPosition.m_iSeqNo;
 	tStatus.m_tUuid = tPosition.m_tUuid;
@@ -4400,7 +4395,7 @@ bool ClusterHasAllWrites ( const CSphString & sCluster )
 {
 	auto pCluster = ClusterByName ( sCluster, nullptr );
 	return pCluster && pCluster->IsPrimary() && IsSyncedOrDonor ( pCluster->GetState() )
-		&& pCluster->WithRlockedIndexes ( [&pCluster] ( const auto & ) { return !pCluster->m_bLacksRows; } );
+		&& !pCluster->LacksRows();
 }
 
 

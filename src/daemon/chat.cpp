@@ -20,49 +20,35 @@
 #include "client_task_info.h"
 #include "searchdha.h"
 #include "searchdssl.h"
+#include "show_mysql.h"
 
 static constexpr int CHAT_SMALL_TALK_TOKENS = 128;
 
 //////////////////////////////////////////////////////////////////////////
 // CHAT MODEL statements
 
-static void SendPair ( RowBuffer_i & tOut, const char * szProperty, const CSphString & sValue )
-{
-	tOut.PutString ( szProperty );
-	tOut.PutString ( sValue );
-	tOut.Commit();
-}
-
 static void DescribeModel ( RowBuffer_i & tOut, const ChatModel_t & tModel, const ChatOptions_t & dSettings )
 {
 	tOut.HeadOfStrings ( { "property", "value" } );
-	SendPair ( tOut, "id", SphSprintf ( INT64_FMT, tModel.m_iId ) );
-	SendPair ( tOut, "description", tModel.m_sDescription );
-	SendPair ( tOut, "model", tModel.m_sModel );
-	SendPair ( tOut, "name", tModel.m_sName );
+	tOut.DataTuplet ( "id", SphSprintf ( INT64_FMT, tModel.m_iId ).cstr() );
+	tOut.DataTuplet ( "description", tModel.m_sDescription.cstr() );
+	tOut.DataTuplet ( "model", tModel.m_sModel.cstr() );
+	tOut.DataTuplet ( "name", tModel.m_sName.cstr() );
 
 	for ( const auto & [sName, sValue] : dSettings )
-		SendPair ( tOut, SphSprintf ( "settings.%s", sName.cstr() ).cstr(), sName=="api_key" ? CSphString ( "HIDDEN" ) : sValue );
+		tOut.DataTuplet ( SphSprintf ( "settings.%s", sName.cstr() ).cstr(), sName=="api_key" ? "HIDDEN" : sValue.cstr() );
 
-	SendPair ( tOut, "created_at", SphSprintf ( INT64_FMT, tModel.m_iCreatedAt ) );
-	SendPair ( tOut, "updated_at", SphSprintf ( INT64_FMT, tModel.m_iUpdatedAt ) );
+	tOut.DataTuplet ( "created_at", SphSprintf ( INT64_FMT, tModel.m_iCreatedAt ).cstr() );
+	tOut.DataTuplet ( "updated_at", SphSprintf ( INT64_FMT, tModel.m_iUpdatedAt ).cstr() );
 	tOut.Eof();
 }
 
 // models which the user may not read are left out
 static void ShowModels ( RowBuffer_i & tOut )
 {
-	StrVec_t dNames;
 	CSphVector<ChatModel_t> dModels;
 	Threads::ScopedCoroMutex_t tLock ( g_tChatTablesLock ); // no model is removed while it is read
-	ServedSnap_t hLocal = g_pLocalIndexes->GetHash();
-	for ( const auto & tIt : *hLocal )
-		if ( tIt.first.Begins ( CHAT_MODEL_TABLE_PREFIX ) )
-			dNames.Add ( tIt.first.SubString ( (int)strlen ( CHAT_MODEL_TABLE_PREFIX ), tIt.first.Length() - (int)strlen ( CHAT_MODEL_TABLE_PREFIX ) ) );
-
-	dNames.Sort();
-
-	for ( const CSphString & sName : dNames )
+	for ( const CSphString & sName : ListNamesByPrefix ( CHAT_MODEL_TABLE_PREFIX ) )
 	{
 		CSphString sError;
 		if ( IsAuthEnabled() && !CheckChatModelPerms ( session::GetUser(), AuthAction_e::READ, ChatModelTable ( sName ), sError ) )

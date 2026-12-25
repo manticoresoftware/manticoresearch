@@ -244,56 +244,50 @@ static const LlmForm_t g_tCompletions = { AddBearerHeader, MakeCompletionsBody, 
 static const LlmForm_t g_tMessages = { AddAnthropicHeaders, MakeMessagesBody, ParseMessagesReply };
 static const LlmForm_t g_tMinimaxMessages = { AddMinimaxHeaders, MakeMessagesBody, ParseMessagesReply };
 
-static bool StartsWith ( const char * szModel, const char * szPrefix )
-{
-	return strncmp ( szModel, szPrefix, strlen ( szPrefix ) )==0;
-}
-
-static Sampling_e SampleAll ( const char * ) { return Sampling_e::ALL; }
-static Sampling_e SampleNone ( const char * ) { return Sampling_e::NONE; }
-static Sampling_e SampleTemperature ( const char * ) { return Sampling_e::TEMPERATURE; }
+static Sampling_e SampleAll ( const CSphString & ) { return Sampling_e::ALL; }
+static Sampling_e SampleNone ( const CSphString & ) { return Sampling_e::NONE; }
+static Sampling_e SampleTemperature ( const CSphString & ) { return Sampling_e::TEMPERATURE; }
 
 // reasoning models answer 400 to sampling settings
-static Sampling_e SampleOpenAI ( const char * szModel )
+static Sampling_e SampleOpenAI ( const CSphString & sModel )
 {
 	for ( const char * szPrefix : { "o1", "o2", "o3", "o4", "gpt-5", "gpt-6", "gpt-daybreak" } )
-		if ( StartsWith ( szModel, szPrefix ) )
+		if ( sModel.Begins ( szPrefix ) )
 			return Sampling_e::NONE;
 	return Sampling_e::ALL;
 }
 
-static Sampling_e SampleMoonshot ( const char * szModel )
+static Sampling_e SampleMoonshot ( const CSphString & sModel )
 {
-	CSphString sModel ( szModel );
-	sModel.ToLower();
+	CSphString sLower ( sModel );
+	sLower.ToLower();
 	for ( const char * szFixed : { "kimi-k2.6", "kimi-k2.7", "kimi-k3" } )
-		if ( strstr ( sModel.scstr(), szFixed ) )
+		if ( strstr ( sLower.scstr(), szFixed ) )
 			return Sampling_e::NONE;
 	return Sampling_e::TEMPERATURE;
 }
 
-static Sampling_e SampleGemini ( const char * szModel )
+static Sampling_e SampleGemini ( const CSphString & sModel )
 {
-	CSphString sModel ( szModel );
-	sModel.ToLower();
+	CSphString sLower ( sModel );
+	sLower.ToLower();
 	for ( const char * szFixed : { "gemini-4", "gemini-3.6", "gemini-3.7", "gemini-3.8" } )
-		if ( strstr ( sModel.scstr(), szFixed ) )
+		if ( strstr ( sLower.scstr(), szFixed ) )
 			return Sampling_e::NONE;
 	return Sampling_e::ALL;
 }
 
 // a router: the rule is the one of the vendor of the model
-static Sampling_e SampleOpenCode ( const char * szModel )
+static Sampling_e SampleOpenCode ( const CSphString & sModel )
 {
-	CSphString sModel ( szModel );
-	sModel.ToLower();
-	const char * szLower = sModel.scstr();
-	if ( StartsWith ( szLower, "claude" ) )
+	CSphString sLower ( sModel );
+	sLower.ToLower();
+	if ( sLower.Begins ( "claude" ) )
 		return Sampling_e::NONE;
-	if ( StartsWith ( szLower, "gpt" ) )
-		return SampleOpenAI ( szLower );
-	if ( StartsWith ( szLower, "kimi" ) )
-		return SampleMoonshot ( szLower );
+	if ( sLower.Begins ( "gpt" ) )
+		return SampleOpenAI ( sLower );
+	if ( sLower.Begins ( "kimi" ) )
+		return SampleMoonshot ( sLower );
 	return Sampling_e::ALL;
 }
 
@@ -305,7 +299,7 @@ struct LlmProvider_t
 	const char * m_szUrlVariable;
 	const char * m_szKeyVariable;
 	const LlmForm_t * m_pForm;
-	Sampling_e ( *m_fnSampling ) ( const char * szModel );
+	Sampling_e ( *m_fnSampling ) ( const CSphString & sModel );
 	bool m_bKeyOptional = false;
 	const char * m_szOtherKeyVariable = nullptr;
 };
@@ -504,7 +498,7 @@ bool AskLlm ( const LlmModel_t & tModel, const LlmRequest_t & tRequest, LlmReply
 	dHeaders.Add ( "Content-Type: application/json" );
 	tForm.m_fnAddHeaders ( sKey, dHeaders );
 
-	const CSphString sBody = tForm.m_fnMakeBody ( tTarget.m_sName, tRequest, pProvider->m_fnSampling ( tTarget.m_sName.scstr() ) );
+	const CSphString sBody = tForm.m_fnMakeBody ( tTarget.m_sName, tRequest, pProvider->m_fnSampling ( tTarget.m_sName ) );
 	long iStatus = 0;
 	auto [bSent, sReply] = PostWithRetries ( tTarget.m_sUrl, sBody, dHeaders, tModel.m_iTimeoutS ? tModel.m_iTimeoutS : LLM_DEFAULT_TIMEOUT_S, iStatus );
 	if ( !bSent )

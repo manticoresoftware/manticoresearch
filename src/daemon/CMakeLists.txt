@@ -27,6 +27,8 @@ add_library ( daemon OBJECT
 		suggest.h
 		autoschema.cpp
 		autoschema.h
+		table_name_reservation.cpp
+		table_name_reservation.h
 		backup.cpp
 		backup.h
 		crash_logger.cpp
@@ -81,6 +83,8 @@ add_library ( daemon OBJECT
 		show_mysql.h
 		table_ops.cpp
 		table_ops.h
+		table_rows.cpp
+		table_rows.h
 		frozen_table.cpp
 		frozen_table.h
 		winservice.cpp

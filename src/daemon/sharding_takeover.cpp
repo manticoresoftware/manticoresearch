@@ -14,7 +14,6 @@
 #include "sharding_takeover.h"
 
 #include "coroutine.h"
-#include "kafka_source.h"
 #include "replication/configuration.h"
 #include "searchdaemon.h"
 #include "searchdconfig.h"
@@ -27,6 +26,7 @@
 #include "sharding_ddl.h"
 #include "sharding_recovery.h"
 #include "sphinxutils.h"
+#include "table_rows.h"
 
 static const char * BUDDY_PLACEMENT_TABLE = "system.sharding_table";
 static const char * BUDDY_QUEUE_TABLE = "system.sharding_queue";
@@ -46,7 +46,7 @@ struct BuddyRow_t
 StrVec_t GetBuddyTables()
 {
 	StrVec_t dTables;
-	for ( const char * szTable : { BUDDY_PLACEMENT_TABLE, "system.sharding_state", "system.sharding_queue" } )
+	for ( const char * szTable : { BUDDY_PLACEMENT_TABLE, BUDDY_STATE_TABLE, BUDDY_QUEUE_TABLE } )
 		if ( GetServed ( szTable ) )
 			dTables.Add ( szTable );
 
@@ -54,43 +54,18 @@ StrVec_t GetBuddyTables()
 }
 
 
-static CSphString GetRowString ( const ISphSchema & tSchema, const CSphMatch & tMatch, const char * szName )
-{
-	CSphString sValue;
-	if ( const CSphColumnInfo * pColumn = tSchema.GetAttr ( szName ) )
-	{
-		ByteBlob_t dValue = tMatch.FetchAttrData ( pColumn->m_tLocator, nullptr );
-		sValue.SetBinary ( (const char *)dValue.first, dValue.second );
-	}
-	return sValue;
-}
-
-
-static CSphQuery AllRowsQuery ( const char * szTable )
-{
-	CSphQuery tQuery;
-	tQuery.m_sIndexes = szTable;
-	tQuery.m_sSelect = "*";
-	tQuery.m_iLimit = MAX_BUDDY_ROWS;
-	tQuery.m_iMaxMatches = MAX_BUDDY_ROWS;
-	CSphQueryItem & tItem = tQuery.m_dItems.Add();
-	tItem.m_sExpr = "*";
-	tItem.m_sAlias = "*";
-	return tQuery;
-}
-
-
 static bool ReadBuddyRows ( CSphVector<BuddyRow_t> & dRows, CSphString & sError )
 {
-	return SelectRows ( AllRowsQuery ( BUDDY_PLACEMENT_TABLE ), [&dRows] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
+	return SelectRows ( AllRowsQuery ( BUDDY_PLACEMENT_TABLE, MAX_BUDDY_ROWS ), [&dRows] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
 	{
 		const CSphColumnInfo * pShards = tRes.m_tSchema.GetAttr ( "shards" );
 		for ( const CSphMatch & tMatch : dMatches )
 		{
+			const TableRow_t tFound { tRes.m_tSchema, tMatch };
 			BuddyRow_t & tRow = dRows.Add();
-			tRow.m_sCluster = GetRowString ( tRes.m_tSchema, tMatch, "cluster" );
-			tRow.m_sNode = GetRowString ( tRes.m_tSchema, tMatch, "node" );
-			tRow.m_sTable = GetRowString ( tRes.m_tSchema, tMatch, "table" );
+			tRow.m_sCluster = tFound.GetStr ( "cluster" );
+			tRow.m_sNode = tFound.GetStr ( "node" );
+			tRow.m_sTable = tFound.GetStr ( "table" );
 			if ( !pShards )
 				continue;
 
@@ -111,14 +86,15 @@ static bool ReadQueuedChanges ( const CSphString & sTable, CSphVector<QueuedChan
 	if ( !GetServed ( BUDDY_QUEUE_TABLE ) )
 		return true;
 
-	return SelectRows ( AllRowsQuery ( BUDDY_QUEUE_TABLE ), [&] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
+	return SelectRows ( AllRowsQuery ( BUDDY_QUEUE_TABLE, MAX_BUDDY_ROWS ), [&] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
 	{
 		const CSphColumnInfo * pId = tRes.m_tSchema.GetAttr ( "id" );
 		const CSphColumnInfo * pCreated = tRes.m_tSchema.GetAttr ( "created_at" );
 		for ( const CSphMatch & tMatch : dMatches )
 		{
 			// the text is only parsed: nothing of the queue is run as it is
-			const CSphString sQuery = GetRowString ( tRes.m_tSchema, tMatch, "query" );
+			const TableRow_t tRow { tRes.m_tSchema, tMatch };
+			const CSphString sQuery = tRow.GetStr ( "query" );
 			CSphVector<SqlStmt_t> dStmt;
 			CSphString sParseError;
 			if ( !pId || !pCreated || !sphParseSqlQuery ( FromStr ( sQuery ), dStmt, sParseError, GlobalCollation() ) || dStmt.GetLength()!=1
@@ -128,10 +104,10 @@ static bool ReadQueuedChanges ( const CSphString & sTable, CSphVector<QueuedChan
 			QueuedChange_t & tChange = dChanges.Add();
 			tChange.m_iCreated = tMatch.GetAttr ( pCreated->m_tLocator );
 			tChange.m_iId = tMatch.GetAttr ( pId->m_tLocator );
-			tChange.m_sNode = GetRowString ( tRes.m_tSchema, tMatch, "node" );
-			tChange.m_sGroup = GetRowString ( tRes.m_tSchema, tMatch, "operation_group" );
+			tChange.m_sNode = tRow.GetStr ( "node" );
+			tChange.m_sGroup = tRow.GetStr ( "operation_group" );
 			tChange.m_bCreate = dStmt[0].m_eStmt==STMT_CREATE_TABLE;
-			tChange.m_bDone = GetRowString ( tRes.m_tSchema, tMatch, "status" )=="processed";
+			tChange.m_bDone = tRow.GetStr ( "status" )=="processed";
 			dCreates.Add ( dStmt[0].m_tCreateTable );
 		}
 		return true;
@@ -166,20 +142,14 @@ static bool ReadBuddyState ( CSphVector<BuddyState_t> & dState, CSphString & sEr
 	if ( !GetServed ( BUDDY_STATE_TABLE ) )
 		return true;
 
-	return SelectRows ( AllRowsQuery ( BUDDY_STATE_TABLE ), [&dState] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
+	return SelectRows ( AllRowsQuery ( BUDDY_STATE_TABLE, MAX_BUDDY_ROWS ), [&dState] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
 	{
-		const CSphColumnInfo * pValue = tRes.m_tSchema.GetAttr ( "value" );
 		for ( const CSphMatch & tMatch : dMatches )
 		{
+			const TableRow_t tRow { tRes.m_tSchema, tMatch };
 			BuddyState_t & tState = dState.Add();
-			tState.m_sKey = GetRowString ( tRes.m_tSchema, tMatch, "key" );
-			ByteBlob_t dValue = pValue ? tMatch.FetchAttrData ( pValue->m_tLocator, nullptr ) : ByteBlob_t { nullptr, 0 };
-			if ( !dValue.second )
-				continue;
-
-			JsonEscapedBuilder sJson;
-			sphJsonFormat ( sJson, dValue.first );
-			tState.m_sValue = sJson.cstr();
+			tState.m_sKey = tRow.GetStr ( "key" );
+			tState.m_sValue = tRow.GetJsonText ( "value" );
 		}
 		return true;
 	}, sError );
@@ -410,19 +380,7 @@ static CSphString DescribeWaited ( const StrVec_t & dView, const CSphVector<Shar
 
 
 // the takeover is tried again and again: what it waits for is said when that changes
-static bool IsNewReason ( const CSphString & sTable, const CSphString & sReason )
-{
-	static CSphMutex tLock;
-	static SmallStringHash_T<CSphString> hSaid;
-	ScopedMutex_t tGuard ( tLock );
-	const CSphString * pSaid = hSaid ( sTable );
-	if ( pSaid && *pSaid==sReason )
-		return false;
-
-	hSaid.Delete ( sTable );
-	hSaid.Add ( sReason, sTable );
-	return true;
-}
+static LastSaid_c g_tWaitReasons;
 
 
 static bool HasLayout ( const CSphString & sTable )
@@ -484,7 +442,7 @@ static bool TakeOverTable ( const CSphString & sCluster, const CSphString & sTab
 	if ( !PickCurrentRouting ( dKept, dListed, dPending, dRouted ) && bAllAnswered )
 	{
 		const CSphString sReason = DescribeRoutings ( sTable, dStates );
-		if ( IsNewReason ( sTable, sReason ) )
+		if ( g_tWaitReasons.IsNew ( sTable, sReason ) )
 			sphWarning ( "sharded table '%s': its nodes read its shards from different nodes, and it cannot be told which of them is right: %s. It is not taken over. Run DROP TABLE %s OPTION force=1 on each node which is wrong: its shard tables stay",
 				sTable.cstr(), sReason.cstr(), sTable.cstr() );
 		return false;
@@ -507,7 +465,7 @@ static bool TakeOverTable ( const CSphString & sCluster, const CSphString & sTab
 	if ( !bAllAnswered || !dWaited.IsEmpty() || !dReports.all_of ( [] ( const ShardReport_t & tReport ) { return tReport.m_bSynced; } ) )
 	{
 		const CSphString sReason = DescribeWaited ( dView, dReports, dStates, dWaited );
-		const bool bNewReason = IsNewReason ( sTable, sReason );
+		const bool bNewReason = g_tWaitReasons.IsNew ( sTable, sReason );
 		if ( bNewReason )
 			sphInfo ( "sharded table '%s': not taken over yet: %s", sTable.cstr(), sReason.cstr() );
 		if ( bAllAnswered )
@@ -530,7 +488,7 @@ static bool TakeOverTable ( const CSphString & sCluster, const CSphString & sTab
 		if ( !pCreate || !CreateQueuedTable ( sTable, *pCreate, dLayout, dSources, sError ) )
 		{
 			const CSphString sReason = sError.IsEmpty() ? DescribeOrphan ( sTable, dLayout ) : sError;
-			if ( IsNewReason ( sTable, sReason ) )
+			if ( g_tWaitReasons.IsNew ( sTable, sReason ) )
 				sphWarning ( "sharded table '%s' has shards, but no node to take the table from has it: it is not taken over. %s", sTable.cstr(), sReason.cstr() );
 			return false;
 		}
@@ -620,7 +578,7 @@ bool TakeOverClusterTables ( const CSphString & sCluster, const StrVec_t & dView
 		return true;
 
 	// a node which is away may have the only current copy of a shard
-	if ( !CheckClusterAllAlive ( sCluster, sError ) )
+	if ( !CheckClusterAllAlive ( sCluster, "take over", sError ) )
 	{
 		sphInfo ( "cluster '%s': the sharded tables of Buddy are taken over once every node is back: %s", sCluster.cstr(), sError.cstr() );
 		return true;

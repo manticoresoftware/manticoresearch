@@ -178,17 +178,8 @@ bool RecvState_c::SetFile ( int iFile, bool bRestart )
 
 	sphLogDebugRpl ( "switching disk file %s (%d>%d), restart %d", m_pMerge->m_dFilesNew[iFile].cstr(), m_iFile, iFile, (int)bRestart );
 	// there is a writer only on a restart, and what it wrote is kept: a writer which is dropped unclosed deletes its file
-	if ( m_pWriter )
-	{
-		m_pWriter->CloseFile();
-		if ( m_pWriter->IsError() )
-		{
-			TlsMsg::Err ( m_sError );
-			Close();
-			return false;
-		}
-	}
-	Close();
+	if ( !CloseKeepingFile() )
+		return false;
 	m_bFileRestarted = bRestart;
 	m_iFile = iFile;
 
@@ -270,17 +261,8 @@ WriteResult_e RecvState_c::CmdVerifyFile ( int iFile )
 	iFile = m_iFile; // Close will invalidate m_iFile
 	sphLogDebugRpl ( "verify disk file %s (%d)", GetFilename(), iFile );
 	// the file which is hashed below has to stay: close the writer before it is dropped
-	if ( m_pWriter )
-	{
-		m_pWriter->CloseFile();
-		if ( m_pWriter->IsError() )
-		{
-			TlsMsg::Err ( m_sError );
-			Close();
-			return WriteResult_e::WRITE_FAILED;
-		}
-	}
-	Close();
+	if ( !CloseKeepingFile() )
+		return WriteResult_e::WRITE_FAILED;
 
 	bool bVerifyOk = SyncSigVerify ( m_pMerge->m_dFilesNew[iFile], m_pMerge->m_dHashes[iFile] );
 	if ( bVerifyOk )
@@ -302,6 +284,22 @@ bool RecvState_c::VerifyHashWriter ()
 	const auto& tHashDonor = m_pMerge->m_dHashes[m_iFile];
 
 	return ( tHashWritten == tHashDonor ) || TlsMsg::Err ( "%s sha1 does not match, expected %s, got %s", m_pWriter->GetFilename().cstr(), BinToHex ( tHashDonor ).cstr(), BinToHex ( tHashWritten ).cstr() );
+}
+
+bool RecvState_c::CloseKeepingFile()
+{
+	if ( m_pWriter )
+	{
+		m_pWriter->CloseFile();
+		if ( m_pWriter->IsError() )
+		{
+			TlsMsg::Err ( m_sError );
+			Close();
+			return false;
+		}
+	}
+	Close();
+	return true;
 }
 
 void RecvState_c::Close()

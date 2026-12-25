@@ -131,7 +131,7 @@ bool ExcludeDocuments ( const CSphString & sTable, const CSphString & sField, co
 	const auto dMatches = tSelect.Matches();
 	for ( const CSphMatch & tMatch : dMatches )
 	{
-		const CSphString sId = SphSprintf ( INT64_FMT, tSelect.GetInt ( tMatch, "id" ) );
+		const CSphString sId = SphSprintf ( UINT64_FMT, (uint64_t)tSelect.GetInt ( tMatch, "id" ) );
 		if ( !dExcluded.Contains ( sId ) )
 			dExcluded.Add ( sId );
 	}
@@ -220,7 +220,7 @@ void SetSearch ( ChatSelect_c & tSelect, const ChatVectorField_t & tField, const
 	tFilter.m_eType = SPH_FILTER_VALUES;
 	tFilter.m_bExclude = true;
 	for ( const CSphString & sId : dExcluded )
-		tFilter.m_dValues.Add ( strtoll ( sId.cstr(), nullptr, 10 ) );
+		tFilter.m_dValues.Add ( (SphAttr_t)strtoull ( sId.cstr(), nullptr, 10 ) );
 	tFilter.m_dValues.Uniq();
 }
 
@@ -252,6 +252,15 @@ static void AddSourceValue ( JsonEscapedBuilder & sJson, const CSphColumnInfo & 
 		sJson.NamedString ( szName, sValue.cstr() );
 		break;
 	}
+
+	case SPH_ATTR_BIGINT:
+		// a document id is unsigned, as SELECT shows it
+		if ( tColumn.m_sName==sphGetDocidName() )
+		{
+			sJson.NamedVal ( szName, (uint64_t)tMatch.GetAttr ( tColumn.m_tLocator ) );
+			break;
+		}
+		[[fallthrough]];
 
 	default:
 		JsonObjAddAttr ( sJson, tColumn.m_eAttrType, szName, tMatch, tColumn.m_tLocator );
@@ -350,7 +359,7 @@ CSphString MakeContext ( ChatSelect_c & tSelect, const StrVec_t & dSources, int 
 	for ( const CSphMatch & tMatch : dMatches )
 	{
 		ChatDocument_t dDocument;
-		dDocument.Add ( { "id", SphSprintf ( INT64_FMT, tSelect.GetInt ( tMatch, "id" ) ) } );
+		dDocument.Add ( { "id", SphSprintf ( UINT64_FMT, (uint64_t)tSelect.GetInt ( tMatch, "id" ) ) } );
 		for ( const CSphString & sColumn : dSources )
 		{
 			// only text goes into the context

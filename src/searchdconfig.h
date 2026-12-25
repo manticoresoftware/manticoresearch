@@ -119,6 +119,7 @@ extern Threads::Coro::Mutex_c g_tClusterAssignLock;
 
 bool		CheckCreateTableSettings ( const CreateTableSettings_t & tCreateTable, CSphString & sError );
 bool		CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bNameQuoted, CSphString & sError );
+bool		CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError );
 struct DistributedIndex_t;
 IndexDescDistr_t GetDistributedDesc ( const DistributedIndex_t & tDist );
 
@@ -156,16 +157,19 @@ void		RemoveConfigIndex ( const CSphString & sIndex );
 IndexType_e	GetDaemonConfigType ( const CSphString & sIndex );
 /// remove the files and the directory of a table, its meta file last
 bool		DeleteTableDirFiles ( const CSphString & sDir, CSphString & sError );
-/// write sFile through a temporary file, so that after a crash it is either whole or as it was
 /// the file which describes a sharded table, as another node needs it
 bool		ReadShardMetaFile ( const ShardIndex_c & tShard, CSphString & sMeta, CSphString & sError );
 
 /// the directory of a table made with pLayouts and without bSaveConfig stays: the config has the table now
 void		KeepTableDir ( const CSphString & sIndex );
 
+/// where the meta of a sharded table of this name is kept
+CSphString	GetShardMetaPath ( const CSphString & sTable );
+
 /// fills tShard from the meta which another node sent, and keeps the meta; the parts are left empty
 bool		LoadSentShardMeta ( const CSphString & sIndex, const CSphString & sMeta, ShardIndex_c & tShard, CSphString & sError );
 
+/// write sFile through a temporary file, so that after a crash it is either whole or as it was
 bool		WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CSphString & sError );
 bool		DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning=nullptr, bool bSaveConfig=true );
 /// local tables whose live files IMPORT TABLE would take from this path

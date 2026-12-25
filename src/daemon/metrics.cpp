@@ -260,21 +260,6 @@ const char * MetricValue ( const char * szValue )
 	return IsMetricNumber ( szValue ) ? szValue : "0";
 }
 
-/// appends name="value" to a label list
-void AddMetricLabel ( StringBuilder_c & sLabels, const char * szName, const char * szValue )
-{
-	sLabels << ( sLabels.IsEmpty() ? "" : ", " ) << szName << "=\"";
-	for ( const char * p = szValue; *p; ++p )
-		switch ( *p )
-		{
-		case '\\': sLabels << "\\\\"; break;
-		case '"': sLabels << "\\\""; break;
-		case '\n': sLabels << "\\n"; break;
-		default: sLabels.AppendRawChunk ( { p, 1 } );
-		}
-	sLabels << "\"";
-}
-
 
 class Metrics_c
 {
@@ -691,6 +676,20 @@ void CollectFileMetrics ( Metrics_c & tMetrics, const VecTraits_T<MetricsTable_t
 }
 
 } // namespace
+
+void AddMetricLabel ( StringBuilder_c & sLabels, const char * szName, const char * szValue )
+{
+	sLabels << ( sLabels.IsEmpty() ? "" : ", " ) << szName << "=\"";
+	for ( const char * p = szValue; *p; ++p )
+		switch ( *p )
+		{
+		case '\\': sLabels << "\\\\"; break;
+		case '"': sLabels << "\\\""; break;
+		case '\n': sLabels << "\\n"; break;
+		default: sLabels.AppendRawChunk ( { p, 1 } );
+		}
+	sLabels << "\"";
+}
 
 
 void BuildMetrics ( StringBuilder_c & sReply )

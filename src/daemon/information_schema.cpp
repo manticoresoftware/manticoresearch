@@ -11,6 +11,7 @@
 #include "information_schema.h"
 
 #include "show_mysql.h"
+#include "sphinxfilter.h"
 
 struct SchemaColumn_t
 {
@@ -257,8 +258,9 @@ static void PrepareSchemaQuery ( CSphQuery & tQuery, const SchemaTable_t & tTabl
 	{
 		// LIKE is the expression regex(column,'pattern'): only the column can have an alias, the pattern has its own dots
 		const char * szName = tFilter.m_sAttrName.scstr();
-		const int iColumn = tFilter.m_sAttrName.Begins ( "regex(" ) ? 6 : 0;
-		const int iEnd = iColumn ? int ( strchr ( szName, ',' ) - szName ) : tFilter.m_sAttrName.Length();
+		const Str_t tLikeColumn = GetLikeColumn ( tFilter.m_sAttrName );
+		const int iColumn = tLikeColumn.first ? int ( tLikeColumn.first-szName ) : 0;
+		const int iEnd = tLikeColumn.first ? iColumn+tLikeColumn.second : tFilter.m_sAttrName.Length();
 		int iDot = iEnd-1;
 		while ( iDot>=iColumn && szName[iDot]!='.' )
 			--iDot;
@@ -291,15 +293,15 @@ static CSphString TypedName ( const CSphString & sSelect, const CSphString & sNa
 // MySQL clients probe tables which Manticore has nothing to put in, and they must not fail there.
 // So the rows are not there, and only the names of the requested columns matter: nothing else of the query
 // is evaluated, as it may use functions which we do not have
-static std::vector<CSphString> PrepareProbeQuery ( CSphQuery & tQuery, const SchemaTable_t & tTable )
+static StrVec_t PrepareProbeQuery ( CSphQuery & tQuery, const SchemaTable_t & tTable )
 {
-	std::vector<CSphString> dColumns;
+	StrVec_t dColumns;
 	CSphVector<CSphQueryItem> dItems;
 	auto fnAddColumn = [&dColumns, &dItems] ( CSphString sName )
 	{
 		CSphString sColumn;
-		sColumn.SetSprintf ( "c%d", (int)dColumns.size() );
-		dColumns.push_back ( sColumn );
+		sColumn.SetSprintf ( "c%d", dColumns.GetLength() );
+		dColumns.Add ( sColumn );
 
 		CSphQueryItem & tItem = dItems.Add();
 		tItem.m_sExpr = std::move ( sColumn );
@@ -329,7 +331,7 @@ static std::vector<CSphString> PrepareProbeQuery ( CSphQuery & tQuery, const Sch
 }
 
 
-static void FeedProbeTable ( RowBuffer_i & tOut, const std::vector<CSphString> & dColumns )
+static void FeedProbeTable ( RowBuffer_i & tOut, const StrVec_t & dColumns )
 {
 	tOut.HeadBegin();
 	for ( const auto & sColumn : dColumns )

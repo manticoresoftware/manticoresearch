@@ -46,6 +46,27 @@ MYSQL_PWD=userpass1 mysql -uu -h0 -P9306 -e "CREATE MATERIALIZED VIEW v TO d AS 
 ––– output –––
 0
 ––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'w' IDENTIFIED BY 'userpass2'" 2>&1 | wc -l >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON source/S TO 'w'; GRANT read ON materialized view/V TO 'w'" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=userpass2 mysql -uw -h0 -P9306 -e "SHOW SOURCE s; SHOW MATERIALIZED VIEW v" 2>&1 >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "REVOKE read ON source/S FROM 'w'" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=userpass2 mysql -uw -h0 -P9306 -e "SHOW SOURCE s" 2>&1 >/dev/null; echo $?
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'w'
+1
+––– input –––
 timeout 30 searchd --stopwait > /dev/null; echo $?
 ––– output –––
 0

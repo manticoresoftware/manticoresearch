@@ -16,7 +16,6 @@
 #include "threadutils.h"
 
 #include <atomic>
-#include <functional>
 
 class RowBuffer_i;
 
@@ -126,8 +125,6 @@ CSphString KafkaJsonText ( const JsonObj_c & tValue );
 // converts a value of a view result to the type of the destination column
 void ConvertKafkaValue ( SqlInsert_t & tValue, ESphAttr eType );
 
-// calls fnRead with the found rows, if there are any
-bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t &, const VecTraits_T<CSphMatch> & )> & fnRead, CSphString & sError );
 // writes rows given as a JSON array of documents
 bool ReplaceDocs ( const CSphString & sTable, const JsonObj_c & tDocs, CSphString & sError );
 bool TruncateTable ( const CSphString & sTable, CSphString & sError );

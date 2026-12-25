@@ -10,10 +10,8 @@
 
 #include "sharding_show.h"
 
-#include "client_session.h"
 #include "searchdha.h"
 #include "searchdsql.h"
-#include "auth/auth.h"
 #include "auth/auth_perms.h"
 #include "replication/configuration.h"
 #include "sharding_cluster.h"
@@ -23,6 +21,20 @@ struct LocalShardedTable_t
 {
 	CSphString		m_sName;
 	CSphVector<int>	m_dShards;
+};
+
+
+// one row of SHOW SHARDING STATUS
+struct ShardStatusRow_t
+{
+	CSphString		m_sTable;
+	int				m_iShard = 0;
+	CSphString		m_sNode;
+	const char *	m_szStatus = "";
+	CSphString		m_sCluster;
+	CSphString		m_sReplicationCluster;
+	int				m_iReplicas = 0;
+	const char *	m_szReplicaStatus = "";
 };
 
 
@@ -48,15 +60,9 @@ static CSphVector<LocalShardedTable_t> GetLocalShardedTables()
 // as SHOW TABLES, list what the user can read
 static CSphVector<LocalShardedTable_t> GetVisibleShardedTables()
 {
-	CSphVector<LocalShardedTable_t> dTables = GetLocalShardedTables();
-	if ( !IsAuthEnabled() )
-		return dTables;
-
-	CSphString sUser = session::GetUser();
 	CSphVector<LocalShardedTable_t> dVisible;
-	CSphString sError;
-	for ( const auto & tTable : dTables )
-		if ( CheckPerms ( sUser, AuthAction_e::READ, tTable.m_sName, false, sError ) )
+	for ( const auto & tTable : GetLocalShardedTables() )
+		if ( CanReadTable ( tTable.m_sName ) )
 			dVisible.Add ( tTable );
 
 	return dVisible;
@@ -67,13 +73,11 @@ static CSphVector<LocalShardedTable_t> GetVisibleShardedTables()
 static CSphVector<std::pair<CSphString, cDistributedIndexRefPtr_t>> GetVisibleClusterTables()
 {
 	CSphVector<std::pair<CSphString, cDistributedIndexRefPtr_t>> dTables;
-	CSphString sUser = session::GetUser();
-	CSphString sError;
 	auto pDistributed = g_pDistIndexes->GetHash();
 	for ( const auto & tIt : *pDistributed )
 	{
 		const ShardIndex_c * pShard = AsShard ( tIt.second.Ptr() );
-		if ( pShard && !pShard->m_sCluster.IsEmpty() && ( !IsAuthEnabled() || CheckPerms ( sUser, AuthAction_e::READ, tIt.first, false, sError ) ) )
+		if ( pShard && !pShard->m_sCluster.IsEmpty() && CanReadTable ( tIt.first ) )
 			dTables.Add ( { tIt.first, tIt.second } );
 	}
 
@@ -95,6 +99,66 @@ static void AddLocalShardRows ( const LocalShardedTable_t & tTable, CSphVector<S
 		tRow.m_szStatus = bServed ? "active" : "inactive";
 		tRow.m_iReplicas = 1;
 		tRow.m_szReplicaStatus = bServed ? "ok" : "broken";
+	}
+}
+
+
+// rows of a sharded table of a cluster; asks the nodes which of its shards they serve
+static void AddClusterShardRows ( const CSphString & sTable, const ShardIndex_c & tShard, CSphVector<ShardStatusRow_t> & dRows )
+{
+	// a table which is only prepared has no layout yet
+	bool bPending = tShard.m_dLayout.IsEmpty();
+	const ShardLayout_t & dLayout = GetPlacedLayout ( tShard );
+
+	StrVec_t dView = GetShardingNodes ( tShard.m_sCluster );
+	StrVec_t dAsked;
+	for ( const auto & tNode : dLayout )
+		if ( dView.Contains ( tNode.m_sNode ) )
+			dAsked.Add ( tNode.m_sNode );
+
+	CSphVector<ShardReport_t> dReports = AskShardNodes ( tShard.m_sCluster, sTable, GetShardCount ( dLayout ), dAsked );
+	CSphVector<StrVec_t> dHolders = GetShardHolders ( dLayout );
+
+	// a copy of a shard with replicas takes writes only through a cluster which is synced
+	auto fnServes = [&dReports, &dHolders] ( const CSphString & sNode, int iShard )
+	{
+		return dReports.any_of ( [&] ( const ShardReport_t & tReport )
+		{
+			const ShardNodeState_t & tState = tReport.m_tState;
+			return tState.m_sNode==sNode && tState.m_dCopies.any_of ( [&] ( const ShardCopy_t & tCopy )
+			{
+				return tCopy.m_iShard==iShard && ( ( tCopy.m_sCluster.IsEmpty() && dHolders[iShard].GetLength()==1 )
+					|| tState.m_dClusters.any_of ( [&tCopy] ( const ShardClusterState_t & tCluster ) { return tCluster.m_sName==tCopy.m_sCluster && tCluster.m_bSynced; } ) );
+			});
+		});
+	};
+
+	// a node which answered and has no table of the shard
+	auto fnLacks = [&dReports] ( const CSphString & sNode, int iShard )
+	{
+		return dReports.any_of ( [&] ( const ShardReport_t & tReport )
+		{
+			return tReport.m_tState.m_sNode==sNode && !tReport.m_tState.m_dCopies.any_of ( [iShard] ( const ShardCopy_t & tCopy ) { return tCopy.m_iShard==iShard; } );
+		});
+	};
+
+	ARRAY_FOREACH ( iShard, dHolders )
+	{
+		const StrVec_t & dNodes = dHolders[iShard];
+		int iServing = dNodes.count_of ( [&] ( const CSphString & sNode ) { return fnServes ( sNode, iShard ); } );
+		CSphString sReplicationCluster = ShardClusterName ( dNodes );
+		for ( const auto & sNode : dNodes )
+		{
+			ShardStatusRow_t & tRow = dRows.Add();
+			tRow.m_sTable = sTable;
+			tRow.m_iShard = iShard;
+			tRow.m_sNode = sNode;
+			tRow.m_szStatus = bPending ? "pending" : ( fnLacks ( sNode, iShard ) ? "missing" : ( fnServes ( sNode, iShard ) ? "active" : "inactive" ) );
+			tRow.m_sCluster = tShard.m_sCluster;
+			tRow.m_sReplicationCluster = sReplicationCluster;
+			tRow.m_iReplicas = dNodes.GetLength();
+			tRow.m_szReplicaStatus = iServing==dNodes.GetLength() ? "ok" : ( iServing ? "degraded" : "broken" );
+		}
 	}
 }
 
@@ -199,34 +263,28 @@ static void FeedShardingTable ( RowBuffer_i & tOut )
 	if ( !tOut.HeadEnd() )
 		return;
 
-	for ( const auto & tTable : GetVisibleShardedTables() )
+	auto fnRow = [&tOut] ( const CSphString & sCluster, const CSphString & sNode, const CSphString & sTable, const CSphVector<int> & dShards )
 	{
 		StringBuilder_c sShards ( "," );
-		for ( int iShard : tTable.m_dShards )
+		for ( int iShard : dShards )
 			sShards << iShard;
 
-		tOut.PutString ( "" );
-		tOut.PutString ( szIncomingProto() );
-		tOut.PutString ( tTable.m_sName );
+		tOut.PutString ( sCluster );
+		tOut.PutString ( sNode );
+		tOut.PutString ( sTable );
 		tOut.PutString ( sShards.cstr() );
-		if ( !tOut.Commit() )
+		return tOut.Commit();
+	};
+
+	for ( const auto & tTable : GetVisibleShardedTables() )
+		if ( !fnRow ( "", szIncomingProto(), tTable.m_sName, tTable.m_dShards ) )
 			return;
-	}
 
 	for ( const auto & [sTable, pDist] : GetVisibleClusterTables() )
 		for ( const auto & tNode : AsShard ( pDist.Ptr() )->m_dLayout )
-		{
-			StringBuilder_c sShards ( "," );
-			for ( int iShard : tNode.m_dShards )
-				sShards << iShard;
-
-			tOut.PutString ( pDist->m_sCluster );
-			tOut.PutString ( tNode.m_sNode );
-			tOut.PutString ( sTable );
-			tOut.PutString ( sShards.cstr() );
-			if ( !tOut.Commit() )
+			if ( !fnRow ( pDist->m_sCluster, tNode.m_sNode, sTable, tNode.m_dShards ) )
 				return;
-		}
+
 	tOut.Eof();
 }
 

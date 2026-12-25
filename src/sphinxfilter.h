@@ -124,6 +124,12 @@ struct FilterNumber_t
 	float	m_fValue;
 };
 
+/// LIKE is the filter regex(column,'pattern'), and this is how its name starts
+inline constexpr const char * LIKE_FILTER_PREFIX = "regex(";
+
+/// the column of such a filter; {nullptr,0} for any other filter
+Str_t GetLikeColumn ( const CSphString & sFilterName );
+
 /// parse a number written as text, as in col='1'
 bool ParseFilterNumber ( const char * szValue, FilterNumber_t & tNumber );
 

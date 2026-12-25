@@ -12,6 +12,7 @@
 #include "fuzzy.h"
 #include "suggest.h"
 
+#include "sphinxint.h"
 #include "sphinxjson.h"
 #include "sphinxutils.h"
 
@@ -32,11 +33,10 @@ struct Candidate_t
 };
 
 
-// bigrams of the dictionary join their words with this byte
 static CSphString SplitBigram ( CSphString sWord )
 {
 	for ( char * p = const_cast<char *> ( sWord.cstr() ); p && *p; ++p )
-		if ( *p=='\3' )
+		if ( *p==MAGIC_WORD_BIGRAM )
 			*p = ' ';
 	return sWord;
 }
@@ -429,9 +429,7 @@ bool Autocomplete ( const AutocompleteArgs_t & tArgs, StrVec_t & dRes, CSphStrin
 		return false;
 
 	StrVec_t dPhrases;
-	if ( tArgs.m_tFuzzy.m_dLayouts.IsEmpty() )
-		dPhrases.Add ( tArgs.m_sQuery );
-	else if ( !CombineLayouts ( tArgs.m_sQuery, tArgs.m_tFuzzy.m_dLayouts, dPhrases, sError ) )
+	if ( !CombineLayouts ( tArgs.m_sQuery, tArgs.m_tFuzzy.m_dLayouts, dPhrases, sError ) )
 		return false;
 
 	const int iQueryLen = sphUTF8Len ( tArgs.m_sQuery.cstr() );
@@ -507,6 +505,27 @@ void SendAutocompleteResult ( const StrVec_t & dRes, RowBuffer_i & tOut )
 }
 
 
+// sets one of the options which hold a number or a flag; false for another name
+static bool SetAutocompleteOption ( const CSphString & sName, int iValue, bool bValue, AutocompleteArgs_t & tArgs )
+{
+	if ( sName=="fuzziness" )
+		tArgs.m_iFuzziness = iValue;
+	else if ( sName=="expansion_len" )
+		tArgs.m_iExpansionLen = iValue;
+	else if ( sName=="prepend" )
+		tArgs.m_bPrepend = bValue;
+	else if ( sName=="append" )
+		tArgs.m_bAppend = bValue;
+	else if ( sName=="preserve" )
+		tArgs.m_tFuzzy.m_bPreserve = bValue;
+	else if ( sName=="force_bigrams" )
+		tArgs.m_tFuzzy.m_bForceBigrams = bValue;
+	else
+		return false;
+	return true;
+}
+
+
 static bool ParseCallArgs ( const SqlStmt_t & tStmt, AutocompleteArgs_t & tArgs, CSphString & sError )
 {
 	const auto & dArgs = tStmt.m_dInsertValues;
@@ -533,30 +552,20 @@ static bool ParseCallArgs ( const SqlStmt_t & tStmt, AutocompleteArgs_t & tArgs,
 		const int iValue = bString ? atoi ( tValue.m_sVal.scstr() ) : (int)tValue.GetValueInt();
 		const bool bValue = bString ? !tValue.m_sVal.IsEmpty() && tValue.m_sVal!="0" : iValue!=0;
 
-		if ( sOpt=="fuzziness" )
-			tArgs.m_iFuzziness = iValue;
-		else if ( sOpt=="expansion_len" )
-			tArgs.m_iExpansionLen = iValue;
-		else if ( sOpt=="prepend" )
-			tArgs.m_bPrepend = bValue;
-		else if ( sOpt=="append" )
-			tArgs.m_bAppend = bValue;
-		else if ( sOpt=="preserve" )
-			tArgs.m_tFuzzy.m_bPreserve = bValue;
-		else if ( sOpt=="force_bigrams" )
-			tArgs.m_tFuzzy.m_bForceBigrams = bValue;
-		else if ( sOpt=="layouts" )
-		{
-			CSphString sLayouts = tValue.m_sVal;
-			if ( !bString )
-				sLayouts.SetSprintf ( "%d", iValue );
-			if ( !ParseKeyboardLayouts ( sLayouts, tArgs.m_tFuzzy.m_dLayouts, sError ) )
-				return false;
-		} else
+		if ( SetAutocompleteOption ( sOpt, iValue, bValue, tArgs ) )
+			continue;
+
+		if ( sOpt!="layouts" )
 		{
 			sError.SetSprintf ( "Unknown option '%s'", sOpt.cstr() );
 			return false;
 		}
+
+		CSphString sLayouts = tValue.m_sVal;
+		if ( !bString )
+			sLayouts.SetSprintf ( "%d", iValue );
+		if ( !ParseKeyboardLayouts ( sLayouts, tArgs.m_tFuzzy.m_dLayouts, sError ) )
+			return false;
 	}
 	return true;
 }
@@ -586,19 +595,7 @@ static bool ParseJsonArgOption ( const JsonObj_c & tOption, AutocompleteArgs_t &
 	const int iValue = tOption.IsStr() ? atoi ( tOption.SzVal() ) : ( tOption.IsNum() ? (int)tOption.DblVal() : (int)tOption.BoolVal() );
 	const bool bValue = tOption.IsStr() ? !tOption.StrVal().IsEmpty() && tOption.StrVal()!="0" : iValue!=0;
 
-	if ( sName=="fuzziness" )
-		tArgs.m_iFuzziness = iValue;
-	else if ( sName=="expansion_len" )
-		tArgs.m_iExpansionLen = iValue;
-	else if ( sName=="prepend" )
-		tArgs.m_bPrepend = bValue;
-	else if ( sName=="append" )
-		tArgs.m_bAppend = bValue;
-	else if ( sName=="preserve" )
-		tArgs.m_tFuzzy.m_bPreserve = bValue;
-	else if ( sName=="force_bigrams" )
-		tArgs.m_tFuzzy.m_bForceBigrams = bValue;
-	else if ( sName=="layouts" )
+	if ( !SetAutocompleteOption ( sName, iValue, bValue, tArgs ) && sName=="layouts" )
 		return ParseKeyboardLayouts ( tOption, tArgs.m_tFuzzy.m_dLayouts, sError );
 	return true;
 }

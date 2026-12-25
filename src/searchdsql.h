@@ -501,7 +501,6 @@ public:
 	void			SetIndex ( const SqlNode_t& tNode ) const;
 	void			SetIndex ( const CSphString& sIndex ) const;
 	void			SetListPosition ( const SqlNode_t& tNode ) const;
-	void 			Comment ( const SqlNode_t& tNode ) const;
 	int				AddMvaVec () noexcept;
 	AttrValueVec_t&	GetMvaVec (int iIdx) const noexcept;
 	AttrValues_p	CloneMvaVecPtr ( int iIdx ) const noexcept;
@@ -533,6 +532,8 @@ private:
 bool	sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString & sError, ESphCollation eCollation );
 bool	PercolateParseFilters ( const char * sFilters, ESphCollation eCollation, const CSphSchema & tSchema, CSphVector<CSphFilterSettings> & dFilters, CSphVector<FilterTreeItem_t> & dFilterTree, CSphString & sError );
 void	SqlParser_SplitClusterIndex ( CSphString & sIndex, CSphString * pCluster );
+/// whether strings of a filter on this attribute compare with numeric attributes as numbers
+bool	IsNumberStringsFilter ( const CSphQuery & tQuery, const CSphString & sAttrName );
 void	InitParserOption();
 bool	FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQuery, CSphString & sSettings );
 

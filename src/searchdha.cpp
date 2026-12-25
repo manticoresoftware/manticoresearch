@@ -47,6 +47,12 @@ int				g_iPersistentPoolSize	= 0;
 
 static auto& g_iTFO = sphGetTFO ();
 
+/// errors in a row after which a host counts as dead
+static constexpr int AGENT_DEAD_ERRORS_A_ROW = 3;
+
+/// how long a silent host is left alone after the last error: without pings only a query finds out that it is back
+static constexpr int64_t SILENT_RETRY_US = 10000000;
+
 CSphString HostDesc_t::GetMyUrl() const
 {
 	CSphString sName;

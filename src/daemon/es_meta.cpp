@@ -9,14 +9,13 @@
 //
 
 #include "es_compat.h"
+#include "auth/auth_perms.h"
 #include "searchdconfig.h"
 #include "indexsettings.h"
 #include "knnmisc.h"
 #include "searchdsql.h"
 #include "searchdha.h"
 #include "attribute.h"
-#include "sphinxjsonquery.h"
-#include "search_handler.h"
 #include "sphinxutils.h"
 #include "sphinxrt.h"
 #include "secondaryindex.h"
@@ -73,7 +72,6 @@ void AddEsNodeListener ( const ListenerDesc_t & tDesc )
 //////////////////////////////////////////////////////////////////////////
 // fixed replies
 
-// keys are reordered and reformatted as clients expect them
 static EsReply_t EsStored ( const char * szJson )
 {
 	// sent as written: parsing would change how its numbers are printed
@@ -179,7 +177,7 @@ static StrVec_t GetEsTables ( const CSphString & sPattern )
 	for ( const auto & tIt : *hDistr )
 		Add ( tIt.first );
 
-	dRes.Sort ( Lesser ( [] ( const CSphString & a, const CSphString & b ) { return strcmp ( a.cstr(), b.cstr() )<0; } ) );
+	dRes.Sort();
 	return dRes;
 }
 
@@ -325,30 +323,15 @@ static bool AddEsMembers ( const CSphString & sTable, const StrVec_t & dJson, co
 		dSource.push_back ( sAttr.cstr() );
 
 	const std::string sRequest = EsJson_t ( { { "table", sTable.cstr() }, { "limit", iDocuments }, { "_source", dSource } } ).dump();
-	ParsedJsonQuery_t tParsed;
-	tParsed.m_tQuery.m_eQueryType = QUERY_JSON;
-	tParsed.m_tQuery.m_sRawQuery = sRequest.c_str();
-	if ( !sphParseJsonQuery ( JsonObj_c ( sRequest.c_str() ), tParsed ) )
-	{
-		sError = TlsMsg::szError();
-		return false;
-	}
+	CSphFilterSettings tNotNull;
+	tNotNull.m_sAttrName = sMember;
+	tNotNull.m_eType = SPH_FILTER_NULL;
+	tNotNull.m_bIsNull = false;
 
-	tParsed.m_tQuery.m_iCutoff = iDocuments;
-	if ( !sMember.IsEmpty() )
-	{
-		CSphFilterSettings & tFilter = tParsed.m_tQuery.m_dFilters.Add();
-		tFilter.m_sAttrName = sMember;
-		tFilter.m_eType = SPH_FILTER_NULL;
-		tFilter.m_bIsNull = false;
-	}
-
-	auto tHandler = CreateMsearchHandler ( sphCreateJsonQueryParser(), QUERY_JSON, tParsed, sError );
-	if ( !sError.IsEmpty() )
+	CSphString sReply;
+	if ( !RunEsSearch ( sRequest, sReply, sError, sMember.IsEmpty() ? nullptr : &tNotNull, iDocuments ) )
 		return false;
 
-	tHandler.RunQueries();
-	const CSphString sReply = sphEncodeResultJson ( tHandler.m_dAggrResults, tParsed.m_tQuery, nullptr, ResultSetFormat_e::MntSearch );
 	EsJson_t tReply = EsJson_t::parse ( sReply.cstr(), nullptr, false );
 	if ( tReply.is_discarded() )
 	{
@@ -458,10 +441,12 @@ static bool AddEsTableCaps ( const CSphString & sTable, const StrVec_t & dReques
 	// the index keeps an object or a boolean as a number, so the type comes from a document;
 	// a member that can't be looked up, for example with a quote in its name, is left out
 	int iLookups = 0;
-	CSphString sLookupError;
 	for ( const CSphString & sMember : GetEsIndexedMembers ( pServed, dJson ) )
 		if ( !hFields.count ( EsMemberName ( sMember ) ) && iLookups++<ES_CAPS_LOOKUPS )
+		{
+			CSphString sLookupError; // of its own: an error which is left set fails the next search
 			AddEsMembers ( sTable, dJson, sMember, 1, hFields, sLookupError );
+		}
 
 	for ( const auto & tField : hFields )
 	{
@@ -568,13 +553,6 @@ static const EsType_t g_dEsTypes[] =
 	{ "text", SPH_ATTR_NONE }, { "match_only_text", SPH_ATTR_NONE }, { "version", SPH_ATTR_STRING }
 };
 
-static void AddEsField ( CreateTableSettings_t & tSettings, const CSphString & sName, DWORD uFlags )
-{
-	auto & tField = tSettings.m_dFields.Add();
-	tField.m_sName = sName;
-	tField.m_uFieldFlags = uFlags;
-}
-
 static bool SetEsKnn ( const EsJson_t & tColumn, CreateTableAttr_t & tAttr, CSphString & sError )
 {
 	if ( !tColumn.contains ( "dimension" ) || !tColumn["dimension"].is_number_integer() )
@@ -640,10 +618,10 @@ static bool AddEsColumn ( const std::string & sColumn, const EsJson_t & tColumn,
 	// a text with a 'keyword' sub-field is filtered and sorted as well as searched
 	const bool bKeywordText = ( sType=="text" || sType=="match_only_text" || sType=="search_as_you_type" ) && tColumn.contains ( "fields" ) && tColumn["fields"].contains ( "keyword" );
 	if ( bKeywordText )
-		AddEsField ( tSettings, sName, CSphColumnInfo::FIELD_INDEXED );
+		tSettings.AddField ( sName, CSphColumnInfo::FIELD_INDEXED );
 	else if ( eAttr==SPH_ATTR_NONE )
 	{
-		AddEsField ( tSettings, sName, CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED );
+		tSettings.AddField ( sName, CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED );
 		return true;
 	}
 

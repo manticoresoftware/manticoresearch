@@ -13,17 +13,8 @@
 #include "search_handler.h"
 #include "queuecreator.h"
 #include "sphinxfilter.h"
+#include "table_rows.h"
 #include "sphinxquery/xqparser.h"
-
-static CSphFilterSettings MakeDocIdFilter ( DocID_t tDocId, bool bExclude )
-{
-	CSphFilterSettings tFilter;
-	tFilter.m_sAttrName = sphGetDocidName();
-	tFilter.m_eType = SPH_FILTER_VALUES;
-	tFilter.m_bExclude = bExclude;
-	tFilter.m_dValues.Add ( tDocId );
-	return tFilter;
-}
 
 // dVec stays empty if there is no document or no vector in it
 static bool FetchDocVector ( const CSphString & sIndexes, const KnnSearchSettings_t & tKNN, CSphVector<float> & dVec, CSphString & sError )

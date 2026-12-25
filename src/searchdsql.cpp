@@ -226,23 +226,28 @@ CSphString SqlParserTraits_c::ToStringUnescape ( const SqlNode_t & tNode ) const
 
 static bool RouteToUser ( const char * szMessage, const char * pLastTokenStart );
 
-// the next word of a statement, after spaces and comments
-static Str_t NextWord ( const char *& sFrom, const char * sEnd )
+static const char * SkipSpacesAndComments ( const char * s, const char * sEnd )
 {
-	while ( sFrom<sEnd )
+	while ( s<sEnd )
 	{
-		if ( isspace ( (BYTE)*sFrom ) )
-			++sFrom;
-		else if ( sEnd-sFrom>1 && sFrom[0]=='/' && sFrom[1]=='*' )
+		if ( isspace ( (BYTE)*s ) )
+			++s;
+		else if ( sEnd-s>1 && s[0]=='/' && s[1]=='*' )
 		{
-			sFrom += 2;
-			while ( sEnd-sFrom>1 && ( sFrom[0]!='*' || sFrom[1]!='/' ) )
-				++sFrom;
-			sFrom = Min ( sFrom+2, sEnd );
+			s += 2;
+			while ( sEnd-s>1 && ( s[0]!='*' || s[1]!='/' ) )
+				++s;
+			s = Min ( s+2, sEnd );
 		} else
 			break;
 	}
+	return s;
+}
 
+// the next word of a statement, after spaces and comments
+static Str_t NextWord ( const char *& sFrom, const char * sEnd )
+{
+	sFrom = SkipSpacesAndComments ( sFrom, sEnd );
 	const char * sWord = sFrom;
 	while ( sFrom<sEnd && ( isalnum ( (BYTE)*sFrom ) || *sFrom=='_' ) )
 		++sFrom;
@@ -286,24 +291,7 @@ Str_t HideApiKeys ( Str_t sText, CSphString & sBuffer )
 	constexpr Str_t KEY { FROMS ( "api_key" ) };
 	const char * szText = sText.first;
 	const int iLen = sText.second;
-	// spaces and comments
-	auto fnSkipSpaces = [szText, iLen] ( int i )
-	{
-		while ( i<iLen )
-		{
-			if ( isspace ( (BYTE)szText[i] ) )
-				++i;
-			else if ( i+1<iLen && szText[i]=='/' && szText[i+1]=='*' )
-			{
-				i += 2;
-				while ( i+1<iLen && ( szText[i]!='*' || szText[i+1]!='/' ) )
-					++i;
-				i = Min ( i+2, iLen );
-			} else
-				break;
-		}
-		return i;
-	};
+	auto fnSkipSpaces = [szText, iLen] ( int i ) { return int ( SkipSpacesAndComments ( szText+i, szText+iLen ) - szText ); };
 
 	const bool bChat = IsChatStatement ( sText );
 	char * szCopy = nullptr;
@@ -413,11 +401,6 @@ void SqlParserTraits_c::SetListPosition ( const SqlNode_t& tNode ) const
 {
 	m_pStmt->m_iListStart = tNode.m_iStart;
 	m_pStmt->m_iListEnd = tNode.m_iEnd;
-}
-
-
-void SqlParserTraits_c::Comment ( const SqlNode_t& tNode ) const
-{
 }
 
 
@@ -2836,10 +2819,7 @@ CSphFilterSettings * SqlParser_c::AddFilter ( const SqlNode_t & tCol, ESphFilter
 	pFilter->m_sAttrName = sCol;
 	pFilter->m_eType = eType;
 	sphColumnToLowercase ( const_cast<char *>( pFilter->m_sAttrName.cstr() ) );
-	// attributes of a joined table keep the type check: a string compared with a number there stays an error (test_278)
-	CSphString sJoinPrefix;
-	sJoinPrefix.SetSprintf ( "%s.", m_pQuery->m_sJoinIdx.scstr() );
-	pFilter->m_bNumberStrings = m_pQuery->m_sJoinIdx.IsEmpty() || !pFilter->m_sAttrName.Begins ( sJoinPrefix.cstr() );
+	pFilter->m_bNumberStrings = IsNumberStringsFilter ( *m_pQuery, pFilter->m_sAttrName );
 	return pFilter;
 }
 
@@ -2969,7 +2949,7 @@ bool SqlParser_c::AddLikeFilter ( const SqlNode_t & tCol, const SqlNode_t & tPat
 	CSphString sRegex = LikeToRegex ( UnescapeLikePattern ( GetStrt ( tPattern ) ), bCaseSensitive );
 
 	EscapedStringBuilder_T<BaseQuotation_T<SqlQuotator_t>> sExpr;
-	sExpr << "regex(" << pFilter->m_sAttrName.cstr() << ",";
+	sExpr << LIKE_FILTER_PREFIX << pFilter->m_sAttrName.cstr() << ",";
 	sExpr.FixupSpacedAndAppendEscaped ( sRegex.cstr() );
 	sExpr << ")";
 	pFilter->m_sAttrName = sExpr.cstr();
@@ -4393,6 +4373,21 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 	}
 
 	return true;
+}
+
+
+bool IsNumberStringsFilter ( const CSphQuery & tQuery, const CSphString & sAttrName )
+{
+	if ( tQuery.m_eQueryType==QUERY_JSON )
+		return false;
+
+	if ( tQuery.m_sJoinIdx.IsEmpty() )
+		return true;
+
+	// attributes of a joined table keep the type check: a string compared with a number there stays an error (test_278)
+	CSphString sJoinPrefix;
+	sJoinPrefix.SetSprintf ( "%s.", tQuery.m_sJoinIdx.cstr() );
+	return !sAttrName.Begins ( sJoinPrefix.cstr() );
 }
 
 

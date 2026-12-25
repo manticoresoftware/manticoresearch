@@ -74,15 +74,14 @@ StrVec_t ClusterGetAllNodes ( const CSphString& sCluster );
 
 bool CheckClusterExists ( const CSphString & sCluster );
 
-// primary, synced and every configured member alive; else the error of DROP TABLE
-bool CheckClusterAllAlive ( const CSphString & sCluster, CSphString & sError );
+// primary, synced and every configured member alive; else an error which says "refusing to <szRefused>"
+bool CheckClusterAllAlive ( const CSphString & sCluster, const char * szRefused, CSphString & sError );
 
 // API addresses of the nodes which are in the cluster now
 StrVec_t ClusterGetViewApiNodes ( const CSphString & sCluster );
 
 struct ClusterStatus_t
 {
-	bool		m_bPrimary = false;
 	bool		m_bSynced = false;		// primary, and synced or donor
 	bool		m_bStarting = false;	// joining or receiving the state
 	int64_t		m_iOutOfPrimaryUs = 0;	// how long the node has been in no primary view

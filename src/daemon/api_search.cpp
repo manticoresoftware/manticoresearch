@@ -15,6 +15,7 @@
 
 #include "searchdaemon.h"
 #include "search_handler.h"
+#include "searchdsql.h"
 #include "logger.h"
 #include "attribute.h"
 
@@ -960,7 +961,7 @@ static void FixupQuerySettings ( CSphQuery & tQuery )
 	for ( auto & i : tQuery.m_dFilters )
 	{
 		i.m_dValues.Sort();
-		i.m_bNumberStrings = tQuery.m_eQueryType!=QUERY_JSON;
+		i.m_bNumberStrings = IsNumberStringsFilter ( tQuery, i.m_sAttrName );
 	}
 
 	if ( !tQuery.m_bHasOuter )

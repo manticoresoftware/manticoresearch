@@ -1546,6 +1546,10 @@ private:
 	ExtFiles_t		m_tJiebaDict;
 	StrVec_t		m_dCleanupFiles;
 
+	// in the order in which they are saved
+	static constexpr ExtFiles_t IndexSettingsContainer_c::* SAVED_EXT_FILES[EXT_FILE_SETS] = { &IndexSettingsContainer_c::m_tStopword,
+		&IndexSettingsContainer_c::m_tException, &IndexSettingsContainer_c::m_tWordform, &IndexSettingsContainer_c::m_tHitless, &IndexSettingsContainer_c::m_tJiebaDict };
+
 	CSphString		m_sError;
 	AttrEngine_e	m_eEngine = AttrEngine_e::DEFAULT;
 
@@ -2042,8 +2046,8 @@ void IndexSettingsContainer_c::Save ( MemoryWriter_c & tOut ) const
 	}
 
 	SaveArray ( dEntries, tOut );
-	for ( const ExtFiles_t * pFiles : { &m_tStopword, &m_tException, &m_tWordform, &m_tHitless, &m_tJiebaDict } )
-		SaveExtFiles ( *pFiles, tOut );
+	for ( auto pFiles : SAVED_EXT_FILES )
+		SaveExtFiles ( this->*pFiles, tOut );
 }
 
 void IndexSettingsContainer_c::Load ( MemoryReader_c & tIn )
@@ -2053,8 +2057,8 @@ void IndexSettingsContainer_c::Load ( MemoryReader_c & tIn )
 	for ( int i=0; i+1<dEntries.GetLength(); i+=2 )
 		Add ( dEntries[i], dEntries[i+1] );
 
-	for ( ExtFiles_t * pFiles : { &m_tStopword, &m_tException, &m_tWordform, &m_tHitless, &m_tJiebaDict } )
-		LoadExtFiles ( *pFiles, tIn );
+	for ( auto pFiles : SAVED_EXT_FILES )
+		LoadExtFiles ( this->*pFiles, tIn );
 }
 
 bool IndexSettingsContainer_c::Add ( const char * szName, const CSphString & sValue )

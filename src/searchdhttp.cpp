@@ -144,7 +144,7 @@ void HttpErrorReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, const char *
 	JsonObj_c tErr;
 	tErr.AddStr ( "error", szError );
 	CSphString sJsonError = tErr.AsString();
-
+	
 	HttpReplyTrait_t tReply { eCode, FromStr ( sJsonError ) };
 	HttpBuildReply ( tReply, dData );
 }
@@ -750,7 +750,7 @@ inline void HttpRequestParser_c::FinishParserUrl ()
 			--iPathLen;
 		}
 
-		// URL should be split fully to point to proper endpoint
+		// URL should be split fully to point to proper endpoint 
 		m_sEndpoint.SetBinary ( sPath, iPathLen );
 	} else
 	{
@@ -780,7 +780,7 @@ inline void HttpRequestParser_c::FinishParserUrl ()
 		const char * sPath = sData.first + tUri.field_data[UF_PATH].off;
 		int iPathLen = tUri.field_data[UF_PATH].len;
 
-		// URL should be split fully to point to proper endpoint
+		// URL should be split fully to point to proper endpoint 
 		sFullURL.SetBinary ( sPath, iPathLen );
 		m_hOptions.Add ( sFullURL, "full_url" );
 	} else
@@ -1228,7 +1228,7 @@ bool HttpHandler_c::CheckValid ( const ServedIndex_c* pServed, const CSphString&
 struct HttpOptionTrait_t
 {
 	const OptionsHash_t & m_tOptions;
-	explicit HttpOptionTrait_t ( const OptionsHash_t & tOptions )
+	explicit HttpOptionTrait_t ( const OptionsHash_t & tOptions ) 
 		: m_tOptions ( tOptions )
 	{}
 };
@@ -1519,7 +1519,7 @@ public:
 		AddDataColumn();
 		m_dBuf << iVal;
 	}
-
+	
 	void PutNumAsString ( DWORD uVal ) override
 	{
 		AddDataColumn();
@@ -1924,7 +1924,7 @@ protected:
 	const ResultSetFormat_e m_eFormat = ResultSetFormat_e::MntSearch;
 };
 
-static bool ProcessInsert ( SqlStmt_t & tStmt, DocID_t & tDocId, JsonObj_c & tResult, CSphString & sError, ResultSetFormat_e eFormat )
+bool ProcessInsert ( SqlStmt_t & tStmt, DocID_t & tDocId, JsonObj_c & tResult, CSphString & sError, ResultSetFormat_e eFormat )
 {
 	int iDocidPos = tStmt.m_dInsertSchema.GetFirst ( [] ( const CSphString & sName ) { return sName==sphGetDocidName(); } );
 
@@ -2121,7 +2121,7 @@ public:
 		}
 
 		SetQueryOptions ( m_tOptions, tStmt );
-
+		
 		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::WRITE, tStmt.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
 			return false;
 
@@ -3101,7 +3101,7 @@ void ProcessHttpJsonQuery ( const CSphString & sQuery, OptionsHash_t & hOptions,
 	http_method eReqType = HTTP_POST;
 
 	BlobStream_c tQuery ( sQuery );
-	// no need to issue authentification as it checked at the API interface
+	// no need to issue authentification as it checked at the API interface 
 	ProcessHttpQuery ( tQuery, hOptions, dResult, false, eReqType, true, false );
 }
 
@@ -3788,7 +3788,7 @@ static bool AddDocid ( SqlStmt_t & tStmt, BulkDoc_t & tDoc, CSphString & sError 
 			sError = "id has already been specified";
 			return false;
 		}
-
+		
 		SetEsBulkNumericDocid ( tDoc, tSrcDocid );
 		return true;
 	}
@@ -3989,7 +3989,7 @@ bool HttpHandlerEsBulk_c::Process()
 
 	CSphVector<Str_t> dLines;
 	SplitNdJson ( sBody, [&] ( const char * sLine, int iLen ) { dLines.Add ( Str_t ( sLine, iLen ) ); } );
-
+	
 	CSphString sError;
 	CSphVector<BulkDoc_t> dDocs;
 	dDocs.Reserve ( dLines.GetLength() / 2 );
@@ -4425,7 +4425,7 @@ bool HttpSetLogVerbosity ( const CSphString & sVal )
 		return false;
 
 	bool bOn = ( sVal.Ends ( "_1" ) || sVal.Ends ( "_on" ) );
-
+	
 	if ( sVal.Begins ( "http_bad_req" ) )
 		g_bLogBadHttpReq = bOn;
 	else
@@ -4472,7 +4472,7 @@ bool HttpTokenHandler_c::Process ()
 		sphHttpErrorReply ( m_dData, m_eHttpCode, m_sError.cstr() );
 		return false;
 	}
-
+	
 	StringBuilder_c tOut;
 	tOut.Sprintf ( R"( {"token":"%s"} )", sToken.cstr() );
 

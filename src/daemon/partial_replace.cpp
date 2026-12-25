@@ -20,6 +20,7 @@
 #include "sphinxjson.h"
 #include "sphinxutils.h"
 #include "sphinxquery/xqparser.h"
+#include "table_rows.h"
 #include <cmath>
 
 static constexpr int DOC_LOCKS = 64;
@@ -96,84 +97,6 @@ static StrVec_t GetColumns ( const CSphSchema & tSchema, const SqlStmt_t & tStmt
 	return dColumns;
 }
 
-template<typename T>
-static void SetMvaValue ( SqlInsert_t & tValue, ByteBlob_t dBlob )
-{
-	tValue.m_iType = SqlInsert_t::CONST_MVA;
-	tValue.m_pVals = new RefcountedVector_c<AttrValue_t>;
-	for ( T tElem : VecTraits_T<T> ( (T*)dBlob.first, dBlob.second / sizeof(T) ) )
-		tValue.m_pVals->Add ( { (int64_t)tElem, (float)tElem, std::is_floating_point<T>::value } );
-}
-
-// turn the value of a found document back into an insert value
-static bool MakeInsertValue ( const CSphMatch & tMatch, const CSphColumnInfo & tColumn, SqlInsert_t & tValue, CSphString & sError )
-{
-	const SphAttr_t tAttr = tMatch.GetAttr ( tColumn.m_tLocator );
-	switch ( tColumn.m_eAttrType )
-	{
-	case SPH_ATTR_INTEGER:
-	case SPH_ATTR_BOOL:
-	case SPH_ATTR_BIGINT:
-	case SPH_ATTR_TIMESTAMP:
-		tValue.m_iType = SqlInsert_t::CONST_INT;
-		tValue.SetValueInt ( (int64_t)tAttr );
-		return true;
-
-	case SPH_ATTR_FLOAT:
-		tValue.m_iType = SqlInsert_t::CONST_FLOAT;
-		tValue.m_fVal = tMatch.GetAttrFloat ( tColumn.m_tLocator );
-		return true;
-
-	default:
-		break;
-	}
-
-	const ByteBlob_t dBlob = sphUnpackPtrAttr ( (const BYTE *)tAttr );
-	switch ( tColumn.m_eAttrType )
-	{
-	case SPH_ATTR_STRINGPTR:
-		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
-		tValue.m_sVal.SetBinary ( (const char *)dBlob.first, dBlob.second );
-		return true;
-
-	case SPH_ATTR_JSON_PTR:
-	{
-		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
-		JsonEscapedBuilder sJson;
-		if ( dBlob.second )
-			sphJsonFormat ( sJson, dBlob.first, true );
-		// copy: the json parser needs the zeroes which CSphString keeps after the text
-		tValue.m_sVal = sJson.cstr();
-		return true;
-	}
-
-	case SPH_ATTR_UINT32SET_PTR:
-		SetMvaValue<DWORD> ( tValue, dBlob );
-		return true;
-
-	case SPH_ATTR_INT64SET_PTR:
-		SetMvaValue<int64_t> ( tValue, dBlob );
-		return true;
-
-	case SPH_ATTR_FLOAT_VECTOR_PTR:
-		SetMvaValue<float> ( tValue, dBlob );
-		return true;
-
-	case SPH_ATTR_FLOAT_VECTOR_ARRAY_PTR:
-	{
-		const FloatVecArray_t tArray = ParseFloatVecArray ( dBlob );
-		SetMvaValue<float> ( tValue, { (const BYTE *)tArray.m_dValues.Begin(), (int)tArray.m_dValues.GetLengthBytes() } );
-		for ( int i=0; i<tArray.m_dValues.GetLength(); i+=tArray.m_iDims )
-			tValue.m_dGroupLens.Add ( tArray.m_iDims );
-		return true;
-	}
-
-	default:
-		sError.SetSprintf ( "partial replace does not support the type of column '%s'", tColumn.m_sName.cstr() );
-		return false;
-	}
-}
-
 // add the columns of the stored document which tReplace does not set yet
 static bool AddStoredColumns ( SqlStmt_t & tReplace, const CSphString & sIndex, const CSphFilterSettings & tDocId, const StrVec_t & dColumns, CSphString & sError )
 {
@@ -215,8 +138,11 @@ static bool AddStoredColumns ( SqlStmt_t & tReplace, const CSphString & sIndex, 
 			continue;
 
 		SqlInsert_t tValue;
-		if ( !MakeInsertValue ( tMatch, *pColumn, tValue, sError ) )
+		if ( !SetStoredValue ( tValue, tMatch, *pColumn, Docid_e::STORED, true ) )
+		{
+			sError.SetSprintf ( "partial replace does not support the type of column '%s'", pColumn->m_sName.cstr() );
 			return false;
+		}
 
 		tReplace.AddSchemaItem ( sColumn.cstr() );
 		tReplace.m_dInsertValues.Add ( std::move ( tValue ) );

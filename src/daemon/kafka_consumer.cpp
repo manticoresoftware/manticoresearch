@@ -16,7 +16,6 @@
 #include "coroutine.h"
 #include "conversion.h"
 #include "queuecreator.h"
-#include "search_handler.h"
 #include "searchdaemon.h"
 #include "searchdreplication.h"
 #include "searchd_shard.h"
@@ -27,8 +26,8 @@
 #include "sphinxql_debug.h"
 #include "attribute.h"
 #include "sphinxjsonquery.h"
-#include "sphinxquery/xqparser.h"
 #include "sphinxutils.h"
+#include "table_rows.h"
 #include "task_info.h"
 
 // librdkafka is loaded at run time, so only the used part of its C API is declared here
@@ -174,22 +173,6 @@ bool LoadKafkaLibrary ( CSphString & sError )
 
 //////////////////////////////////////////////////////////////////////////
 
-// statement handlers work within a client session
-class KafkaSession_c
-{
-public:
-	explicit KafkaSession_c ( const std::atomic<bool> * pStop=nullptr )
-	{
-		m_tInfo->SetClientSession ( m_pSession.get() );
-		m_tInfo->m_pStopLockWait = pStop;
-	}
-	~KafkaSession_c()	{ m_tInfo->SetClientSession ( nullptr ); }
-
-private:
-	std::unique_ptr<ClientSession_c>	m_pSession = std::make_unique<ClientSession_c>();
-	ScopedInfo_T<ClientTaskInfo_t>		m_tInfo { new ClientTaskInfo_t };
-};
-
 class KafkaErrorReporter_c final : public StmtErrorReporter_i
 {
 public:
@@ -221,7 +204,7 @@ static KafkaStore_e InsertRows ( const SqlStmt_t & tStmt, CSphString & sError, c
 		return KafkaStore_e::FAILED;
 	}
 
-	KafkaSession_c tSession ( pStop );
+	DaemonSession_c tSession ( pStop );
 	KafkaErrorReporter_c tOut;
 	sphHandleMysqlInsert ( tOut, tStmt );
 	sError = tOut.m_sError;
@@ -229,33 +212,6 @@ static KafkaStore_e InsertRows ( const SqlStmt_t & tStmt, CSphString & sError, c
 		return KafkaStore_e::STORED;
 
 	return tOut.m_bValueRefused ? KafkaStore_e::VALUE_REFUSED : KafkaStore_e::FAILED;
-}
-
-bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t &, const VecTraits_T<CSphMatch> & )> & fnRead, CSphString & sError )
-{
-	KafkaSession_c tSession;
-	SearchHandler_c tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true );
-	tHandler.SetQuery ( 0, tQuery, nullptr );
-	tHandler.m_dQueries[0].m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
-	tHandler.RunQueries();
-
-	const AggrResult_t & tRes = tHandler.m_dAggrResults[0];
-	if ( !tRes.m_iSuccesses )
-	{
-		sError = tRes.m_sError;
-		return false;
-	}
-
-	return tRes.IsEmpty() || fnRead ( tRes, tRes.m_dResults.First().m_dMatches.Slice ( tRes.m_iOffset, tRes.m_iCount ) );
-}
-
-template<typename T>
-static void SetKafkaList ( SqlInsert_t & tValue, ByteBlob_t dBlob )
-{
-	tValue.m_iType = SqlInsert_t::CONST_MVA;
-	tValue.m_pVals = new RefcountedVector_c<AttrValue_t>;
-	for ( T tElem : VecTraits_T<T> ( (T*)dBlob.first, dBlob.second / sizeof(T) ) )
-		tValue.m_pVals->Add ( { (int64_t)tElem, (float)tElem, std::is_floating_point<T>::value } );
 }
 
 // a value of a JSON field, such as doc.tags, gets the type which the same JSON would have in an inserted document
@@ -282,23 +238,14 @@ static bool SetKafkaJsonField ( SqlInsert_t & tValue, ByteBlob_t dField, CSphStr
 }
 
 // turns a value of a found row back into an insert value
-static bool MakeKafkaValue ( const CSphMatch & tMatch, const CSphColumnInfo & tColumn, SqlInsert_t & tValue, CSphString & sError )
+static bool MakeKafkaValue ( const CSphMatch & tMatch, const CSphColumnInfo & tColumn, Docid_e eDocid, SqlInsert_t & tValue, CSphString & sError )
 {
 	const SphAttr_t tAttr = tMatch.GetAttr ( tColumn.m_tLocator );
 	switch ( tColumn.m_eAttrType )
 	{
-	case SPH_ATTR_INTEGER:
-	case SPH_ATTR_BOOL:
-	case SPH_ATTR_BIGINT:
-	case SPH_ATTR_TIMESTAMP:
 	case SPH_ATTR_TOKENCOUNT:
 		tValue.m_iType = SqlInsert_t::CONST_INT;
 		tValue.SetValueInt ( (int64_t)tAttr );
-		return true;
-
-	case SPH_ATTR_FLOAT:
-		tValue.m_iType = SqlInsert_t::CONST_FLOAT;
-		tValue.m_fVal = tMatch.GetAttrFloat ( tColumn.m_tLocator );
 		return true;
 
 	case SPH_ATTR_DOUBLE:
@@ -306,48 +253,20 @@ static bool MakeKafkaValue ( const CSphMatch & tMatch, const CSphColumnInfo & tC
 		tValue.m_fVal = (float)sphQW2D ( tAttr );
 		return true;
 
-	default:
-		break;
-	}
-
-	const ByteBlob_t dBlob = sphUnpackPtrAttr ( (const BYTE *)tAttr );
-	switch ( tColumn.m_eAttrType )
-	{
-	case SPH_ATTR_STRINGPTR:
-		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
-		tValue.m_sVal.SetBinary ( (const char *)dBlob.first, dBlob.second );
-		return true;
-
-	case SPH_ATTR_JSON_PTR:
-	{
-		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
-		JsonEscapedBuilder sJson;
-		if ( dBlob.second )
-			sphJsonFormat ( sJson, dBlob.first );
-		// copy: the json parser needs the zeroes which CSphString keeps after the text
-		tValue.m_sVal = sJson.cstr();
-		return true;
-	}
-
 	case SPH_ATTR_JSON_FIELD_PTR:
-		return SetKafkaJsonField ( tValue, dBlob, sError );
+		return SetKafkaJsonField ( tValue, sphUnpackPtrAttr ( (const BYTE *)tAttr ), sError );
 
-	case SPH_ATTR_UINT32SET_PTR:
-		SetKafkaList<DWORD> ( tValue, dBlob );
-		return true;
-
-	case SPH_ATTR_INT64SET_PTR:
-		SetKafkaList<int64_t> ( tValue, dBlob );
-		return true;
-
-	case SPH_ATTR_FLOAT_VECTOR_PTR:
-		SetKafkaList<float> ( tValue, dBlob );
-		return true;
+	// not stored by a materialized view
+	case SPH_ATTR_FLOAT_VECTOR_ARRAY_PTR:
+		break;
 
 	default:
-		sError.SetSprintf ( "materialized views do not support the type of column '%s'", tColumn.m_sName.cstr() );
-		return false;
+		if ( SetStoredValue ( tValue, tMatch, tColumn, eDocid, false ) )
+			return true;
 	}
+
+	sError.SetSprintf ( "materialized views do not support the type of column '%s'", tColumn.m_sName.cstr() );
+	return false;
 }
 
 // a write to a table of a replication cluster has to name the cluster, as INSERT INTO cluster:table does
@@ -382,6 +301,7 @@ static bool ReadViewRows ( const KafkaView_t & tView, SqlStmt_t & tReplace, CSph
 	CSphString sNoColumns;
 	GetKafkaColumns ( tView.m_sDestination, dDestination, sNoColumns );
 
+	const Docid_e eDocid = GetDocidKind ( tQuery );
 	auto fnRead = [&] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
 	{
 		const ISphSchema & tSchema = tRes.m_tSchema;
@@ -408,7 +328,7 @@ static bool ReadViewRows ( const KafkaView_t & tView, SqlStmt_t & tReplace, CSph
 			for ( const auto & tColumn : dColumns )
 			{
 				SqlInsert_t & tValue = tReplace.m_dInsertValues.Add();
-				if ( !MakeKafkaValue ( tMatch, tSchema.GetAttr ( tColumn.first ), tValue, sError ) )
+				if ( !MakeKafkaValue ( tMatch, tSchema.GetAttr ( tColumn.first ), eDocid, tValue, sError ) )
 					return false;
 				if ( tColumn.second!=SPH_ATTR_NONE )
 					ConvertKafkaValue ( tValue, tColumn.second );
@@ -458,7 +378,7 @@ bool ReplaceDocs ( const CSphString & sTable, const JsonObj_c & tDocs, CSphStrin
 
 bool TruncateTable ( const CSphString & sTable, CSphString & sError )
 {
-	KafkaSession_c tSession;
+	DaemonSession_c tSession;
 	RtAccum_t * pAccum = session::GetClientSession()->m_tAcc.GetAcc();
 	pAccum->m_dCmd.Add ( MakeReplicationCommand ( ReplCmd_e::TRUNCATE, sTable ) );
 	if ( HandleCmdReplicate ( *pAccum ) )

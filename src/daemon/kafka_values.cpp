@@ -81,6 +81,13 @@ void SetKafkaText ( SqlInsert_t & tValue, const CSphString & sText, ESphAttr eTy
 		SetIntValue ( tValue, LeadingInt ( sText ) );
 		return;
 
+	case SPH_ATTR_UINT64:
+		SetIntValue ( tValue, LeadingInt ( sText ) );
+		// strtoll() stops there. "1e19" may end there as well, and strtoull() would read 1
+		if ( tValue.GetValueInt()==INT64_MAX && !strpbrk ( sText.scstr(), ".eE" ) )
+			tValue.SetValueInt ( (uint64_t)strtoull ( sText.scstr(), nullptr, 10 ), false );
+		return;
+
 	case SPH_ATTR_BOOL:
 		SetIntValue ( tValue, !sText.IsEmpty() && sText!="0" );
 		return;
@@ -131,6 +138,7 @@ static bool IsStoredAs ( const SqlInsert_t & tValue, ESphAttr eType )
 	case SPH_ATTR_BIGINT:
 	case SPH_ATTR_TOKENCOUNT:
 	case SPH_ATTR_TIMESTAMP:
+	case SPH_ATTR_UINT64:
 		return tValue.m_iType==SqlInsert_t::CONST_INT;
 
 	case SPH_ATTR_FLOAT:
@@ -155,7 +163,10 @@ static CSphString InsertValueText ( const SqlInsert_t & tValue )
 	switch ( tValue.m_iType )
 	{
 	case SqlInsert_t::CONST_INT:
-		sText.SetSprintf ( INT64_FMT, tValue.GetValueInt() );
+		if ( tValue.IsNegativeInt() )
+			sText.SetSprintf ( INT64_FMT, tValue.GetValueInt() );
+		else
+			sText.SetSprintf ( UINT64_FMT, tValue.GetValueUint() );
 		break;
 
 	case SqlInsert_t::CONST_FLOAT:

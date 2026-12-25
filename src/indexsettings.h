@@ -531,12 +531,22 @@ struct CreateTableSettings_t
 	CSphVector<CreateTableAttr_t>	m_dAttrs;
 	CSphVector<CSphColumnInfo>		m_dFields;
 	CSphVector<NameValueStr_t>		m_dOpts;
+
+	void AddField ( const CSphString & sName, DWORD uFlags )
+	{
+		CSphColumnInfo & tField = m_dFields.Add();
+		tField.m_sName = sName;
+		tField.m_uFieldFlags = uFlags;
+	}
 };
 
 bool ExpandCreateTableProfiles ( CreateTableSettings_t & tCreateTable, CSphString & sError );
 
 class MemoryReader_c;
 class MemoryWriter_c;
+
+/// the lists of external files which IndexSettingsContainer_i::Save writes after the entries
+inline constexpr int EXT_FILE_SETS = 5;
 
 class IndexSettingsContainer_i
 {

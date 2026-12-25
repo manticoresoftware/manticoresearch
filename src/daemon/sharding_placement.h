@@ -54,11 +54,9 @@ int64_t StampOfTakenBackCopy ( int64_t iStamp, int64_t iVersion );
 /// the layout of a new table; iReplicas must not exceed the number of nodes
 ShardLayout_t CreateShardLayout ( StrVec_t dNodes, int iShards, int iReplicas );
 
-// for the cluster half of sharding: nothing on a single node calls it
 /// restore the replica count after nodes are lost; with replicas, a node without shards makes the whole layout recomputed
 ShardLayout_t FailoverShardLayout ( const ShardLayout_t & dLayout, const StrVec_t & dAliveNodes );
 
-// for the cluster half of sharding: nothing on a single node calls it
 /// spread the shards over the nodes of the layout plus the new ones
 ShardLayout_t ExpandShardLayout ( const ShardLayout_t & dLayout, const StrVec_t & dNewNodes );
 
@@ -70,7 +68,6 @@ inline constexpr int64_t LAYOUT_VERSION_STEP = 2;
 /// set iVersion for the shards whose set of nodes differs between the layouts; dShardVersions is indexed by shard number
 void UpdateShardVersions ( const ShardLayout_t & dOld, const ShardLayout_t & dNew, int64_t iVersion, CSphVector<int64_t> & dShardVersions );
 
-int GetShardReplicaCount ( const ShardLayout_t & dLayout );
 int GetShardCount ( const ShardLayout_t & dLayout );
 
 /// in the order in which every node of a cluster sees them
@@ -84,7 +81,6 @@ void SetShardHolders ( ShardLayout_t & dLayout, int iShard, const StrVec_t & dNo
 
 /// the shard cluster of a set of nodes
 CSphString ShardClusterName ( const StrVec_t & dSortedNodes );
-bool IsBuddyMoveCluster ( const CSphString & sCluster );
 
 bool IsShardClusterName ( const CSphString & sCluster );
 

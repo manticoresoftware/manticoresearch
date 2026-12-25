@@ -359,7 +359,7 @@ public:
 	bool TryWrite() noexcept;
 	bool TryDmlWrite() noexcept;
 	bool TryWriteAllowReaders() noexcept;
-	// as TryWriteAllowReaders(), but with writes still running: no new ones start, wait for HasWrites() to be false
+	// as TryWriteAllowReaders(), but with writes still running: no new DML writes start, wait for HasWrites() to be false
 	bool TryBlockWrites() noexcept;
 	[[nodiscard]] bool HasWrites() const noexcept;
 	bool TryFreezeTransition() noexcept;

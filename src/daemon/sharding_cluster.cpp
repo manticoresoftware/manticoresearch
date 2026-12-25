@@ -20,6 +20,7 @@
 #include "searchdsql.h"
 #include "searchd_shard.h"
 #include "replication/api_command_cluster.h"
+#include "replication/cluster_file_reserve.h"
 #include "replication/common.h"
 #include "replication/configuration.h"
 #include "replication/nodes.h"
@@ -40,7 +41,6 @@ static constexpr int RESTART_VERSION_STEP = 2;
 static_assert ( RESTART_VERSION_STEP % LAYOUT_VERSION_STEP==0 ); // an odd difference tells a copy which was given up
 // bounds what a packet of another node can claim
 static constexpr int MAX_LAYOUT_NODES = 256;
-static constexpr int EXT_FILE_SETS = 5;	// of IndexSettingsContainer_c::Save
 
 // Galera does not tell the sender that a node refused to prepare, so the node says it when it is asked to build
 static CSphMutex g_tRefusalLock;
@@ -66,6 +66,25 @@ static CSphVector<std::pair<CSphString, cDistributedIndexRefPtr_t>> g_dRetired G
 static CSphMutex g_tMoveLock;
 static StrVec_t g_dMoving GUARDED_BY ( g_tMoveLock );
 static SmallStringHash_T<int> g_hWriters GUARDED_BY ( g_tMoveLock );
+
+bool LastSaid_c::IsNew ( const CSphString & sKey, const CSphString & sText )
+{
+	ScopedMutex_t tLock ( m_tLock );
+	const CSphString * pSaid = m_hSaid ( sKey );
+	if ( pSaid && *pSaid==sText )
+		return false;
+
+	m_hSaid.AddUnique ( sKey ) = sText;
+	return true;
+}
+
+
+void LastSaid_c::Forget ( const CSphString & sKey )
+{
+	ScopedMutex_t tLock ( m_tLock );
+	m_hSaid.Delete ( sKey );
+}
+
 
 ShardChangeLead_c::ShardChangeLead_c ( int64_t iChangeId )
 	: m_iChangeId ( iChangeId )
@@ -194,28 +213,22 @@ static CSphString GetShardTableCluster ( const CSphString & sShard )
 }
 
 
+const ShardLayout_t & GetPlacedLayout ( const ShardIndex_c & tShard )
+{
+	return tShard.m_dLayout.IsEmpty() ? tShard.m_tTarget.m_dLayout : tShard.m_dLayout;
+}
+
+
 // the sharded table whose shard the table is, or nothing. iShard gets the number of the shard, pSharded the name
 static cDistributedIndexRefPtr_t FindShardedTableOf ( const CSphString & sTable, int & iShard, CSphString * pSharded=nullptr )
 {
-	if ( !sTable.Begins ( "system." ) )
-		return {};
-
-	const char * szName = sTable.cstr() + strlen ( "system." );
-	const char * szNumber = nullptr;
-	for ( const char * szFound = szName; ( szFound = strstr ( szFound, "_s" ) )!=nullptr; ++szFound )
-		szNumber = szFound;
-	if ( !szNumber )
-		return {};
-
 	CSphString sSharded;
-	sSharded.SetBinary ( szName, int ( szNumber-szName ) );
-	iShard = atoi ( szNumber + strlen ( "_s" ) );
-	if ( ShardName ( sSharded, iShard )!=sTable )
+	if ( !ParseShardName ( sTable, sSharded, iShard ) )
 		return {};
 
 	cDistributedIndexRefPtr_t pDist = GetDistr ( sSharded );
 	const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
-	if ( !pShard || iShard>=GetShardCount ( pShard->m_dLayout.IsEmpty() ? pShard->m_tTarget.m_dLayout : pShard->m_dLayout ) )
+	if ( !pShard || iShard>=GetShardCount ( GetPlacedLayout ( *pShard ) ) )
 		return {};
 
 	if ( pSharded )
@@ -246,7 +259,7 @@ bool CheckShardCopyWritable ( const CSphString & sTable )
 		return true;
 
 	// by the holders of this shard, as SHOW SHARDING STATUS tells which copy serves
-	CSphVector<StrVec_t> dHolders = GetShardHolders ( pShard->m_dLayout.IsEmpty() ? pShard->m_tTarget.m_dLayout : pShard->m_dLayout );
+	CSphVector<StrVec_t> dHolders = GetShardHolders ( GetPlacedLayout ( *pShard ) );
 	if ( iShard>=dHolders.GetLength() || dHolders[iShard].GetLength()<2 )
 		return true;
 
@@ -788,14 +801,6 @@ struct ShardChange_t
 };
 
 
-static void SaveStrings ( const StrVec_t & dStrings, MemoryWriter_c & tOut )
-{
-	tOut.PutDword ( dStrings.GetLength() );
-	for ( const auto & sValue : dStrings )
-		tOut.PutString ( sValue );
-}
-
-
 static bool LoadStrings ( InputBuffer_c & tIn, StrVec_t & dStrings )
 {
 	int iCount = ReadCount ( tIn );
@@ -808,6 +813,20 @@ static bool LoadStrings ( InputBuffer_c & tIn, StrVec_t & dStrings )
 			return false;
 
 	return true;
+}
+
+
+// the payload of SHARD_PREPARE as LoadChange reads it; dTail is the settings or the meta of a table
+static CSphVector<BYTE> SaveChange ( int64_t iVersion, int64_t iReplaced, const ShardLayout_t & dLayout, const StrVec_t & dSources, ByteBlob_t dTail={ nullptr, 0 } )
+{
+	CSphVector<BYTE> dPayload;
+	MemoryWriter_c tOut ( dPayload );
+	tOut.PutOffset ( iVersion );
+	tOut.PutOffset ( iReplaced );
+	SaveLayout ( dLayout, tOut );
+	SaveArray ( dSources, tOut );
+	tOut.PutBytes ( dTail.first, dTail.second );
+	return dPayload;
 }
 
 
@@ -988,8 +1007,7 @@ bool ApplyShardChange ( const ReplicationCommand_t & tCmd )
 	if ( bCreate )
 	{
 		ScopedMutex_t tLock ( g_tRefusalLock );
-		g_hRefusals.Delete ( tCmd.m_sIndex );
-		g_hRefusals.Add ( { tChange.m_iChangeId, TlsMsg::szError() }, tCmd.m_sIndex );
+		g_hRefusals.AddUnique ( tCmd.m_sIndex ) = { tChange.m_iChangeId, TlsMsg::szError() };
 	}
 
 	sphWarning ( "table '%s': %s", tCmd.m_sIndex.cstr(), TlsMsg::szError() );
@@ -1057,14 +1075,6 @@ struct ShardJobReply_t : ShardReport_t
 };
 
 
-static void SendStrings ( ISphOutputBuffer & tOut, const StrVec_t & dStrings )
-{
-	tOut.SendInt ( dStrings.GetLength() );
-	for ( const auto & sValue : dStrings )
-		tOut.SendString ( sValue.cstr() );
-}
-
-
 // a count which another node claims; zero when it cannot be right
 static int GetCount ( InputBuffer_c & tIn )
 {
@@ -1096,8 +1106,8 @@ static void operator<< ( ISphOutputBuffer & tOut, const ShardJobReply_t & tReply
 		tOut.SendByte ( tCluster.m_bSynced );
 		tOut.SendByte ( tCluster.m_bStarting );
 		tOut.SendUint64 ( tCluster.m_iSeqNo );
-		SendStrings ( tOut, tCluster.m_dView );
-		SendStrings ( tOut, tCluster.m_dPrimaryView );
+		SendArray ( tCluster.m_dView, tOut );
+		SendArray ( tCluster.m_dPrimaryView, tOut );
 		tOut.SendByte ( tCluster.m_bUsed );
 		tOut.SendByte ( tCluster.m_bStale );
 		tOut.SendByte ( tCluster.m_bLastToLeave );
@@ -1117,7 +1127,7 @@ static void operator<< ( ISphOutputBuffer & tOut, const ShardJobReply_t & tReply
 
 	tOut.SendInt ( tReply.m_tState.m_dRouted.GetLength() );
 	for ( const auto & dNodes : tReply.m_tState.m_dRouted )
-		SendStrings ( tOut, dNodes );
+		SendArray ( dNodes, tOut );
 	tOut.SendString ( tReply.m_sMeta.cstr() );
 }
 
@@ -1421,6 +1431,14 @@ static bool IsTableThere ( const CSphString & sTable )
 }
 
 
+static bool RemoveShardTables ( const StrVec_t & dShards )
+{
+	ConfigChange_c tChange;
+	CSphString sError;
+	return ( tChange.IsAllowed ( sError ) && RemoveTables ( dShards, sError ) && SaveConfigInt ( sError ) ) || TlsMsg::Err ( "%s", sError.cstr() );
+}
+
+
 // out of their clusters and off this node
 static bool DeleteShards ( const StrVec_t & dShards )
 {
@@ -1445,9 +1463,7 @@ static bool DeleteShards ( const StrVec_t & dShards )
 			return false;
 	}
 
-	ConfigChange_c tChange;
-	CSphString sError;
-	return ( tChange.IsAllowed ( sError ) && RemoveTables ( dShards, sError ) && SaveConfigInt ( sError ) ) || TlsMsg::Err ( "%s", sError.cstr() );
+	return RemoveShardTables ( dShards );
 }
 
 
@@ -1554,7 +1570,6 @@ static bool RemoveShards ( const ShardJob_t & tJob )
 }
 
 
-// a sharded table of one node which ALTER CLUSTER ADD took into the cluster, along with its shards
 bool IsAddedWithShards ( const ShardIndex_c & tShard )
 {
 	return tShard.m_dLocal.any_of ( [&tShard] ( const CSphString & sLocal )
@@ -1591,17 +1606,13 @@ static bool RemoveEarlierCopies ( const StrVec_t & dShards )
 
 	for ( const auto & sShard : dShards )
 	{
-		CSphString sCluster;
-		if ( cServedIndexRefPtr_c pServed = GetServed ( sShard ) )
-			sCluster = pServed->m_sCluster;
+		CSphString sCluster = GetShardTableCluster ( sShard );
 		sphInfo ( "removing table '%s', which an earlier table of the name left", sShard.cstr() );
-		if ( !sCluster.IsEmpty() && CheckClusterExists ( sCluster ) )
+		if ( !sCluster.IsEmpty() )
 			ClusterDelete ( sCluster );
 	}
 
-	ConfigChange_c tChange;
-	CSphString sError;
-	return ( tChange.IsAllowed ( sError ) && RemoveTables ( dShards, sError ) && SaveConfigInt ( sError ) ) || TlsMsg::Err ( "%s", sError.cstr() );
+	return RemoveShardTables ( dShards );
 }
 
 
@@ -1723,15 +1734,11 @@ static bool DropShardCopy ( const CSphString & sTable, int iShard )
 
 	StrVec_t dTable;
 	dTable.Add ( sShard );
-	CSphString sCluster;
-	if ( cServedIndexRefPtr_c pServed = GetServed ( sShard ) )
-		sCluster = pServed->m_sCluster;
-	if ( !sCluster.IsEmpty() && CheckClusterExists ( sCluster ) && !AlterShardCluster ( sCluster, dTable, false ) )
+	CSphString sCluster = GetShardTableCluster ( sShard );
+	if ( !sCluster.IsEmpty() && !AlterShardCluster ( sCluster, dTable, false ) )
 		return false;
 
-	ConfigChange_c tChange;
-	CSphString sError;
-	return ( tChange.IsAllowed ( sError ) && RemoveTables ( dTable, sError ) && SaveConfigInt ( sError ) ) || TlsMsg::Err ( "%s", sError.cstr() );
+	return RemoveShardTables ( dTable );
 }
 
 
@@ -1842,10 +1849,8 @@ static bool RemoveKeptCopies ( const CSphString & sTable, int iShards )
 			bKept = true;
 	}
 
-	ConfigChange_c tChange;
-	CSphString sError;
-	if ( !tChange.IsAllowed ( sError ) || !RemoveTables ( dFree, sError ) || !SaveConfigInt ( sError ) )
-		return TlsMsg::Err ( "%s", sError.cstr() );
+	if ( !RemoveShardTables ( dFree ) )
+		return false;
 
 	if ( !bKept )
 		UnmarkShardingChange ( sTable );
@@ -2277,64 +2282,6 @@ CSphVector<ShardReport_t> AskShardNodes ( const CSphString & sCluster, const CSp
 }
 
 
-void AddClusterShardRows ( const CSphString & sTable, const ShardIndex_c & tShard, CSphVector<ShardStatusRow_t> & dRows )
-{
-	// a table which is only prepared has no layout yet
-	bool bPending = tShard.m_dLayout.IsEmpty();
-	const ShardLayout_t & dLayout = bPending ? tShard.m_tTarget.m_dLayout : tShard.m_dLayout;
-
-	StrVec_t dView = GetShardingNodes ( tShard.m_sCluster );
-	StrVec_t dAsked;
-	for ( const auto & tNode : dLayout )
-		if ( dView.Contains ( tNode.m_sNode ) )
-			dAsked.Add ( tNode.m_sNode );
-
-	CSphVector<ShardReport_t> dReports = AskShardNodes ( tShard.m_sCluster, sTable, GetShardCount ( dLayout ), dAsked );
-	CSphVector<StrVec_t> dHolders = GetShardHolders ( dLayout );
-
-	// a copy of a shard with replicas takes writes only through a cluster which is synced
-	auto fnServes = [&dReports, &dHolders] ( const CSphString & sNode, int iShard )
-	{
-		return dReports.any_of ( [&] ( const ShardReport_t & tReport )
-		{
-			const ShardNodeState_t & tState = tReport.m_tState;
-			return tState.m_sNode==sNode && tState.m_dCopies.any_of ( [&] ( const ShardCopy_t & tCopy )
-			{
-				return tCopy.m_iShard==iShard && ( ( tCopy.m_sCluster.IsEmpty() && dHolders[iShard].GetLength()==1 )
-					|| tState.m_dClusters.any_of ( [&tCopy] ( const ShardClusterState_t & tCluster ) { return tCluster.m_sName==tCopy.m_sCluster && tCluster.m_bSynced; } ) );
-			});
-		});
-	};
-
-	// a node which answered and has no table of the shard
-	auto fnLacks = [&dReports] ( const CSphString & sNode, int iShard )
-	{
-		return dReports.any_of ( [&] ( const ShardReport_t & tReport )
-		{
-			return tReport.m_tState.m_sNode==sNode && !tReport.m_tState.m_dCopies.any_of ( [iShard] ( const ShardCopy_t & tCopy ) { return tCopy.m_iShard==iShard; } );
-		});
-	};
-
-	ARRAY_FOREACH ( iShard, dHolders )
-	{
-		const StrVec_t & dNodes = dHolders[iShard];
-		int iServing = dNodes.count_of ( [&] ( const CSphString & sNode ) { return fnServes ( sNode, iShard ); } );
-		CSphString sReplicationCluster = ShardClusterName ( dNodes );
-		for ( const auto & sNode : dNodes )
-		{
-			ShardStatusRow_t & tRow = dRows.Add();
-			tRow.m_sTable = sTable;
-			tRow.m_iShard = iShard;
-			tRow.m_sNode = sNode;
-			tRow.m_szStatus = bPending ? "pending" : ( fnLacks ( sNode, iShard ) ? "missing" : ( fnServes ( sNode, iShard ) ? "active" : "inactive" ) );
-			tRow.m_sCluster = tShard.m_sCluster;
-			tRow.m_sReplicationCluster = sReplicationCluster;
-			tRow.m_iReplicas = dNodes.GetLength();
-			tRow.m_szReplicaStatus = iServing==dNodes.GetLength() ? "ok" : ( iServing ? "degraded" : "broken" );
-		}
-	}
-}
-
 //////////////////////////////////////////////////////////////////////////
 // the node which leads a change
 
@@ -2410,20 +2357,11 @@ static bool RestartShardCluster ( const CSphString & sCluster, bool bNewHistory 
 			continue;
 
 		int64_t iReplaced = pShard->m_iLayoutVersion;
-		CSphVector<BYTE> dPayload;
-		{
-			MemoryWriter_c tOut ( dPayload );
-			tOut.PutOffset ( RESTART_VERSION );
-			tOut.PutOffset ( iReplaced );
-			SaveLayout ( ShardLayout_t(), tOut );
-			SaveStrings ( dKept, tOut );
-		}
-
 		ShardChangeRun_t tRun;
 		tRun.m_sCluster = pShard->m_sCluster;
 		tRun.m_tJob.m_sTable = sTable;
 		CSphString sError;
-		if ( !ReplicateShardChange ( tRun, ReplCmd_e::SHARD_PREPARE, dPayload, sError ) )
+		if ( !ReplicateShardChange ( tRun, ReplCmd_e::SHARD_PREPARE, SaveChange ( RESTART_VERSION, iReplaced, ShardLayout_t(), dKept ), sError ) )
 			return TlsMsg::Err ( "%s", sError.cstr() );
 
 		ARRAY_FOREACH ( iShard, dKept )
@@ -2573,12 +2511,14 @@ bool RunShardActions ( const CSphString & sCluster, const CSphString & sTable, c
 		if ( !RunOnNodes ( tRun, ShardJobStep_e::ACTION, sError ) )
 		{
 			// some failures come without a text, so the action says at least where to look
-			CSphString sReason = sError;
 			CSphString sShard; // some steps are of a whole cluster
 			if ( tAction.m_iShard>=0 )
 				sShard.SetSprintf ( " of shard %d", tAction.m_iShard );
-			sError.SetSprintf ( "%s%s, cluster '%s', on %s failed: %s", GetShardActionName ( tAction.m_eKind ), sShard.scstr(),
-				tAction.m_sCluster.cstr(), tAction.m_sNode.cstr(), sReason.scstr() );
+			// the errors of the nodes may be longer than SetSprintf takes
+			StringBuilder_c sMessage;
+			sMessage.Sprintf ( "%s%s, cluster '%s', on %s failed: %s", GetShardActionName ( tAction.m_eKind ), sShard.scstr(),
+				tAction.m_sCluster.cstr(), tAction.m_sNode.cstr(), sError.scstr() );
+			sMessage.MoveTo ( sError );
 			return false;
 		}
 	}
@@ -2597,13 +2537,7 @@ bool DrainShardTable ( const CSphString & sCluster, const CSphString & sTable, c
 bool PrepareShardChange ( const CSphString & sCluster, const CSphString & sTable, int64_t iVersion, int64_t iReplaced, const ShardTarget_t & tTarget, CSphString & sError )
 {
 	ShardChangeRun_t tRun = MakeJobRun ( sCluster, sTable, tTarget.m_iChangeId, {} );
-	CSphVector<BYTE> dPayload;
-	MemoryWriter_c tOut ( dPayload );
-	tOut.PutOffset ( iVersion );
-	tOut.PutOffset ( iReplaced );
-	SaveLayout ( tTarget.m_dLayout, tOut );
-	SaveStrings ( tTarget.m_dSources, tOut );
-	if ( !ReplicateShardChange ( tRun, ReplCmd_e::SHARD_PREPARE, dPayload, sError ) )
+	if ( !ReplicateShardChange ( tRun, ReplCmd_e::SHARD_PREPARE, SaveChange ( iVersion, iReplaced, tTarget.m_dLayout, tTarget.m_dSources ), sError ) )
 		return false;
 	if ( GetPreparedTable ( sTable, tTarget.m_iChangeId ) )
 		return true;
@@ -2629,13 +2563,7 @@ bool ActivateShardChange ( const CSphString & sCluster, const CSphString & sTabl
 bool AdoptShardTable ( const CSphString & sCluster, const CSphString & sTable, const CSphString & sMeta, const ShardLayout_t & dLayout, const StrVec_t & dSources, CSphString & sError )
 {
 	ShardChangeRun_t tRun = MakeJobRun ( sCluster, sTable, UidShort(), {} );
-	CSphVector<BYTE> dPayload;
-	MemoryWriter_c tOut ( dPayload );
-	tOut.PutOffset ( ADOPT_VERSION );
-	tOut.PutOffset ( 0 );
-	SaveLayout ( dLayout, tOut );
-	SaveStrings ( dSources, tOut );
-	tOut.PutBytes ( sMeta.cstr(), sMeta.Length() );
+	CSphVector<BYTE> dPayload = SaveChange ( ADOPT_VERSION, 0, dLayout, dSources, { (const BYTE *)sMeta.cstr(), sMeta.Length() } );
 	if ( !ReplicateShardChange ( tRun, ReplCmd_e::SHARD_PREPARE, dPayload, sError ) )
 		return false;
 
@@ -2760,7 +2688,7 @@ static bool DropTable ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, in
 	tRun.m_tJob.m_iVersion = tShard.m_iLayoutVersion;
 
 	TableNameReservation_c tName;
-	if ( !ReserveForDrop ( tName, tStmt.m_sIndex, sError ) || !CheckClusterAllAlive ( tRun.m_sCluster, sError ) )
+	if ( !ReserveForDrop ( tName, tStmt.m_sIndex, sError ) || !CheckClusterAllAlive ( tRun.m_sCluster, "DROP", sError ) )
 		return false;
 
 	ClusterGetDonorMeta ( tRun.m_sCluster, tRun.m_sUser );
@@ -2788,7 +2716,12 @@ static bool DropTable ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, in
 		return true;
 
 	if ( !GetDistr ( tStmt.m_sIndex ) )
-		sError.SetSprintf ( "DROP TABLE failed: table '%s' is dropped, its shards are not removed on every node: %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+	{
+		// every node which failed adds its error: together they may be longer than SetSprintf takes
+		StringBuilder_c sMessage;
+		sMessage.Sprintf ( "DROP TABLE failed: table '%s' is dropped, its shards are not removed on every node: %s", tStmt.m_sIndex.cstr(), sError.cstr() );
+		sMessage.MoveTo ( sError );
+	}
 	return false;
 }
 
@@ -2841,11 +2774,10 @@ bool CreateClusterShardedTable ( const ClusterShardedCreate_t & tCreate, CSphStr
 		return false;
 	}
 
-	tRun.m_dNodes = ClusterGetViewApiNodes ( tCreate.m_sCluster );
+	tRun.m_dNodes = GetShardingNodes ( tCreate.m_sCluster );
 	if ( !CheckClusterNodes ( tCreate, tRun.m_dNodes, sError ) )
 		return false;
 
-	SortNodes ( tRun.m_dNodes );
 	tRun.m_tJob.m_sTable = tCreate.m_sTable;
 	tRun.m_tJob.m_iChangeId = UidShort();
 	// no more than the nodes, as checked above
@@ -2857,18 +2789,13 @@ bool CreateClusterShardedTable ( const ClusterShardedCreate_t & tCreate, CSphStr
 	if ( !SaveShardDefinition ( tCreate.m_tShardSettings, tRun.m_tJob.m_dDefinition, sError ) || !RunOnNodes ( tRun, ShardJobStep_e::CLEAN, sError ) )
 		return false;
 
-	CSphVector<BYTE> dPayload;
-	MemoryWriter_c tOut ( dPayload );
 	// the first version of the layouts of the table: the time, so that it is larger than that of every earlier table of the
 	// name. A new table replaces no change and moves nothing
 	const int64_t iFirstVersion = sphMicroTimer();
 	// by its stamp a shard is removed also on a node which refused the PREPARE and was sent the shard all the same
 	tRun.m_tJob.m_iFirstVersion = tRun.m_tJob.m_iVersion = iFirstVersion;
-	tOut.PutOffset ( iFirstVersion );
-	tOut.PutOffset ( 0 );
-	SaveLayout ( tRun.m_tJob.m_dLayout, tOut );
-	SaveStrings ( {}, tOut );
-	tOut.PutBytes ( tRun.m_tJob.m_dDefinition.Begin(), tRun.m_tJob.m_dDefinition.GetLength() );
+	const CSphVector<BYTE> & dDefinition = tRun.m_tJob.m_dDefinition;
+	CSphVector<BYTE> dPayload = SaveChange ( iFirstVersion, 0, tRun.m_tJob.m_dLayout, {}, { dDefinition.Begin(), dDefinition.GetLength() } );
 
 	if ( !ReplicateShardChange ( tRun, ReplCmd_e::SHARD_PREPARE, dPayload, sError ) )
 		return false;

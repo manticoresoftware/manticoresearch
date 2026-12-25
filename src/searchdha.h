@@ -233,12 +233,6 @@ enum class ShardMirror_e
 	SILENT		///< nothing comes from its node
 };
 
-/// errors in a row after which a host counts as dead
-constexpr int AGENT_DEAD_ERRORS_A_ROW = 3;
-
-/// how long a silent host is left alone after the last error: without pings only a query finds out that it is back
-constexpr int64_t SILENT_RETRY_US = 10000000;
-
 /// the mirror which this node serves itself, as it was when the connection was made: to learn it takes coroutine locks, and
 /// a retry runs on a plain thread
 struct OwnCopy_t

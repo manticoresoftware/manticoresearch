@@ -121,24 +121,15 @@ bool CheckTableDirFree ( const CSphString & sTable, CSphString & sError )
 }
 
 
-static CSphString MetaPath ( const CSphString & sTable )
-{
-	CSphString sDir = sphGetConfiglessTablePath ( GetDataDirInt(), sTable );
-	CSphString sName = sDir;
-	StripPath ( sName );
-	return SphSprintf ( "%s/%s.meta", sDir.cstr(), sName.cstr() );
-}
-
-
 static bool HasMeta ( const CSphString & sTable )
 {
-	return sphFileExists ( MetaPath ( sTable ).cstr() );
+	return sphFileExists ( GetShardMetaPath ( sTable ).cstr() );
 }
 
 
 ShardLayout_t ReadStoredLayout ( const CSphString & sTable )
 {
-	CSphString sMeta = MetaPath ( sTable );
+	CSphString sMeta = GetShardMetaPath ( sTable );
 
 	CSphString sError;
 	CSphVector<BYTE> dData;
@@ -191,7 +182,7 @@ static bool RecoverShardedTable ( const CSphString & sTable, const ShardingMark_
 	// a CREATE whose wrapper is there but says nothing: it may hold data, so nothing is removed
 	if ( !tMark.m_bDrop && !bLayout && ( eListed==IndexType_e::SHARD || ( eListed==IndexType_e::ERROR_ && HasMeta ( sTable ) ) ) )
 	{
-		sError.SetSprintf ( "the layout in '%s' cannot be read, everything is kept", MetaPath ( sTable ).cstr() );
+		sError.SetSprintf ( "the layout in '%s' cannot be read, everything is kept", GetShardMetaPath ( sTable ).cstr() );
 		return false;
 	}
 

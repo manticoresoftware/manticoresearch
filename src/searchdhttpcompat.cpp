@@ -14,6 +14,7 @@
 #include "searchdhttp.h"
 #include "daemon/search_handler.h"
 #include "daemon/partial_replace.h"
+#include "daemon/table_rows.h"
 #include "daemon/es_compat.h"
 #include "nlohmann/json.hpp"
 #include "auth/auth.h"
@@ -67,7 +68,7 @@ private:
 	void ReportExistingIndex ( const CSphString & sIndex );
 	void ReportIncorrectMethod ( const char * sAllowed );
 	void ReportMissedScript ( const CSphString & sIndex );
-
+	
 	void EmptyReply();
 
 	bool ProcessMSearch ();
@@ -155,7 +156,7 @@ static void CreateKbnTable ( const CSphString & sParent, bool bRoot, const nljso
 
 		if ( !bRoot )
 			continue;
-
+		
 		// simple types at top level are attributes
 		if ( sType=="keyword" || strncmp ( sType.c_str(), "date", sType.size() )==0 )
 		{
@@ -623,7 +624,7 @@ private:
 
 		//std::cout << tFullQuery << "\n";
 	}
-
+	
 	void ReplaceFields ( nljson & tFullQuery )
 	{
 		if ( !m_dFieldsExists.GetLength() )
@@ -705,7 +706,7 @@ static void FixupFilterFeilds ( const CSphSchema & tSchema, const nljson::json_p
 			if ( bIsArray )
 				tPath /= iItem;
 
-			if ( bIsObject )
+			if ( bIsObject ) 
 				tArg.AddColumn ( tSchema, tIt.key().c_str(), tIt.value(), tPath );
 
 			FixupFilterFeilds ( tSchema, tPath, tIt.value(), tArg );
@@ -846,7 +847,7 @@ static void FixupFilter ( const StrVec_t & dIndexes, nljson & tFullQuery )
 
 	if ( !tSchema.GetAttrsCount() )
 		return;
-
+	
 	if ( tFullQuery.contains ( "aggs" ) )
 		FixupAggrConditions ( tSchema, tFullQuery["aggs"] );
 
@@ -1691,7 +1692,7 @@ static int ProcessFilterSource ( const CSphString * sSourceFilter, nljson & tRes
 		nljson & tHit = tItem.value();
 		if ( !tHit.is_object() || !tHit.contains ( tSrcCol ) )
 			continue;
-
+		
 		const nljson & tSrc = tHit[tSrcCol];
 
 		nljson tSrcFiltered = nljson::parse ( R"({})" );
@@ -1733,7 +1734,7 @@ static void ProcessKbnResult ( const CSphString * sSourceFilter, const CSphStrin
 		nljson tRawObj = nljson::parse ( tRawStr, nullptr, false );
 		if ( tRawObj.is_discarded() )
 			return;
-
+		
 		nljson & tSrc = tHit["_source"];
 		tSrc.merge_patch ( tRawObj );
 		tSrc.erase ( "_raw" );
@@ -1745,13 +1746,6 @@ static void ProcessKbnResult ( const CSphString * sSourceFilter, const CSphStrin
 
 	if ( iFixed )
 		sRes = tRes.dump().c_str();
-}
-
-// table lists skip tables the user cannot read, as SHOW TABLES does
-bool CanReadTable ( const CSphString & sTable )
-{
-	CSphString sError;
-	return !IsAuthEnabled() || CheckPerms ( session::GetUser(), AuthAction_e::READ, sTable, false, sError );
 }
 
 // FIXME!!! replace with requests to every index with count(*) \ implicit grouper instead of this hack
@@ -1772,26 +1766,26 @@ static bool EmulateIndexCount ( const CSphString & sIndex, const nljson & tReq, 
 		sFilter = "*";
 
 nljson tRes = nljson::parse ( R"({
-    "took": 10,
-    "timed_out": false,
+    "took": 10, 
+    "timed_out": false, 
     "_shards": {
-        "total": 0,
-        "successful": 0,
-        "skipped": 0,
+        "total": 0, 
+        "successful": 0, 
+        "skipped": 0, 
         "failed": 0
-    },
+    }, 
     "hits": {
         "total": {
-            "value": 10,
+            "value": 10, 
             "relation": "eq"
-        },
-        "max_score": null,
+        }, 
+        "max_score": null, 
         "hits": []
-    },
+    }, 
     "aggregations": {
         "indices": {
-            "doc_count_error_upper_bound": 0,
-            "sum_other_doc_count": 0,
+            "doc_count_error_upper_bound": 0, 
+            "sum_other_doc_count": 0, 
             "buckets": []
         }
     }
@@ -1997,25 +1991,19 @@ bool HttpCompatHandler_c::ProcessInsertDoc()
 	if ( tStmt.m_sCluster.IsEmpty() && NeedsAutoSchema ( sNewTable ) && !CheckIndexPerms ( AuthAction_e::SCHEMA, sNewTable ) )
 		return false;
 
-	if ( !AutoCreateTableForDocument ( tStmt, FromStr ( sRequest ), true, m_sError ) || !InsertDoc ( tStmt, m_sError ) )
+	JsonObj_c tResult;
+	if ( !AutoCreateTableForDocument ( tStmt, FromStr ( sRequest ), true, m_sError ) || !ProcessInsert ( tStmt, tDocId, tResult, m_sError, ResultSetFormat_e::MntSearch ) )
 	{
 		ReportError ( nullptr, HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_409, tStmt.m_sIndex.cstr() );
 		return false;
 	}
 
-	auto dLastIds = session::LastIds();
-	if ( !dLastIds.IsEmpty() )
-		tDocId = dLastIds[0];
-
-	auto dLastIdStrings = session::LastIdStrings();
-	const char * szDocId = dLastIdStrings.IsEmpty() ? nullptr : dLastIdStrings[0].cstr();
-
-	JsonObj_c tResult = sphEncodeInsertResultJson ( tStmt.m_sIndex.cstr(), false, tDocId, szDocId, ResultSetFormat_e::MntSearch );
 	tResult.DelItem ( "id" );
-	if ( szDocId )
-		tResult.AddStr ( "_id", szDocId );
-	else
+	auto dLastIdStrings = session::LastIdStrings();
+	if ( dLastIdStrings.IsEmpty() )
 		tResult.AddUint ( "_id", tDocId );
+	else
+		tResult.AddStr ( "_id", dLastIdStrings[0].cstr() );
 
 	CSphString sReply = tResult.AsString();
 	BuildReply ( FromStr ( sReply ), EHTTP_STATUS::_200 );
@@ -2147,10 +2135,7 @@ bool HttpCompatHandler_c::ProcessPartialReplace()
 	tStmt.m_bNegativeDocId = *szId=='-';
 	tStmt.m_sEndpoint = "_update";
 
-	CSphFilterSettings & tFilter = tStmt.m_tQuery.m_dFilters.Add();
-	tFilter.m_sAttrName = sphGetDocidName();
-	tFilter.m_eType = SPH_FILTER_VALUES;
-	tFilter.m_dValues.Add ( tDocId );
+	tStmt.m_tQuery.m_dFilters.Add ( MakeDocIdFilter ( tDocId, false ) );
 
 	std::unique_ptr<StmtErrorReporter_i> pReporter ( CreateHttpErrorReporter() );
 	HandlePartialReplace ( *pReporter, tStmt );
@@ -2270,7 +2255,7 @@ bool HttpCompatHandler_c::ProcessCreateTable()
 
 	nljson tRes = nljson::parse ( R"(
 {
-    "acknowledged": true,
+    "acknowledged": true, 
     "shards_acknowledged": true
 })" );
 	tRes["index"] = sName.cstr();
@@ -2721,7 +2706,7 @@ bool HttpCompatHandler_c::Process()
 
 		COMPATINFO << m_sError.cstr();
 	}
-
+	
 	if ( !bOk || bDumpHttp )
 	{
 		if ( !bOk )

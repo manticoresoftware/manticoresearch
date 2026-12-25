@@ -1588,7 +1588,6 @@ public:
 		return m_tValue.GetValueRef().m_iDisabledCounter;
 	}
 
-	// need to be run from serialized executor in order to avoid race between wait and modify
 	bool IsSetStateLocked () const noexcept
 	{
 		return Threads::IsInsideCoroutine() && m_iSetWaiter.GetValue()>0;
@@ -1602,6 +1601,7 @@ public:
 		m_iSetWaiter.Wait ( [] ( int i ) { return i<=0; } );
 	}
 
+	// need to be run from serialized executor in order to avoid race between wait and modify
 	void WaitLockEnabledState() noexcept
 	{
 		if ( !Threads::IsInsideCoroutine () )
@@ -12706,10 +12706,10 @@ bool RtIndex_c::IsSaveEnabled() const
 	return m_tSaving.ActiveStateIs ( SaveState_c::ENABLED );
 }
 
-// fixme! Review, if it still necessary, as SST locks everything itself.
 // after this many times that a save was still running, writes are stopped: a constant load would starve the lock
 static constexpr int FILE_LOCK_ROUNDS_WITH_WRITES = 3;
 
+// fixme! Review, if it still necessary, as SST locks everything itself.
 FileLock_t RtIndex_c::LockFileState ( CSphVector<CSphString>& dFiles )
 {
 	StopOptimize();

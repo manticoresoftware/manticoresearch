@@ -16,8 +16,6 @@
 #include "searchdaemon.h"
 #include "dynamic_idx.h"
 
-/// feeder of information_schema.<name> (name starts with '.'); prepares the query for it.
-/// Returns false if there is no such table.
 // the whole name: an ordinary table may start with it
 inline bool IsInformationSchema ( const CSphString & sName )
 {
@@ -37,6 +35,9 @@ inline bool IsMysqlSchema ( const CSphString & sName, const StrVec_t & dSubkeys 
 }
 
 void ParseMysqlUser ( TableFeeder_fn & fnFeed, CSphQuery & tQuery );
+
+/// feeder of information_schema.<name> (name starts with '.'); prepares the query for it.
+/// Returns false if there is no such table.
 bool ParseInformationSchema ( TableFeeder_fn & fnFeed, const CSphString & sName, CSphQuery & tQuery );
 
 /// SHOW TABLES FROM information_schema

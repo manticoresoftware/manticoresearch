@@ -2470,7 +2470,7 @@ bool MoveTableFiles ( const CSphString & sFrom, cServedIndexRefPtr_c & pFrom, co
 		sFiles.SetSprintf ( "%s.*", pRt->GetFilebase() );
 		StrVec_t dIndexFiles, dExtFiles;
 		pRt->GetIndexFiles ( dIndexFiles, dExtFiles );
-		DeleteRtIndex ( pRt, &dExtFiles, [pDestroyed] { pDestroyed->SetValueAndNotifyOne ( true ); } );
+		DeleteRtIndex ( pRt, &dExtFiles, NotifyDestroyed ( pDestroyed ) );
 	}
 
 	pFrom = nullptr;
@@ -2584,7 +2584,7 @@ bool WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CS
 	sDir = szSlash ? sFile.SubString ( 0, int ( szSlash - sFile.cstr() ) ) : CSphString ( "." );
 	CSphAutofile tDir;
 	CSphString sDirError;
-	if ( tDir.Open ( sDir, SPH_O_READ, sDirError )<0 || ::fsync ( tDir.GetFD() ) )
+	if ( tDir.Open ( sDir, SPH_O_READ, sDirError )<0 || !sphFsync ( tDir.GetFD() ) )
 		sphWarning ( "failed to sync directory '%s': %s", sDir.cstr(), strerrorm(errno) );
 #endif
 
@@ -2594,6 +2594,11 @@ bool WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CS
 static CSphString GetShardFilename ( const CSphString & sIndexPath )
 {
 	return SphSprintf ( "%s.meta", sIndexPath.cstr() );
+}
+
+CSphString GetShardMetaPath ( const CSphString & sTable )
+{
+	return GetShardFilename ( GetNewTablePath ( sTable ) );
 }
 
 bool SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSphString & sError )
@@ -2681,9 +2686,7 @@ bool ReadShardMetaFile ( const ShardIndex_c & tShard, CSphString & sMeta, CSphSt
 bool LoadSentShardMeta ( const CSphString & sIndex, const CSphString & sMeta, ShardIndex_c & tShard, CSphString & sError )
 {
 	CSphString sDir = GetPathForNewIndex ( sIndex );
-	CSphString sName = sDir;
-	StripPath ( sName );
-	CSphString sIndexPath = SphSprintf ( "%s/%s", sDir.cstr(), sName.cstr() );
+	CSphString sIndexPath = GetNewTablePath ( sIndex );
 
 	StrVec_t dWarnings;
 	if ( !MkDir ( sDir.cstr() ) || !WriteFileSynced ( GetShardFilename ( sIndexPath ), sMeta, sError )

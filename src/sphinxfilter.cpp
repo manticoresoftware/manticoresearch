@@ -2264,6 +2264,16 @@ static bool FixupUuidDocidFilter ( CSphFilterSettings & tFilter, const CreateFil
 }
 
 
+Str_t GetLikeColumn ( const CSphString & sFilterName )
+{
+	if ( !sFilterName.Begins ( LIKE_FILTER_PREFIX ) )
+		return { nullptr, 0 };
+
+	const char * szColumn = sFilterName.cstr() + strlen ( LIKE_FILTER_PREFIX );
+	return { szColumn, int ( strchr ( szColumn, ',' ) - szColumn ) };
+}
+
+
 bool ParseFilterNumber ( const char * szValue, FilterNumber_t & tNumber )
 {
 	// only decimal notation, so that strtod does not take 'nan', 'inf' or hex

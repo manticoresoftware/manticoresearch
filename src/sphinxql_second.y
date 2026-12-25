@@ -532,17 +532,13 @@ backup_option_list:
 	| backup_option_list ',' backup_option
 	;
 
+backup_option_value:
+	ident
+	| TOK_CONST_INT
+	;
+
 backup_option:
-	ident_no_option '=' ident
-		{
-			CSphString sError;
-			if ( !pParser->SetBackupOption ( $1, $3, sError ) )
-			{
-				yyerror ( pParser, sError.cstr() );
-				YYERROR;
-			}
-		}
-	| ident_no_option '=' TOK_CONST_INT
+	ident_no_option '=' backup_option_value
 		{
 			CSphString sError;
 			if ( !pParser->SetBackupOption ( $1, $3, sError ) )

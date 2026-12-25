@@ -18,6 +18,7 @@
 #include "auth_common.h"
 #include "auth_log.h"
 #include "daemon/logger.h"
+#include "daemon/chat.h"
 #include "daemon/kafka_source.h"
 #include "auth.h"
 
@@ -535,15 +536,21 @@ bool DeleteAuthDocuments ( const RtAccum_t & tAccum, int * pDeletedCount, CSphSt
 	return ( sError.IsEmpty() );
 }
 
-static CSphString GetFilterString ( const SqlStmt_t & tStmt, const char * sName )
+static StrVec_t GetFilterStrings ( const SqlStmt_t & tStmt, const char * sName )
 {
 	assert ( sName );
 
 	int iVal = tStmt.m_tQuery.m_dFilters.GetFirst ( [&sName] ( const auto & tFilter ) { return ( tFilter.m_sAttrName==sName && ( tFilter.m_eType==SPH_FILTER_STRING || tFilter.m_eType==SPH_FILTER_STRING_LIST ) && !tFilter.m_dStrings.IsEmpty() ); } );
 	if ( iVal!=-1 )
-		return tStmt.m_tQuery.m_dFilters[iVal].m_dStrings[0];
+		return tStmt.m_tQuery.m_dFilters[iVal].m_dStrings;
 	else
 		return {};
+}
+
+static CSphString GetFilterString ( const SqlStmt_t & tStmt, const char * sName )
+{
+	const StrVec_t dStrings = GetFilterStrings ( tStmt, sName );
+	return dStrings.IsEmpty() ? CSphString() : dStrings[0];
 }
 
 // there are no users at all while the authorization is disabled
@@ -655,8 +662,8 @@ static int DeleteAuthDocuments ( const CSphString & sName, const SqlStmt_t & tSt
 		} else
 		{
 			CSphString sAction = GetFilterString ( tStmt, AuthPermsIndex_c::GetColumnName ( AuthPermsIndex_c::SchemaColumn_e::Action ) );
-			CSphString sActionTarget = GetFilterString ( tStmt, AuthPermsIndex_c::GetColumnName ( AuthPermsIndex_c::SchemaColumn_e::Target ) );
-			AuthLog().PermissionRevoked ( AuthLogGetSessionCtx(), sUser, sAction, sActionTarget );
+			for ( const CSphString & sActionTarget : GetFilterStrings ( tStmt, AuthPermsIndex_c::GetColumnName ( AuthPermsIndex_c::SchemaColumn_e::Target ) ) )
+				AuthLog().PermissionRevoked ( AuthLogGetSessionCtx(), sUser, sAction, sActionTarget );
 		}
 	}
 	return iDeletedCount;
@@ -1486,23 +1493,22 @@ static bool GetAuthTargets ( const SqlStmt_t & tStmt, StrVec_t & dTargets, CSphS
 	}
 
 	sKind.ToLower();
-	StrVec_t dPrefixes;
+	// permission targets are compared case-sensitively, and these tables are in lower case
+	CSphString sLower = sName;
+	sLower.ToLower();
 	if ( sKind=="source" )
-		dPrefixes.Add ( KAFKA_SOURCE_PREFIX );
+		dTargets.Add().SetSprintf ( "%s%s", KAFKA_SOURCE_PREFIX, sLower.cstr() );
 	else if ( sKind=="mva" || sKind=="materialized view" )
-		dPrefixes.Add ( KAFKA_VIEW_PREFIX );
+		dTargets.Add().SetSprintf ( "%s%s", KAFKA_VIEW_PREFIX, sLower.cstr() );
 	else if ( sKind=="chat_model" || sKind=="chat model" )
 	{
-		dPrefixes.Add ( "system.chat_model_" );
-		dPrefixes.Add ( "system.chat_history_" );
+		dTargets.Add ( ChatModelTable ( sName ) );
+		dTargets.Add ( ChatHistoryTable ( sName ) );
 	} else
 	{
 		sError = "unsupported auth target";
 		return false;
 	}
-
-	for ( const CSphString & sPrefix : dPrefixes )
-		dTargets.Add().SetSprintf ( "%s%s", sPrefix.cstr(), sName.cstr() );
 	return true;
 }
 

@@ -25,10 +25,13 @@ void SortNodes ( StrVec_t & dNodes )
 CSphVector<StrVec_t> GetShardHolders ( const ShardLayout_t & dLayout )
 {
 	CSphVector<StrVec_t> dHolders;
-	dHolders.Resize ( GetShardCount ( dLayout ) );
 	for ( const auto & tNode : dLayout )
 		for ( int iShard : tNode.m_dShards )
+		{
+			if ( iShard>=dHolders.GetLength() )
+				dHolders.Resize ( iShard+1 );
 			dHolders[iShard].Add ( tNode.m_sNode );
+		}
 
 	for ( auto & dNodes : dHolders )
 		SortNodes ( dNodes );
@@ -107,7 +110,7 @@ CSphString ShardClusterName ( const StrVec_t & dSortedNodes )
 
 
 // Buddy moved a shard without replicas through a cluster of two nodes made for the move; an interrupted move leaves it behind
-bool IsBuddyMoveCluster ( const CSphString & sCluster )
+static bool IsBuddyMoveCluster ( const CSphString & sCluster )
 {
 	return sCluster.Begins ( "temp_move_" );
 }
@@ -176,18 +179,6 @@ int GetShardCount ( const ShardLayout_t & dLayout )
 }
 
 
-static StrVec_t GetShardNodes ( const ShardLayout_t & dLayout, int iShard )
-{
-	StrVec_t dNodes;
-	for ( const auto & tNode : dLayout )
-		if ( tNode.m_dShards.Contains ( iShard ) )
-			dNodes.Add ( tNode.m_sNode );
-
-	dNodes.Sort();
-	return dNodes;
-}
-
-
 bool IsCopyOfTable ( int64_t iStamp, int64_t iFirstVersion, int64_t iVersion )
 {
 	// a copy may be stamped for a change which this node has not applied yet, but never this far ahead. The bound tells
@@ -216,21 +207,35 @@ int64_t StampOfTakenBackCopy ( int64_t iStamp, int64_t iVersion )
 }
 
 
-void UpdateShardVersions ( const ShardLayout_t & dOld, const ShardLayout_t & dNew, int64_t iVersion, CSphVector<int64_t> & dShardVersions )
+static bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond )
 {
-	dShardVersions.Resize ( GetShardCount ( dNew ) );
-	ARRAY_FOREACH ( iShard, dShardVersions )
-	{
-		StrVec_t dBefore = GetShardNodes ( dOld, iShard );
-		StrVec_t dAfter = GetShardNodes ( dNew, iShard );
-		bool bSame = dBefore.GetLength()==dAfter.GetLength() && dBefore.all_of ( [&dAfter] ( const CSphString & sNode ) { return dAfter.Contains ( sNode ); } );
-		if ( !bSame )
-			dShardVersions[iShard] = iVersion;
-	}
+	return dFirst.GetLength()==dSecond.GetLength() && dFirst.all_of ( [&dSecond] ( const CSphString & sNode ) { return dSecond.Contains ( sNode ); } );
 }
 
 
-int GetShardReplicaCount ( const ShardLayout_t & dLayout )
+static StrVec_t GetLayoutNodes ( const ShardLayout_t & dLayout )
+{
+	StrVec_t dNodes;
+	for ( const auto & tNode : dLayout )
+		dNodes.Add ( tNode.m_sNode );
+
+	return dNodes;
+}
+
+
+void UpdateShardVersions ( const ShardLayout_t & dOld, const ShardLayout_t & dNew, int64_t iVersion, CSphVector<int64_t> & dShardVersions )
+{
+	CSphVector<StrVec_t> dBefore = GetShardHolders ( dOld );
+	CSphVector<StrVec_t> dAfter = GetShardHolders ( dNew );
+	const StrVec_t dNone;
+	dShardVersions.Resize ( dAfter.GetLength() );
+	ARRAY_FOREACH ( iShard, dShardVersions )
+		if ( !SameNodes ( iShard<dBefore.GetLength() ? dBefore[iShard] : dNone, dAfter[iShard] ) )
+			dShardVersions[iShard] = iVersion;
+}
+
+
+static int GetShardReplicaCount ( const ShardLayout_t & dLayout )
 {
 	int iReplicas = 1;
 	for ( const auto & tNode : dLayout )
@@ -368,10 +373,8 @@ ShardLayout_t ExpandShardLayout ( const ShardLayout_t & dLayout, const StrVec_t 
 	if ( iReplicas==1 )
 		return MoveShardsToNewNodes ( dLayout, dNewNodes );
 
-	StrVec_t dNodes = dNewNodes;
-	for ( const auto & tNode : dLayout )
-		dNodes.Add ( tNode.m_sNode );
-
+	StrVec_t dNodes = GetLayoutNodes ( dLayout );
+	dNodes.Append ( dNewNodes );
 	return CreateShardLayout ( dNodes, GetShardCount ( dLayout ), iReplicas );
 }
 
@@ -392,22 +395,6 @@ void SetShardHolders ( ShardLayout_t & dLayout, int iShard, const StrVec_t & dNo
 		dLayout[iNode].m_dShards.Add ( iShard );
 		dLayout[iNode].m_dShards.Sort();
 	}
-}
-
-
-static bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond )
-{
-	return dFirst.GetLength()==dSecond.GetLength() && dFirst.all_of ( [&dSecond] ( const CSphString & sNode ) { return dSecond.Contains ( sNode ); } );
-}
-
-
-static StrVec_t GetLayoutNodes ( const ShardLayout_t & dLayout )
-{
-	StrVec_t dNodes;
-	for ( const auto & tNode : dLayout )
-		dNodes.Add ( tNode.m_sNode );
-
-	return dNodes;
 }
 
 
@@ -886,6 +873,9 @@ static void PlanClusterRestart ( const CSphString & sCluster, const StrVec_t & d
 			const ShardClusterState_t * pCluster = FindClusterState ( dNodes, sNode, sCluster );
 			if ( !pCluster )
 				AddShardAction ( dActions, ShardAction_e::JOIN, sNode, sCluster, -1, sSynced );
+			// A member which is stuck joining gets LEAVE and then JOIN, and only that helps: the replication port of a node is
+			// new at each start, and a join knows the ports which it got when it began. Members which restarted while none was in
+			// a primary view hold old ports of each other, and dial them for as long as they run
 			else if ( !pCluster->m_bSynced && ( !pCluster->m_bStarting || pCluster->m_bStuck ) )
 				AddShardAction ( dActions, ShardAction_e::LEAVE, sNode, sCluster );
 		}

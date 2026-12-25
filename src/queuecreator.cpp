@@ -1170,6 +1170,7 @@ void QueueCreator_c::SelectExprEvalStage ( CSphColumnInfo & tExprCol )
 
 			StrVec_t dDeps;
 			pFilterExpr->Command ( SPH_EXPR_GET_DEPENDENT_COLS, &dDeps );
+			pFilterExpr->Command ( SPH_EXPR_GET_COLUMNAR_DEPENDENT_COLS, &dDeps );
 			if ( dDeps.any_of ( [&tExprCol]( const CSphString & sDep ) { return sDep==tExprCol.m_sName; } ) )
 			{
 				tExprCol.m_eStage = SPH_EVAL_PREFILTER;

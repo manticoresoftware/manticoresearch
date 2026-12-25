@@ -1023,6 +1023,7 @@ public:
 
 	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	const ExtDoc_t *	GetDocsChunk() override;
+	void				SetCollectHits() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hQwords ) override;
@@ -1039,18 +1040,18 @@ private:
 	struct TermTuple_t
 	{
 		ExtNode_i *			m_pTerm;		///< my children nodes (simply ExtTerm_c for now, not true anymore)
-		const ExtDoc_t *	m_pCurDoc;		///< current positions into children doclists
-		const ExtHit_t *	m_pCurHit;		///< current positions into children hitlists
+		const ExtDoc_t *	m_pCurDoc = nullptr;	///< current positions into children doclists
+		const ExtHit_t *	m_pCurHit = nullptr;	///< current positions into children hitlists
 		int					m_iCount;		///< terms count in case of dupes
 	};
 
 	CSphVector<TermTuple_t>	m_dInitialChildren;			///< my children nodes (simply ExtTerm_c for now)
 	CSphVector<TermTuple_t>	m_dChildren;
 	int						m_iThresh;					///< keyword count threshold
-	// FIXME!!! also skip hits processing for children w\o constrains ( zones or field limit )
-	bool					m_bHasDupes;				///< should we analyze hits on docs collecting
+	bool					m_bHasDupes = false;
+	bool					m_bCollectHits = false;
 
-	// check for hits that matches and return flag that docs might be advanced
+	bool				FetchChildDocs ( TermTuple_t & tChild );
 	bool				CollectMatchingHits ( RowID_t tRowID, int iQuorum );
 	int					CountQuorum ( bool bFixDupes );
 };
@@ -7451,7 +7452,6 @@ ExtQuorum_c::ExtQuorum_c ( CSphVector<ExtNode_i*> & dQwords, const XQNode_t & tN
 
 	m_iThresh = GetThreshold ( tNode, dQwords.GetLength() );
 	m_iThresh = Max ( m_iThresh, 1 );
-	m_bHasDupes = false;
 
 	assert ( dQwords.GetLength()>1 ); // use TERM instead
 	assert ( dQwords.GetLength()<=256 ); // internal masks are upto 256 bits
@@ -7498,15 +7498,13 @@ ExtQuorum_c::ExtQuorum_c ( CSphVector<ExtNode_i*> & dQwords, const XQNode_t & tN
 		m_dInitialChildren.Sort ( QuorumNodeAtomPos_fn() );
 	}
 
-	ARRAY_FOREACH ( i, m_dInitialChildren )
-	{
-		m_dInitialChildren[i].m_pCurDoc = NULL;
-		m_dInitialChildren[i].m_pCurHit = NULL;
-		m_dInitialChildren[i].m_pTerm->SetCollectHits();
-	}
+	// Repeated terms need distinct occurrences to count towards the quorum.
+	if ( m_bHasDupes )
+		SetCollectHits();
 
 	m_dChildren = m_dInitialChildren;
 }
+
 
 ExtQuorum_c::~ExtQuorum_c ()
 {
@@ -7587,6 +7585,30 @@ void ExtQuorum_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries )
 }
 
 
+void ExtQuorum_c::SetCollectHits()
+{
+	if ( m_bCollectHits )
+		return;
+
+	m_bCollectHits = true;
+	for ( auto & tChild : m_dInitialChildren )
+		tChild.m_pTerm->SetCollectHits();
+}
+
+
+bool ExtQuorum_c::FetchChildDocs ( TermTuple_t & tChild )
+{
+	tChild.m_pCurDoc = tChild.m_pTerm->GetDocsChunk();
+	if ( !tChild.m_pCurDoc )
+		return false;
+
+	if ( m_bCollectHits )
+		tChild.m_pCurHit = tChild.m_pTerm->GetHits ( tChild.m_pCurDoc );
+
+	return true;
+}
+
+
 const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 {
 	// warmup
@@ -7596,10 +7618,7 @@ const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 		if ( HasDocs(tElem.m_pCurDoc) )
 			continue;
 
-		tElem.m_pCurDoc = tElem.m_pTerm->GetDocsChunk();
-		if ( tElem.m_pCurDoc )
-			tElem.m_pCurHit = tElem.m_pTerm->GetHits ( tElem.m_pCurDoc );
-		else
+		if ( !FetchChildDocs(tElem) )
 		{
 			m_dChildren.RemoveFast(i);
 			i--;
@@ -7635,7 +7654,7 @@ const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 			}
 		}
 
-		if ( iQuorum>=m_iThresh && CollectMatchingHits ( tCand.m_tRowID, m_iThresh ) )
+		if ( iQuorum>=m_iThresh && ( !m_bCollectHits || CollectMatchingHits ( tCand.m_tRowID, m_iThresh ) ) )
 			m_dDocs[iDoc++] = tCand;
 
 		// advance children
@@ -7650,10 +7669,7 @@ const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 			if ( HasDocs(tElem.m_pCurDoc) )
 				continue;
 
-			tElem.m_pCurDoc = tElem.m_pTerm->GetDocsChunk();
-			if ( tElem.m_pCurDoc )
-				tElem.m_pCurHit = tElem.m_pTerm->GetHits ( tElem.m_pCurDoc );
-			else
+			if ( !FetchChildDocs(tElem) )
 			{
 				m_dChildren.RemoveFast ( i );
 				i--;

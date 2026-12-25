@@ -883,6 +883,7 @@ public:
 	CSphQueryResultMeta *	m_pMeta = nullptr; 		///< not owned
 	const BYTE *			m_pBlobPool = nullptr;	///< pointer to blob attr storage. Used only during calculations.
 	const DocstoreReader_i* m_pDocstore = nullptr;	///< pointer to docstore reader fixme! not need in aggr
+	std::shared_ptr<const DocstoreReader_i> m_pDocstoreOwner; ///< pins RT query visibility through post-limit evaluation
 	columnar::Columnar_i *	m_pColumnar = nullptr;
 };
 
@@ -1101,6 +1102,22 @@ struct CSphIndexStatus
 {
 	int64_t			m_iRamUse = 0;
 	int64_t			m_iRamRetired = 0;
+	int64_t			m_iVisibilityBytes = 0; // allocated COW bitmap and publication metadata bytes
+	int64_t			m_iVisibilityRetainedBytes = 0; // non-current visibility and RAM allocations
+	int64_t			m_iVisibilityRetiredDocstoreBytes = 0;
+	int64_t			m_iVisibilityRetentionLimit = 0;
+	int64_t			m_iVisibilityRejectedSnapshots = 0;
+	int64_t			m_iVisibilityWaitedSnapshots = 0;
+	int64_t			m_iVisibilityAdmittedAfterWait = 0;
+	int64_t			m_iVisibilityAdmissionTimeouts = 0;
+	int64_t			m_iVisibilityAdmissionWaiters = 0;
+	int64_t			m_iVisibilityReservedBytes = 0;
+	int64_t			m_iVisibilityReservationLimit = 0;
+	int64_t			m_iVisibilityGlobalReservedBytes = 0;
+	int64_t			m_iVisibilityGlobalReservationLimit = 0;
+	int64_t			m_iVisibilityReservationRejects = 0;
+	int64_t			m_iVisibilityWriterWaits = 0;
+	int64_t			m_iVisibilityWriterRejects = 0;
 	int64_t			m_iMapped = 0; // total size of mmapped files
 	union {
 		int64_t			m_iMappedResident = 0;	// size of mmaped which are in core
@@ -1127,6 +1144,9 @@ struct CSphIndexStatus
 };
 
 
+class DeadRowMapVersion_c;
+class DeadRowMemory_c;
+
 struct CSphMultiQueryArgs : public ISphNoncopyable
 {
 	const int								m_iIndexWeight;
@@ -1141,6 +1161,9 @@ struct CSphMultiQueryArgs : public ISphNoncopyable
 	int										m_iThreads = 1;
 	int										m_iTotalThreads = 1;
 	bool									m_bUseSICache = false;
+
+	const DeadRowMapVersion_c * m_pDeadRowVersion = nullptr; // owned by RT query snapshot
+	std::shared_ptr<const DocstoreReader_i> m_pReadSnapshot; // shared by phases of a hybrid RT query
 
 	CSphMultiQueryArgs ( int iIndexWeight );
 };
@@ -1303,6 +1326,10 @@ public:
 	virtual void	CreateReader ( int64_t iSessionId ) const {}
 	virtual bool	GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const = 0;
 	virtual int		GetFieldId ( const CSphString & sName, DocstoreDataType_e eType ) const = 0;
+	// For an RT read snapshot only: the count used by fast-count sorters.
+	virtual int64_t GetSnapshotCount() const { return -1; }
+	virtual int64_t GetSnapshotCountDistinct ( const CSphString &, CSphString & ) const { return -1; }
+	virtual int64_t GetSnapshotCountFilter ( const CSphFilterSettings &, CSphString & ) const { return -1; }
 };
 
 bool IsMlock ( FileAccess_e eType );
@@ -1360,6 +1387,8 @@ public:
 	virtual bool				MustRunInSingleThread ( const VecTraits_T<const CSphQuery> & dQueries, bool bHasSI, const VecTraits_T<int64_t> & dMaxCountDistinct, bool & bForceSingleThread ) const;
 	virtual int64_t				GetCountDistinct ( const CSphString & sAttr, CSphString & sModifiedAttr ) const { return -1; }	// returns values if index has some meta on its attributes
 	virtual int64_t				GetCountFilter ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) const { return -1; }	// returns values if index has some meta on its attributes
+	virtual int64_t				GetCountDistinctAtVersion ( const CSphString &, CSphString &, const DeadRowMapVersion_c * ) const { return -1; }
+	virtual int64_t				GetCountFilterAtVersion ( const CSphFilterSettings &, CSphString &, const DeadRowMapVersion_c * ) const { return -1; }
 	virtual int64_t				GetCount() const { return -1; }
 
 public:
@@ -1441,6 +1470,10 @@ public:
 	virtual bool				LoadKillList ( CSphFixedVector<DocID_t> * pKillList, KillListTargets_c & tTargets, CSphString & sError ) const { return true; }
 	virtual bool				AlterKillListTarget ( KillListTargets_c & tTargets, CSphString & sError ) { return false; }
 	virtual void				KillExistingDocids ( CSphIndex * pTarget ) const {}
+	virtual std::shared_ptr<const DeadRowMapVersion_c> SnapshotDeadRows ( const std::shared_ptr<DeadRowMemory_c> & ) const { return {}; }
+	virtual std::shared_ptr<const DocstoreReader_i> CreateReadSnapshot ( CSphString * = nullptr, int iWaitMs=0 ) const { return {}; }
+	virtual std::shared_ptr<const DocstoreReader_i> CreateDiskDocstoreSnapshot ( std::shared_ptr<const DeadRowMapVersion_c> ) const { return {}; }
+	virtual bool GetDocAtVersion ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack, const DeadRowMapVersion_c * ) const { return GetDoc(tDoc,tDocID,pFieldIds,iSessionId,bPack); }
 	virtual bool				IsAlive ( DocID_t tDocID ) const { return false; }
 	virtual DocID_t			FindAliveUuidDocid ( const UuidDocidKey_t & ) const { assert ( 0 && "uuid lookup is not supported by this index" ); return 0; }
 

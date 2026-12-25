@@ -1,0 +1,121 @@
+name: RT COW visibility validation
+on:
+  workflow_call:
+    inputs:
+      long_tests:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          path: release-artifact
+      - name: Check correctness and reservation release
+        run: |
+          set -euo pipefail
+          tar -xf release-artifact/artifact.tar build/src/searchd build/src/gtests/gmanticoretest
+          build/src/searchd --version
+          sha256sum build/src/searchd
+          cpus=$(python3 -c 'import os; x=sorted(os.sched_getaffinity(0)); assert len(x)>=4; print(",".join(map(str,x[:4])))')
+          for cap in 0 1572864; do
+            taskset -c "$cpus" python3 test/issue397-cow-multisource-regression.py --binary build/src/searchd --label "multi-source-$cap" --global-cap "$cap"
+          done
+          taskset -c "$cpus" python3 test/issue397-cow-global-multitable.py --binary build/src/searchd --label global-concurrent
+          for scope in table global; do
+            taskset -c "$cpus" python3 test/issue397-cow-tight-budget.py --binary build/src/searchd --scope "$scope" --label "tight-$scope"
+          done
+          MANTICORE_RT_COW_VISIBILITY=1 taskset -c "$cpus" build/src/gtests/gmanticoretest --gtest_filter='RT.CowRetentionLimit:RT.CowPinned*:CowSnapshotBudget.*' --gtest_output=xml:focused.xml
+          MANTICORE_RT_COW_VISIBILITY=1 MANTICORE_RT_COW_TABLE_BUDGET_BYTES=32768 MANTICORE_RT_COW_GLOBAL_BUDGET_BYTES=65536 taskset -c "$cpus" build/src/gtests/gmanticoretest --gtest_filter=RT.CowReservationAdmission --gtest_output=xml:table.xml
+          MANTICORE_RT_COW_VISIBILITY=1 MANTICORE_RT_COW_TABLE_BUDGET_BYTES=32768 MANTICORE_RT_COW_GLOBAL_BUDGET_BYTES=8192 taskset -c "$cpus" build/src/gtests/gmanticoretest --gtest_filter=RT.CowReservationAdmission --gtest_output=xml:global.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cow-focused-results
+          if-no-files-found: warn
+          path: |
+            *.xml
+            multi-source-*/*.jsonl
+            multi-source-*/*.log
+            global-concurrent/*.jsonl
+            global-concurrent/*.log
+            tight-*/*.jsonl
+            tight-*/*.log
+  matched:
+    if: inputs.long_tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: repeat
+            block: 0
+            duration: 600
+          - suite: repeat
+            block: 1
+            duration: 600
+          - suite: repeat
+            block: 2
+            duration: 600
+          - suite: optimize
+            block: 0
+            duration: 600
+          - suite: pressure
+            block: 0
+            duration: 240
+    name: ${{ matrix.suite }}-block-${{ matrix.block }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          path: release-artifact
+      - name: Sequential matched trials on four fixed CPUs
+        run: |
+          set -euo pipefail
+          tar -xf release-artifact/artifact.tar build/src/searchd
+          build/src/searchd --version
+          sha256sum build/src/searchd
+          python3 test/issue397-cow-repeat-matrix.py --binary build/src/searchd --out results \
+            --suite '${{ matrix.suite }}' --block '${{ matrix.block }}' --duration '${{ matrix.duration }}' --cpus 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cow-matched-${{ matrix.suite }}-${{ matrix.block }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            results/summary.json
+            results/*.log
+            results/*/events.jsonl
+            results/*/searchd.log
+            results/*/stdout.log
+            results/*/restart-stdout.log
+  comparison:
+    needs: [matched, focused]
+    if: always() && inputs.long_tests
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cow-matched-*
+          path: blocks
+      - name: Verify workload coverage and OPTIMIZE latency SLO
+        run: |
+          set -euo pipefail
+          python3 test/issue397-cow-repeat-report.py blocks | tee -a "$GITHUB_STEP_SUMMARY"

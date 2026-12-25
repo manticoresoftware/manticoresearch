@@ -364,12 +364,23 @@ opt_from_db:
 	| from_or_in database_ident		{ pParser->ToString ( pParser->m_pStmt->m_sShowDb, $2 ); }
 	;
 
+// a table may also be named by words which are kept out of ident, so that SET can tell a scope from a name
+sharding_table:
+	table_ident
+	| scope_word
+	| ident ':' scope_word { TRACK_BOUNDS ( $$, $1, $3 ); }
+	;
+
+scope_word:
+	TOK_SESSION | TOK_GLOBAL | TOK_WRITE
+	;
+
 show_sharding:
 	TOK_SHOW TOK_SHARDING TOK_STATUS
 		{
 			pParser->m_pStmt->m_eStmt = STMT_SHOW_SHARDING_STATUS;
 		}
-	| TOK_SHOW TOK_SHARDING TOK_STATUS table_ident
+	| TOK_SHOW TOK_SHARDING TOK_STATUS sharding_table
 		{
 			pParser->ShowShardingStatus ($4);
 		}

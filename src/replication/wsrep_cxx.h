@@ -107,7 +107,7 @@ public:
 	virtual void SetSynced() = 0;
 
 	// transfer full state to another node.
-	virtual bool DonateSST ( CSphString sNode, const GlobalTid_t* pStateID, bool bBypass ) = 0;
+	virtual bool DonateSST ( CSphString sNode, uint64_t uJoinId, const GlobalTid_t* pStateID, bool bBypass ) = 0;
 
 	// cb invoked when started recv
 	virtual void OnRecvStarted() = 0;

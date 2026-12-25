@@ -1,0 +1,90 @@
+––– comment –––
+A node which joins a cluster receives its sharded tables: it reads and writes them, and SHOW SHARDING
+tells the same as on the other nodes
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+mysql --no-defaults -h0 -P1306  -e "create table c:t(id bigint, s string) shards='4' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306  -e "insert into c:t(id,s) values (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e')"; echo $?
+––– output –––
+0
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+mysql --no-defaults -h0 -P3306  -e "join cluster c at '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P3306 -N -B -e "show tables"; echo $?
+––– output –––
+t	shard
+0
+––– input –––
+mysql --no-defaults -h0 -P3306 -N -B -e "select count(*) from t"; echo $?
+––– output –––
+5
+0
+––– input –––
+mysql --no-defaults -h0 -P3306  -e "insert into c:t(id,s) values (6,'f')"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "select id, s from t order by id asc"; echo $?
+––– output –––
+1	a
+2	b
+3	c
+4	d
+5	e
+6	f
+0
+––– input –––
+mysql --no-defaults -h0 -P3306 -N -B -e "show sharding status"; echo $?
+––– output –––
+t	0	127.0.0.1:1312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+t	0	127.0.0.1:2312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+t	1	127.0.0.1:1312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+t	1	127.0.0.1:2312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+t	2	127.0.0.1:1312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+t	2	127.0.0.1:2312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+t	3	127.0.0.1:1312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+t	3	127.0.0.1:2312	active	c	e3d112439806feecd6da4d4cb4544210	2	ok
+0
+––– input –––
+mysql --no-defaults -h0 -P3306 -N -B -e "show sharding master"; echo $?
+––– output –––
+127.0.0.1:1312	active
+0
+––– input –––
+mysql --no-defaults -h0 -P3306 -N -B -e "select * from system.sharding_table order by id asc"; echo $?
+––– output –––
+1	c	127.0.0.1:1312	t	0,1,2,3
+2	c	127.0.0.1:2312	t	0,1,2,3
+0
+––– input –––
+mysql --no-defaults -h0 -P3306  -e "drop table c:t"; echo $?
+––– output –––
+0
+––– input –––
+for p in 1 2 3; do mysql --no-defaults -h0 -P${p}306 -N -B -e "show tables; show tables from system"; echo "node $p done"; done
+––– output –––
+node 1 done
+node 2 done
+node 3 done

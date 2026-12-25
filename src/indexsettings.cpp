@@ -14,6 +14,7 @@
 
 #include "sphinxstd.h"
 #include "sphinxint.h"
+#include "memio.h"
 #include "fileutils.h"
 #include "dict/stem/sphinxstem.h"
 #include "icu.h"
@@ -1529,6 +1530,8 @@ public:
 	bool			CheckPaths() override;
 	bool			CopyExternalFiles ( const CSphString & sIndexPath, int iSuffix ) override;
 	void			ResetCleanup() override;
+	void			Save ( MemoryWriter_c & tOut ) const override;
+	void			Load ( MemoryReader_c & tIn ) override;
 
 	const CSphConfigSection &	AsCfg() const override;
 	const CSphString &			GetError() const override { return m_sError; }
@@ -2004,6 +2007,55 @@ bool IndexSettingsContainer_c::Populate ( const CreateTableSettings_t & tCreateT
 	return CheckPaths();
 }
 
+
+static void SaveExtFiles ( const ExtFiles_t & tFiles, MemoryWriter_c & tOut )
+{
+	SaveArray ( tFiles.m_dFiles, tOut );
+	tOut.PutByte ( tFiles.m_bFilesSet );
+	tOut.PutByte ( tFiles.m_bExtCopy );
+	tOut.PutString ( tFiles.m_sListVals );
+}
+
+static void LoadExtFiles ( ExtFiles_t & tFiles, MemoryReader_c & tIn )
+{
+	GetArray ( tFiles.m_dFiles, tIn );
+	tFiles.m_bFilesSet = !!tIn.GetVal<BYTE>();
+	tFiles.m_bExtCopy = !!tIn.GetVal<BYTE>();
+	tFiles.m_sListVals = tIn.GetString();
+}
+
+void IndexSettingsContainer_c::Save ( MemoryWriter_c & tOut ) const
+{
+	// the tags keep the order in which the values were added, which is the order of the columns
+	CSphVector<std::pair<const CSphString *, const CSphVariant *>> dValues;
+	for ( const auto & tIt : m_hCfg )
+		for ( const CSphVariant * pValue = &tIt.second; pValue; pValue = pValue->m_pNext )
+			dValues.Add ( { &tIt.first, pValue } );
+
+	dValues.Sort ( Lesser ( [] ( const auto & a, const auto & b ) { return a.second->m_iTag<b.second->m_iTag; } ) );
+
+	StrVec_t dEntries;
+	for ( const auto & [pName, pValue] : dValues )
+	{
+		dEntries.Add ( *pName );
+		dEntries.Add ( pValue->strval() );
+	}
+
+	SaveArray ( dEntries, tOut );
+	for ( const ExtFiles_t * pFiles : { &m_tStopword, &m_tException, &m_tWordform, &m_tHitless, &m_tJiebaDict } )
+		SaveExtFiles ( *pFiles, tOut );
+}
+
+void IndexSettingsContainer_c::Load ( MemoryReader_c & tIn )
+{
+	StrVec_t dEntries;
+	GetArray ( dEntries, tIn );
+	for ( int i=0; i+1<dEntries.GetLength(); i+=2 )
+		Add ( dEntries[i], dEntries[i+1] );
+
+	for ( ExtFiles_t * pFiles : { &m_tStopword, &m_tException, &m_tWordform, &m_tHitless, &m_tJiebaDict } )
+		LoadExtFiles ( *pFiles, tIn );
+}
 
 bool IndexSettingsContainer_c::Add ( const char * szName, const CSphString & sValue )
 {

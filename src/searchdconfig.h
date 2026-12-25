@@ -98,6 +98,18 @@ struct IndexDesc_t
 // load data from internal config on daemon start
 bool		LoadConfigInt ( const CSphConfig & hConf, const CSphString & sConfigFile, CSphString & sError );
 bool		SaveConfigInt ( CSphString & sError );
+// no config is saved after this: the shutdown is about to take the lists of tables and clusters apart
+void		SealConfig();
+
+// held by whoever deletes files of tables and then saves the config. The config is not sealed meanwhile. Once it is, the
+// config which is there is the one of the next start, and nothing which it names may be deleted
+class ConfigChange_c : public ISphNoncopyable
+{
+public:
+	ConfigChange_c();
+	~ConfigChange_c();
+	bool IsAllowed ( CSphString & sError ) const;
+};
 // names of all tables of manticore.json, both served and not
 StrVec_t	GetSavedTableNames();
 
@@ -133,8 +145,10 @@ CSphString	BuildCreateTableShard ( const CSphString & sName, const ShardIndex_c 
 bool		SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSphString & sError );
 bool		LoadShardMeta ( const char * szIndexName, const CSphString & sIndexPath, ShardIndex_c & tShard, StrVec_t & dWarnings, CSphString & sError );
 
-/// pLayout: the layout that a shard table gets when it is made
-bool		CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig=true, const ShardLayout_t * pLayout=nullptr );
+/// pLayouts: the layouts that a shard table gets when it is made
+bool		CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig=true, const ShardLayouts_t * pLayouts=nullptr );
+/// as above, from settings which are already filled in
+bool		CreateIndexFromSettings ( const CSphString & sIndex, IndexSettingsContainer_i & tSettings, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig=true, const ShardLayouts_t * pLayouts=nullptr );
 bool		AddExistingIndexConfigless ( const CSphString & sIndex, IndexType_e eType, StrVec_t & dWarnings, CSphString & sError );
 /// drop a local table from the daemon's list of tables and from the config to be saved
 void		RemoveConfigIndex ( const CSphString & sIndex );
@@ -143,6 +157,15 @@ IndexType_e	GetDaemonConfigType ( const CSphString & sIndex );
 /// remove the files and the directory of a table, its meta file last
 bool		DeleteTableDirFiles ( const CSphString & sDir, CSphString & sError );
 /// write sFile through a temporary file, so that after a crash it is either whole or as it was
+/// the file which describes a sharded table, as another node needs it
+bool		ReadShardMetaFile ( const ShardIndex_c & tShard, CSphString & sMeta, CSphString & sError );
+
+/// the directory of a table made with pLayouts and without bSaveConfig stays: the config has the table now
+void		KeepTableDir ( const CSphString & sIndex );
+
+/// fills tShard from the meta which another node sent, and keeps the meta; the parts are left empty
+bool		LoadSentShardMeta ( const CSphString & sIndex, const CSphString & sMeta, ShardIndex_c & tShard, CSphString & sError );
+
 bool		WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CSphString & sError );
 bool		DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning=nullptr, bool bSaveConfig=true );
 /// local tables whose live files IMPORT TABLE would take from this path

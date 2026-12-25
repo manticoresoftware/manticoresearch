@@ -56,12 +56,18 @@ add_library ( daemon OBJECT
 		query_log.cpp
 		search_handler.cpp
 		search_handler.h
+		sharding_cluster.cpp
+		sharding_cluster.h
 		sharding_placement.cpp
 		sharding_placement.h
+		sharding_rebalance.cpp
+		sharding_rebalance.h
 		sharding_recovery.cpp
 		sharding_recovery.h
 		sharding_show.cpp
 		sharding_show.h
+		sharding_takeover.cpp
+		sharding_takeover.h
 		sharding_ddl.cpp
 		sharding_ddl.h
 		system_tables.cpp

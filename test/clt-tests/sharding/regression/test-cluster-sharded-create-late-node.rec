@@ -1,0 +1,84 @@
+––– comment –––
+A node may apply the PREPARE of a CREATE TABLE later than the others. A node which is ahead builds the shards meanwhile, and
+a shard cluster which an earlier table made sends them to its members at once: the late node has a shard of the new table
+before it has the table. It takes the table all the same. The applier of node 3 is held here by a REPLACE of a row which
+is in a disk chunk of a frozen table
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 90 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+shards() { q $1 "show tables from system" | cut -f1 | grep "^system\.${2}_s" | paste -sd' ' -; }
+hold() { q 3 "flush ramchunk p; freeze p" >/dev/null && q 1 "replace into c:p(id) values ($1)"; }
+late_create() { ( q 1 "create table c:$1(id bigint) shards='3' rf='2' timeout='80'"; echo create $? ) > /tmp/create.log & wait_for "shards 3 $1 | grep -q $1"; echo "node 3 has the table: $(q 3 "show tables" | grep -cw $1)"; q 3 "unfreeze p" >/dev/null; wait; cat /tmp/create.log; }
+––– output –––
+––– comment –––
+The first table makes a shard cluster for every pair of the nodes
+––– input –––
+q 1 "create table c:t(id bigint) shards='3' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+q 1 "create table p(id bigint)"; q 1 "alter cluster c add p"; q 1 "insert into c:p(id) values (1),(2)"; wait_for '[ "$(q 3 "select count(*) from p")" = 2 ]'; echo $?
+––– output –––
+0
+––– input –––
+hold 1; echo $?
+––– output –––
+0
+––– input –––
+late_create x
+––– output –––
+node 3 has the table: 0
+create 0
+––– input –––
+q 1 "insert into c:x(id) values (1),(2),(3),(4),(5),(6)"; echo $?; for p in 1 2 3; do q $p "select count(*) from x"; done; echo "shards on node 3: $(shards 3 x | wc -w)"
+––– output –––
+0
+6
+6
+6
+shards on node 3: 2
+––– comment –––
+Node 3 refuses the table for a reason of its own, a table of the name: the CREATE fails, and the shard which node 3 was sent
+before that is removed as well
+––– input –––
+q 3 "create table y(id bigint)"; echo $?
+––– output –––
+0
+––– input –––
+hold 2; echo $?
+––– output –––
+0
+––– input –––
+late_create y
+––– output –––
+node 3 has the table: 1
+ERROR 1064 (42000) at line 1: '127.0.0.1:3312': table 'y' already exists
+create 1
+––– input –––
+echo "shards left: [$(shards 1 y)$(shards 2 y)$(shards 3 y)]"; q 3 "select count(*) from y"
+––– output –––
+shards left: []
+0
+––– input –––
+for p in 1 2 3; do echo "$p $(q $p "select count(*) from x; select count(*) from p" | paste -sd' ' -)"; done
+––– output –––
+1 6 2
+2 6 2
+3 6 2

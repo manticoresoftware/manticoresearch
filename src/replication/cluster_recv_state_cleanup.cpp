@@ -12,27 +12,30 @@
 
 #include "recv_state.h"
 #include "cluster_recv_state_cleanup.h"
+#include "searchdreplication.h"
 
 void operator<< ( ISphOutputBuffer & tOut, const RecvStateCleanupRequest_t & tReq )
 {
 	tOut << (const ClusterRequest_t &) tReq;
 	tOut.SendString ( tReq.m_sIndex.cstr() );
+	if ( tReq.m_uJoinId )
+		tOut.SendUint64 ( tReq.m_uJoinId );
 }
 
 void operator>> ( MemInputBuffer_c & tIn, RecvStateCleanupRequest_t & tReq )
 {
 	tIn >> (ClusterRequest_t &)tReq;
 	tReq.m_sIndex = tIn.GetString();
+	if ( tIn.HasBytes()>0 )
+		tReq.m_uJoinId = tIn.GetUint64();
 }
 
 static bool CleanupRecvState ( const RecvStateCleanupRequest_t & tCmd )
 {
-	uint64_t uKey = DoubleStringKey ( tCmd.m_sCluster, tCmd.m_sIndex );
+	if ( !CheckJoinId ( tCmd.m_sCluster, tCmd.m_uJoinId ) )
+		return false;
 
-	if ( !RecvState::HasState ( uKey ) )
-		return true;
-
-	RecvState::Free ( uKey );
+	RecvState::Free ( WriterKey ( tCmd.m_sCluster, tCmd.m_sIndex, tCmd.m_uJoinId ) );
 	return true;
 }
 

@@ -28,6 +28,9 @@
 using namespace Threads;
 
 static Coro::Mutex_c g_tSaveInProgress;
+static Coro::RWLock_c g_tConfigSealLock;
+static bool g_bConfigSealed = false; // written with both locks held
+static const char * const CONFIG_SEALED_ERROR = "daemon is shutting down";
 Coro::Mutex_c g_tClusterAssignLock;
 static Coro::RWLock_c g_tCfgIndexesLock;
 
@@ -438,7 +441,7 @@ void IndexDesc_t::Save ( CSphConfigSection & hIndex ) const
 	{
 		hIndex.Add ( CSphVariant ( m_sPath.cstr() ), "path" );
 		if ( m_iShardLayoutVersion )
-			hIndex.Add ( CSphVariant ( SphSprintf ( "%l", m_iShardLayoutVersion ).cstr() ), "shard_layout_version" );
+			hIndex.Add ( CSphVariant ( SphSprintf ( INT64_FMT, m_iShardLayoutVersion ).cstr() ), "shard_layout_version" );
 
 		// dummy
 		hIndex.Add ( CSphVariant ( "text" ), "rt_field" );
@@ -871,6 +874,30 @@ bool LoadConfigInt ( const CSphConfig & hConf, const CSphString & sConfigFile, C
 }
 
 
+void SealConfig()
+{
+	SccWL_t tSeal { g_tConfigSealLock };
+	ScopedCoroMutex_t tSaving ( g_tSaveInProgress );
+	g_bConfigSealed = true;
+}
+
+ConfigChange_c::ConfigChange_c()
+{
+	g_tConfigSealLock.ReadLock();
+}
+
+ConfigChange_c::~ConfigChange_c()
+{
+	g_tConfigSealLock.Unlock();
+}
+
+bool ConfigChange_c::IsAllowed ( CSphString & sError ) const
+{
+	if ( g_bConfigSealed )
+		sError = CONFIG_SEALED_ERROR;
+	return !g_bConfigSealed;
+}
+
 bool SaveConfigInt ( CSphString & sError )
 {
 	return Threads::CallCoroutineRes ( [&sError]
@@ -881,6 +908,11 @@ bool SaveConfigInt ( CSphString & sError )
 	if ( !ReplicationEnabled() && !IsConfigless() )
 		return true;
 
+	if ( g_bConfigSealed )
+	{
+		sError = CONFIG_SEALED_ERROR;
+		return false;
+	}
 
 	// save clusters and their indexes into JSON config on daemon shutdown
 	auto dClusters = ReplicationCollectClusters ();
@@ -923,6 +955,12 @@ static bool MarkForDiscard ( const CSphString & sDir, CSphString & sError )
 static void UnmarkForDiscard ( const CSphString & sDir )
 {
 	::unlink ( GetDiscardMarker ( sDir ).cstr() );
+}
+
+
+void KeepTableDir ( const CSphString & sIndex )
+{
+	UnmarkForDiscard ( GetPathForNewIndex ( sIndex ) );
 }
 
 
@@ -1551,13 +1589,27 @@ bool CheckCreateTableSettings ( const CreateTableSettings_t & tCreateTable, CSph
 
 static const char * g_sTableNameSystem = "system.";
 
+static void AppendSorted ( StringBuilder_c & sRes, StrVec_t & dLines, bool bSort )
+{
+	if ( bSort )
+		dLines.Sort ( Lesser ( [] ( const CSphString & a, const CSphString & b ) { return strcmp ( a.cstr(), b.cstr() )<0; } ) );
+
+	for ( const auto & sLine : dLines )
+		sRes << sLine;
+
+	dLines.Reset();
+}
+
+
 static void AppendCreateTableTopology ( StringBuilder_c & sRes, const DistributedIndex_t & tDistr )
 {
+	// a sharded table is shown with its parts sorted as text, as Buddy made it.
+	// Writes find a shard by the number in its name, so the order means nothing else
+	bool bSort = AsShard ( &tDistr );
+	StrVec_t dLines;
 	for ( const auto & i : tDistr.m_dLocal )
-	{
-		CSphString sLocal;
-		sRes << sLocal.SetSprintf ( "local='%s'", i.cstr() );
-	}
+		dLines.Add ( SphSprintf ( "local='%s'", i.cstr() ) );
+	AppendSorted ( sRes, dLines, bSort );
 
 	for ( const auto& i : tDistr.m_dAgents )
 	{
@@ -1573,8 +1625,9 @@ static void AppendCreateTableTopology ( StringBuilder_c & sRes, const Distribute
 		else
 			sAgent = "agent";
 
-		sRes << sAgent.SetSprintf ( "%s='%s'", sAgent.cstr(), i->GetConfigStr().cstr() );
+		dLines.Add ( SphSprintf ( "%s='%s'", sAgent.cstr(), i->GetConfigStr().cstr() ) );
 	}
+	AppendSorted ( sRes, dLines, bSort );
 
 	DistributedIndexRefPtr_t pDefault ( new DistributedIndex_t );
 	CSphString sOpt;
@@ -1788,7 +1841,7 @@ static void RemoveAndDeleteRtIndex ( const CSphString& sIndex )
 }
 
 
-bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig, const ShardLayout_t * pLayout )
+bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig, const ShardLayouts_t * pLayouts )
 {
 	assert ( IsConfigless() );
 	if ( tCreateTable.m_bIfNotExists && IndexIsServed ( sIndex ) )
@@ -1812,6 +1865,13 @@ bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSett
 		return false;
 	}
 
+	return CreateIndexFromSettings ( sIndex, *pSettingsContainer, dWarnings, sError, bSaveConfig, pLayouts );
+}
+
+
+bool CreateIndexFromSettings ( const CSphString & sIndex, IndexSettingsContainer_i & tSettings, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig, const ShardLayouts_t * pLayouts )
+{
+	IndexSettingsContainer_i * pSettingsContainer = &tSettings;
 	if ( pSettingsContainer->Get ( "type" )!="distributed")
 	{
 		CSphString sPath, sIndexPath;
@@ -1821,6 +1881,11 @@ bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSett
 				sError.SetSprintf ( "%s (the table may be corrupted, refer to Manticore log)", sError.cstr() );
 			return false;
 		}
+
+		// a sharded table of a cluster gets into the config only after the command which makes it: until KeepTableDir a
+		// daemon which dies leaves a directory which the next table of the name throws away
+		if ( pLayouts && !bSaveConfig && !MarkForDiscard ( GetPathOnly ( sIndexPath ), sError ) )
+			return false;
 
 		pSettingsContainer->Add ( "path", sIndexPath );
 		if ( !pSettingsContainer->CopyExternalFiles ( sPath, 0 ) )
@@ -1834,7 +1899,7 @@ bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSett
 
 	ESphAddIndex eAdd;
 	ServedIndexRefPtr_c pDesc;
-	std::tie ( eAdd, pDesc ) = AddIndex ( sIndex.cstr(), hCfg, true, true, false, &dWarnings, sError, pLayout );
+	std::tie ( eAdd, pDesc ) = AddIndex ( sIndex.cstr(), hCfg, true, true, false, &dWarnings, sError, pLayouts );
 	switch ( eAdd )
 	{
 	case ADD_ERROR: return false;
@@ -2160,6 +2225,10 @@ static bool DropLocalIndex ( const CSphString& sIndex, CSphString& sError, CSphS
 bool DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning, bool bSaveConfig )
 {
 	assert ( IsConfigless() );
+	std::optional<ConfigChange_c> tChange;
+	if ( bSaveConfig && !tChange.emplace().IsAllowed ( sError ) )
+		return false;
+
 	bool bLocal = GetServed ( sIndex );
 	bool bDistr = GetDistr ( sIndex );
 	if ( bDistr )
@@ -2281,6 +2350,12 @@ static bool CommitRename ( const CSphString & sFrom, const CSphString & sTo, con
 	{
 		ScopedCoroMutex_t tSaving ( g_tSaveInProgress );
 		ScopedCoroMutex_t tNoClusterChange ( g_tClusterAssignLock );
+
+		if ( g_bConfigSealed )
+		{
+			sError = CONFIG_SEALED_ERROR;
+			return false;
+		}
 
 		// ALTER CLUSTER ADD does not take the lock of the table
 		if ( auto sCluster = IsPartOfCluster ( GetServed ( sFrom ) ) )
@@ -2552,15 +2627,31 @@ bool SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSph
 	SaveDictionarySettings ( sNewMeta, pDict, tShard.m_tDictSettings.IsWordDict(), tShard.m_tSettings.m_iEmbeddedLimit );
 	if ( !tShard.m_tFieldFilterSettings.m_dRegexps.IsEmpty() )
 		sNewMeta.NamedVal ( "field_filter_settings", tShard.m_tFieldFilterSettings );
+	// a prepared table has them before it has a layout
+	sNewMeta.NamedVal ( "first_version", tShard.m_iFirstVersion );
+	sNewMeta.NamedVal ( "layout_version", tShard.m_iLayoutVersion );
 	if ( !tShard.m_dLayout.IsEmpty() )
 	{
-		sNewMeta.NamedVal ( "layout_version", tShard.m_iLayoutVersion );
 		sNewMeta.Named ( "layout" );
 		SaveShardLayout ( sNewMeta, tShard.m_dLayout );
 		sNewMeta.Named ( "shard_versions" );
 		auto _ = sNewMeta.ArrayW();
 		for ( int64_t iVersion : tShard.m_dShardVersions )
 			sNewMeta << iVersion;
+	}
+	if ( !tShard.m_sLeftCluster.IsEmpty() )
+		sNewMeta.NamedString ( "left_cluster", tShard.m_sLeftCluster );
+	if ( tShard.m_bExited )
+		sNewMeta.NamedVal ( "exited", tShard.m_bExited );
+	if ( tShard.m_tTarget.m_iChangeId )
+	{
+		sNewMeta.NamedVal ( "change_id", tShard.m_tTarget.m_iChangeId );
+		sNewMeta.Named ( "target_layout" );
+		SaveShardLayout ( sNewMeta, tShard.m_tTarget.m_dLayout );
+		sNewMeta.Named ( "change_sources" );
+		auto _ = sNewMeta.ArrayW();
+		for ( const auto & sSource : tShard.m_tTarget.m_dSources )
+			sNewMeta.String ( sSource );
 	}
 
 	sNewMeta.FinishBlocks();
@@ -2569,6 +2660,41 @@ bool SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSph
 	assert ( bson::ValidateJson ( sMeta.cstr() ) );
 	if ( !WriteFileSynced ( GetShardFilename ( tShard.m_sIndexPath ), sMeta, sError ) )
 		return false;
+
+	return true;
+}
+
+bool ReadShardMetaFile ( const ShardIndex_c & tShard, CSphString & sMeta, CSphString & sError )
+{
+	CSphAutoreader tReader;
+	if ( !tReader.Open ( GetShardFilename ( tShard.m_sIndexPath ), sError ) )
+		return false;
+
+	CSphFixedVector<char> dContent { (int)tReader.GetFilesize()+1 };
+	tReader.GetBytes ( dContent.Begin(), dContent.GetLength()-1 );
+	dContent.Last() = '\0';
+	sMeta = dContent.Begin();
+	return true;
+}
+
+bool LoadSentShardMeta ( const CSphString & sIndex, const CSphString & sMeta, ShardIndex_c & tShard, CSphString & sError )
+{
+	CSphString sDir = GetPathForNewIndex ( sIndex );
+	CSphString sName = sDir;
+	StripPath ( sName );
+	CSphString sIndexPath = SphSprintf ( "%s/%s", sDir.cstr(), sName.cstr() );
+
+	StrVec_t dWarnings;
+	if ( !MkDir ( sDir.cstr() ) || !WriteFileSynced ( GetShardFilename ( sIndexPath ), sMeta, sError )
+		|| !LoadShardMeta ( sIndex.cstr(), sIndexPath, tShard, dWarnings, sError ) )
+	{
+		if ( sError.IsEmpty() )
+			sError.SetSprintf ( "cannot create directory '%s'", sDir.cstr() );
+		return false;
+	}
+
+	for ( const auto & sWarning : dWarnings )
+		sphWarning ( "table '%s': %s", sIndex.cstr(), sWarning.cstr() );
 
 	return true;
 }
@@ -2616,9 +2742,15 @@ bool LoadShardMeta ( const char * szIndexName, const CSphString & sIndexPath, Sh
 	if ( !IsNullNode ( tFieldFilterNode ) )
 		Bson_c ( tFieldFilterNode ).ForEach ( [&tShard] ( const NodeHandle_t & tNode ) { tShard.m_tFieldFilterSettings.m_dRegexps.Add ( String ( tNode ) ); } );
 
+	tShard.m_iFirstVersion = Int ( tBson.ChildByName ( "first_version" ) );
 	tShard.m_iLayoutVersion = Int ( tBson.ChildByName ( "layout_version" ) );
+	tShard.m_sLeftCluster = String ( tBson.ChildByName ( "left_cluster" ) );
+	tShard.m_bExited = Bool ( tBson.ChildByName ( "exited" ), false );
 	tShard.m_dLayout = LoadShardLayout ( tBson.ChildByName ( "layout" ) );
 	Bson_c ( tBson.ChildByName ( "shard_versions" ) ).ForEach ( [&tShard] ( const NodeHandle_t & tNode ) { tShard.m_dShardVersions.Add ( Int ( tNode ) ); } );
+	tShard.m_tTarget.m_iChangeId = Int ( tBson.ChildByName ( "change_id" ) );
+	tShard.m_tTarget.m_dLayout = LoadShardLayout ( tBson.ChildByName ( "target_layout" ) );
+	Bson_c ( tBson.ChildByName ( "change_sources" ) ).ForEach ( [&tShard] ( const NodeHandle_t & tNode ) { tShard.m_tTarget.m_dSources.Add ( String ( tNode ) ); } );
 
 	return true;
 }
@@ -2724,6 +2856,11 @@ bool BuildShardRouteTargets ( const char * szIndexName, ShardIndex_c & tShard, C
 		CSphString sTargetName;
 		if ( !ResolveSingleShardAgentTarget ( szIndexName, pAgent, sTargetName, sError ) )
 			return false;
+
+		// The copies of a table whose layout the daemon keeps are chosen by what they know. A wrapper written by hand has
+		// no layout and keeps its ha_strategy
+		if ( pAgent->IsHA() && !tShard.m_dLayout.IsEmpty() )
+			pAgent->ServeShardCopies();
 
 		auto & tTarget = tShard.m_dRouteTargets.Add();
 		tTarget.m_sName = sTargetName;

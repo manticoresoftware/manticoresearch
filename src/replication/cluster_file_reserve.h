@@ -25,6 +25,7 @@ struct FileReserveRequest_t: ClusterRequest_t
 	SstProgressContext_t m_tProgressCtx;
 
 	uint64_t m_uBulkChunkId = 0; // not 0: the files are a bulk_import chunk of table m_sIndex, not the table
+	uint64_t m_uJoinId = 0; // of the join of the receiving node which asked for these files, see CheckJoinId()
 };
 
 void operator<< ( ISphOutputBuffer& tOut, const FileReserveRequest_t& tReq );
@@ -40,6 +41,7 @@ struct SyncDst_t
 struct FileReserveReply_t: SyncDst_t
 {
 	bool m_bIndexActive = false;
+	bool m_bOutOfDate = false; // nothing is reserved: the node has asked for its state again, see CheckJoinId()
 };
 
 void operator<< ( ISphOutputBuffer& tOut, const FileReserveReply_t& tReq );

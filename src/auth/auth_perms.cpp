@@ -17,6 +17,7 @@
 #include "auth.h"
 
 #include "auth_perms.h"
+#include "daemon/sharding_cluster.h"
 
 static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
 {
@@ -108,6 +109,10 @@ static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSp
 	for ( CSphString & sTable : dTables )
 	{
 		CanonicalizeIndexName ( sTable );
+		// the shards of a sharded table go with the rights on the table: who reads or writes it reaches them by its nodes
+		CSphString sSharded = GetShardedTableName ( sTable );
+		if ( !sSharded.IsEmpty() )
+			sTable = sSharded;
 		// users and their password hashes are changed by statements like CREATE USER only, and are never shown
 		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || !AllowsName ( pPerms, eAction, sTable, bAllowEmpty, bDirect ) )
 			return false;

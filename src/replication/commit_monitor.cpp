@@ -14,6 +14,7 @@
 
 #include "tracer.h"
 #include "searchdreplication.h"
+#include "daemon/sharding_cluster.h"
 #include "auth/auth.h"
 
 // commit for common commands
@@ -120,6 +121,15 @@ bool CommitMonitor_c::CommitTOI()
 	{
 		bool bOk = AttachBulkChunkTOI ( tCmd );
 		sphLogDebugRpl ( "CommitTOI %s bulk_import attach for '%s'; %s", ( bOk ? "finished" : "failed" ), tCmd.m_sCluster.cstr(), ( bOk ? "" : TlsMsg::szError() ) );
+		return bOk;
+	}
+	case ReplCmd_e::SHARD_PREPARE:
+	case ReplCmd_e::SHARD_ACTIVATE:
+	case ReplCmd_e::SHARD_CANCEL:
+	case ReplCmd_e::SHARD_DROP:
+	{
+		bool bOk = ApplyShardChange ( tCmd );
+		sphLogDebugRpl ( "CommitTOI %s shard change for '%s'; %s", ( bOk ? "finished" : "failed" ), tCmd.m_sCluster.cstr(), ( bOk ? "" : TlsMsg::szError() ) );
 		return bOk;
 	}
 	default:

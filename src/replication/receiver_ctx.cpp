@@ -173,6 +173,15 @@ bool ReceiverCtx_c::ApplyWriteset ( ByteBlob_t tData, bool bIsolated )
 			RPL_TNX << "cluster-alter-update-user, user '" << pCmd->m_sIndex.cstr() << "'";
 			break;
 
+		case ReplCmd_e::SHARD_PREPARE:
+		case ReplCmd_e::SHARD_ACTIVATE:
+		case ReplCmd_e::SHARD_CANCEL:
+		case ReplCmd_e::SHARD_DROP:
+			pCmd->m_bCheckIndex = false;
+			pCmd->m_dShardChange.Append ( tReq.first, tReq.second );
+			RPL_TNX << "shard-change, table '" << pCmd->m_sIndex.cstr() << "'";
+			break;
+
 		case ReplCmd_e::BULK_IMPORT_ATTACH:
 			pCmd->m_uBulkChunkId = MemoryReader_c ( tReq ).GetVal<uint64_t>();
 			RPL_TNX << "bulk-import-attach, table '" << pCmd->m_sIndex.cstr() << "', chunk " << pCmd->m_uBulkChunkId;

@@ -146,6 +146,8 @@ No permission means default deny. The `admin` and `backup` actions must target `
 
 Targets are plain names or wildcards. Common examples are `products`, `logs_*`, `posts`, and `*`.
 
+The shard tables of a [sharded table](../Creating_a_table/Creating_a_sharded_table/Creating_a_sharded_table.md), such as `system.products_s0`, are read and written with the rights on the sharded table: a grant or a deny on `products` covers them, and a grant on `system.products_s0` alone gives no access.
+
 ```sql
 GRANT read ON 'products' TO 'app_read';
 GRANT read ON 'logs_*' TO 'analytics';

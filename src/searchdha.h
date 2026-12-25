@@ -223,6 +223,34 @@ struct AgentOptions_t
 
 using HostMetricsSnapshot_t = uint64_t[(int)eMaxAgentStat + (int)ehMaxStat];
 
+/// what a coordinator knows about one mirror of a shard; a read takes the lowest which there is
+enum class ShardMirror_e
+{
+	CURRENT,	///< has every write of its shard cluster
+	UNKNOWN,	///< its node was not asked yet or does not answer
+	STALE,		///< may lack writes, as of the last ping
+	OWN_STALE,	///< the copy of this node, which may lack writes now
+	SILENT		///< nothing comes from its node
+};
+
+/// errors in a row after which a host counts as dead
+constexpr int AGENT_DEAD_ERRORS_A_ROW = 3;
+
+/// how long a silent host is left alone after the last error: without pings only a query finds out that it is back
+constexpr int64_t SILENT_RETRY_US = 10000000;
+
+/// the mirror which this node serves itself, as it was when the connection was made: to learn it takes coroutine locks, and
+/// a retry runs on a plain thread
+struct OwnCopy_t
+{
+	int		m_iMirror = -1;
+	bool	m_bStale = false;
+};
+
+/// whether the shard table of this node, when sUrl is its address, may lack writes; nothing for another node
+using FnOwnCopyStale = std::optional<bool> (*) ( const CSphString & sUrl, const CSphString & sTable );
+void SetOwnCopyCheck ( FnOwnCopyStale fnCheck );
+
 /// per-host dashboard
 struct HostDashboard_t : public ISphRefcountedMT
 {
@@ -234,7 +262,10 @@ struct HostDashboard_t : public ISphRefcountedMT
 	int64_t m_iLastAnswerTime GUARDED_BY ( m_dMetricsLock ) = sphMicroTimer();    // updated when we get an answer from the host
 	int64_t m_iLastQueryTime GUARDED_BY ( m_dMetricsLock ) = sphMicroTimer();    // updated when we send a query to a host
 	int64_t m_iErrorsARow GUARDED_BY ( m_dMetricsLock ) = 0;        // num of errors a row, updated when we update the general statistic.
+	int64_t m_iUnansweredARow GUARDED_BY ( m_dMetricsLock ) = 0;    // requests in a row with no answer at all; one with warnings is an answer
 	DWORD m_uPingTripUS = 0;		// round-trip in uS. We send ping with current time, on receive answer compare with current time and fix that difference
+	std::atomic<bool> m_bShardCopies { false };	// the host has mirrors of shards, so its pings ask which of them are stale
+	int64_t m_iCopiesAskedTime = 0;				// when such a ping was sent last
 
 public:
 	explicit HostDashboard_t ( const HostDesc_t &tAgent = {});
@@ -243,6 +274,10 @@ public:
 	void GetCollectedMetrics ( HostMetricsSnapshot_t &dResult, int iPeriods = 1 ) const REQUIRES ( !m_dMetricsLock );
 
 	static DWORD GetCurSeconds ();
+	/// hashes of the names of the shard tables of the host which may lack writes, from its last ping reply; nothing when a
+	/// ping fails
+	void SetStaleCopies ( std::optional<CSphVector<uint64_t>> dStale ) REQUIRES ( !m_dMetricsLock );
+	ShardMirror_e GetCopyState ( const CSphString & sTable ) const REQUIRES ( !m_dMetricsLock );
 	static bool IsHalfPeriodChanged ( DWORD * pLast );
 
 private:
@@ -251,6 +286,7 @@ private:
 		MetricsAndCounters_t m_dMetrics;
 		DWORD m_uPeriod = 0xFFFFFFFF;
 	} m_dPeriodicMetrics[STATS_DASH_PERIODS] GUARDED_BY ( m_dMetricsLock );
+	std::optional<CSphVector<uint64_t>> m_dStaleCopies GUARDED_BY ( m_dMetricsLock );
 
 	~HostDashboard_t() override;
 };
@@ -301,6 +337,7 @@ class MultiAgentDesc_c final : public ISphRefcountedMT, public CSphFixedVector<A
 	int					m_iMultiRetryCount = 0;
 	bool 				m_bNeedPing = false;	/// ping need to hosts if we're HA and NOT bl.
 	CSphString			m_sConfigStr;	/// agent configuration string, straight from .conf
+	std::atomic<bool>	m_bShardCopies { false };	/// the mirrors are copies of one shard: stale ones are not read
 
 	~MultiAgentDesc_c () final;
 
@@ -315,7 +352,15 @@ public:
 	// housekeeping: walk throw global hash and finally release all 1-refs agents
 	static void CleanupOrphaned();
 
-	const AgentDesc_t & ChooseAgent() REQUIRES ( !m_dWeightLock );
+	/// sUnreachable is the address of the mirror which did not answer the attempt before, or empty. bLastAttempt: no
+	/// attempt is left after the one the mirror is chosen for
+	const AgentDesc_t & ChooseAgent ( const CSphString & sUnreachable, bool bLastAttempt, OwnCopy_t tOwn ) REQUIRES ( !m_dWeightLock );
+	/// of a caller in a coroutine
+	const AgentDesc_t & ChooseAgent () REQUIRES ( !m_dWeightLock ) { return ChooseAgent ( CSphString(), false, AskOwnCopy() ); }
+	OwnCopy_t AskOwnCopy () const;
+
+	/// the mirrors are copies of one shard
+	void ServeShardCopies();
 
 	inline bool IsHA () const
 	{
@@ -342,7 +387,8 @@ private:
 	const AgentDesc_t &RRAgent ();
 	const AgentDesc_t &RandAgent ();
 	const AgentDesc_t &StDiscardDead () REQUIRES ( !m_dWeightLock );
-	const AgentDesc_t &StLowErrors () REQUIRES ( !m_dWeightLock );
+	const AgentDesc_t &StLowErrors ( const CSphVector<int> * pOnly ) REQUIRES ( !m_dWeightLock );
+	const AgentDesc_t &ChooseShardCopy ( const CSphString & sUnreachable, bool bLastAttempt, OwnCopy_t tOwn ) REQUIRES ( !m_dWeightLock );
 
 	void ChooseWeightedRandAgent ( int * pBestAgent, CSphVector<int> &dCandidates ) REQUIRES ( !m_dWeightLock );
 	void CheckRecalculateWeights ( const CSphFixedVector<int64_t> &dTimers ) REQUIRES ( !m_dWeightLock );
@@ -541,6 +587,7 @@ private:
 
 	// working with mirrors
 	MultiAgentDescRefPtr_c m_pMultiAgent { nullptr }; ///< my manager, could turn me into another mirror
+	OwnCopy_t		m_tOwnCopy;
 	int			m_iRetries = 0;						///< initialized to max num of tries. 0 mean 1 try, no re-tries.
 	int			m_iMirrorsCount = 1;
 	int			m_iDelay { g_iAgentRetryDelayMs };	///< delay between retries
@@ -728,7 +775,14 @@ struct ShardIndex_c : public DistributedIndex_t
 	CSphVector<RouteTarget_t> m_dRouteTargets; // shard-only runtime order used for write routing
 	ShardLayout_t			m_dLayout;	// empty when the table was not created with shards=
 	int64_t					m_iLayoutVersion = 0;
+	int64_t					m_iFirstVersion = 0;	// see IsCopyOfTable
 	CSphVector<int64_t>		m_dShardVersions;	// layout version in which the nodes of each shard last changed
+	ShardTarget_t			m_tTarget;
+	CSphString				m_sLeftCluster;		// the cluster whose state no longer had the table when this node came back to it
+	bool					m_bExited = false;	// this node left that cluster by EXIT CLUSTER and keeps the table as its own
+	// tells the objects apart: a new one may get the address of an old one. 0 is none. Not UidShort(), which numbers documents
+	static inline std::atomic<int64_t> s_iLastInstance { 0 };
+	int64_t					m_iInstance = ++s_iLastInstance;
 
 	IndexType_e GetType() const override { return IndexType_e::SHARD; }
 	DistributedIndex_t * Clone() const override;

@@ -54,9 +54,11 @@
 #include "daemon/logger.h"
 #include "daemon/search_handler.h"
 #include "daemon/kafka_source.h"
+#include "daemon/sharding_cluster.h"
 #include "daemon/sharding_ddl.h"
 #include "daemon/sharding_recovery.h"
 #include "daemon/sharding_show.h"
+#include "daemon/sharding_takeover.h"
 #include "daemon/show_mysql.h"
 #include "daemon/mysql_vars.h"
 #include "daemon/information_schema.h"
@@ -450,12 +452,15 @@ bool Shutdown () REQUIRES ( MainThread ) NO_THREAD_SAFETY_ANALYSIS
 
 	auto fnHandler = [] {
 		auto pDesc = PublishSystemInfo ( "SHUTDOWN" );
+		// a task which is still running would save a config without the tables
+		SealConfig();
 		SHUTINFO << "Abandon local tables list ...";
 		g_pLocalIndexes->ReleaseAndClear();
 
 		// unlock Distr indexes automatically done by d-tr
 		SHUTINFO << "Abandon distr tables list ...";
 		g_pDistIndexes->ReleaseAndClear();
+		ForgetRetiredTables();
 	};
 
 	std::atomic<bool> bIsDone { false };
@@ -3293,7 +3298,7 @@ void HandleCommandCallPq ( ISphOutputBuffer &tOut, WORD uVer, InputBuffer_c &tRe
 static void HandleCommandSuggest ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tReq );
 
 /// ping/pong exchange over API
-void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tReq )
+void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, int iLength, InputBuffer_c & tReq )
 {
 	if ( !CheckCommandVersion ( uVer, VER_COMMAND_PING, tOut ) )
 		return;
@@ -3303,9 +3308,22 @@ void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tRe
 	if ( tReq.GetError () )
 		return;
 
+	// a longer request also asks which shard tables here may lack writes
+	bool bAskCopies = iLength>(int)sizeof ( iCookie );
+	StrVec_t dStale;
+	if ( bAskCopies )
+		dStale = GetStaleShardCopies();
+
 	// return last flush tag, just for the fun of it
 	auto tReply = APIAnswer ( tOut, VER_COMMAND_PING );
 	tOut.SendInt ( iCookie ); // echo the cookie back
+	if ( !bAskCopies )
+		return;
+
+	// anyone may ping, so no name leaves the server: the asker compares hashes of the names which it has
+	tOut.SendInt ( dStale.GetLength() );
+	for ( const auto & sTable : dStale )
+		tOut.SendUint64 ( sphFNV64 ( sTable.cstr() ) );
 }
 
 
@@ -3340,7 +3358,7 @@ void ExecuteApiCommand ( SearchdCommand_e eCommand, WORD uCommandVer, int iLengt
 		case SEARCHD_COMMAND_FLUSHATTRS:HandleCommandFlush ( tOut, uCommandVer ); break;
 		case SEARCHD_COMMAND_SPHINXQL:	HandleCommandSphinxql ( tOut, uCommandVer, tBuf ); break;
 		case SEARCHD_COMMAND_JSON:		HandleCommandJson ( tOut, uCommandVer, tBuf ); break;
-		case SEARCHD_COMMAND_PING:		HandleCommandPing ( tOut, uCommandVer, tBuf ); break;
+		case SEARCHD_COMMAND_PING:		HandleCommandPing ( tOut, uCommandVer, iLength, tBuf ); break;
 		case SEARCHD_COMMAND_UVAR:		HandleCommandUserVar ( tOut, uCommandVer, tBuf ); break;
 		case SEARCHD_COMMAND_CALLPQ:	HandleCommandCallPq ( tOut, uCommandVer, tBuf ); break;
 		case SEARCHD_COMMAND_CLUSTER:	HandleAPICommandCluster ( tOut, uCommandVer, tBuf, tSess.szClientName() ); break;
@@ -7400,9 +7418,16 @@ static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt
 		return;
 	}
 
+	if ( !tStmt.m_sCluster.IsEmpty() && !IsShardedCreate ( tExpandedSettings ) )
+	{
+		sError.SetSprintf ( "table '%s': CREATE TABLE failed: only a sharded table can be created in a cluster", tStmt.m_sIndex.cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( IsShardedCreate ( tExpandedSettings ) )
 	{
-		CreateShardedTable ( tOut, tStmt.m_sIndex, tExpandedSettings, tName, sWarning );
+		CreateShardedTable ( tOut, tStmt.m_sIndex, tStmt.m_sCluster, tExpandedSettings, tName, sWarning );
 		return;
 	}
 
@@ -7550,13 +7575,16 @@ static void HandleMysqlDropTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, 
 		return;
 	}
 
+	if ( DropClusterShardedTable ( tOut, tStmt ) )
+		return;
+
 	// a sharded table is several tables, which CREATE TABLE must not see half dropped. A name that is
 	// not served may be what is left of one. Other tables must not wait here: IMPORT TABLE holds the lock for long
 	auto pDist = GetDistr ( tStmt.m_sIndex );
 	if ( pDist ? AsShard ( pDist.Ptr() )!=nullptr : !GetServed ( tStmt.m_sIndex ) )
 	{
 		pDist = nullptr;
-		if ( DropShardedTable ( tOut, tStmt.m_sIndex ) )
+		if ( DropShardedTable ( tOut, tStmt.m_sIndex, sWarning ) )
 			return;
 	}
 
@@ -8202,9 +8230,17 @@ void SphinxqlRequestBuilder_c::BuildRequest ( const AgentConn_t & tAgent, ISphOu
 
 //////////////////////////////////////////////////////////////////////////
 
-static void DoExtendedUpdate ( const SqlStmt_t & tStmt, const CSphString & sIndex, const char * szDistributed, bool bBlobUpdate, bool bShardPhysicalUpdate, int & iSuccesses, int & iUpdated, SearchFailuresLog_c & dFails, CSphString & sWarning, const cServedIndexRefPtr_c & pServed )
+static void DoExtendedUpdate ( const SqlStmt_t & tStmt, const CSphString & sIndex, const char * szDistributed, bool bBlobUpdate, bool bShardPhysicalUpdate, int & iSuccesses, int & iUpdated, SearchFailuresLog_c & dFails, CSphString & sWarning, cServedIndexRefPtr_c pServed )
 {
 	TRACE_CORO ( "rt", "DoExtendedUpdate" );
+
+	// a write to a shard which moves waits, and then finds the table as it is after the move
+	std::optional<ShardWrite_c> tShardWrite;
+	if ( bShardPhysicalUpdate )
+	{
+		tShardWrite.emplace ( sIndex );
+		pServed = GetServed ( sIndex );
+	}
 
 	TlsMsg::ResetErr();
 	// checks
@@ -8380,9 +8416,16 @@ void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt,
 	{
 		const auto * pShard = AsShard ( dDistributed[0] );
 		assert ( pShard );
-		if ( !ValidateClusterStatement ( dIndexNames[0], pShard->m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+		if ( !ValidateShardCluster ( tStmt, *pShard ) )
 		{
 			tOut.Error ( "%s", TlsMsg::szError() );
+			return;
+		}
+
+		CSphString sNotReady;
+		if ( !CheckShardWritable ( *pShard, dIndexNames[0], sNotReady ) )
+		{
+			tOut.Error ( "%s", sNotReady.cstr() );
 			return;
 		}
 
@@ -10554,6 +10597,12 @@ void HandleMysqlAttach ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString
 		return;
 	}
 
+	if ( !CheckShardCopyWritable ( sTo ) || !CheckShardCopyWritable ( sFrom ) )
+	{
+		tOut.Error ( TlsMsg::szError() );
+		return;
+	}
+
 	bool bAttached = false;
 	CSphString sError;
 	WIdx_T<RtIndex_i *> pTo { pServedTo };
@@ -10725,6 +10774,11 @@ DiskAttachRes_e AttachIndexerRtBulkChunk ( const CSphString & sTable, const Serv
 
 	if ( ServedDesc_t::IsCluster ( pServed ) )
 		return AttachIndexerRtBulkChunkToCluster ( sTable, tReservation, iIndexId, iAlterGeneration, std::move ( pPlain ), bTargetStale, sError );
+	if ( !CheckShardCopyWritable ( sTable ) )
+	{
+		TlsMsg::MoveError ( sError );
+		return DiskAttachRes_e::NOT_ATTACHED;
+	}
 
 	auto eResult = DiskAttachRes_e::NOT_ATTACHED;
 	{
@@ -11054,6 +11108,9 @@ static bool TruncateLocalTable ( const SqlStmt_t & tStmt, const CSphString & sIn
 
 	if ( bReconfigure && !PrepareReconfigure ( sIndex.cstr(), *pCmd->m_tReconfigure, &dWarnings, sError ) )
 		return false;
+
+	// a shard which moves to other nodes is truncated after that
+	ShardWrite_c tShardWrite ( sIndex );
 
 	// get an exclusive lock for operation
 	// but only read lock for check
@@ -12470,6 +12527,11 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 			dErrors.SubmitEx ( sName, nullptr, "is part of cluster %s, ALTER is not supported for tables in cluster", tCluster->cstr() );
 			continue;
 		}
+		if ( !CheckShardCopyWritable ( sName ) )
+		{
+			dErrors.Submit ( sName, nullptr, TlsMsg::szError() );
+			continue;
+		}
 
 		CSphString sAlterError;
 		auto fnChange = [&] ( auto && fnAlter )
@@ -12848,6 +12910,11 @@ static void HandleMysqlAlterIndexSettings ( RowBuffer_i & tOut, const SqlStmt_t 
 	if ( tCluster )
 	{
 		tOut.ErrorEx ( "table '%s' is part of cluster %s, ALTER is not supported for tables in cluster", tStmt.m_sIndex.cstr(), tCluster->cstr() );
+		return;
+	}
+	if ( !CheckShardCopyWritable ( tStmt.m_sIndex ) )
+	{
+		tOut.Error ( TlsMsg::szError() );
 		return;
 	}
 
@@ -14090,7 +14157,9 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return false; // do not profile this call, keep last query profile
 
 	case STMT_JOIN_CLUSTER:
-		if ( ClusterJoin ( pStmt->m_sCluster, pStmt->m_dCallOptNames, pStmt->m_dCallOptValues, pStmt->m_bClusterUpdateNodes ) )
+		if ( !CheckUserClusterStatement ( pStmt->m_sCluster, {}, m_sError ) )
+			tOut.Error ( m_sError.cstr() );
+		else if ( ClusterJoin ( pStmt->m_sCluster, pStmt->m_dCallOptNames, pStmt->m_dCallOptValues, pStmt->m_bClusterUpdateNodes ) )
 			tOut.Ok();
 		else
 		{
@@ -14110,7 +14179,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_CLUSTER_DELETE:
 		m_tLastMeta = CSphQueryResultMeta();
-		if ( GloballyDeleteCluster ( pStmt->m_sCluster, m_tLastMeta.m_sError ) )
+		if ( CheckUserClusterStatement ( pStmt->m_sCluster, {}, m_tLastMeta.m_sError ) && GloballyDeleteCluster ( pStmt->m_sCluster, m_tLastMeta.m_sError ) )
 			tOut.Ok ( 0, m_tLastMeta.m_sWarning.IsEmpty() ? 0 : 1 );
 		else
 			tOut.Error ( m_tLastMeta.m_sError.cstr() );
@@ -14127,7 +14196,8 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	case STMT_CLUSTER_ALTER_ADD:
 	case STMT_CLUSTER_ALTER_DROP:
 		m_tLastMeta = CSphQueryResultMeta();
-		if ( ClusterAlter ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, ( eStmt==STMT_CLUSTER_ALTER_ADD ), m_tLastMeta.m_sError ) )
+		if ( CheckUserClusterStatement ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, m_tLastMeta.m_sError )
+			&& ClusterAlter ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, ( eStmt==STMT_CLUSTER_ALTER_ADD ), m_tLastMeta.m_sError ) )
 			tOut.Ok ( 0, m_tLastMeta.m_sWarning.IsEmpty() ? 0 : 1 );
 		else
 			tOut.Error ( m_tLastMeta.m_sError.cstr() );
@@ -15294,7 +15364,8 @@ bool ConfigureLocalIndex ( ServedDesc_t * pIdx, const CSphConfigSection & hIndex
 		return false;
 
 	pIdx->m_sGlobalIDFPath = pIdx->m_tSettings.m_sGlobalIDFPath;
-	pIdx->m_iShardLayoutVersion = hIndex.GetInt ( "shard_layout_version", 0 );
+	const CSphVariant * pStamp = hIndex ( "shard_layout_version" );
+	pIdx->m_iShardLayoutVersion = pStamp ? pStamp->int64val() : 0;
 	return true;
 }
 
@@ -15695,7 +15766,7 @@ static ResultAndIndex_t LoadTemplateIndex ( const char * szIndexName, const CSph
 // ServiceMain() -> TickHead() -> CheckRotate() -> ReloadConfigAndRotateIndexes() -> AddIndex()
 // ConfigureAndPreloadIndex() -> AddIndex() // maybe from non-main thread!
 // 		ClientSession_c::Execute -> HandleMysqlImportTable -> AddExistingIndexConfigless -> ConfiglessPreloadIndex -> ConfigureAndPreloadIndex -> AddIndex
-ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError, const ShardLayout_t * pLayout )
+ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError, const ShardLayouts_t * pLayouts )
 {
 	// check name
 	if ( bCheckDupe && IndexIsServed ( szIndexName ) )
@@ -15710,7 +15781,7 @@ ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & 
 		case IndexType_e::DISTR:
 			return AddDistributedIndex ( szIndexName, hIndex, sError, pWarnings );
 		case IndexType_e::SHARD:
-			return AddShardIndex ( szIndexName, hIndex, bShardLoadMeta, sError, pWarnings, pLayout );
+			return AddShardIndex ( szIndexName, hIndex, bShardLoadMeta, sError, pWarnings, pLayouts );
 		case IndexType_e::RT:
 			return LoadRTPercolate ( true, szIndexName, hIndex, bMutableOpt, pWarnings, sError );
 		case IndexType_e::PERCOLATE:
@@ -17771,6 +17842,7 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 
 	// set up ping service (if necessary) before loading indexes
 	// (since loading ha-mirrors of distributed already assumes ping is usable).
+	SetOwnCopyCheck ( &CheckOwnShardCopy );
 	if ( g_iPingIntervalUs>0 )
 		Ping::Start();
 
@@ -18015,6 +18087,7 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 		eBs = RplBootstrap_e::ON;
 	PrepareClustersOnStartup ( dListenerDescs, eBs );
 	FinishShardingRecovery();
+	Threads::CallCoroutine ( TakeOverLocalTables );
 
 	g_dNetLoops.Resize ( g_iNetWorkers );
 	for ( auto & pNetLoop : g_dNetLoops )
@@ -18034,6 +18107,8 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	searchd::AddShutdownCb ( ShutdownBulkChunkSessions ); // runs after replication has stopped applying commands
 	searchd::AddShutdownCb ( ReplicationServiceShutdown );
 	ReplicationServiceStart ( eBs );
+	// shards of dropped tables whose copies could not go before the clusters are up
+	Threads::CallCoroutine ( RemoveLeftShards );
 	searchd::AddShutdownCb ( BuddyShutdown );
 	searchd::AddShutdownCb ( ShutdownSharedBulkImport );
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );

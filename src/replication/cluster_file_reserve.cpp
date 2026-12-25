@@ -107,6 +107,8 @@ void operator<< ( ISphOutputBuffer& tOut, const FileReserveRequest_t& tReq )
 
 	tOut << tReq.m_tProgressCtx;
 	tOut.SendUint64 ( tReq.m_uBulkChunkId );
+	if ( tReq.m_uJoinId )
+		tOut.SendUint64 ( tReq.m_uJoinId );
 }
 
 StringBuilder_c& operator<< ( StringBuilder_c& tOut, const FileReserveRequest_t& tReq )
@@ -132,12 +134,15 @@ void operator>> ( InputBuffer_c& tIn, FileReserveRequest_t& tReq )
 
 	tIn >> tReq.m_tProgressCtx;
 	tReq.m_uBulkChunkId = tIn.GetUint64();
+	if ( tIn.HasBytes()>0 )
+		tReq.m_uJoinId = tIn.GetUint64();
 }
 
 
 void operator<< ( ISphOutputBuffer& tOut, const FileReserveReply_t& tReq )
 {
 	tOut.SendByte ( tReq.m_bIndexActive );
+	tOut.SendByte ( tReq.m_bOutOfDate );
 	SendArray ( tReq.m_dRemotePaths, tOut );
 	tOut.SendInt ( tReq.m_dNodeChunksMask.GetSize() );
 	tOut.SendBytes ( tReq.m_dNodeChunksMask.Begin(), tReq.m_dNodeChunksMask.GetSizeBytes() );
@@ -154,6 +159,7 @@ StringBuilder_c& operator<< ( StringBuilder_c& tOut, const FileReserveReply_t& t
 void operator>> ( InputBuffer_c& tIn, FileReserveReply_t& tReq )
 {
 	tReq.m_bIndexActive = !!tIn.GetByte();
+	tReq.m_bOutOfDate = !!tIn.GetByte();
 	GetArray ( tReq.m_dRemotePaths, tIn );
 	int iBits = tIn.GetInt();
 	tReq.m_dNodeChunksMask.Init ( iBits );
@@ -181,6 +187,14 @@ bool ClusterFileReserve ( const FileReserveRequest_t & tCmd, FileReserveReply_t 
 {
 	sphLogDebugRpl ( "reserve table '%s'", tCmd.m_sIndex.cstr() );
 
+	// a refusal is a reply and not an error: the donor must not try again
+	if ( !CheckJoinId ( tCmd.m_sCluster, tCmd.m_uJoinId ) )
+	{
+		sphLogDebugRpl ( "reserve table '%s' refused: %s", tCmd.m_sIndex.cstr(), TlsMsg::MoveToString().cstr() );
+		tRes.m_bOutOfDate = true;
+		return true;
+	}
+
 	if ( tCmd.m_uBulkChunkId )
 		return ReserveBulkChunk ( tCmd, tRes );
 
@@ -194,6 +208,13 @@ bool ClusterFileReserve ( const FileReserveRequest_t & tCmd, FileReserveReply_t 
 	for ( const CSphString & sFile : tCmd.m_pChunks->m_dBaseNames )
 		if ( !IsReplicationFileName ( sFile ) )
 			return TlsMsg::Err ( "invalid replication file name" );
+
+	// before the files are looked at: nothing writes into them after that
+	const uint64_t uKey = WriterKey ( tCmd.m_sCluster, tCmd.m_sIndex, tCmd.m_uJoinId );
+	RecvState::StartTransfer ( DoubleStringKey ( tCmd.m_sCluster, tCmd.m_sIndex ), uKey );
+	// a reservation which fails ends the transfer of the table here
+	bool bReserved = false;
+	AT_SCOPE_EXIT ( [&bReserved, uKey] { if ( !bReserved ) RecvState::Free ( uKey ); } );
 
 	CSphString sLocalIndexPath;
 
@@ -210,6 +231,7 @@ bool ClusterFileReserve ( const FileReserveRequest_t & tCmd, FileReserveReply_t 
 			tRes.m_bIndexActive = true;
 			sLocalIndexPath = pServed->m_sIndexPath;
 			RIdx_T<RtIndex_i*> ( pServed )->ProhibitSave();
+			RecvState::GetState ( uKey )->NoteProhibitSave ( tCmd.m_sCluster, tCmd.m_uJoinId, tCmd.m_sIndex, pServed.Ptr() );
 		}
 	}
 
@@ -281,13 +303,8 @@ bool ClusterFileReserve ( const FileReserveRequest_t & tCmd, FileReserveReply_t 
 		return false;
 	tRes.m_dRemotePaths.SwapData ( dLocalPaths );
 
-	uint64_t uKey = DoubleStringKey ( tCmd.m_sCluster, tCmd.m_sIndex );
-	if ( RecvState::HasState ( uKey ) )
-	{
-		sphLogDebugRpl ( "ClusterFileReserve: stale state for %s %s, resetting", tCmd.m_sCluster.cstr(), tCmd.m_sIndex.cstr() );
-		RecvState::Free ( uKey );
-	}
 	RecvState::GetState ( uKey )->SetMerge ( *tCmd.m_pChunks, tRes, sLocalIndexPath, dLocalPaths );
+	bReserved = true;
 	return true;
 }
 

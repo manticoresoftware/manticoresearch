@@ -20,6 +20,9 @@ mysql -h0 -P1306 -e "create table ${CLUSTER_NAME}:t4(id bigint, body text) shard
 ––– output –––
 0
 ––– input –––
+find /var/log/manticore-1 /var/log/manticore-2 -name discard.marker
+––– output –––
+––– input –––
 mysql -h0 -P1306 -e "create table ${CLUSTER_NAME}:t4(id bigint, body text) shards='2' rf='2';"
 ––– output –––
 ERROR 1064 (42000) at line 1: table 't4': CREATE TABLE failed: table 't4' already exists

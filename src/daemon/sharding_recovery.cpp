@@ -16,6 +16,7 @@
 #include "fileutils.h"
 #include "sphinxjson.h"
 #include "sharding_ddl.h"
+#include "sharding_cluster.h"
 
 static const char * SHARDING_MARK_EXT = ".shard_change";
 static const char * SHARDING_MARK_DROP = "drop";
@@ -32,9 +33,9 @@ static CSphString MarkPath ( const CSphString & sTable )
 
 
 // the mark has to be on disk before anything that it covers
-bool MarkShardingChange ( const CSphString & sTable, int iShards, bool bDrop, CSphString & sError )
+bool MarkShardingChange ( const CSphString & sTable, int iShards, bool bDrop, CSphString & sError, int64_t iChangeId, int64_t iFirstVersion )
 {
-	CSphString sMark = SphSprintf ( "%s %d", bDrop ? SHARDING_MARK_DROP : SHARDING_MARK_CREATE, iShards );
+	CSphString sMark = SphSprintf ( "%s %d " INT64_FMT " " INT64_FMT, bDrop ? SHARDING_MARK_DROP : SHARDING_MARK_CREATE, iShards, iChangeId, iFirstVersion );
 	return WriteFileSynced ( MarkPath ( sTable ), sMark, sError );
 }
 
@@ -44,6 +45,12 @@ void UnmarkShardingChange ( const CSphString & sTable )
 	CSphString sPath = MarkPath ( sTable );
 	if ( ::unlink ( sPath.cstr() ) )
 		sphWarning ( "failed to delete '%s': %s", sPath.cstr(), strerrorm(errno) );
+}
+
+
+CSphString KeptCopiesError ( const CSphString & sTable )
+{
+	return SphSprintf ( "table '%s' was dropped on this node, but copies of its shards stay while another table of the node replicates between the same nodes", sTable.cstr() );
 }
 
 
@@ -66,13 +73,36 @@ std::optional<ShardingMark_t> ReadShardingMark ( const CSphString & sTable )
 	ShardingMark_t tMark;
 	const char * szShards = strchr ( dContent.Begin(), ' ' );
 	if ( szShards )
+	{
 		tMark.m_iShards = atoi ( szShards );
+		const char * szChange = strchr ( szShards+1, ' ' );
+		if ( szChange )
+		{
+			char * szFirst = nullptr;
+			tMark.m_iChangeId = strtoll ( szChange, &szFirst, 10 );
+			tMark.m_iFirstVersion = strtoll ( szFirst, nullptr, 10 );
+		}
+	}
 
 	tMark.m_bDrop = !strncmp ( dContent.Begin(), SHARDING_MARK_DROP, strlen ( SHARDING_MARK_DROP ) );
 	if ( tMark.m_iShards<1 || tMark.m_iShards>MAX_SHARDS || ( !tMark.m_bDrop && strncmp ( dContent.Begin(), SHARDING_MARK_CREATE, strlen ( SHARDING_MARK_CREATE ) ) ) )
 		return std::nullopt;
 
 	return tMark;
+}
+
+
+StrVec_t GetMarkedTables()
+{
+	StrVec_t dTables;
+	for ( const auto & sPath : FindFiles ( SphSprintf ( "%s/*%s", GetDataDirInt().cstr(), SHARDING_MARK_EXT ).cstr() ) )
+	{
+		CSphString sTable = sPath;
+		StripPath ( sTable );
+		dTables.Add ( sTable.SubString ( 0, sTable.Length() - (int)strlen ( SHARDING_MARK_EXT ) ) );
+	}
+
+	return dTables;
 }
 
 
@@ -200,19 +230,19 @@ static bool RecoverShardedTable ( const CSphString & sTable, const ShardingMark_
 
 void RecoverShardedTables()
 {
-	for ( const auto & sPath : FindFiles ( SphSprintf ( "%s/*%s", GetDataDirInt().cstr(), SHARDING_MARK_EXT ).cstr() ) )
+	for ( const auto & sTable : GetMarkedTables() )
 	{
-		CSphString sTable = sPath;
-		StripPath ( sTable );
-		sTable = sTable.SubString ( 0, sTable.Length() - (int)strlen ( SHARDING_MARK_EXT ) );
-
 		std::optional<ShardingMark_t> tMark = ReadShardingMark ( sTable );
 		if ( !tMark )
 		{
-			sphWarning ( "'%s' is damaged and is removed; check for shards of table '%s' in 'system'", sPath.cstr(), sTable.cstr() );
+			sphWarning ( "'%s' is damaged and is removed; check for shards of table '%s' in 'system'", MarkPath ( sTable ).cstr(), sTable.cstr() );
 			UnmarkShardingChange ( sTable );
 			continue;
 		}
+
+		// other nodes may still write to them: RemoveLeftShards looks once the clusters are up
+		if ( tMark->IsKeptCopies() )
+			continue;
 
 		CSphString sError;
 		if ( RecoverShardedTable ( sTable, *tMark, sError ) )
@@ -229,11 +259,25 @@ bool FinishShardingChange ( const CSphString & sTable, TableNameReservation_c & 
 	if ( !tMark )
 		return true;
 
+	if ( tMark->IsKeptCopies() )
+	{
+		RemoveLeftShards();
+		if ( !ReadShardingMark ( sTable ) )
+			return true;
+
+		sError = KeptCopiesError ( sTable );
+		return false;
+	}
+
 	StrVec_t dShards;
 	for ( int i=0; i<tMark->m_iShards; ++i )
 		dShards.Add ( ShardName ( sTable, i ) );
 
-	if ( !tName.Reserve ( dShards, NameUse_e::DROP, sError ) || !RecoverShardedTable ( sTable, *tMark, sError ) || !SaveConfigInt ( sError ) )
+	if ( !tName.Reserve ( dShards, NameUse_e::DROP, sError ) )
+		return false;
+
+	ConfigChange_c tChange;
+	if ( !tChange.IsAllowed ( sError ) || !RecoverShardedTable ( sTable, *tMark, sError ) || !SaveConfigInt ( sError ) )
 		return false;
 
 	UnmarkShardingChange ( sTable );

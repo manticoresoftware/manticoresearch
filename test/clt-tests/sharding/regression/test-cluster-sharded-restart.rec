@@ -1,0 +1,103 @@
+––– comment –––
+Restarts around CREATE and DROP of a sharded table of a cluster: a CREATE whose leading node is killed
+leaves nothing, a finished one survives a restart of one and of all nodes
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– comment –––
+the leading node is killed while it builds: it has shards of the table by then
+––– input –––
+(mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='1000' rf='2' timeout='120'" >/dev/null 2>&1 &); for n in $(seq 600); do [ $(mysql --no-defaults -h0 -P1306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') -gt 0 ] && break; sleep 0.05; done; mysql --no-defaults -h0 -P2306 -N -B -e "show tables" | grep -c shard
+––– output –––
+1
+––– input –––
+p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+export INSTANCE=1; timeout 20 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -N -B -e "show status like 'cluster_c_node_state'" 2>/dev/null | grep -q synced && break; sleep 0.3; done; sleep 3; echo up 1
+––– output –––
+up 1
+––– input –––
+gone() { left=1; for n in $(seq 200); do left=$(for p in 1 2; do mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables' | grep shard; mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep '_s[0-9]'; done | wc -l); [ $left = 0 ] && echo cleaned && return; sleep 1; done; echo "still there after 200 s: $left"; }
+gone
+––– output –––
+cleaned
+––– comment –––
+the same when it is killed as soon as the other node has the table, before or just after the first shard is built
+––– input –––
+(mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='1000' rf='2' timeout='120'" >/dev/null 2>&1 &); for n in $(seq 600); do [ $(mysql --no-defaults -h0 -P2306 -N -B -e "show tables" | grep -c shard) = 1 ] && break; sleep 0.02; done; p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+export INSTANCE=1; timeout 20 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -N -B -e "show status like 'cluster_c_node_state'" 2>/dev/null | grep -q synced && break; sleep 0.3; done; sleep 3; echo up 1
+––– output –––
+up 1
+––– input –––
+gone
+––– output –––
+cleaned
+––– input –––
+for p in 1 2; do echo "node $p: $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables' | grep -c shard) sharded, $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 0 sharded, 0 shards
+node 2: 0 sharded, 0 shards
+––– input –––
+mysql --no-defaults -h0 -P2306  -e "create table c:t(id bigint) shards='4' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P2306  -e "insert into c:t(id) values (1),(2),(3)"; echo $?
+––– output –––
+0
+––– input –––
+p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+export INSTANCE=1; timeout 20 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -N -B -e "show status like 'cluster_c_node_state'" 2>/dev/null | grep -q synced && break; sleep 0.3; done; sleep 3; echo up 1
+––– output –––
+up 1
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "select count(*) from t"; echo $?
+––– output –––
+3
+0
+––– input –––
+for p in 1 2; do echo "node $p: $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables' | grep -c shard) sharded, $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 1 sharded, 4 shards
+node 2: 1 sharded, 4 shards
+––– input –––
+mysql --no-defaults -h0 -P1306  -e "drop table c:t"; echo $?
+––– output –––
+0
+––– input –––
+p=$(cat /var/log/manticore-2/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 2
+––– output –––
+killed 2
+––– input –––
+export INSTANCE=2; timeout 20 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P2306 -N -B -e "show status like 'cluster_c_node_state'" 2>/dev/null | grep -q synced && break; sleep 0.3; done; sleep 3; echo up 2
+––– output –––
+up 2
+––– input –––
+for p in 1 2; do echo "node $p: $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables' | grep -c shard) sharded, $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 0 sharded, 0 shards
+node 2: 0 sharded, 0 shards
+––– input –––
+grep -h "cancelling a change\|remains of\|CRASH DUMP" /var/log/manticore-[12]/searchd.log | sed 's/^.*\] //' | cut -c1-150
+––– output –––
+sharded table 't': cancelling a change which was not finished
+sharded table 't': cancelling a change which was not finished

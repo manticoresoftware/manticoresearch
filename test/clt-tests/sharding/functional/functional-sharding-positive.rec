@@ -119,6 +119,6 @@ for i in 1 2 3; do mysql -h0 -P${i}306 -e "show tables from system\G"; done | gr
 ––– output –––
 9000
 ––– input –––
-mysql -h0 -P3306 -e "create table ${CLUSTER_NAME}:tbl5(id bigint) shards='3001' rf='3'"?
+mysql -h0 -P3306 -e "create table ${CLUSTER_NAME}:tbl5(id bigint) shards='3001' rf='3'"
 ––– output –––
 ERROR 1064 (42000) at line 1: Shard count cannot be greater than 3000

@@ -1,0 +1,84 @@
+––– comment –––
+A node which lost the majority of the cluster refuses writes, with and without the cluster prefix, and takes them again once the others are back
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+layout() { q $1 "show sharding status" | cut -f1-4 | sort; }
+status() { q $1 "show status like 'cluster_c_status'" | cut -f2; }
+ids() { for p in "$@"; do echo "node $p: $(q $p "select id from t order by id asc limit 1000" | paste -sd, -)"; done; }
+put() { q $1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' $2 $3)"; echo $?; }
+replicas() { local n=$1; shift; for s in $(seq 0 $((n-1))); do echo "shard $s: $(for p in "$@"; do q $p "select id from system.t_s$s order by id asc limit 1000" | md5sum; done | uniq | wc -l) content"; done; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='3' rf='3' timeout='120'"; echo $?
+––– output –––
+0
+––– input –––
+put 1 1 10
+––– output –––
+0
+––– input –––
+p2=$(cat /var/log/manticore-2/searchd.pid); kill -9 $p2; p3=$(cat /var/log/manticore-3/searchd.pid); kill -9 $p3; timeout 30 tail --pid=$p2 -f /dev/null; timeout 30 tail --pid=$p3 -f /dev/null; echo killed 2 3
+––– output –––
+killed 2 3
+––– input –––
+wait_for '[ "$(status 1)" != primary ]'; echo $?
+––– output –––
+0
+––– input –––
+q 1 "insert into c:t(id) values (11)" | grep -c ERROR; q 1 "insert into t(id) values (12)" | grep -c ERROR
+––– output –––
+1
+1
+––– input –––
+export INSTANCE=2; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q 2 'select 1'"; echo started 2
+––– output –––
+started 2
+––– input –––
+export INSTANCE=3; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q 3 'select 1'"; echo started 3
+––– output –––
+started 3
+––– input –––
+wait_for '[ "$(status 1)" = primary ]'; wait_for '[ "$(layout 1 | grep -cw active)" = 9 ]'; echo $?
+––– output –––
+0
+––– input –––
+ids 1 2 3
+––– output –––
+node 1: 1,2,3,4,5,6,7,8,9,10
+node 2: 1,2,3,4,5,6,7,8,9,10
+node 3: 1,2,3,4,5,6,7,8,9,10
+––– input –––
+put 2 11 15
+––– output –––
+0
+––– input –––
+ids 1 2 3
+––– output –––
+node 1: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+node 2: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+node 3: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+––– input –––
+replicas 3 1 2 3
+––– output –––
+shard 0: 1 content
+shard 1: 1 content
+shard 2: 1 content

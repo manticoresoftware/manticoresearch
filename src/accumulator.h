@@ -54,6 +54,10 @@ enum class ReplCmd_e {
 	AUTH_DELETE,
 	CLUSTER_ALTER_UPDATE_USER,
 	BULK_IMPORT_ATTACH,
+	SHARD_PREPARE,
+	SHARD_ACTIVATE,
+	SHARD_CANCEL,
+	SHARD_DROP,
 
 	TOTAL
 };
@@ -94,6 +98,7 @@ struct ReplicationCommand_t
 	bool m_bBlobUpdate = false;
 	const CSphQuery * m_pUpdateCond = nullptr;
 
+	CSphVector<BYTE>		m_dShardChange; // of a sharded table, in the format of sharding_cluster.cpp
 	uint64_t				m_uBulkChunkId = 0;
 	BulkChunkAttach_t *		m_pBulkChunkAttach = nullptr; // the loading node reads the outcome here; nullptr on the other nodes
 };

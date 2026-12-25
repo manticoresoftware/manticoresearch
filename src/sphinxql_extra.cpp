@@ -123,17 +123,18 @@ public:
 	{
 		m_pStmt->m_eStmt = STMT_SHOW_SHARDING_STATUS;
 		CSphString sName;
-		ToString ( sName, tTable ).ToLower();
+		ToString ( sName, tTable );
 		const char * szColon = strchr ( sName.cstr(), ':' );
-		if ( !szColon )
+		if ( szColon )
 		{
+			int iCluster = int ( szColon - sName.cstr() );
+			m_pStmt->m_sCluster = sName.SubString ( 0, iCluster );
+			m_pStmt->m_sIndex = sName.SubString ( iCluster+1, sName.Length()-iCluster-1 );
+		} else
 			m_pStmt->m_sIndex = sName;
-			return;
-		}
 
-		int iCluster = int ( szColon - sName.cstr() );
-		m_pStmt->m_sCluster = sName.SubString ( 0, iCluster );
-		m_pStmt->m_sIndex = sName.SubString ( iCluster+1, sName.Length()-iCluster-1 );
+		// table names are stored in lower case, cluster names as they are written
+		m_pStmt->m_sIndex.ToLower();
 	}
 
 	void UnlockStatement()

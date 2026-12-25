@@ -475,6 +475,17 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 
 	case STMT_CREATE_TABLE:
 	case STMT_DROP_TABLE:
+		// with a cluster prefix the refusal also names the permission
+		if ( !tStmt.m_sCluster.IsEmpty() )
+		{
+			if ( CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError ) )
+				return true;
+
+			sError.SetSprintf ( "%s: requires schema permission on table '%s'", CSphString ( sError ).cstr(), tStmt.m_sIndex.cstr() );
+			return false;
+		}
+		[[fallthrough]];
+
 	case STMT_CREATE_FUNCTION:
 	case STMT_DROP_FUNCTION:
 	case STMT_ALTER_ADD:

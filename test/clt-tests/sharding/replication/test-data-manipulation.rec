@@ -26,11 +26,11 @@ sleep 5; mysql -h0 -P1306 -e "create table c:testrt(id bigint, title text, conte
 ––– input –––
 mysql -h0 -P1306 -e "SHOW STATUS LIKE 'cluster_c_indexes';"
 ––– output –––
-+-------------------+-------------------------------------------------------------------+
-| Counter           | Value                                                             |
-+-------------------+-------------------------------------------------------------------+
-| cluster_c_indexes | system.sharding_state,system.sharding_table,system.sharding_queue |
-+-------------------+-------------------------------------------------------------------+
++-------------------+--------+
+| Counter           | Value  |
++-------------------+--------+
+| cluster_c_indexes | testrt |
++-------------------+--------+
 ––– input –––
 for i in 1 2; do mysql -h0 -P${i}306 -e "show tables from system\G"; done | grep 'Table: system.t' | sort -V
 ––– output –––

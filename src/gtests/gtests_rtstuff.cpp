@@ -12,6 +12,8 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
+
 #include "sphinxint.h"
 #include "attribute.h"
 #include "sphinxrt.h"
@@ -26,6 +28,7 @@
 #include "diskqword.h"
 #include "datareader.h"
 #include "std/mm.h"
+#include "replication/recv_state.h"
 
 #include <gmock/gmock.h>
 
@@ -335,6 +338,125 @@ TEST_F ( RT, AttachReportsMetadataFailure )
 
 	DeleteAttachTestFiles ( SOURCE_PATH );
 	DeleteAttachTestFiles ( TARGET_PATH );
+}
+
+// a state transfer stops the saves of the table it writes files for, and has to start them again when it is cut
+TEST_F ( RT, CutTransferReleasesTheTable )
+{
+	static constexpr const char * TABLE_PATH = "test_transfer_table";
+	static constexpr const char * TABLE_NAME = "transfer_table";
+	static constexpr const char * OTHER_PATH = "test_transfer_other";
+	static constexpr const char * STAGED_FILE = "test_transfer_table.0.spa.new";
+	static constexpr uint64_t JOIN_ID = 7;
+	DeleteAttachTestFiles ( TABLE_PATH );
+	DeleteAttachTestFiles ( OTHER_PATH );
+
+	Threads::CallCoroutine ( [&] {
+		tCol.m_sName = "id";
+		tCol.m_eAttrType = SPH_ATTR_BIGINT;
+		tSrcSchema.AddAttr ( tCol, true );
+
+		auto pDict = sphCreateDictionaryCRC ( tDictSettings, nullptr, pTok, "transfer", false, 32, nullptr, sError );
+		ASSERT_TRUE ( pDict );
+
+		StrVec_t dWarnings;
+		auto fnOpenTable = [&] ( const char * szPath ) {
+			auto pIndex = sphCreateIndexRT ( TABLE_NAME, szPath, tSrcSchema, 128 * 1024 );
+			pIndex->SetTokenizer ( pTok->Clone ( SPH_CLONE_INDEX ) );
+			pIndex->SetDictionary ( pDict->Clone() );
+			pIndex->PostSetup();
+			EXPECT_TRUE ( pIndex->Prealloc ( false, nullptr, dWarnings ) );
+			return pIndex;
+		};
+		auto pIndex = fnOpenTable ( TABLE_PATH );
+		RtIndex_i * pRt = pIndex.get();
+
+		ServedIndexRefPtr_c pServed = MakeServedIndex();
+		pServed->SetIdx ( std::move ( pIndex ) );
+		ASSERT_TRUE ( g_pLocalIndexes->Add ( pServed, TABLE_NAME ) );
+
+		// what the reservation of a transfer does, with one file which has to come
+		auto fnStartTransfer = [&] {
+			const uint64_t uKey = WriterKey ( "c", TABLE_NAME, JOIN_ID );
+			pRt->ProhibitSave();
+			RecvState::GetState ( uKey )->NoteProhibitSave ( "c", JOIN_ID, TABLE_NAME, pServed.Ptr() );
+
+			fclose ( fopen ( STAGED_FILE, "w" ) );
+			SyncSrc_t tSrc;
+			tSrc.m_dChunks.Reset ( 1 );
+			tSrc.m_dHashes.Reset ( 1 );
+			SyncDst_t tDst;
+			tDst.m_dNodeChunksMask.Init ( 1 );
+			tDst.m_dRemotePaths.Add ( STAGED_FILE );
+			StrVec_t dFilesRef;
+			dFilesRef.Add ( "test_transfer_table.0.spa" );
+			RecvState::GetState ( uKey )->SetMerge ( tSrc, tDst, TABLE_PATH, dFilesRef );
+		};
+
+		fnStartTransfer();
+		EXPECT_FALSE ( pRt->IsSaveEnabled() );
+		RecvState::FreeJoinStates ( "c" );
+		EXPECT_TRUE ( pRt->IsSaveEnabled() );
+		EXPECT_FALSE ( sphFileExists ( STAGED_FILE ) );
+
+		// the wrapper of the table is exchanged between the hold and the release, as a stamp of the shard layout does
+		fnStartTransfer();
+		ServedIndexRefPtr_c pStamped = MakeFullClone ( cServedIndexRefPtr_c ( pServed ) );
+		g_pLocalIndexes->Replace ( pStamped, TABLE_NAME );
+		RecvState::FreeJoinStates ( "c" );
+		EXPECT_TRUE ( pRt->IsSaveEnabled() );
+
+		// a FREEZE of the user stays
+		StrVec_t dFiles;
+		ASSERT_TRUE ( pRt->LockFileState ( dFiles ).m_bLocked );
+		fnStartTransfer();
+		RecvState::FreeJoinStates ( "c" );
+		EXPECT_FALSE ( pRt->IsSaveEnabled() );
+		pRt->EnableSave();
+		EXPECT_TRUE ( pRt->IsSaveEnabled() );
+
+		// another table takes the name, with the same id: a .meta of 2024 and before has one, which comes with its files.
+		// The freeze above wrote the .meta which is copied here
+		{
+			std::ifstream tMeta ( std::string ( TABLE_PATH ) + ".meta" );
+			std::string sMeta { std::istreambuf_iterator<char> ( tMeta ), std::istreambuf_iterator<char>() };
+			ASSERT_NE ( sMeta.rfind ( '}' ), std::string::npos );
+			sMeta.insert ( sMeta.rfind ( '}' ), ",\"index_id\":" + std::to_string ( pRt->GetIndexId() ) );
+			std::ofstream ( std::string ( OTHER_PATH ) + ".meta" ) << sMeta;
+		}
+		fnStartTransfer();
+		ServedIndexRefPtr_c pOther = MakeServedIndex();
+		pOther->SetIdx ( fnOpenTable ( OTHER_PATH ) );
+		ASSERT_EQ ( UnlockedHazardIdxFromServed ( *pOther )->GetIndexId(), pRt->GetIndexId() );
+		g_pLocalIndexes->Replace ( pOther, TABLE_NAME );
+		RecvState::FreeJoinStates ( "c" );
+		EXPECT_FALSE ( pRt->IsSaveEnabled() );
+		g_pLocalIndexes->Replace ( pServed, TABLE_NAME );
+		pRt->EnableSave();
+
+		// the transfer is dropped while its table is loaded, which holds the lock of the table and prohibits once more
+		fnStartTransfer();
+		const uint64_t uKey = WriterKey ( "c", TABLE_NAME, JOIN_ID );
+		auto pState = RecvState::FindState ( uKey );
+		Threads::Coro::Event_c tFreed;
+		{
+			WIdx_T<RtIndex_i*> pLoading { cServedIndexRefPtr_c ( pServed ) };
+			Threads::StartJob ( [&] { RecvState::Free ( uKey ); tFreed.SetEvent(); }, GlobalWorkPool() );
+			// long enough for the job to wait for the lock of the table
+			Threads::Coro::SleepMsec ( 100 );
+			pLoading->ProhibitSave();
+			pState->NoteProhibitSave ( "c", JOIN_ID, TABLE_NAME, pServed.Ptr() );
+		}
+		tFreed.WaitEvent();
+		EXPECT_FALSE ( pRt->IsSaveEnabled() );
+		pState->Cancel();
+		EXPECT_TRUE ( pRt->IsSaveEnabled() );
+
+		g_pLocalIndexes->Delete ( TABLE_NAME );
+	} );
+
+	DeleteAttachTestFiles ( TABLE_PATH );
+	DeleteAttachTestFiles ( OTHER_PATH );
 }
 
 /*

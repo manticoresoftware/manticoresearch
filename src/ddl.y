@@ -246,6 +246,16 @@ tablename:
 		}
 	;
 
+// a table which the statement may name with its replication cluster
+cluster_tablename:
+	tablename
+	| tableident ':' tablename
+		{
+			pParser->ToString ( pParser->m_pStmt->m_sCluster, $1 );
+			$$ = $3;
+		}
+	;
+
 table_or_tables:
 	tablename
 	| table_or_tables ',' tablename
@@ -692,7 +702,7 @@ _if_exists:
 	;
 
 create_table:
-	TOK_CREATE TOK_TABLE _if_not_exists tablename create_table_items create_table_option_list
+	TOK_CREATE TOK_TABLE _if_not_exists cluster_tablename create_table_items create_table_option_list
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_CREATE_TABLE;
@@ -736,7 +746,7 @@ rename_table:
 	;
 
 drop_table:
-	TOK_DROP TOK_TABLE _if_exists tablename
+	TOK_DROP TOK_TABLE _if_exists cluster_tablename
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_DROP_TABLE;
@@ -746,6 +756,7 @@ drop_table:
 
 drop_table_with_opt:
 	drop_table opt_option_clause
+	| drop_table create_table_option
 	;
 
 //////////////////////////////////////////////////////////////////////////

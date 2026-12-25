@@ -1,0 +1,98 @@
+––– comment –––
+The shard clusters and the shard tables are the server's: statements which would move them are refused. A replica of a
+shard which is in no cluster, as after a move which was cut short, takes no writes and is shown as inactive, and it gets
+the rows of the other replica again
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+up() { INSTANCE=$1 timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; wait_for "q $1 'select 1'"; }
+down() { INSTANCE=$1 timeout 60 searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null 2>&1; }
+shard() { sed "s/$SC/SHARD/g"; }
+settled() { wait_for '[ "$(q 1 "show sharding status" | grep -w active | cut -f3 | sort | uniq -c | awk "{ print \$1 }" | paste -sd,)" = 2,2 ]' && wait_for '[ "$(for p in 1 2; do q $p "show status like '\''cluster_%_node_state'\''" | cut -f2; done | sort | uniq -c | awk "{ print \$1, \$2 }")" = "4 synced" ]'; }
+copies() { for s in 0 1; do echo "shard $s: $(for p in 1 2; do o=$(q $p "select id, v from system.t_s$s order by id asc limit 1000") && echo "$o" | md5sum; done | uniq -c | awk '{ print $1 }' | paste -sd,)"; done; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint, v int) shards='2' rf='2' timeout='120'"; echo $?; SC=$(q 1 "show sharding status" | head -1 | cut -f6); q 1 "replace into c:t(id, v) values $(seq -s, -f '(%.0f, 1)' 1 20)"; echo $?; settled; echo $?; q 1 "create table o(id bigint)"; q 1 "alter cluster c add o"; echo $?
+––– output –––
+0
+0
+0
+0
+––– input –––
+for s in "alter cluster $SC drop system.t_s0" "alter cluster $SC add system.t_s0" "delete cluster $SC" "join cluster $SC at '127.0.0.1:2312'" "alter cluster c add system.t_s0"; do q 1 "$s" | shard; done
+––– output –––
+ERROR 1064 (42000) at line 1: cluster 'SHARD' replicates shards of sharded tables, the server manages it
+ERROR 1064 (42000) at line 1: cluster 'SHARD' replicates shards of sharded tables, the server manages it
+ERROR 1064 (42000) at line 1: cluster 'SHARD' replicates shards of sharded tables, the server manages it
+ERROR 1064 (42000) at line 1: cluster 'SHARD' replicates shards of sharded tables, the server manages it
+ERROR 1064 (42000) at line 1: table 'system.t_s0' is a shard of a sharded table, the server manages its replication
+––– comment –––
+both nodes stop, and the list of tables which node 1 has for the shard cluster loses one shard table, as a move which was
+cut short leaves it. Node 1 starts alone
+––– input –––
+down 1; down 2; sed -i -E '/^"indexes":\[/{s/"system\.t_s0",//;s/,"system\.t_s0"//;s/"system\.t_s0"//}' /var/log/manticore-1/manticore.json; up 1; wait_for '[ "$(q 1 "show status like '\''cluster_c_node_state'\''" | cut -f2)" = closed ]'; q 1 "set cluster c global 'pc.bootstrap' = 1"; echo $?; wait_for '[ "$(q 1 "show status like '\''cluster_c_node_state'\''" | cut -f2)" = synced ]'; echo $?
+––– output –––
+0
+0
+––– input –––
+q 1 "show sharding status" | awk '$2==0' | cut -f3,4 | shard
+––– output –––
+127.0.0.1:1312	inactive
+127.0.0.1:2312	inactive
+––– input –––
+for s in "replace into system.t_s0(id, v) values (101, 2)" "update system.t_s0 set v = 2 where id > 0" "delete from system.t_s0 where id > 0" "truncate table system.t_s0" "alter table system.t_s0 add column w int"; do q 1 "$s"; done
+––– output –––
+ERROR 1064 (42000) at line 1: table 'system.t_s0' is a replica of a shard which is not in its shard cluster now, so it takes no writes; retry the statement
+ERROR 1064 (42000) at line 1: table system.t_s0: table 'system.t_s0' is a replica of a shard which is not in its shard cluster now, so it takes no writes; retry the statement
+ERROR 1064 (42000) at line 1: table system.t_s0: table 'system.t_s0' is a replica of a shard which is not in its shard cluster now, so it takes no writes; retry the statement
+ERROR 1064 (42000) at line 1: table 'system.t_s0' is a replica of a shard which is not in its shard cluster now, so it takes no writes; retry the statement
+ERROR 1064 (42000) at line 1: table system.t_s0: table 'system.t_s0' is a replica of a shard which is not in its shard cluster now, so it takes no writes; retry the statement
+––– input –––
+q 1 "replace into c:t(id, v) values $(seq -s, -f '(%.0f, 2)' 101 120)" >/dev/null; echo "write rc $?"; q 1 "select count(*) from system.t_s0 where id > 100 or v = 2"
+––– output –––
+write rc 1
+0
+––– comment –––
+a refused statement leaves nothing behind in its session: what follows it in the same connection is a statement of its own
+––– input –––
+printf '%s;\n' "truncate table system.t_s0" "insert into c:o(id) values (1)" "delete from system.t_s0 where id > 0" "insert into c:o(id) values (2)" | timeout 60 mysql --no-defaults -h0 -P1306 -N -B -f 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: table 'system.t_s0' is a replica of a shard which is not in its shard cluster now, so it takes no writes; retry the statement
+ERROR 1064 (42000) at line 3: table system.t_s0: table 'system.t_s0' is a replica of a shard which is not in its shard cluster now, so it takes no writes; retry the statement
+––– comment –––
+node 2 is back: the shard cluster is restarted from it, and node 1 gets its shard again
+––– input –––
+up 2; settled; echo $?; q 1 "show sharding status" | cut -f2,3,4 | shard
+––– output –––
+0
+0	127.0.0.1:1312	active
+0	127.0.0.1:2312	active
+1	127.0.0.1:1312	active
+1	127.0.0.1:2312	active
+––– input –––
+q 1 "replace into c:t(id, v) values $(seq -s, -f '(%.0f, 3)' 201 220)"; echo $?; copies; for p in 1 2; do echo "node $p: $(q $p 'select count(*) from t')"; done
+––– output –––
+0
+shard 0: 2
+shard 1: 2
+node 1: 40
+node 2: 40
+––– input –––
+for p in 1 2; do q $p "select id from o order by id asc" | paste -sd,; done
+––– output –––
+1,2
+1,2

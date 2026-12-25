@@ -102,13 +102,15 @@ static void ForwardMaintenance ( const SqlStmt_t & tStmt, Str_t sQuery, const Ve
 
 void TruncateDistributed ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, const DistributedIndex_t & tDistr, const LocalTableAction_fn & fnLocal, StrVec_t & dWarnings )
 {
-	if ( !ValidateClusterStatement ( tStmt.m_sIndex, tDistr.m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+	const bool bShard = AsShard ( &tDistr )!=nullptr;
+	const bool bValidCluster = bShard ? ValidateShardCluster ( tStmt, *AsShard ( &tDistr ) )
+		: ValidateClusterStatement ( tStmt.m_sIndex, tDistr.m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) );
+	if ( !bValidCluster )
 	{
 		tOut.Error ( TlsMsg::szError() );
 		return;
 	}
 
-	const bool bShard = AsShard ( &tDistr )!=nullptr;
 	if ( bShard && HasActiveShardBulkLoad ( tStmt.m_sIndex ) )
 	{
 		tOut.ErrorEx ( "table '%s' is locked", tStmt.m_sIndex.cstr() );

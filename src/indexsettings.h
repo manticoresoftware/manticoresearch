@@ -535,6 +535,9 @@ struct CreateTableSettings_t
 
 bool ExpandCreateTableProfiles ( CreateTableSettings_t & tCreateTable, CSphString & sError );
 
+class MemoryReader_c;
+class MemoryWriter_c;
+
 class IndexSettingsContainer_i
 {
 public:
@@ -551,6 +554,8 @@ public:
 	virtual bool			CheckPaths() = 0;
 	virtual bool			CopyExternalFiles ( const CSphString & sIndexPath, int iSuffix ) = 0;
 	virtual void			ResetCleanup() = 0;
+	virtual void			Save ( MemoryWriter_c & tOut ) const = 0;	///< everything Populate() made, for another node
+	virtual void			Load ( MemoryReader_c & tIn ) = 0;
 
 	virtual const CSphConfigSection &	AsCfg() const = 0;
 	virtual const CSphString &			GetError() const = 0;

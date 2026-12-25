@@ -24,15 +24,17 @@ struct ClusterSyncedRequest_t : ClusterRequest_t
 	bool m_bSendFilesSuccess = true;
 	CSphString m_sMsg;
 	bool m_bIst = false;
+	uint64_t m_uJoinId = 0; // of the join of the receiving node which this answers, see CheckJoinId()
 };
 
 struct ClusterSyncedReply_t
 {
 	bool m_bAccepted = true;
 	CSphString m_sReason;
+	bool m_bOutOfDate = false; // refused as the node has asked for its state again since this donation was asked for
 };
 
 // false with TlsMsg error on transport failure or when the joiner refused the state transfer
-bool SendClusterSynced ( const VecAgentDesc_t & dDesc, const ClusterSyncedRequest_t & tRequest, const CSphString & sUser );
+bool SendClusterSynced ( const VecAgentDesc_t & dDesc, const ClusterSyncedRequest_t & tRequest, const CSphString & sUser, bool & bOutOfDate );
 
 

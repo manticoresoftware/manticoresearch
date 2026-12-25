@@ -13,17 +13,31 @@
 #include "searchdaemon.h"
 
 /// a sharded table is several tables, so CREATE and DROP leave a mark on disk while they change them
-bool MarkShardingChange ( const CSphString & sTable, int iShards, bool bDrop, CSphString & sError );
+bool MarkShardingChange ( const CSphString & sTable, int iShards, bool bDrop, CSphString & sError, int64_t iChangeId=0, int64_t iFirstVersion=0 );
 void UnmarkShardingChange ( const CSphString & sTable );
+
+/// in place of the ID of a cluster command: the table was dropped on a node which left its cluster, and copies of its
+/// shards may still be needed there
+static constexpr int64_t KEPT_COPIES_CHANGE_ID = -1;
 
 struct ShardingMark_t
 {
+	bool	IsKeptCopies() const { return m_bDrop && m_iChangeId==KEPT_COPIES_CHANGE_ID; }
+
 	int		m_iShards = 0;
 	bool	m_bDrop = false;
+	int64_t	m_iChangeId = 0;	///< of the cluster command which removes the table
+	int64_t	m_iFirstVersion = 0;	///< of the table which a cluster command removes
 };
+
+/// why a name with kept copies can not be used
+CSphString KeptCopiesError ( const CSphString & sTable );
 
 /// nothing when there is no mark, or when it cannot be read
 std::optional<ShardingMark_t> ReadShardingMark ( const CSphString & sTable );
+
+/// the tables which have a mark
+StrVec_t GetMarkedTables();
 
 /// false when the directory of the table holds files, which a later clean-up would delete
 bool CheckTableDirFree ( const CSphString & sTable, CSphString & sError );

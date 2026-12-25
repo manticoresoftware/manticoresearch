@@ -38,12 +38,24 @@ struct ShardStatusRow_t
 };
 
 
+// whether the rows of the table come from its cluster, though the parts of a node which holds all its shards look like
+// those of a local one. A table which ALTER CLUSTER ADD took there with its shards is listed as one of its node
+static bool IsListedByCluster ( const ShardIndex_c * pShard )
+{
+	return pShard && !pShard->m_sCluster.IsEmpty() && !IsAddedWithShards ( *pShard );
+}
+
+
 static CSphVector<LocalShardedTable_t> GetLocalShardedTables()
 {
 	CSphVector<LocalShardedTable_t> dTables;
 	auto pDistributed = g_pDistIndexes->GetHash();
 	for ( const auto & tIt : *pDistributed )
 	{
+		const ShardIndex_c * pShard = AsShard ( tIt.second.Ptr() );
+		if ( IsListedByCluster ( pShard ) && !GetPlacedLayout ( *pShard ).IsEmpty() )
+			continue;
+
 		std::optional<CSphVector<int>> dShards = GetLocalShards ( tIt.first );
 		if ( !dShards )
 			continue;
@@ -77,7 +89,7 @@ static CSphVector<std::pair<CSphString, cDistributedIndexRefPtr_t>> GetVisibleCl
 	for ( const auto & tIt : *pDistributed )
 	{
 		const ShardIndex_c * pShard = AsShard ( tIt.second.Ptr() );
-		if ( pShard && !pShard->m_sCluster.IsEmpty() && CanReadTable ( tIt.first ) )
+		if ( IsListedByCluster ( pShard ) && CanReadTable ( tIt.first ) )
 			dTables.Add ( { tIt.first, tIt.second } );
 	}
 

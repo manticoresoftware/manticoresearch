@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "daemon/sharding_placement.h"
+#include "daemon/sharding_takeover_plan.h"
 #include "searchdconfig.h"
 #include "searchdha.h"
 #include "sphinxjson.h"
@@ -54,6 +55,17 @@ static StrVec_t Nodes ( std::initializer_list<const char *> dNames )
 	for ( const char * szName : dNames )
 		dNodes.Add ( szName );
 	return dNodes;
+}
+
+
+TEST ( sharding_placement, cluster_names )
+{
+	// MD5 of the nodes joined by commas. These names are on disk, so they must not change
+	EXPECT_STREQ ( ShardClusterName ( Nodes ( { "127.0.0.1:1312", "127.0.0.1:2312" } ) ).cstr(), "e3d112439806feecd6da4d4cb4544210" );
+	// a leading digit becomes a letter
+	EXPECT_STREQ ( ShardClusterName ( Nodes ( { "n1", "n2" } ) ).cstr(), "a9d193b77163a7f1b0688c5b6ab293bc" );
+	// more than one block of MD5
+	EXPECT_STREQ ( ShardClusterName ( Nodes ( { "10.0.0.1:9312", "10.0.0.2:9312", "10.0.0.3:9312", "10.0.0.4:9312", "10.0.0.5:9312" } ) ).cstr(), "a3774b7ca74b6f0ee17f76cca08ce980" );
 }
 
 

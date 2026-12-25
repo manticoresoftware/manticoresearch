@@ -28,6 +28,13 @@ void GetArray ( StrVec_t& dBuf, InputBuffer_c& tIn )
 	if ( !iCount )
 		return;
 
+	// no list is longer than what is left of the packet. Asking for that many bytes is what marks the buffer as broken
+	if ( iCount<0 || iCount>tIn.HasBytes() )
+	{
+		tIn.GetRawString ( iCount );
+		return;
+	}
+
 	dBuf.Resize ( iCount );
 	for ( CSphString& sVal : dBuf )
 		sVal = tIn.GetString();

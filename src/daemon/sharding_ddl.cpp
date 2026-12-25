@@ -188,7 +188,8 @@ std::optional<CSphVector<int>> GetLocalShards ( const CSphString & sTable )
 }
 
 
-CSphString GetShardingCluster()
+// the replication cluster which has sharded tables, or empty
+static CSphString GetShardingCluster()
 {
 	auto pDistributed = g_pDistIndexes->GetHash();
 	for ( const auto & tIt : *pDistributed )
@@ -559,7 +560,12 @@ bool DropShardedTable ( RowBuffer_i & tOut, const CSphString & sTable, CSphStrin
 	}
 
 	if ( bDetached )
-		tDrop.m_sError.SetSprintf ( "DROP TABLE failed: table '%s' is dropped in part (%s). Repeat DROP TABLE to remove the rest, or it is removed at the next start", sTable.cstr(), CSphString ( tDrop.m_sError ).cstr() );
+	{
+		// what failed may name long paths, and the end says what to do: SetSprintf could cut it
+		StringBuilder_c sMessage;
+		sMessage.Sprintf ( "DROP TABLE failed: table '%s' is dropped in part (%s). Repeat DROP TABLE to remove the rest, or it is removed at the next start", sTable.cstr(), tDrop.m_sError.cstr() );
+		sMessage.MoveTo ( tDrop.m_sError );
+	}
 
 	tOut.Error ( tDrop.m_sError.cstr() );
 	return true;

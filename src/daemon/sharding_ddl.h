@@ -12,6 +12,7 @@
 
 #include "searchdaemon.h"
 #include "indexsettings.h"
+#include "table_name_reservation.h"
 
 /// CREATE TABLE and DROP TABLE of sharded tables that live on one node
 
@@ -24,9 +25,6 @@ bool ParseShardName ( const CSphString & sName, CSphString & sTable, int & iShar
 
 /// the numbers of the shards, when the table routes to its own shards on this node only
 std::optional<CSphVector<int>> GetLocalShards ( const CSphString & sTable );
-
-/// the replication cluster which has sharded tables, or empty
-CSphString GetShardingCluster();
 
 /// the options of DROP TABLE: nothing but timeout; false with sError otherwise
 bool ParseShardingDropOptions ( const CSphVector<NameValueStr_t> & dOpts, std::optional<int64_t> & iTimeoutSec, CSphString & sError );

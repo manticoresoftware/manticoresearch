@@ -250,13 +250,18 @@ bool FinishShardingChange ( const CSphString & sTable, TableNameReservation_c & 
 	if ( !tMark )
 		return true;
 
-	if ( tMark->IsKeptCopies() )
+	// what a command of the cluster or a DROP after EXIT CLUSTER dropped: its shards may still be in their clusters, which
+	// they have to leave first
+	if ( tMark->m_bDrop && tMark->m_iChangeId )
 	{
 		RemoveLeftShards();
 		if ( !ReadShardingMark ( sTable ) )
 			return true;
 
-		sError = KeptCopiesError ( sTable );
+		if ( tMark->IsKeptCopies() )
+			sError = KeptCopiesError ( sTable );
+		else
+			sError.SetSprintf ( "the shards of the dropped table '%s' are not removed from this node yet, retry later", sTable.cstr() );
 		return false;
 	}
 

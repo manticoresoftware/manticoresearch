@@ -1408,7 +1408,12 @@ bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVecto
 			sProcessedDocIDs << iDocID;
 		});
 		if ( bGotValues )
-			sError.SetSprintf ( "%s; processed_ids=%s", sError.cstr(), sProcessedDocIDs.cstr() );
+		{
+			// SetSprintf would cut a long list
+			StringBuilder_c sMessage;
+			sMessage << sError << "; processed_ids=" << sProcessedDocIDs.cstr();
+			sMessage.MoveTo ( sError );
+		}
 	}
 
 	// Shard commits can partially succeed across targets; on failure expose only IDs that were actually committed.

@@ -70,6 +70,8 @@ add_library ( daemon OBJECT
 		sharding_show.h
 		sharding_takeover.cpp
 		sharding_takeover.h
+		sharding_takeover_plan.cpp
+		sharding_takeover_plan.h
 		sharding_ddl.cpp
 		sharding_ddl.h
 		system_tables.cpp

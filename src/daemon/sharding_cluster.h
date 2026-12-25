@@ -83,6 +83,9 @@ bool PrepareShardChange ( const CSphString & sCluster, const CSphString & sTable
 /// make the target the layout
 bool ActivateShardChange ( const CSphString & sCluster, const CSphString & sTable, int64_t iChangeId, CSphString & sError );
 
+/// each of dNodes deletes the copies of shards which earlier tables of the name left there; the reports do not name them
+bool RemoveEarlierShardCopies ( const CSphString & sCluster, const CSphString & sTable, const StrVec_t & dNodes, CSphString & sError );
+
 /// wait until the writes which the nodes started with an earlier definition of the table are finished
 bool DrainShardTable ( const CSphString & sCluster, const CSphString & sTable, const StrVec_t & dNodes, CSphString & sError );
 
@@ -174,7 +177,7 @@ bool SendShardedTable ( const CSphString & sCluster, const CSphString & sTable, 
 StrVec_t GetShardingNodes ( const CSphString & sCluster );
 
 /// a replicated command which changes the layout of a sharded table; the same on every node
-bool ApplyShardChange ( const ReplicationCommand_t & tCmd );
+void ApplyShardChange ( const ReplicationCommand_t & tCmd );
 
 /// a part of the work which the node that leads a change asks another node for
 void ReceiveShardJob ( ISphOutputBuffer & tOut, InputBuffer_c & tBuf, CSphString & sCluster );

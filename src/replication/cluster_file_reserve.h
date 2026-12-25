@@ -55,6 +55,8 @@ bool IsReplicationFileName ( const CSphString & sName );
 
 // the count, then each string
 void SendArray ( const VecTraits_T<CSphString>& dBuf, ISphOutputBuffer& tOut );
+// a count which cannot be right leaves tIn with an error
+void GetArray ( StrVec_t& dBuf, InputBuffer_c& tIn );
 
 void SendSyncSrcLayout ( ISphOutputBuffer & tOut, const SyncSrc_t & tSrc );
 void GetSyncSrcLayout ( InputBuffer_c & tIn, SyncSrc_t & tSrc );

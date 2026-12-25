@@ -1885,7 +1885,7 @@ bool SearchHandler_c::BuildIndexList ( int & iDivideLimits, VecRefPtrsAgentConn_
 		for ( auto & sIndex : dIdxNames )
 			CanonicalizeIndexName ( sIndex );
 		CanonicalizeIndexName ( tQuery.m_sJoinIdx );
-		bShardingView = dIdxNames.GetLength()==1 && !GetServed ( dIdxNames[0] ) && GetShardingViewFeeder ( dIdxNames[0] );
+		bShardingView = dIdxNames.GetLength()==1 && GetShardingViewFeeder ( dIdxNames[0] ) && !GetServed ( dIdxNames[0] );
 	}
 
 	const int iQueries = m_dNQueries.GetLength ();

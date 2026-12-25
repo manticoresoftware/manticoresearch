@@ -25,6 +25,7 @@
 #include "sharding_cluster.h"
 #include "sharding_ddl.h"
 #include "sharding_recovery.h"
+#include "sharding_takeover_plan.h"
 #include "sphinxutils.h"
 #include "table_rows.h"
 
@@ -573,8 +574,9 @@ bool TakeOverClusterTables ( const CSphString & sCluster, const StrVec_t & dView
 		dKeys.Add ( tState.m_sKey );
 	AddPendingTables ( dTables, dKeys, dElsewhere );
 
-	// out of the cluster already, and nothing here is about it
-	if ( !bInCluster && dTables.IsEmpty() )
+	// out of the cluster already, and the rows are about other clusters. With no rows at all, what is left of the removal of
+	// the tables is still to be done
+	if ( !bInCluster && dTables.IsEmpty() && !dElsewhere.IsEmpty() )
 		return true;
 
 	// a node which is away may have the only current copy of a shard

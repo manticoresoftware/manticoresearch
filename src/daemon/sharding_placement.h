@@ -92,8 +92,7 @@ enum class ShardPlan_e
 	TOO_FEW		///< fewer living nodes than replicas
 };
 
-/// the layout which a table with dLayout should get when dAlive are the nodes of the cluster.
-/// A shard whose new set of 2 or more nodes holds none of its living ones keeps one of them for this step
+/// the layout which a table with dLayout should get when dAlive are the nodes of the cluster
 ShardPlan_e PlanShardLayout ( const ShardLayout_t & dLayout, const StrVec_t & dAlive, ShardLayout_t & dWanted );
 
 /// one shard cluster as one node sees it
@@ -147,19 +146,15 @@ struct ShardWanted_t
 	int64_t		m_iVersion = 0;		///< the layout version of its set of nodes
 };
 
-/// for a table which was made without a layout: each shard stays with its current copy, on as many nodes as it is read from.
-/// dRouted has by shard the nodes it is read from, dListed the nodes it was recorded for. dSources gets by shard the node it
-/// is read from until it is where the layout wants it, or nothing when it is there
-void PlanTakeOver ( const CSphVector<StrVec_t> & dRouted, const CSphVector<StrVec_t> & dListed, const CSphVector<ShardNodeState_t> & dNodes, ShardLayout_t & dLayout, StrVec_t & dSources );
-
 /// where each shard of a table has to be: by its layout, or by the change in progress, which keeps its source until the end
 CSphVector<ShardWanted_t> GetWantedShards ( const ShardLayouts_t & tLayouts, const CSphVector<int64_t> & dVersions, int64_t iLayoutVersion );
 
 /// the shard clusters which a table has copies in or gets them into
 StrVec_t GetUsedShardClusters ( const ShardLayouts_t & tLayouts );
 
-/// the copies to move from for a change to dTarget, which may get the source as one of its replicas. A shard which the
-/// change in progress already moves keeps its source. False when a shard which has to move has no copy with all rows
+/// the copies to move from for a change to dTarget. A new set of 2 or more nodes which lacks the source keeps it in place
+/// of one of its nodes for this step. A shard which the change in progress already moves keeps its source. False when a
+/// shard which has to move has no copy with all rows
 bool PickShardSources ( const ShardLayouts_t & tLayouts, const CSphVector<ShardNodeState_t> & dNodes, ShardLayout_t & dTarget, StrVec_t & dSources );
 
 /// in the order in which they are done
@@ -197,58 +192,25 @@ CSphVector<ShardAction_t> PlanShardActions ( const CSphVector<ShardWanted_t> & d
 /// clusters it started from, though nothing wants them any more
 CSphVector<ShardAction_t> PlanClusterRestarts ( const ShardLayout_t & dLayout, const CSphVector<ShardNodeState_t> & dNodes, StrVec_t & dBlocked );
 
-/// a shard cluster which copies of a sharded table are in, and which is not synced on the node of one of them
-struct WaitedCluster_t
-{
-	CSphString	m_sName;
-	StrVec_t	m_dMembers;		///< the nodes which have it or a copy in it, and of the layout when it names the same cluster
-};
+// what the planning of a takeover shares with the rest
 
-/// what a takeover of a table of Buddy waits for. The clusters are named by the copies, as after a move which was cut
-/// the layout names others
-CSphVector<WaitedCluster_t> GetWaitedClusters ( const ShardLayout_t & dLayout, const CSphVector<ShardNodeState_t> & dNodes );
-/// PlanClusterRestarts() for those clusters
-CSphVector<ShardAction_t> PlanWaitedRestarts ( const CSphVector<WaitedCluster_t> & dWaited, const CSphVector<ShardNodeState_t> & dNodes, StrVec_t & dBlocked );
+/// the same set of nodes, in whatever order
+bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond );
 
-/// the key of Buddy's state which has the layout a table is on the way to
-static constexpr const char * BUDDY_PENDING_KEY = "rebalance_pending_scheme:";
+/// null when the node did not answer or does not have the cluster
+const ShardClusterState_t * FindClusterState ( const CSphVector<ShardNodeState_t> & dNodes, const CSphString & sNode, const CSphString & sCluster );
 
-/// The tables of Buddy are those of its rows and those of its pending layouts: it deletes the rows of a table before it
-/// writes the new ones, and the pending layout after them. dElsewhere are the tables which rows give to another cluster
-void AddPendingTables ( StrVec_t & dTables, const StrVec_t & dStateKeys, const StrVec_t & dElsewhere );
-/// a shard which the rows do not name is listed by the pending layout
-void ListByPending ( CSphVector<StrVec_t> & dListed, const CSphVector<StrVec_t> & dPending );
+/// null when the node did not answer or has no copy of the shard
+const ShardCopy_t * FindCopy ( const CSphVector<ShardNodeState_t> & dNodes, const CSphString & sNode, int iShard );
 
-/// shard by shard
-bool IsSameRouting ( const CSphVector<StrVec_t> & dFirst, const CSphVector<StrVec_t> & dSecond );
+bool IsSyncedIn ( const CSphVector<ShardNodeState_t> & dNodes, const CSphString & sNode, const CSphString & sCluster );
 
-/// Which of the routings of the nodes names where the shards are. A table of a node may be behind, as Buddy makes it
-/// again by its queue. dListed are the rows of Buddy, dPending is where it was about to move the shards. Empty dRouting
-/// when no node has the table. False when the nodes differ and nothing tells which of them to believe
-bool PickCurrentRouting ( const CSphVector<ShardNodeState_t> & dNodes, const CSphVector<StrVec_t> & dListed, const CSphVector<StrVec_t> & dPending, CSphVector<StrVec_t> & dRouting );
+/// Buddy moved a shard without replicas through a cluster of two nodes made for the move; an interrupted move leaves it behind
+bool IsBuddyMoveCluster ( const CSphString & sCluster );
 
-/// dNodes without the copies which were taken out of their cluster while their node was away, where the shard has
-/// another copy. They are not waited for, and no cluster is started for them
-CSphVector<ShardNodeState_t> DropTakenOutCopies ( const CSphVector<ShardNodeState_t> & dNodes );
-
-/// dNodes without the copies which were left behind: those on a node which the shard is not routed to (dListed where
-/// nothing is routed) while one which it is routed to has the shard
-CSphVector<ShardNodeState_t> DropLeftoverCopies ( const CSphVector<ShardNodeState_t> & dNodes, const CSphVector<StrVec_t> & dRouting, const CSphVector<StrVec_t> & dListed );
-
-/// a CREATE TABLE or DROP TABLE of a table in the queue of Buddy
-struct QueuedChange_t
-{
-	int64_t		m_iCreated = 0;		///< milliseconds
-	int64_t		m_iId = 0;
-	CSphString	m_sNode;			///< which is to run it
-	CSphString	m_sGroup;			///< of one rebalance
-	bool		m_bCreate = false;
-	bool		m_bDone = false;
-};
-
-/// the CREATE which sNode still has to run, when the newest rebalance of the table dropped it and has not created it on
-/// that node yet; -1 otherwise, so after a DROP TABLE of a user, on whatever node it is queued
-int PickQueuedCreate ( const CSphVector<QueuedChange_t> & dChanges, const CSphString & sNode );
+/// a cluster which runs on one member is joined by the others, one which runs nowhere is started from the member which
+/// has every write, when it is known which one that is
+void PlanClusterRestart ( const CSphString & sCluster, const StrVec_t & dMembers, const CSphVector<ShardNodeState_t> & dNodes, CSphVector<ShardAction_t> & dActions, StrVec_t & dBlocked );
 
 bool IsSameActions ( const CSphVector<ShardAction_t> & dFirst, const CSphVector<ShardAction_t> & dSecond );
 

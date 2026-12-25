@@ -341,6 +341,14 @@ static bool ReconcileTable ( const CSphString & sCluster, const CSphString & sTa
 			return false;
 		}
 
+		// copies which an earlier table of the name left are in the way of the present ones, and the reports do not name them
+		CSphString sError;
+		if ( !iStep && !RemoveEarlierShardCopies ( sCluster, sTable, dView, sError ) )
+		{
+			sphLogDebug ( "sharded table '%s': %s", sTable.cstr(), sError.cstr() );
+			return false;
+		}
+
 		if ( bChange && tTable->m_tLayouts.m_dCurrent.IsEmpty() )
 		{
 			sphInfo ( "sharded table '%s': cancelling a change which was not finished", sTable.cstr() );
@@ -388,7 +396,6 @@ static bool ReconcileTable ( const CSphString & sCluster, const CSphString & sTa
 		if ( bChange )
 			tLead.emplace ( tTarget.m_iChangeId );
 
-		CSphString sError;
 		bool bDone = false;
 		bool bOk = DrainShardTable ( sCluster, sTable, dView, sError )
 			&& ( dActions.IsEmpty() ? FinishChange ( sCluster, sTable, *tTable, dWanted, dStates, dView, bDone, sError ) : RunShardActions ( sCluster, sTable, dActions, sError ) );

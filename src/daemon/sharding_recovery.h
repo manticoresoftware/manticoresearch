@@ -11,6 +11,8 @@
 #pragma once
 
 #include "searchdaemon.h"
+#include "sharding_placement.h"
+#include "table_name_reservation.h"
 
 /// a sharded table is several tables, so CREATE and DROP leave a mark on disk while they change them
 bool MarkShardingChange ( const CSphString & sTable, int iShards, bool bDrop, CSphString & sError, int64_t iChangeId=0, int64_t iFirstVersion=0 );

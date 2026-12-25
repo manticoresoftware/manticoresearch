@@ -128,9 +128,9 @@ bool CommitMonitor_c::CommitTOI()
 	case ReplCmd_e::SHARD_CANCEL:
 	case ReplCmd_e::SHARD_DROP:
 	{
-		bool bOk = ApplyShardChange ( tCmd );
-		sphLogDebugRpl ( "CommitTOI %s shard change for '%s'; %s", ( bOk ? "finished" : "failed" ), tCmd.m_sCluster.cstr(), ( bOk ? "" : TlsMsg::szError() ) );
-		return bOk;
+		ApplyShardChange ( tCmd );
+		sphLogDebugRpl ( "CommitTOI finished shard change for '%s'", tCmd.m_sCluster.cstr() );
+		return true;
 	}
 	default:
 		return TlsMsg::Err ( "unknown command '%d'", (int) tCmd.m_eCommand );

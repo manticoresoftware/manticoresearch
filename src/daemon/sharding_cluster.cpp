@@ -49,7 +49,7 @@ static SmallStringHash_T<std::pair<int64_t, CSphString>> g_hRefusals GUARDED_BY 
 // Serialises the work of this process on shard clusters, which several sharded tables share; the first node of a set
 // is the only one which creates and deletes its cluster. It is held while waiting for other nodes, so no handler which
 // a node may wait for while it holds its own mutex can take it: nothing inside CREATE, ADD, JOIN or DELETE CLUSTER, and
-// no replicated command. Only the handler of a shard job takes it: the sender of a job holds none.
+// no replicated command. Whoever holds it sends no shard job and waits for no one which may need it.
 static Threads::Coro::Mutex_c g_tShardClusterLock;
 // held while a command prepares a new table, until the table is in its cluster
 static Threads::Coro::Mutex_c g_tPrepareLock;
@@ -608,15 +608,17 @@ static void AddShardParts ( const CSphString & sTable, const ShardIndex_c & tSha
 			continue;
 		}
 
-		StringBuilder_c sAgent ( "|" );
+		StringBuilder_c sMirrors ( "|" );
 		for ( const auto & sNode : dNodes )
-			sAgent << SphSprintf ( "%s:%s", sNode.cstr(), sShard.cstr() );
+			sMirrors << SphSprintf ( "%s:%s", sNode.cstr(), sShard.cstr() );
 
-		CSphString sLine = (CSphString)sAgent;
+		// with many replicas or long names the line is longer than SphSprintf takes
+		StringBuilder_c sAgent;
+		sAgent << sMirrors.cstr();
 		if ( dNodes.GetLength()>1 )
-			sLine = SphSprintf ( "%s[retry_count=2,ha_strategy=noerrors]", sLine.cstr() );
+			sAgent << "[retry_count=2,ha_strategy=noerrors]";
 
-		hIndex.AddEntry ( "agent", sLine.cstr() );
+		hIndex.AddEntry ( "agent", sAgent.cstr() );
 	}
 }
 
@@ -989,18 +991,18 @@ static bool ApplyCommand ( const ReplicationCommand_t & tCmd, const ShardChange_
 
 // a command which does not fit the state of the table does nothing: its sender reads the state afterwards.
 // Never fails the writeset: Galera takes that for an inconsistent node and aborts the daemon
-bool ApplyShardChange ( const ReplicationCommand_t & tCmd )
+void ApplyShardChange ( const ReplicationCommand_t & tCmd )
 {
 	ShardChange_t tChange;
 	if ( !LoadChange ( tCmd, tChange ) )
 	{
 		// every node gets the same bytes, so none of them misses anything which the others have
 		sphWarning ( "broken change of a sharded table, ignored" );
-		return true;
+		return;
 	}
 
 	if ( ApplyCommand ( tCmd, tChange ) )
-		return true;
+		return;
 
 	// of a new table
 	bool bCreate = tCmd.m_eCommand==ReplCmd_e::SHARD_PREPARE && tChange.m_iSettingsLen && tChange.m_iVersion!=ADOPT_VERSION;
@@ -1022,7 +1024,6 @@ bool ApplyShardChange ( const ReplicationCommand_t & tCmd )
 		if ( tStatus->m_dPrimaryView.GetLength()>1 )
 			RejoinClusterBySst ( tCmd.m_sCluster );
 	}
-	return true;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -1040,6 +1041,7 @@ enum class ShardJobStep_e : BYTE
 	ACTION,		///< do one action of the job which keeps the tables whole
 	DRAIN,		///< wait until the writes with earlier definitions of the table are finished
 	CLEAN,		///< delete the shards of dropped tables which are left
+	TRIM,		///< delete the copies which earlier tables of the name left
 	KICK,		///< look at the sharded tables of the cluster
 	FORGET		///< take over what this node alone has from Buddy's tables, and delete them
 };
@@ -1075,19 +1077,16 @@ struct ShardJobReply_t : ShardReport_t
 };
 
 
-// a count which another node claims; zero when it cannot be right
+// a count which another node claims; zero, and the buffer is in error, when it cannot be right
 static int GetCount ( InputBuffer_c & tIn )
 {
 	int iCount = tIn.GetInt();
-	return iCount<0 || iCount>tIn.HasBytes() ? 0 : iCount;
-}
+	if ( iCount>=0 && iCount<=tIn.HasBytes() )
+		return iCount;
 
-
-static void GetStrings ( InputBuffer_c & tIn, StrVec_t & dStrings )
-{
-	dStrings.Resize ( GetCount ( tIn ) );
-	for ( auto & sValue : dStrings )
-		sValue = tIn.GetString();
+	// asking for that many bytes is what marks the buffer
+	tIn.GetRawString ( iCount );
+	return 0;
 }
 
 
@@ -1147,8 +1146,8 @@ static void operator>> ( InputBuffer_c & tIn, ShardJobReply_t & tReply )
 		tCluster.m_bSynced = !!tIn.GetByte();
 		tCluster.m_bStarting = !!tIn.GetByte();
 		tCluster.m_iSeqNo = (int64_t)tIn.GetUint64();
-		GetStrings ( tIn, tCluster.m_dView );
-		GetStrings ( tIn, tCluster.m_dPrimaryView );
+		GetArray ( tCluster.m_dView, tIn );
+		GetArray ( tCluster.m_dPrimaryView, tIn );
 		tCluster.m_bUsed = !!tIn.GetByte();
 		tCluster.m_bStale = !!tIn.GetByte();
 		tCluster.m_bLastToLeave = !!tIn.GetByte();
@@ -1168,7 +1167,7 @@ static void operator>> ( InputBuffer_c & tIn, ShardJobReply_t & tReply )
 
 	tReply.m_tState.m_dRouted.Resize ( GetCount ( tIn ) );
 	for ( auto & dNodes : tReply.m_tState.m_dRouted )
-		GetStrings ( tIn, dNodes );
+		GetArray ( dNodes, tIn );
 	tReply.m_sMeta = tIn.GetString();
 }
 
@@ -1551,7 +1550,16 @@ static bool RemoveShards ( const ShardJob_t & tJob )
 	// done that before a shard arrived in it, so it detaches again as long as one of them is in a cluster
 	int64_t tmDeadline = sphMicroTimer() + tJob.m_iTimeoutSec*1000000;
 	StrVec_t dShards = GetRemovedShards ( tJob );
-	while ( dShards.any_of ( [] ( const CSphString & sShard ) { return !GetShardTableCluster ( sShard ).IsEmpty(); } ) && sphMicroTimer()<tmDeadline && !sphInterrupted() )
+	// nobody may change a cluster without a majority, so its shards are not waited for: they are taken out below. Each
+	// round asks again, as a cluster may get its majority back while others are waited for
+	auto fnCanDetach = [] ( const CSphString & sShard )
+	{
+		CSphString sCluster = GetShardTableCluster ( sShard );
+		bool bCan = !sCluster.IsEmpty() && CheckClusterIsHealthy ( sCluster );
+		TlsMsg::ResetErr(); // why it is not healthy is no failure of the job
+		return bCan;
+	};
+	while ( dShards.any_of ( fnCanDetach ) && sphMicroTimer()<tmDeadline && !sphInterrupted() )
 	{
 		// what fails now is tried again, and what is left at the end is taken out below
 		if ( !DetachFromClusters ( dShards ) )
@@ -1620,6 +1628,26 @@ static bool RemoveEarlierCopies ( const ShardJob_t & tJob )
 {
 	cDistributedIndexRefPtr_t pPrepared = GetPreparedTable ( tJob.m_sTable, tJob.m_iChangeId );
 	return !pPrepared || RemoveEarlierCopies ( FindEarlierCopies ( tJob.m_sTable, *AsShard ( pPrepared.Ptr() ) ) );
+}
+
+
+// on a node which has applied what the leading node had. Looked for first without the lock, which is held while shards move
+static void RemoveEarlierCopies ( const CSphString & sTable )
+{
+	cDistributedIndexRefPtr_t pDist = GetDistr ( sTable );
+	const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
+	if ( !pShard || FindEarlierCopies ( sTable, *pShard ).IsEmpty() )
+		return;
+
+	Threads::ScopedCoroMutex_t tLock { g_tShardClusterLock };
+	// looked for again: a shard which was being built has its version by now
+	cDistributedIndexRefPtr_t pNow = GetDistr ( sTable );
+	const ShardIndex_c * pNowShard = AsShard ( pNow.Ptr() );
+	if ( pNowShard && !RemoveEarlierCopies ( FindEarlierCopies ( sTable, *pNowShard ) ) )
+	{
+		sphWarning ( "sharded table '%s': %s", sTable.cstr(), TlsMsg::szError() );
+		TlsMsg::ResetErr();
+	}
 }
 
 
@@ -2122,21 +2150,6 @@ static void ReportShards ( const CSphString & sCluster, const ShardJob_t & tJob,
 	// before the table is there, as for a takeover, every copy is one of it
 	cDistributedIndexRefPtr_t pDist = GetDistr ( tJob.m_sTable );
 	const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
-	// a node which is catching up may not know the present table yet
-	if ( pShard && tReply.m_bSynced )
-		if ( !FindEarlierCopies ( tJob.m_sTable, *pShard ).IsEmpty() )
-		{
-			// only now, as the lock is held while shards move, and the state is asked for then too
-			Threads::ScopedCoroMutex_t tLock { g_tShardClusterLock };
-			// looked for again: a shard which was being built has its version by now
-			cDistributedIndexRefPtr_t pNow = GetDistr ( tJob.m_sTable );
-			const ShardIndex_c * pNowShard = AsShard ( pNow.Ptr() );
-			if ( pNowShard && !RemoveEarlierCopies ( FindEarlierCopies ( tJob.m_sTable, *pNowShard ) ) )
-			{
-				sphWarning ( "sharded table '%s': %s", tJob.m_sTable.cstr(), TlsMsg::szError() );
-				TlsMsg::ResetErr();
-			}
-		}
 
 	for ( int i=0; i<tJob.m_iShards; ++i )
 		if ( cServedIndexRefPtr_c pServed = GetServed ( ShardName ( tJob.m_sTable, i ) ) )
@@ -2191,6 +2204,11 @@ static bool RunShardJob ( const CSphString & sCluster, const ShardJob_t & tJob, 
 	// without the lock: the statements which are waited for may wait for a shard to move
 	if ( tJob.m_eStep==ShardJobStep_e::DRAIN )
 		return WaitRetiredTables ( tJob.m_sTable, sphMicroTimer() + tJob.m_iTimeoutSec*1000000 );
+	if ( tJob.m_eStep==ShardJobStep_e::TRIM )
+	{
+		RemoveEarlierCopies ( tJob.m_sTable );
+		return true;
+	}
 
 	Threads::ScopedCoroMutex_t tLock { g_tShardClusterLock };
 	switch ( tJob.m_eStep )
@@ -2524,6 +2542,13 @@ bool RunShardActions ( const CSphString & sCluster, const CSphString & sTable, c
 	}
 
 	return true;
+}
+
+
+bool RemoveEarlierShardCopies ( const CSphString & sCluster, const CSphString & sTable, const StrVec_t & dNodes, CSphString & sError )
+{
+	ShardChangeRun_t tRun = MakeJobRun ( sCluster, sTable, 0, dNodes );
+	return RunOnNodes ( tRun, ShardJobStep_e::TRIM, sError );
 }
 
 

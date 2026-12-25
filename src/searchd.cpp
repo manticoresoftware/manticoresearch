@@ -9587,6 +9587,14 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 		return true;
 	}
 
+	if ( sName == "sql_select_limit" )
+	{
+		// Connector/J sets and resets this limit; only a query's LIMIT affects results.
+		if ( iSetValue<0 || ( !sSetValue.IsEmpty() && !sSetValue.EqN ( "default" ) ) )
+			sError = "sql_select_limit must be a non-negative integer or DEFAULT";
+		return true;
+	}
+
 	// move check here from bison parser. Only boolean allowed below.
 	if ( iSetValue != 0 && iSetValue != 1 )
 	{
@@ -9644,13 +9652,14 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 		return true;
 	}
 
-	if ( sName == "character_set_results"
+	if ( sName == "character_set_client"
+				|| sName == "character_set_results"
 				|| sName == "sql_auto_is_null"
 				|| sName == "sql_safe_updates"
 				|| sName == "sql_mode"
 				|| sName == "time_zone" )
 	{
-		// per-session CHARACTER_SET_RESULTS at all; just ignore for now
+		// Accepted for MySQL client compatibility, with no effect on the session.
 		return true;
 	}
 

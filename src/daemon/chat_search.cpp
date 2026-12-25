@@ -131,7 +131,7 @@ bool ExcludeDocuments ( const CSphString & sTable, const CSphString & sField, co
 	const auto dMatches = tSelect.Matches();
 	for ( const CSphMatch & tMatch : dMatches )
 	{
-		const CSphString sId = SphSprintf ( UINT64_FMT, (uint64_t)tSelect.GetInt ( tMatch, "id" ) );
+		const CSphString sId = SphSprintf ( UINT64_FMT, (uint64_t)TableRow_t { tSelect.Result().m_tSchema, tMatch }.GetInt ( "id" ) );
 		if ( !dExcluded.Contains ( sId ) )
 			dExcluded.Add ( sId );
 	}
@@ -338,7 +338,14 @@ static CSphString CropDocument ( ChatDocument_t & dDocument, int iMaxLength )
 		while ( iKeep>0 && ( (BYTE)sValue.cstr()[iKeep] & 0xC0 )==0x80 ) // don't cut a UTF-8 character in half
 			--iKeep;
 
-		sValue = iTarget<=ELLIPSIS_LENGTH ? CSphString() : SphSprintf ( "%.*s...", iKeep, sValue.cstr() );
+		// not SphSprintf, which cuts at 1023 bytes
+		StringBuilder_c sCut;
+		if ( iTarget>ELLIPSIS_LENGTH )
+		{
+			sCut.AppendRawChunk ( { sValue.cstr(), iKeep } );
+			sCut << "...";
+		}
+		sCut.MoveTo ( sValue );
 		CSphString sShorter = FormatDocument ( dDocument );
 		const bool bStuck = sShorter.Length()>=sJson.Length();
 		sJson = std::move ( sShorter );
@@ -359,7 +366,7 @@ CSphString MakeContext ( ChatSelect_c & tSelect, const StrVec_t & dSources, int 
 	for ( const CSphMatch & tMatch : dMatches )
 	{
 		ChatDocument_t dDocument;
-		dDocument.Add ( { "id", SphSprintf ( UINT64_FMT, (uint64_t)tSelect.GetInt ( tMatch, "id" ) ) } );
+		dDocument.Add ( { "id", SphSprintf ( UINT64_FMT, (uint64_t)TableRow_t { tSelect.Result().m_tSchema, tMatch }.GetInt ( "id" ) ) } );
 		for ( const CSphString & sColumn : dSources )
 		{
 			// only text goes into the context

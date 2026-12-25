@@ -16,6 +16,23 @@
 #include "sphinxint.h"
 #include "sphinxquery/xqparser.h"
 
+SideSession_c::SideSession_c()
+	: m_pClient ( session::GetClientSession() )
+	, m_dCrashIndex ( GlobalCrashQueryGetRef().m_dIndex )
+{
+	m_pSession->m_sUser = m_pClient->m_sUser;
+	ClientTaskInfo_t::Info().SetClientSession ( m_pSession.get() );
+}
+
+
+SideSession_c::~SideSession_c()
+{
+	ClientTaskInfo_t::Info().SetClientSession ( m_pClient );
+	GlobalCrashQueryGetRef().m_dIndex = m_dCrashIndex;
+}
+
+//////////////////////////////////////////////////////////////////////////
+
 CSphString TableRow_t::GetStr ( const char * szName ) const
 {
 	const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
@@ -68,9 +85,8 @@ CSphQuery AllRowsQuery ( const CSphString & sTable, int iLimit )
 }
 
 
-bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t &, const VecTraits_T<CSphMatch> & )> & fnRead, CSphString & sError )
+bool RunUnloggedQuery ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t & )> & fnRead, CSphString & sError )
 {
-	DaemonSession_c tSession;
 	SearchHandler_c tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true );
 	tHandler.SetQuery ( 0, tQuery, nullptr );
 	tHandler.m_dQueries[0].m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
@@ -83,7 +99,17 @@ bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const Agg
 		return false;
 	}
 
-	return tRes.IsEmpty() || fnRead ( tRes, tRes.m_dResults.First().m_dMatches.Slice ( tRes.m_iOffset, tRes.m_iCount ) );
+	return fnRead ( tRes );
+}
+
+
+bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t &, const VecTraits_T<CSphMatch> & )> & fnRead, CSphString & sError )
+{
+	DaemonSession_c tSession;
+	return RunUnloggedQuery ( tQuery, [&fnRead] ( const AggrResult_t & tRes )
+	{
+		return tRes.IsEmpty() || fnRead ( tRes, tRes.m_dResults.First().m_dMatches.Slice ( tRes.m_iOffset, tRes.m_iCount ) );
+	}, sError );
 }
 
 

@@ -18,7 +18,6 @@
 #include "coroutine.h"
 #include "sphinxint.h"
 #include "sphinxjsonquery.h"
-#include "sphinxquery/xqparser.h"
 #include "table_rows.h"
 #include <initializer_list>
 
@@ -47,72 +46,15 @@ bool CreateHistoryTable ( const CSphString & sModel, CSphString & sError );
 class ChatSelect_c : public ISphNoncopyable
 {
 public:
-	explicit ChatSelect_c ( const CSphString & sTable )
-		: m_tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true )
-	{
-		CSphQuery & tQuery = Query();
-		SetQueryDefaultsExt2 ( tQuery ); // as SQL does; without it ORDER BY is ignored
-		tQuery.m_sIndexes = sTable;
-		tQuery.m_eCollation = session::GetCollation();
-		tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
-	}
+	explicit ChatSelect_c ( const CSphString & sTable );
 
 	CSphQuery & Query() { return m_tHandler.m_dQueries[0]; }
-
-	void AddColumn ( const char * szExpr, const char * szAlias )
-	{
-		CSphQuery & tQuery = Query();
-		CSphQueryItem & tItem = tQuery.m_dItems.Add();
-		tItem.m_sExpr = szExpr;
-		tItem.m_sAlias = szAlias;
-		StringBuilder_c sSelect ( ", " );
-		for ( const CSphQueryItem & tColumn : tQuery.m_dItems )
-		{
-			if ( tColumn.m_sExpr==tColumn.m_sAlias )
-				sSelect << tColumn.m_sExpr.cstr();
-			else
-				sSelect << SphSprintf ( "%s as %s", tColumn.m_sExpr.cstr(), tColumn.m_sAlias.cstr() ).cstr();
-		}
-		sSelect.MoveTo ( tQuery.m_sSelect );
-	}
-
-	bool Run ( CSphString & sError )
-	{
-		m_tHandler.RunQueries();
-		const AggrResult_t & tResult = Result();
-		if ( tResult.m_iSuccesses )
-			return true;
-
-		sError = tResult.m_sError;
-		return false;
-	}
-
 	const AggrResult_t & Result() const { return m_tHandler.m_dAggrResults[0]; }
 
-	VecTraits_T<CSphMatch> Matches()
-	{
-		AggrResult_t & tResult = m_tHandler.m_dAggrResults[0];
-		if ( tResult.IsEmpty() )
-			return {};
-
-		return tResult.m_dResults.First().m_dMatches.Slice ( tResult.m_iOffset, tResult.m_iCount );
-	}
-
-	int64_t GetInt ( const CSphMatch & tMatch, const char * szColumn ) const
-	{
-		const CSphColumnInfo * pColumn = Result().m_tSchema.GetAttr ( szColumn );
-		return pColumn ? (int64_t)tMatch.GetAttr ( pColumn->m_tLocator ) : 0;
-	}
-
-	CSphString GetString ( const CSphMatch & tMatch, const char * szColumn ) const
-	{
-		const CSphColumnInfo * pColumn = Result().m_tSchema.GetAttr ( szColumn );
-		if ( !pColumn || ( pColumn->m_eAttrType!=SPH_ATTR_STRINGPTR && pColumn->m_eAttrType!=SPH_ATTR_JSON_PTR ) )
-			return {};
-
-		const TableRow_t tRow { Result().m_tSchema, tMatch };
-		return pColumn->m_eAttrType==SPH_ATTR_STRINGPTR ? tRow.GetStr ( szColumn ) : tRow.GetJsonText ( szColumn );
-	}
+	void AddColumn ( const char * szExpr, const char * szAlias );
+	bool Run ( CSphString & sError );
+	VecTraits_T<CSphMatch> Matches();
+	CSphString GetString ( const CSphMatch & tMatch, const char * szColumn ) const;
 
 private:
 	SearchHandler_c m_tHandler;

@@ -36,6 +36,20 @@ private:
 	ScopedInfo_T<ClientTaskInfo_t>		m_tInfo { new ClientTaskInfo_t };
 };
 
+/// DaemonSession_c gives a whole task to work which has no client; this one stands in for the session of a client,
+/// with its user, so that a write does not join the transaction or the bulk load of that client
+class SideSession_c : public ISphNoncopyable
+{
+public:
+	SideSession_c();
+	~SideSession_c();
+
+private:
+	ClientSession_c *					m_pClient;
+	std::unique_ptr<ClientSession_c>	m_pSession = std::make_unique<ClientSession_c>();
+	Str_t								m_dCrashIndex;	///< the write sets its table there
+};
+
 /// a found row, read by the names of its columns; a column which is not there gives an empty value
 struct TableRow_t
 {
@@ -51,7 +65,10 @@ struct TableRow_t
 /// 'select *' of the first iLimit rows of the table
 CSphQuery AllRowsQuery ( const CSphString & sTable, int iLimit );
 
-/// calls fnRead with the found rows, if there are any
+/// runs a query in the current session, without a line in the query log; fnRead gets the result, which can be empty
+bool RunUnloggedQuery ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t & )> & fnRead, CSphString & sError );
+
+/// in a session of its own; calls fnRead with the found rows, if there are any
 bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t &, const VecTraits_T<CSphMatch> & )> & fnRead, CSphString & sError );
 
 CSphFilterSettings MakeDocIdFilter ( DocID_t tDocId, bool bExclude );

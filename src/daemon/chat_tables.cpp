@@ -10,9 +10,10 @@
 
 #include "chat_tables.h"
 #include "chat.h"
-#include "client_task_info.h"
 #include "searchdconfig.h"
 #include "searchdha.h"
+#include "table_ops.h"
+#include "sphinxquery/xqparser.h"
 
 Threads::Coro::Mutex_c g_tChatTablesLock;
 
@@ -29,31 +30,6 @@ CSphString ChatHistoryTable ( const CSphString & sModel )
 }
 
 //////////////////////////////////////////////////////////////////////////
-
-// statements on the system tables must not join the transaction or the bulk load of the client
-class ChatSession_c : public ISphNoncopyable
-{
-public:
-	ChatSession_c()
-		: m_pClient ( session::GetClientSession() )
-		, m_pOwn ( std::make_unique<ClientSession_c>() )
-		, m_dCrashIndex ( GlobalCrashQueryGetRef().m_dIndex )
-	{
-		m_pOwn->m_sUser = m_pClient->m_sUser;
-		ClientTaskInfo_t::Info().SetClientSession ( m_pOwn.get() );
-	}
-
-	~ChatSession_c()
-	{
-		ClientTaskInfo_t::Info().SetClientSession ( m_pClient );
-		GlobalCrashQueryGetRef().m_dIndex = m_dCrashIndex;
-	}
-
-private:
-	ClientSession_c * m_pClient;
-	std::unique_ptr<ClientSession_c> m_pOwn;
-	decltype ( CrashQuery_t::m_dIndex ) m_dCrashIndex;
-};
 
 class ChatInsertResult_c final : public StmtErrorReporter_i
 {
@@ -88,11 +64,68 @@ void AddIntValue ( SqlStmt_t & tInsert, int iValue, int64_t iNumber )
 
 bool InsertRows ( const SqlStmt_t & tInsert, CSphString & sError )
 {
-	ChatSession_c tSession;
+	SideSession_c tSession;
 	ChatInsertResult_c tResult;
 	sphHandleMysqlInsert ( tResult, tInsert );
 	sError = tResult.m_sError;
 	return sError.IsEmpty();
+}
+
+ChatSelect_c::ChatSelect_c ( const CSphString & sTable )
+	: m_tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true )
+{
+	CSphQuery & tQuery = Query();
+	SetQueryDefaultsExt2 ( tQuery ); // as SQL does; without it ORDER BY is ignored
+	tQuery.m_sIndexes = sTable;
+	tQuery.m_eCollation = session::GetCollation();
+	tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
+}
+
+void ChatSelect_c::AddColumn ( const char * szExpr, const char * szAlias )
+{
+	CSphQuery & tQuery = Query();
+	CSphQueryItem & tItem = tQuery.m_dItems.Add();
+	tItem.m_sExpr = szExpr;
+	tItem.m_sAlias = szAlias;
+	StringBuilder_c sSelect ( ", " );
+	for ( const CSphQueryItem & tColumn : tQuery.m_dItems )
+	{
+		if ( tColumn.m_sExpr==tColumn.m_sAlias )
+			sSelect << tColumn.m_sExpr.cstr();
+		else
+			sSelect << SphSprintf ( "%s as %s", tColumn.m_sExpr.cstr(), tColumn.m_sAlias.cstr() ).cstr();
+	}
+	sSelect.MoveTo ( tQuery.m_sSelect );
+}
+
+bool ChatSelect_c::Run ( CSphString & sError )
+{
+	m_tHandler.RunQueries();
+	const AggrResult_t & tResult = Result();
+	if ( tResult.m_iSuccesses )
+		return true;
+
+	sError = tResult.m_sError;
+	return false;
+}
+
+VecTraits_T<CSphMatch> ChatSelect_c::Matches()
+{
+	AggrResult_t & tResult = m_tHandler.m_dAggrResults[0];
+	if ( tResult.IsEmpty() )
+		return {};
+
+	return tResult.m_dResults.First().m_dMatches.Slice ( tResult.m_iOffset, tResult.m_iCount );
+}
+
+CSphString ChatSelect_c::GetString ( const CSphMatch & tMatch, const char * szColumn ) const
+{
+	const CSphColumnInfo * pColumn = Result().m_tSchema.GetAttr ( szColumn );
+	if ( !pColumn || ( pColumn->m_eAttrType!=SPH_ATTR_STRINGPTR && pColumn->m_eAttrType!=SPH_ATTR_JSON_PTR ) )
+		return {};
+
+	const TableRow_t tRow { Result().m_tSchema, tMatch };
+	return pColumn->m_eAttrType==SPH_ATTR_STRINGPTR ? tRow.GetStr ( szColumn ) : tRow.GetJsonText ( szColumn );
 }
 
 bool CreateChatTable ( const CSphString & sTable, std::initializer_list<ChatColumn_t> dColumns, CSphString & sError )
@@ -120,8 +153,7 @@ bool CreateChatTable ( const CSphString & sTable, std::initializer_list<ChatColu
 		}
 	}
 
-	StrVec_t dWarnings;
-	return CreateNewIndexConfigless ( sTable, tSettings, dWarnings, sError );
+	return CreateLocalTable ( sTable, tSettings, sError );
 }
 
 bool CreateHistoryTable ( const CSphString & sModel, CSphString & sError )

@@ -14,12 +14,10 @@
 #include "client_session.h"
 #include "coroutine.h"
 #include "embeddingutils.h"
-#include "search_handler.h"
 #include "searchdha.h"
 #include "sphinxfilter.h"
 #include "sphinxjson.h"
 #include "sphinxutils.h"
-#include "sphinxquery/xqparser.h"
 #include "table_rows.h"
 #include <cmath>
 
@@ -100,55 +98,46 @@ static StrVec_t GetColumns ( const CSphSchema & tSchema, const SqlStmt_t & tStmt
 // add the columns of the stored document which tReplace does not set yet
 static bool AddStoredColumns ( SqlStmt_t & tReplace, const CSphString & sIndex, const CSphFilterSettings & tDocId, const StrVec_t & dColumns, CSphString & sError )
 {
-	SearchHandler_c tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true );
-	CSphQuery & tQuery = tHandler.m_dQueries[0];
-	tQuery.m_sIndexes = sIndex;
-	tQuery.m_sSelect = "*";
-	CSphQueryItem & tItem = tQuery.m_dItems.Add();
-	tItem.m_sExpr = "*";
-	tItem.m_sAlias = "*";
+	CSphQuery tQuery = AllRowsQuery ( sIndex, 1 );
 	tQuery.m_dFilters.Add ( tDocId );
-	tQuery.m_iLimit = 1;
-	tQuery.m_iMaxMatches = 1;
-	tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
-	tHandler.RunQueries();
-
-	const AggrResult_t & tRes = tHandler.m_dAggrResults[0];
-	if ( !tRes.m_iSuccesses || !tRes.m_sWarning.IsEmpty() )
+	return RunUnloggedQuery ( tQuery, [&] ( const AggrResult_t & tRes )
 	{
 		// a part of a shard table which did not answer may have the document
-		sError = tRes.m_iSuccesses ? tRes.m_sWarning : tRes.m_sError;
-		return false;
-	}
-
-	if ( tRes.IsEmpty() )
-		return true;
-
-	const CSphMatch & tMatch = tRes.m_dResults.First().m_dMatches.First();
-	for ( const CSphString & sColumn : dColumns )
-	{
-		if ( tReplace.m_dInsertSchema.Contains ( sColumn ) )
-			continue;
-
-		const CSphColumnInfo * pColumn = tRes.m_tSchema.GetAttr ( sColumn.cstr() );
-		assert ( pColumn );
-
-		// an empty string, set or json is stored as no value, which is also the default of the column
-		if ( sphIsDataPtrAttr ( pColumn->m_eAttrType ) && !tMatch.GetAttr ( pColumn->m_tLocator ) )
-			continue;
-
-		SqlInsert_t tValue;
-		if ( !SetStoredValue ( tValue, tMatch, *pColumn, Docid_e::STORED, true ) )
+		if ( !tRes.m_sWarning.IsEmpty() )
 		{
-			sError.SetSprintf ( "partial replace does not support the type of column '%s'", pColumn->m_sName.cstr() );
+			sError = tRes.m_sWarning;
 			return false;
 		}
 
-		tReplace.AddSchemaItem ( sColumn.cstr() );
-		tReplace.m_dInsertValues.Add ( std::move ( tValue ) );
-	}
+		if ( tRes.IsEmpty() )
+			return true;
 
-	return true;
+		const CSphMatch & tMatch = tRes.m_dResults.First().m_dMatches.First();
+		for ( const CSphString & sColumn : dColumns )
+		{
+			if ( tReplace.m_dInsertSchema.Contains ( sColumn ) )
+				continue;
+
+			const CSphColumnInfo * pColumn = tRes.m_tSchema.GetAttr ( sColumn.cstr() );
+			assert ( pColumn );
+
+			// an empty string, set or json is stored as no value, which is also the default of the column
+			if ( sphIsDataPtrAttr ( pColumn->m_eAttrType ) && !tMatch.GetAttr ( pColumn->m_tLocator ) )
+				continue;
+
+			SqlInsert_t tValue;
+			if ( !SetStoredValue ( tValue, tMatch, *pColumn, Docid_e::STORED, true ) )
+			{
+				sError.SetSprintf ( "partial replace does not support the type of column '%s'", pColumn->m_sName.cstr() );
+				return false;
+			}
+
+			tReplace.AddSchemaItem ( sColumn.cstr() );
+			tReplace.m_dInsertValues.Add ( std::move ( tValue ) );
+		}
+
+		return true;
+	}, sError );
 }
 
 // a number as it was given: whole numbers are kept exactly, as a float or a double would round them
@@ -191,7 +180,7 @@ static bool AddDigit ( uint64_t & uValue, int iDigit )
 static bool StringToNumber ( const char * szValue, Number_t & tNumber )
 {
 	const char * p = szValue;
-	while ( isspace ( (BYTE)*p ) )
+	while ( sphIsSpace ( *p ) )
 		++p;
 
 	const char * szNumber = p;
@@ -231,7 +220,7 @@ static bool StringToNumber ( const char * szValue, Number_t & tNumber )
 	}
 
 	const char * szEnd = p;
-	while ( isspace ( (BYTE)*p ) )
+	while ( sphIsSpace ( *p ) )
 		++p;
 	if ( *p )
 		return false;
@@ -616,6 +605,25 @@ static bool ConvertSetValues ( const CSphSchema & tSchema, SqlStmt_t & tReplace,
 	return true;
 }
 
+// a partial replace is not part of a transaction of the client: it takes effect at once
+static void InsertOutsideTransaction ( StmtErrorReporter_i & tOut, const SqlStmt_t & tReplace )
+{
+	auto * pClient = session::GetClientSession();
+	pClient->FreezeLastMeta();
+
+	SideSession_c tSession;
+	auto * pSide = session::GetClientSession();
+	sphHandleMysqlInsert ( tOut, tReplace );
+
+	// SHOW META and last_insert_id of the client tell about this statement
+	pClient->m_tLastMeta.m_sWarning = pSide->m_tLastMeta.m_sWarning;
+	if ( !pSide->m_dLastIds.IsEmpty() )
+	{
+		pClient->m_dLastIds.SwapData ( pSide->m_dLastIds );
+		pClient->m_dLastIdStrings.SwapData ( pSide->m_dLastIdStrings );
+	}
+}
+
 void HandlePartialReplace ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt )
 {
 	if ( !sphCheckWeCanModify ( tOut ) )
@@ -684,5 +692,5 @@ void HandlePartialReplace ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt 
 	}
 
 	Verify ( tReplace.CheckInsertIntegrity() );
-	sphHandleMysqlInsert ( tOut, tReplace );
+	InsertOutsideTransaction ( tOut, tReplace );
 }

@@ -156,7 +156,10 @@ CSphString FormatHistoryLines ( const ChatHistory_t & tHistory )
 			auto tObject = sLine.Object();
 			sLine.NamedString ( szRole, pText->scstr() );
 		}
-		sLines << SphSprintf ( "    %s", sLine.cstr() ).cstr();
+		// not SphSprintf, which cuts at 1023 bytes
+		StringBuilder_c sIndented;
+		sIndented << "    " << sLine.cstr();
+		sLines << sIndented.cstr();
 	};
 
 	for ( const ChatTurn_t & tTurn : GetTurns ( tHistory ) )

@@ -10,65 +10,51 @@
 
 #include "knn_by_id.h"
 
-#include "search_handler.h"
 #include "queuecreator.h"
 #include "sphinxfilter.h"
 #include "table_rows.h"
-#include "sphinxquery/xqparser.h"
 
 // dVec stays empty if there is no document or no vector in it
 static bool FetchDocVector ( const CSphString & sIndexes, const KnnSearchSettings_t & tKNN, CSphVector<float> & dVec, CSphString & sError )
 {
-	SearchHandler_c tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true );
-	CSphQuery & tQuery = tHandler.m_dQueries[0];
-	tQuery.m_sIndexes = sIndexes;
+	CSphQuery tQuery = AllRowsQuery ( sIndexes, 1 );
 	tQuery.m_sSelect = tKNN.m_sAttr;
-	CSphQueryItem & tItem = tQuery.m_dItems.Add();
-	tItem.m_sExpr = tKNN.m_sAttr;
-	tItem.m_sAlias = tKNN.m_sAttr;
+	tQuery.m_dItems[0].m_sExpr = tKNN.m_sAttr;
+	tQuery.m_dItems[0].m_sAlias = tKNN.m_sAttr;
 	tQuery.m_dFilters.Add ( MakeDocIdFilter ( *tKNN.m_tDocId, false ) );
-	tQuery.m_iLimit = 1;
-	tQuery.m_iMaxMatches = 1;
-	tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
-	tHandler.RunQueries();
-
-	const AggrResult_t & tRes = tHandler.m_dAggrResults[0];
-	if ( !tRes.m_iSuccesses )
+	return RunUnloggedQuery ( tQuery, [&] ( const AggrResult_t & tRes )
 	{
-		sError = tRes.m_sError;
-		return false;
-	}
+		if ( tRes.IsEmpty() )
+		{
+			// a part of the table which did not answer may have the document
+			sError = tRes.m_sWarning;
+			return sError.IsEmpty();
+		}
 
-	if ( tRes.IsEmpty() )
-	{
-		// a part of the table which did not answer may have the document
-		sError = tRes.m_sWarning;
-		return sError.IsEmpty();
-	}
+		const CSphColumnInfo * pAttr = tRes.m_tSchema.GetAttr ( tKNN.m_sAttr.cstr() );
+		if ( !pAttr )
+		{
+			sError.SetSprintf ( "requested KNN search attribute '%s' not found", tKNN.m_sAttr.cstr() );
+			return false;
+		}
 
-	const CSphColumnInfo * pAttr = tRes.m_tSchema.GetAttr ( tKNN.m_sAttr.cstr() );
-	if ( !pAttr )
-	{
-		sError.SetSprintf ( "requested KNN search attribute '%s' not found", tKNN.m_sAttr.cstr() );
-		return false;
-	}
+		const SphAttr_t tValue = tRes.m_dResults.First().m_dMatches.First().GetAttr ( pAttr->m_tLocator );
 
-	const SphAttr_t tValue = tRes.m_dResults.First().m_dMatches.First().GetAttr ( pAttr->m_tLocator );
+		// an unset attribute of any type counts as "no vector"
+		if ( !tValue )
+			return true;
 
-	// an unset attribute of any type counts as "no vector"
-	if ( !tValue )
+		if ( pAttr->m_eAttrType!=SPH_ATTR_FLOAT_VECTOR && pAttr->m_eAttrType!=SPH_ATTR_FLOAT_VECTOR_PTR )
+		{
+			sError.SetSprintf ( "KNN search attribute '%s' is not a float vector", tKNN.m_sAttr.cstr() );
+			return false;
+		}
+
+		ByteBlob_t tBlob = sphUnpackPtrAttr ( (const BYTE *)tValue );
+		dVec.Resize ( tBlob.second / sizeof(float) );
+		memcpy ( dVec.Begin(), tBlob.first, dVec.GetLengthBytes() );
 		return true;
-
-	if ( pAttr->m_eAttrType!=SPH_ATTR_FLOAT_VECTOR && pAttr->m_eAttrType!=SPH_ATTR_FLOAT_VECTOR_PTR )
-	{
-		sError.SetSprintf ( "KNN search attribute '%s' is not a float vector", tKNN.m_sAttr.cstr() );
-		return false;
-	}
-
-	ByteBlob_t tBlob = sphUnpackPtrAttr ( (const BYTE *)tValue );
-	dVec.Resize ( tBlob.second / sizeof(float) );
-	memcpy ( dVec.Begin(), tBlob.first, dVec.GetLengthBytes() );
-	return true;
+	}, sError );
 }
 
 KnnByDocId_e ResolveKnnByDocId ( VecTraits_T<CSphQuery> & dQueries, CSphString & sError )

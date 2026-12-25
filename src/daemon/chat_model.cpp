@@ -71,9 +71,10 @@ bool LoadModel ( const CSphString & sName, ChatModel_t & tModel, CSphString & sE
 	}
 
 	const CSphMatch & tMatch = dMatches[0];
-	tModel.m_iId = tSelect.GetInt ( tMatch, "id" );
-	tModel.m_iCreatedAt = tSelect.GetInt ( tMatch, "created_at" );
-	tModel.m_iUpdatedAt = tSelect.GetInt ( tMatch, "updated_at" );
+	const TableRow_t tRow { tSelect.Result().m_tSchema, tMatch };
+	tModel.m_iId = tRow.GetInt ( "id" );
+	tModel.m_iCreatedAt = tRow.GetInt ( "created_at" );
+	tModel.m_iUpdatedAt = tRow.GetInt ( "updated_at" );
 	tModel.m_sName = tSelect.GetString ( tMatch, "name" );
 	tModel.m_sDescription = tSelect.GetString ( tMatch, "description" );
 	tModel.m_sModel = tSelect.GetString ( tMatch, "model" );

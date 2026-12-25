@@ -64,6 +64,8 @@ class Model(BaseHTTPRequestHandler):
             log('the daemon closed the connection')
             return
         if routing:
+            with open('/tmp/llm.route', 'w', encoding='utf-8') as f:
+                f.write(prompt)
             chat = 'hello' in question or ('badroute' in question and not retry)
             args = {'route': 'CHAT' if chat else 'SEARCH', 'standalone_question': '' if 'hello' in question else question,
                     'exclude_query': '', 'reason': 'test'}
@@ -76,7 +78,7 @@ class Model(BaseHTTPRequestHandler):
             if responses:
                 return self.reply(200, {'error': None, 'output': [dict(call, type='function_call')]}, deep)
             return self.reply(200, {'choices': [{'message': {'content': None, 'tool_calls': [{'type': 'function', 'function': call}]}}]}, deep)
-        with open('/tmp/llm.prompt', 'w') as f:
+        with open('/tmp/llm.prompt', 'w', encoding='utf-8') as f:
             f.write(prompt)
         answer = 'answer to ' + question
         if responses:
@@ -438,6 +440,36 @@ ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expectin
 0
 0
 ––– comment –––
+A stored answer and a document column longer than 1024 bytes reach the model whole or cropped to max_document_length, as valid UTF-8. The routing prompt has the rule on a newly named subject
+––– comment –––
+––– input –––
+$M -e "CREATE CHAT MODEL wide (model='openai:gpt-test', api_key='k', base_url='http://127.0.0.1:18087/v1/responses')"
+$M -e "CREATE TABLE longdoc (content TEXT, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='content')"
+$M -e "INSERT INTO longdoc (id, content) VALUES (1, 'vector embeddings $(printf 'поиск %.0s' $(seq 450))')"
+$M -e "INSERT INTO system.chat_history_wide (conversation_uuid, model_name, created_at, role, message, ttl) VALUES ('utf', 'wide', 1, 'user', 'что такое поиск', 0), ('utf', 'wide', 2, 'assistant', '$(printf 'поиск %.0s' $(seq 200))', 0)"
+chat "'vector', 'longdoc', 'wide', 'utf', '', 'hybrid'"
+––– output –––
+wide
+utf | vector | answer to vector | ids: 1
+––– input –––
+python3 - <<'PY'
+import json
+def between(path, tag):
+    with open(path, 'rb') as f:
+        return f.read().decode('utf-8').split('<%s>' % tag)[1].split('</%s>' % tag)[0]
+history = [json.loads(line) for line in between('/tmp/llm.route', 'Conversation history').strip('\n').split('\n')]
+print(history == [{'user': 'что такое поиск'}, {'assistant': 'поиск ' * 200}])
+context = between('/tmp/llm.prompt', 'context')
+content = json.loads(context)[0]['content']
+print(len(context.encode()), context.endswith('..."}]'), len(content.encode()), content == 'vector embeddings ' + 'поиск ' * 177 + 'поис...')
+PY
+grep '^- If the latest message names' /tmp/llm.route
+$M -e "DROP CHAT MODEL wide; DROP TABLE longdoc"
+––– output –––
+True
+2001 True 1976 True
+- If the latest message names a subject to look up, choose SEARCH, even when it is a short reply to the assistant's clarifying question or invitation to pick another subject. Naming a new subject is a topic change, not CHAT. Do not infer a search request from a greeting, thanks, or acknowledgement that merely mentions an earlier subject.
+––– comment –––
 Shutdown does not wait for the model
 ––– input –––
 > /tmp/llm.log; $M -e "CALL CHAT('slow', 'docs', 'local')" > /tmp/slow.out 2>&1 & for i in $(seq 100); do grep -q route /tmp/llm.log && break; sleep 0.1; done; timeout 20 searchd --stopwait > /dev/null; echo $?; for i in $(seq 50); do grep -q closed /tmp/llm.log && break; sleep 0.1; done; grep -c closed /tmp/llm.log
@@ -445,5 +477,5 @@ Shutdown does not wait for the model
 0
 1
 ––– input –––
-pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.prompt /tmp/llm.out /tmp/slow.out
+pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.prompt /tmp/llm.route /tmp/llm.out /tmp/slow.out
 ––– output –––

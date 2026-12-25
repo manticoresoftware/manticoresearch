@@ -8,6 +8,6 @@ echo '{"users":[{"username":"admin","salt":"aabbccddeeff00112233aabbccddeeff0011
 sh test/clt-tests/base/searchd-with-flexible-ports.conf | sed '/^searchd {/a\    auth = 1' > /tmp/searchd-with-flexible-ports-auth-${INSTANCE}.conf && stdbuf -oL searchd -c /tmp/searchd-with-flexible-ports-auth-${INSTANCE}.conf > /dev/null
 ––– output –––
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!

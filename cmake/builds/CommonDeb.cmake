@@ -35,7 +35,6 @@ set ( CPACK_GENERATOR DEB )
 # Parse version dependencies from file and assign it to vars
 include( builds/VersionDeps )
 set ( DEP_TZDATA_VERSION "${TZDATA_VERNUM}-${TZDATA_VERDATE}-${TZDATA_VERHASH}" )
-set ( DEP_BUDDY_VERSION "${BUDDY_VERNUM}+${BUDDY_VERDATE}-${BUDDY_VERHASH}" )
 set ( DEP_BACKUP_VERSION "${BACKUP_VERNUM}-${BACKUP_VERDATE}-${BACKUP_VERHASH}" )
 
 set ( CPACK_COMPONENTS_GROUPING IGNORE )
@@ -103,7 +102,10 @@ set ( CPACK_DEBIAN_COMMON_PACKAGE_BREAKS "${breaks}" )
 set ( CPACK_DEBIAN_COMMON_PACKAGE_ARCHITECTURE all )
 
 set ( CPACK_DEBIAN_META_PACKAGE_NAME "manticore" )
-seta ( CPACK_DEBIAN_META_PACKAGE_DEPENDS "manticore-server (= ${CPACK_PACKAGE_VERSION}), manticore-tools (= ${CPACK_PACKAGE_VERSION}), manticore-dev (= ${CPACK_PACKAGE_VERSION}), manticore-icudata-65l, manticore-buddy (>= ${DEP_BUDDY_VERSION}), manticore-buddy (<< ${BUDDY_VERNUM_MAX})" )
+seta ( CPACK_DEBIAN_META_PACKAGE_DEPENDS "manticore-server (= ${CPACK_PACKAGE_VERSION}), manticore-tools (= ${CPACK_PACKAGE_VERSION}), manticore-dev (= ${CPACK_PACKAGE_VERSION}), manticore-icudata-65l" )
+# manticore-buddy was a helper package whose features are now in searchd: the upgrade removes it
+set ( CPACK_DEBIAN_META_PACKAGE_REPLACES "manticore-buddy" )
+set ( CPACK_DEBIAN_META_PACKAGE_BREAKS "manticore-buddy" )
 #set ( CPACK_DEBIAN_META_PACKAGE_ARCHITECTURE all )
 set ( CPACK_DEBIAN_META_PACKAGE_DEBUG OFF )
 set ( CPACK_DEBIAN_META_PACKAGE_SECTION metapackages )

@@ -5,7 +5,7 @@ The plugin combines vector search with LLM capabilities for intelligent response
 ––– input –––
 export SEARCHD_FLAGS="--iostats --cpustats"
 ––– output –––
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Clean up any existing CHAT data
 ––– input –––

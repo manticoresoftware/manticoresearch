@@ -2,11 +2,11 @@
 bash -c 'for INSTANCE in 1 2; do export INSTANCE; stdbuf -oL searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null 2>&1 || true; done; rm -rf /var/run/manticore-{1,2} /var/lib/manticore-{1,2} /var/log/manticore-{1,2}'
 ––– output –––
 ––– input –––
-bash -c 'export INSTANCE=1; mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; if timeout 30 grep -qm1 "\[BUDDY\] started" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NEG_NODE1_STARTED=yes"; else echo "NEG_NODE1_STARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
+bash -c 'export INSTANCE=1; mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; if timeout 30 grep -qm1 "accepting connections" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NEG_NODE1_STARTED=yes"; else echo "NEG_NODE1_STARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
 ––– output –––
 NEG_NODE1_STARTED=yes
 ––– input –––
-bash -c 'export INSTANCE=2; mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; if timeout 30 grep -qm1 "\[BUDDY\] started" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NEG_NODE2_STARTED=yes"; else echo "NEG_NODE2_STARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
+bash -c 'export INSTANCE=2; mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; if timeout 30 grep -qm1 "accepting connections" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NEG_NODE2_STARTED=yes"; else echo "NEG_NODE2_STARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
 ––– output –––
 NEG_NODE2_STARTED=yes
 ––– input –––
@@ -82,7 +82,7 @@ NEG_SETUP=ok
 bash -c 'export INSTANCE=2; stdbuf -oL searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; export INSTANCE=1; stdbuf -oL searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null'
 ––– output –––
 ––– input –––
-bash -c 'export INSTANCE=1; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; if timeout 30 grep -qm1 "\[BUDDY\] started" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NEG_NODE1_RESTARTED=yes"; else echo "NEG_NODE1_RESTARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
+bash -c 'export INSTANCE=1; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; if timeout 30 grep -qm1 "accepting connections" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NEG_NODE1_RESTARTED=yes"; else echo "NEG_NODE1_RESTARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
 ––– output –––
 NEG_NODE1_RESTARTED=yes
 ––– input –––

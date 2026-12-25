@@ -105,7 +105,6 @@ while IFS=" " read -r package version_string date hash suffix || [ -n "$package"
 
   case $package in
     backup) real_name="manticore-backup" ;;
-    buddy) real_name="manticore-buddy" ;;
     load) real_name="manticore-load" ;;
     mcl) real_name="manticore-columnar-lib" ;;
     tzdata) real_name="manticore-tzdata" ;;

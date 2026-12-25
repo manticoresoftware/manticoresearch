@@ -68,7 +68,7 @@ bool ReadAuthFile ( const CSphString & sFile, CSphFixedVector<char> & dRawJson, 
 const CSphString & GetPrefixAuth();
 const CSphString & GetIndexNameAuthUsers();
 const CSphString & GetIndexNameAuthPerms();
-const CSphString & GetAuthBuddyName();
+bool IsRemovedAuthUser ( const CSphString & sUser );
 
 void AddUser ( const AuthUserCred_t & tEntry, AuthUsersMutablePtr_t & tAuth );
 CSphFixedVector<BYTE> ReadHexVec ( const char * sName, Str_t sRaw, int iHashLen, bool bAllowEmpty, CSphString & sError );

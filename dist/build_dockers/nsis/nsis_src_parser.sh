@@ -45,19 +45,15 @@ DEPS_PATH="deps.txt"
 
 OLD_IFS=$IFS
 IFS=' +-'
-read BUDDY_PACKAGE_NAME BUDDY_VERSION BUDDY_DATE BUDDY_COMMIT_SHA <<< "$(grep buddy $DEPS_PATH)"
 MCL_PACKAGE_NAME="manticore-columnar-lib"
 MCL_VERSION="submodule"
 MCL_DATE="submodule"
 MCL_COMMIT_SHA=$(git -C mcl rev-parse --short=8 HEAD)
-read EXECUTOR_PACKAGE_NAME EXECUTOR_VERSION EXECUTOR_DATE EXECUTOR_COMMIT_SHA <<< "$(grep executor $DEPS_PATH)"
 read TZDATA_PACKAGE_NAME TZDATA_VERSION TZDATA_DATE TZDATA_COMMIT_SHA <<< "$(grep tzdata $DEPS_PATH)"
 IFS=$OLD_IFS
 
 echo "Parsed from deps:
-$BUDDY_PACKAGE_NAME $BUDDY_VERSION $BUDDY_COMMIT_SHA $BUDDY_DATE
 $MCL_PACKAGE_NAME $MCL_VERSION $MCL_COMMIT_SHA $MCL_DATE
-$EXECUTOR_PACKAGE_NAME $EXECUTOR_VERSION $EXECUTOR_COMMIT_SHA $EXECUTOR_DATE
 $TZDATA_PACKAGE_NAME $TZDATA_VERSION $TZDATA_COMMIT_SHA $TZDATA_DATE"
 
 
@@ -95,7 +91,6 @@ for DESTINATION in "${DESTINATION_REPOS[@]}"; do
 
   REPO_CONTENT=$(curl -s "$WIN_REPO")
 
-  BUDDY_PACKAGE_NAME=$(find_package_by_commit "$REPO_CONTENT" "$WIN_REPO" "$BUDDY_COMMIT_SHA")
   LOCAL_MCL_PACKAGE=$(find_local_windows_mcl_package)
   if [ -n "$LOCAL_MCL_PACKAGE" ]; then
     MCL_PACKAGE_NAME="$LOCAL_MCL_PACKAGE"
@@ -103,11 +98,10 @@ for DESTINATION in "${DESTINATION_REPOS[@]}"; do
     MCL_PACKAGE_NAME=$(find_package_by_commit "$REPO_CONTENT" "$WIN_REPO" "$MCL_COMMIT_SHA")
   fi
   TZDATA_PACKAGE_NAME=$(find_package_by_commit "$REPO_CONTENT" "$WIN_REPO" "$TZDATA_COMMIT_SHA")
-  echo "Found packages: BUDDY_PACKAGE_NAME: $BUDDY_PACKAGE_NAME
-  MCL_PACKAGE_NAME: $MCL_PACKAGE_NAME
+  echo "Found packages: MCL_PACKAGE_NAME: $MCL_PACKAGE_NAME
   TZDATA_PACKAGE_NAME: $TZDATA_PACKAGE_NAME"
 
-  if [ -n "$BUDDY_PACKAGE_NAME" ] && [ -n "$MCL_PACKAGE_NAME" ] && [ -n "$MANTICORE_PACKAGE_NAME" ] && [ -n "$TZDATA_PACKAGE_NAME" ] && [ -n "$EXECUTOR_VERSION" ]; then
+  if [ -n "$MCL_PACKAGE_NAME" ] && [ -n "$MANTICORE_PACKAGE_NAME" ] && [ -n "$TZDATA_PACKAGE_NAME" ]; then
     echo "All required packages found in $DESTINATION repo / deps.txt"
     break
   else
@@ -115,20 +109,16 @@ for DESTINATION in "${DESTINATION_REPOS[@]}"; do
   fi
 done
 
-if [ -z "$BUDDY_PACKAGE_NAME" ] || [ -z "$MCL_PACKAGE_NAME" ] || [ -z "$MANTICORE_PACKAGE_NAME" ] || [ -z "$TZDATA_PACKAGE_NAME" ] || [ -z "$EXECUTOR_VERSION" ]; then
-  [ -z "$BUDDY_PACKAGE_NAME" ] && echo -e "${RED}Can't find Buddy package with commit $BUDDY_COMMIT_SHA in repositories. Exiting$NC \n"
+if [ -z "$MCL_PACKAGE_NAME" ] || [ -z "$MANTICORE_PACKAGE_NAME" ] || [ -z "$TZDATA_PACKAGE_NAME" ]; then
   [ -z "$MCL_PACKAGE_NAME" ] && echo -e "${RED}Can't find Columnar package with commit $MCL_COMMIT_SHA in repositories. Exiting$NC \n"
   [ -z "$MANTICORE_PACKAGE_NAME" ] && echo -e "${RED}Can't set Manticore package with commit $CI_COMMIT_SHORT_SHA. Exiting$NC \n"
   [ -z "$TZDATA_PACKAGE_NAME" ] && echo -e "${RED}Can't find TZDATA package with commit $TZDATA_COMMIT_SHA in repositories. Exiting$NC \n"
-  [ -z "$EXECUTOR_VERSION" ] && echo -e "${RED}Can't find Executor in deps.txt. Exiting$NC \n"
   exit 1
 fi
 
 echo -e "${GREEN}Save src to $NSIS_BUILD_DIR $NC"
 
 echo -n "$MANTICORE_PACKAGE_NAME" >"${NSIS_BUILD_DIR}/manticore_src.txt"
-echo -n "$BUDDY_PACKAGE_NAME" >"${NSIS_BUILD_DIR}/buddy_src.txt"
-echo -n "manticoresearch/manticore-executor:$EXECUTOR_VERSION" >"${NSIS_BUILD_DIR}/executor_src.txt"
 echo -n "$MCL_PACKAGE_NAME" >"${NSIS_BUILD_DIR}/mcl_src.txt"
 echo -n "$TZDATA_PACKAGE_NAME" >"${NSIS_BUILD_DIR}/tzdata_src.txt"
 

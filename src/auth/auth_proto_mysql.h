@@ -26,8 +26,6 @@ bool CheckAuth ( const MySQLAuth_t & tAuth, const CSphString & sUser, const VecT
 struct SqlStmt_t;
 bool SqlCheckPerms ( const CSphString & sUser, const CSphVector<SqlStmt_t> & dStmt, CSphString & sError );
 
-bool SqlSkipBuddy();
-
 void HandleMysqlShowPerms ( RowBuffer_i & tOut, const CSphString * pTargetUser );
 void HandleMysqlShowUsage ( RowBuffer_i & tOut, const CSphString * pTargetUser );
 void HandleMysqlShowUsers ( RowBuffer_i & tOut );

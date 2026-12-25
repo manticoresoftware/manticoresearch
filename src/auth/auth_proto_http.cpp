@@ -10,7 +10,6 @@
 
 #include "std/base64.h"
 #include "searchdhttp.h"
-#include "searchdbuddy.h"
 #include "searchdssl.h"
 
 #include "auth_common.h"
@@ -36,11 +35,9 @@ static bool CheckPwd ( const AuthUserCred_t & tEntry, const CSphString & sPwd )
 	return SecretEqual ( tEntry.m_dPwdSha256, dPwdHash );
 }
 
-static bool FailAuth ( HttpProcessResult_t & tRes, CSphVector<BYTE> & dReply )
+static bool FailAuth ( const CSphString & sError, CSphVector<BYTE> & dReply )
 {
-	tRes.m_eReplyHttpCode = EHTTP_STATUS::_401;
-	tRes.m_bSkipBuddy = true;
-	sphHttpErrorReply ( dReply, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
+	sphHttpErrorReply ( dReply, EHTTP_STATUS::_401, sError.cstr() );
 	return false;
 }
 
@@ -60,22 +57,20 @@ static bool StrBeginsN ( const char * sValue, const char * sPrefix )
 	return sValue && sPrefix && strncasecmp ( sValue, sPrefix, strlen ( sPrefix ) )==0;
 }
 
-static bool CheckAuthBasic ( const Str_t & sSrcUserPwd, HttpProcessResult_t & tRes, CSphVector<BYTE> & dReply, CSphString & sUser )
+static bool CheckAuthBasic ( const Str_t & sSrcUserPwd, CSphVector<BYTE> & dReply, CSphString & sUser )
 {
 	CSphVector<BYTE> dSrcUserPwd;
 	if ( !DecodeBinBase64 ( sSrcUserPwd, dSrcUserPwd ) )
 	{
-		tRes.m_sError = "Failed to decode base64 user:password";
 		AuthLog().AuthFailure ( sUser, AccessMethod_e::HTTP_BASIC, session::szClientName(), "malformed authentication string" );
-		return FailAuth ( tRes, dReply );
+		return FailAuth ( "Failed to decode base64 user:password", dReply );
 	}
 
 	int iDel = dSrcUserPwd.GetFirst ( []( BYTE c ) { return c==':'; } );
 	if ( iDel==-1 )
 	{
-		tRes.m_sError = "Failed to find user:password delimiter";
 		AuthLog().AuthFailure ( sUser, AccessMethod_e::HTTP_BASIC, session::szClientName(), "malformed authentication string - missing delimiter" );
-		return FailAuth ( tRes, dReply );
+		return FailAuth ( "Failed to find user:password delimiter", dReply );
 	}
 
 	sUser.SetBinary ( (const char *)dSrcUserPwd.Begin(), iDel );
@@ -86,19 +81,17 @@ static bool CheckAuthBasic ( const Str_t & sSrcUserPwd, HttpProcessResult_t & tR
 	const AuthUserCred_t * pUser = pUsers->m_hUserToken ( sUser );
 	if ( !pUser || sPwd.IsEmpty() )
 	{
-		tRes.m_sError.SetSprintf ( "Access denied for user '%s' (using password: %s)", sUser.cstr(), ( sPwd.IsEmpty() ? "NO" : "YES" ) );
 		if ( !pUser )
 			AuthLog().AuthFailure ( sUser, AccessMethod_e::HTTP_BASIC, session::szClientName(), "user does not exist" );
 		else
 			AuthLog().AuthFailure ( sUser, AccessMethod_e::HTTP_BASIC, session::szClientName(), "no password provided" );
-		return FailAuth ( tRes, dReply );
+		return FailAuth ( SphSprintf ( "Access denied for user '%s' (using password: %s)", sUser.cstr(), ( sPwd.IsEmpty() ? "NO" : "YES" ) ), dReply );
 	}
 
 	if ( !CheckPwd ( *pUser, sPwd ) )
 	{
-		tRes.m_sError.SetSprintf ( "Access denied for user '%s' (using password: YES)", sUser.cstr() );
 		AuthLog().AuthFailure ( sUser, AccessMethod_e::HTTP_BASIC, session::szClientName(), "invalid password" );
-		return FailAuth ( tRes, dReply );
+		return FailAuth ( SphSprintf ( "Access denied for user '%s' (using password: YES)", sUser.cstr() ), dReply );
 	} else
 	{
 		AuthLog().AuthSuccess ( sUser, AccessMethod_e::HTTP_BASIC, session::szClientName() );
@@ -143,14 +136,14 @@ static bool CheckCacheMatched ( const HASH256_t & tHashTokenData, const AuthUser
 	return false;
 }
 
-static bool CheckAuthBearer ( const Str_t & sToken, HttpProcessResult_t & tRes, CSphVector<BYTE> & dReply, CSphString & sUser )
+static bool CheckAuthBearer ( const Str_t & sToken, CSphVector<BYTE> & dReply, CSphString & sUser )
 {
-	CSphFixedVector<BYTE> dHexToken = ReadHexVec ( "token", sToken, AuthUserCred_t::m_iSourceTokenLen, false, tRes.m_sError );
-	if ( !tRes.m_sError.IsEmpty() )
+	CSphString sError;
+	CSphFixedVector<BYTE> dHexToken = ReadHexVec ( "token", sToken, AuthUserCred_t::m_iSourceTokenLen, false, sError );
+	if ( !sError.IsEmpty() )
 	{
-		tRes.m_sError.SetSprintf ( "Access denied for token '%s', error: %s", sToken.first, tRes.m_sError.cstr() );
 		AuthLog().AuthFailure ( sToken, AccessMethod_e::HTTP_BEARER, session::szClientName(), "malformed token" );
-		return FailAuth ( tRes, dReply );
+		return FailAuth ( SphSprintf ( "Access denied for token '%s', error: %s", sToken.first, sError.cstr() ), dReply );
 	}
 
 	auto tHashTokenData = CalcBinarySHA2 ( dHexToken.Begin(), dHexToken.GetLength() );
@@ -172,13 +165,12 @@ static bool CheckAuthBearer ( const Str_t & sToken, HttpProcessResult_t & tRes, 
 		}
 	}
 
-	tRes.m_sError.SetSprintf ( "Access denied for token '%s'", sToken.first );
 	AuthLog().AuthFailure ( sToken, AccessMethod_e::HTTP_BEARER, session::szClientName(), "invalid token" );
-	return FailAuth ( tRes, dReply );
+	return FailAuth ( SphSprintf ( "Access denied for token '%s'", sToken.first ), dReply );
 }
 
 
-bool CheckAuth ( const SmallStringHash_T<CSphString> & hOptions, HttpProcessResult_t & tRes, CSphVector<BYTE> & dReply, CSphString & sUser )
+bool CheckAuth ( const SmallStringHash_T<CSphString> & hOptions, CSphVector<BYTE> & dReply, CSphString & sUser )
 {
 	if ( !IsAuthEnabled() )
 		return true;
@@ -186,10 +178,7 @@ bool CheckAuth ( const SmallStringHash_T<CSphString> & hOptions, HttpProcessResu
 	const CSphString * pSrcAuth = hOptions ( "authorization" );
 	if ( !pSrcAuth )
 	{
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_401;
-		tRes.m_bSkipBuddy = true;
-		tRes.m_sError = "Authorization header field missed";
-		sphHttpErrorReply ( dReply, tRes.m_eReplyHttpCode, tRes.m_sError.cstr(), R"(WWW-Authenticate: Basic realm="Manticore daemon", charset="UTF-8")" );
+		sphHttpErrorReply ( dReply, EHTTP_STATUS::_401, "Authorization header field missed", R"(WWW-Authenticate: Basic realm="Manticore daemon", charset="UTF-8")" );
 		AuthLog().AuthFailure ( "", AccessMethod_e::HTTP_BASIC, session::szClientName(), "authorization header is missing" );
 		return false;
 	}
@@ -200,32 +189,13 @@ bool CheckAuth ( const SmallStringHash_T<CSphString> & hOptions, HttpProcessResu
 	const bool bBearerToken = ( !bBasicToken && StrBeginsN ( pSrcAuth->cstr(), sAuthPrefixBearer ) );
 	if ( !bBasicToken && !bBearerToken )
 	{
-		tRes.m_sError = "Only Basic and Bearer authorization supported";
 		AuthLog().AuthFailure ( "", AccessMethod_e::HTTP_BASIC, session::szClientName(), "unsupported authorization type" );
-		return FailAuth ( tRes, dReply );
+		return FailAuth ( "Only Basic and Bearer authorization supported", dReply );
 	}
 
 	Str_t sAuthTail = GetTokenFromAuth ( *pSrcAuth, ( bBasicToken ? sizeof( sAuthPrefixBasic )-1 : sizeof( sAuthPrefixBearer )-1 ) );
 
-	bool bOk = false;
-	if ( bBasicToken )
-		bOk = CheckAuthBasic ( sAuthTail, tRes, dReply, sUser );
-	else
-		bOk = CheckAuthBearer ( sAuthTail, tRes, dReply, sUser );
-
-	if ( !bOk )
-		return false;
-
-	
-	// user from Buddy - only accept acting user override when request is authenticated as Buddy and marked as Buddy-originated
-	if ( IsBuddyQuery ( hOptions ) && sUser==GetAuthBuddyName() )
-	{
-		const CSphString * pBuddySubstUser = hOptions ( "x-manticore-user" );
-		if ( pBuddySubstUser && !pBuddySubstUser->IsEmpty() )
-			sUser = *pBuddySubstUser;
-	}
-
-	return true;
+	return bBasicToken ? CheckAuthBasic ( sAuthTail, dReply, sUser ) : CheckAuthBearer ( sAuthTail, dReply, sUser );
 }
 
 bool HttpCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, EHTTP_STATUS & eReplyHttpCode, CSphString & sError, CSphVector<BYTE> & dReply )

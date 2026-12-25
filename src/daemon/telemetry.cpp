@@ -18,7 +18,6 @@
 #include "fileutils.h"
 #include "netfetch.h"
 #include "searchdaemon.h"
-#include "searchdbuddy.h"
 #include "searchdconfig.h"
 #include "searchdha.h"
 #include "searchdtask.h"
@@ -382,7 +381,8 @@ private:
 	static CSphString Render ( const TelemetryCounters_t & hMetrics )
 	{
 		TelemetryLabels_c tLabels;
-		tLabels.Add ( "collector", "buddy" ); // the receiving side groups by it, so it stays
+		// the receiving side groups by this label: it keeps the name of the helper process which sent these counters before
+		tLabels.Add ( "collector", "buddy" );
 		AddHostLabels ( tLabels );
 		AddVersionLabels ( tLabels );
 		AddSettingsLabels ( tLabels );
@@ -423,9 +423,7 @@ void ScheduleTelemetry ( std::shared_ptr<Telemetry_c> pTelemetry, int64_t tmDela
 	TaskManager::ScheduleJob ( iTask, sphMicroTimer()+tmDelayUS, [pTelemetry]
 	{
 		auto pDesc = PublishSystemInfo ( "TELEMETRY" );
-		// Buddy sends the same data, a node must not be counted twice
-		if ( !HasBuddy() )
-			pTelemetry->Send();
+		pTelemetry->Send();
 		ScheduleTelemetry ( pTelemetry, TELEMETRY_PERIOD_US );
 	});
 }

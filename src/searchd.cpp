@@ -92,7 +92,6 @@
 #include "taskflushattrs.h"
 #include "taskflushmutable.h"
 #include "taskpreread.h"
-#include "searchdbuddy.h"
 #include "detail/indexlink.h"
 #include "detail/expmeter.h"
 
@@ -194,7 +193,6 @@ CSphString				g_sBannerVersion { szMANTICORE_NAME };
 CSphString				g_sBanner;
 CSphString				g_sStatusVersion = szMANTICORE_VERSION;
 CSphString				g_sSecondaryError;
-static std::optional<CSphString>		g_sBuddyPath;
 static bool				g_bTelemetry = env_bool ( "MANTICORE_TELEMETRY" ).value_or ( true ) && env_bool ( "TELEMETRY" ).value_or ( true );
 static bool				g_bAutoSchema = true;
 static bool				g_bNoChangeCwd = env_exists ( "MANTICORE_NO_CHANGE_CWD" );
@@ -1308,9 +1306,6 @@ bool CheckCommandVersion ( WORD uVer, WORD uDaemonVersion, ISphOutputBuffer & tO
 bool IsMaxedOut ()
 {
 	if ( session::GetVip () )
-		return false;
-
-	if ( session::GetBuddy() )
 		return false;
 
 	if ( g_iThdQueueMax!=0 )
@@ -2884,7 +2879,6 @@ void BuildStatus ( VectorLike & dStatus )
 	dStatus.MatchTupletf ( "workers_active", "%d", myinfo::CountTasks () );
 	dStatus.MatchTupletf ( "workers_clients", "%d", myinfo::CountClients () );
 	dStatus.MatchTupletf ( "workers_clients_vip", "%u", session::GetVips() );
-	dStatus.MatchTupletf ( "workers_clients_buddy", "%u", session::GetBuddyCount() );
 	dStatus.MatchTupletf ( "work_queue_length", "%d", GlobalWorkPool ()->Works () );
 	dStatus.MatchTupletf ( "load", "%0.2f %0.2f %0.2f", g_tStat1m.Value(), g_tStat5m.Value(), g_tStat15m.Value() );
 	dStatus.MatchTupletf ( "load_primary", "%0.2f %0.2f %0.2f", g_tPriStat1m.Value(), g_tPriStat5m.Value(), g_tPriStat15m.Value() );
@@ -3016,7 +3010,6 @@ void BuildStatusOneline ( StringBuilder_c & sOut )
 	sOut
 	<< " Clients:" << myinfo::CountClients()
 	<< " Vip clients:" << session::GetVips()
-	<< " Buddy clients:" << session::GetBuddyCount()
 	<< " Tasks:" << iTasks
 	<< " Queries:" << g_tStats.m_iQueries.load ( std::memory_order_relaxed );
 	sOut.Sprintf ( " Wall: %t", (int64_t)g_tStats.m_iQueryTime.load ( std::memory_order_relaxed ) );
@@ -7266,8 +7259,7 @@ bool IsAutoSchemaEnabled()
 // so that the next request finds the table which the first one created
 bool NeedsAutoSchema ( CSphString & sIndex )
 {
-	// Buddy expects the daemon's own error
-	if ( session::GetBuddy() || ( IsConfigless() && !g_bAutoSchema ) || IndexIsServed ( sIndex ) )
+	if ( ( IsConfigless() && !g_bAutoSchema ) || IndexIsServed ( sIndex ) )
 		return false;
 
 	sIndex.ToLower();
@@ -8579,14 +8571,7 @@ static bool IsDistributedRemoteAuthError ( const char * sError )
 
 static EMYSQL_ERR GetMysqlSelectErrorCode ( const char * sError )
 {
-	if ( !IsDistributedRemoteAuthError ( sError ) )
-		return EMYSQL_ERR::PARSE_ERROR;
-
-	ClientSession_c * pSession = session::Info().GetClientSession();
-	if ( pSession )
-		pSession->m_bAuthErrorSkipBuddy = true;
-
-	return EMYSQL_ERR::ACCESS_DENIED_ERROR;
+	return IsDistributedRemoteAuthError ( sError ) ? EMYSQL_ERR::ACCESS_DENIED_ERROR : EMYSQL_ERR::PARSE_ERROR;
 }
 
 
@@ -9724,10 +9709,6 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 		{
 		case STMT_SELECT:
 			{
-				// no log for search queries from the buddy in the info verbosity
-				if ( session::IsQueryLogDisabled() )
-					tStmt.m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
-
 				tHandler.SetStmt ( iSelect, tStmt );
 				tHandler.SetQuery ( iSelect, tStmt.m_tQuery, std::move ( tStmt.m_pTableFunc ) );
 				tHandler.SetJoinQueryOptions ( iSelect, tStmt.m_tJoinQueryOptions );
@@ -9843,8 +9824,7 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 
 			auto uMatches = SendMysqlSelectResult ( dRows, tRes, bMoreResultsFollow, false, nullptr, ( tSess.IsProfile() ? &tProfile : nullptr ), tStatus );
 			
-			if ( !session::GetBuddy() )
-				gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tRes.GetQueryTimeUs() );
+			gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tRes.GetQueryTimeUs() );
 			break;
 		}
 		default:
@@ -10114,9 +10094,6 @@ static bool HandleSetGlobal ( CSphString & sError, const CSphString & sName, int
 		{
 			sError = "Unknown log_level value (must be one of info, debug, debugv, debugvv, replication)";
 		}
-		if ( sError.IsEmpty() )
-			BuddySetLogLevel ( g_eLogLevel );
-
 		return true;
 	}
 
@@ -13594,11 +13571,6 @@ static void HandleMysqlShowSettings ( const CSphConfig & hConf, RowBuffer_i & tO
 bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 {
 	auto& tSess = session::Info();
-	// reset per query buddy auth fallback
-	m_bAuthErrorSkipBuddy = false;
-	// Buddy never runs a chat statement, not even one which does not parse
-	m_bSkipBuddy = IsChatStatement ( sQuery );
-
 	// set on query guard
 	tSess.SetTaskState ( TaskState_e::QUERY );
 	auto& tCrashQuery = GlobalCrashQueryGetRef();
@@ -13675,7 +13647,6 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	if ( bParsedOK && !SqlCheckPerms ( session::GetUser(), dStmt, m_sError ) )
 	{
 		FreezeLastMeta();
-		m_bAuthErrorSkipBuddy = true;
 		tOut.Error ( m_sError.cstr(), EMYSQL_ERR::ACCESS_DENIED_ERROR );
 		return true;
 	}
@@ -13716,9 +13687,6 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 			StatCountCommand ( SEARCHD_COMMAND_SEARCH );
 			SearchHandler_c tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true );
-			// no log for search queries from the buddy in the info verbosity
-			if ( session::IsQueryLogDisabled() )
-				dStmt.Begin()->m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
 			tHandler.SetQuery ( 0, dStmt.Begin()->m_tQuery, std::move ( dStmt.Begin()->m_pTableFunc ) );
 			tHandler.SetJoinQueryOptions ( 0, dStmt.Begin()->m_tJoinQueryOptions );
 			tHandler.SetStmt ( 0, *pStmt );
@@ -13736,8 +13704,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 				AggrResult_t & tLast = tHandler.m_dAggrResults.Last();
 				auto uMatches = SendMysqlSelectResult ( tOut, tLast, false, m_bFederatedUser, &m_sFederatedQuery, ( tSess.IsProfile() ? &m_tProfile : nullptr ) );
 
-				if ( !session::GetBuddy() )
-					gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tLast.GetQueryTimeUs() );
+				gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tLast.GetQueryTimeUs() );
 			}
 
 			// save meta for SHOW META (profile is saved elsewhere)
@@ -16833,7 +16800,6 @@ void ConfigureSearchd ( const CSphConfig & hConf, bool bNeedPIDFile, bool bTestM
 	else
 		sphWarning ( "%s", sWarning.cstr() );
 
-	g_sBuddyPath = hSearchd.OptStr ( "buddy_path" );
 	g_bTelemetry = g_bTelemetry && hSearchd.GetInt ( "telemetry", 1 )!=0; // any opt-out wins over the others
 	g_bAutoSchema = ( hSearchd.GetInt ( "auto_schema", g_bAutoSchema ? 1 : 0 )!=0 );
 
@@ -17239,21 +17205,19 @@ static void InitBanner()
 }
 
 // set up SSL once, before connections are served; no keys and no need for SSL is not an error
-static bool CheckSSL ( const CSphVector<ListenerDesc_t> & dListeners, bool bForced, bool bKeysConfigured )
+static void CheckSSL ( const CSphVector<ListenerDesc_t> & dListeners, bool bForced, bool bKeysConfigured )
 {
 	CSphString sError;
 	if ( CheckWeCanUseSSL ( &sError ) )
-		return true;
+		return;
 
 	if ( bForced )
-		sphFatal ( "SSL initialization failed but is required for Manticore Buddy: %s", sError.cstr() );
+		sphFatal ( "SSL initialization failed but is required for authentication: %s", sError.cstr() );
 
 	if ( bKeysConfigured )
 		sphWarning ( "SSL init error: %s", sError.cstr() );
 	else if ( dListeners.any_of ( [] ( const auto & tListener ) { return tListener.m_eProto==Proto_e::HTTPS; } ) )
 		sphWarning ( "SSL init error: %s", sError.IsEmpty() ? "HTTPS listener requires ssl_cert and ssl_key" : sError.cstr() );
-
-	return false;
 }
 
 
@@ -17328,7 +17292,6 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	std::optional<CSphString>		sOptListen;
 	bool			bTestMode = false;
 	bool			bConfigTest = false;
-	std::optional<bool>			bWithBuddy;
 	bool			bOptDebugQlog = true;
 	bool			bForcedPreread = false;
 	bool			bNewCluster = false;
@@ -17399,7 +17362,6 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 		OPT1 ( "--new-cluster" )	bNewCluster = true;
 		OPT1 ( "--new-cluster-force" )	bNewClusterForce = true;
 		OPT1 ( "--no_change_cwd" )	g_bNoChangeCwd = true;
-		OPT1 ( "--with-buddy" )	bWithBuddy = true;
 		OPT1 ( "--auth" )			{ bOptAuth = true; g_bOptNoLock = true; g_bOptNoDetach = true; }
 		OPT1 ( "--auth-non-interactive" )	{ bOptAuth = true; bOptAuthNonInteractive = true; g_bOptNoLock = true; g_bOptNoDetach = true; }
 
@@ -17600,7 +17562,7 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 
 	CSphVector<ListenerDesc_t> dListenerDescs;
 
-	auto InitCheckListeners = [&] ( CSphConfigSection & hDaemonConfig, auto fnAddGlobal, bool bUpdateConfig ) REQUIRES ( MainThread )
+	auto InitCheckListeners = [&] ( CSphConfigSection & hDaemonConfig, auto fnAddGlobal ) REQUIRES ( MainThread )
 	{
 		dListenerDescs.Reset();
 		auto AddCheck = [&] (const ListenerDesc_t& tDesc) REQUIRES ( MainThread )
@@ -17657,47 +17619,18 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 		FixPathAbsolute ( sSslCa );
 		SetServerSSLKeys ( sSslCert, sSslKey, sSslCa );
 
-		bool bForcedSsl = IsAuthEnabled() && HasBuddyConfigured ( g_sBuddyPath );
-		if ( bForcedSsl )
+		// clients get TLS with authentication on even without a configured certificate: one is then made in memory
+		if ( IsAuthEnabled() )
 			ForceSsl();
 
-		bool bGotSSL = CheckSSL ( dListenerDescs, bForcedSsl, !sSslCert.IsEmpty() || !sSslKey.IsEmpty() );
-		if ( !bForcedSsl || !bGotSSL )
-			return;
-
-		// add an HTTPS listener for Buddy if none exists
-		// Buddy can connect HTTPS even if the user did not configure it
-		if ( dListenerDescs.any_of ([] ( const auto & tListener ) { return tListener.m_eProto==Proto_e::HTTPS; }) )
-			return;
-
-		int iMaxPort = -1;
-		for ( CSphVariant * v = hDaemonConfig ( "listen" ); v; v = v->m_pNext )
-		{
-			auto tDesc = ParseListener ( v->cstr () );
-			iMaxPort = Max ( iMaxPort, tDesc.m_iPort + tDesc.m_iPortsCount );
-		}
-
-		if ( iMaxPort!=-1 )
-			iMaxPort++;
-		else
-			iMaxPort = SPHINXAPI_PORT + 1;
-
-		auto tDesc = MakeLocalhostListener ( iMaxPort, Proto_e::HTTPS );
-		dListenerDescs.Add ( tDesc );
-		AddCheck ( tDesc );
-
-		CSphString sHttps;
-		sHttps.SetSprintf ( "127.0.0.1:%d:HTTPS", iMaxPort );
-		if ( bUpdateConfig )
-			hDaemonConfig.AddEntry ( "listen", sHttps.cstr() );
-		sphLogDebug ( "no HTTPS listener configured, added '%s' for Buddy communication", sHttps.cstr() );
+		CheckSSL ( dListenerDescs, IsAuthEnabled(), !sSslCert.IsEmpty() || !sSslKey.IsEmpty() );
 	};
 
 	if ( bConfigTest )
 	{
 		CSphVector<ListenerDesc_t> dConfigTestListeners;
 		CSphConfigSection hConfigTest = hSearchdpre;
-		InitCheckListeners (hConfigTest, [&] (const ListenerDesc_t& tDesc ) { dConfigTestListeners.Add (tDesc); }, false);
+		InitCheckListeners (hConfigTest, [&] (const ListenerDesc_t& tDesc ) { dConfigTestListeners.Add (tDesc); });
 		fprintf ( stdout, "OK\n" );
 		fflush ( stdout );
 		return 0;
@@ -17838,7 +17771,7 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	// network startup
 	////////////////////
 
-	InitCheckListeners (hSearchd, [&] (const ListenerDesc_t& tDesc ) REQUIRES ( MainThread ) { AddGlobalListener (tDesc); }, true);
+	InitCheckListeners (hSearchd, [&] (const ListenerDesc_t& tDesc ) REQUIRES ( MainThread ) { AddGlobalListener (tDesc); });
 
 	// set up ping service (if necessary) before loading indexes
 	// (since loading ha-mirrors of distributed already assumes ping is usable).
@@ -18109,7 +18042,6 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	ReplicationServiceStart ( eBs );
 	// shards of dropped tables whose copies could not go before the clusters are up
 	Threads::CallCoroutine ( RemoveLeftShards );
-	searchd::AddShutdownCb ( BuddyShutdown );
 	searchd::AddShutdownCb ( ShutdownSharedBulkImport );
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );
 	// callbacks run in reverse order: a consumer which waits for a frozen table ends only after InterruptLockWaits
@@ -18117,11 +18049,6 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	Threads::CallCoroutine ( StartKafkaSources );
 	searchd::AddShutdownCb ( ShutdownBackups );
 	searchd::AddShutdownCb ( InterruptLockWaits );
-	// --test should not guess buddy path
-	// otherwise daemon generates warning message that counts as bad daemon restart by ubertest
-	if ( bWithBuddy.value_or (!bTestMode) )
-		BuddyStart ( g_sBuddyPath, PluginGetDir(), dListenerDescs, g_bTelemetry, MaxChildrenThreads(), g_sConfigFile, RealPath ( GetDataDirInt() ) );
-
 	// test runs must not report anything
 	if ( g_bTelemetry && !bTestMode )
 		StartTelemetry();

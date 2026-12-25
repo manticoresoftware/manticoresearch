@@ -1658,10 +1658,10 @@ CSphString BuildCreateTableDistr ( const CSphString & sName, const DistributedIn
 }
 
 // Returns true when every shard target name carries the internal "system." prefix,
-// meaning the table was created via the buddy-managed "shards=/rf=" path.
+// meaning the table was created with "shards=/rf=", by this daemon or by the former helper process.
 // In that case SHOW CREATE TABLE should round-trip back to the original "shards=/rf="
 // form (re-runnable on a fresh node), instead of leaking internal topology.
-static bool IsShardBuddyManaged ( const ShardIndex_c & tShard )
+static bool IsMadeByShardsOption ( const ShardIndex_c & tShard )
 {
 	if ( tShard.m_dLocal.IsEmpty() && tShard.m_dAgents.IsEmpty() )
 		return false;
@@ -1706,7 +1706,7 @@ CSphString BuildCreateTableShard ( const CSphString & sName, const ShardIndex_c 
 	std::unique_ptr<FilenameBuilder_i> pFilenameBuilder = CreateFilenameBuilder ( sName.cstr() );
 	sRes << BuildCreateTable ( sName, tShard.m_tSchema, tShard.m_tSettings, tShard.m_tFieldFilterSettings, tShard.m_tTokenizerSettings, tShard.m_tDictSettings, tMutableDefaults, eExt, pFilenameBuilder.get() ).cstr();
 
-	if ( !bShowTopology && IsShardBuddyManaged ( tShard ) )
+	if ( !bShowTopology && IsMadeByShardsOption ( tShard ) )
 	{
 		AppendCreateTableShardSummary ( sRes, tShard );
 		return sRes.cstr();

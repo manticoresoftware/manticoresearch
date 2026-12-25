@@ -1,7 +1,7 @@
 Test KNN parameters validation (k, ef, oversampling) - ensure negative values fail with reasonable errors in both SQL and JSON modes
 
 ––– comment –––
-Start Manticore Search with Buddy
+Start Manticore Search
 ––– input –––
 rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd --stopwait > /dev/null; stdbuf -oL searchd > /dev/null
 ––– output –––

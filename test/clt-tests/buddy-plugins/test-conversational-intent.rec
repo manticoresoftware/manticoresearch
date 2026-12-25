@@ -2,7 +2,7 @@
 This test verifies intent classification and conversation flow in the ConversationalSearch plugin.
 Tests various user intents: NEW_SEARCH, TOPIC_CHANGE, INTEREST, REJECTION, ALTERNATIVES.
 Uses rich document content based on internal test data (schema.sql).
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Install jq for JSON parsing
 ––– input –––

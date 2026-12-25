@@ -20,7 +20,6 @@ enum ESphLogLevel : BYTE;
 void OpenSyslogIfNecessary ();
 
 void sphLog ( ESphLogLevel eLevel, const char * sFmt, va_list ap );
-int GetDaemonLogBufSize () noexcept;
 void SetLogFilter ( const CSphString & szFilter ) noexcept;
 int GetActiveLogFD () noexcept;
 int GetDaemonLogFD () noexcept;
@@ -81,8 +80,5 @@ public:
 	~LogStmtGuard_c ();
 };
 
-// used by Buddy
-enum class BuddyQuery_e : BYTE { SQL, HTTP };
 void LogSphinxqlError ( const char * szStmt, const Str_t & sError );
 void LogSphinxqlError ( const Str_t & sStmt, const Str_t & sError );
-void LogBuddyQuery ( Str_t sQuery, BuddyQuery_e tType );

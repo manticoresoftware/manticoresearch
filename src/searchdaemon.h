@@ -1531,7 +1531,6 @@ void SendErrorReply ( ISphOutputBuffer & tOut, const char * sTemplate, ... );
 void LogToConsole(const char* szKind, const char* szMsg) noexcept;
 void SetLogHttpFilter ( const CSphString & sVal );
 int HttpGetStatusCodes ( EHTTP_STATUS eStatus ) noexcept;
-EHTTP_STATUS HttpGetStatusCodes ( int iStatus ) noexcept;
 
 struct HttpReplyTrait_t
 {
@@ -1863,21 +1862,6 @@ public:
 
 	virtual const CSphString & GetError() const { return m_sError; }
 	virtual bool IsError() const { return m_bError; }
-
-	void Reset()
-	{
-		m_bError = false;
-		m_sError = "";
-	}
-
-	virtual void StoreCurrentPositionState() noexcept
-	{
-	};
-
-	virtual void RestoreLastPositionState () noexcept
-	{
-		Reset();
-	}
 
 protected:
 	bool m_bError = false;

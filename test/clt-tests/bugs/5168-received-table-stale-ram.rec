@@ -1,7 +1,7 @@
 A node that receives a table it already has must load only the files the donor sent (#5168). The donor has no .ram in both cases: its RAM chunk went to a disk chunk and nothing was written after that, while node 2 has a saved RAM chunk of its own copy. Case 1: node 2 rejoins by full SST; it must not keep its old .ram (it got the old documents on top). Case 2: ALTER CLUSTER ADD of a table re-created on node 1 with one more attribute; node 2 must not load its old .ram (it got the old documents on top and crashed at the next RAM segment merge).
 ––– block: ../base/replication/rejoin-diag –––
 ––– input –––
-for n in 1 2; do export INSTANCE=$n; mkdir -p /var/{run,lib,log}/manticore-$n; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-$n/searchd.log); then echo "node $n started"; else echo "node $n: timeout or failed"; fi; done
+for n in 1 2; do export INSTANCE=$n; mkdir -p /var/{run,lib,log}/manticore-$n; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-$n/searchd.log); then echo "node $n started"; else echo "node $n: timeout or failed"; fi; done
 ––– output –––
 node 1 started
 node 2 started

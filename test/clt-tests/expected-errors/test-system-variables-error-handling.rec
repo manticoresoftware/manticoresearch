@@ -1,9 +1,9 @@
 ––– comment –––
 Setup: Clean logs and create test index
 ––– input –––
-rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
+rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE IF NOT EXISTS tbl (id bigint, value int); INSERT INTO tbl VALUES (1, 100), (2, 200);"; echo $?
 ––– output –––
@@ -200,7 +200,7 @@ Switching to searchd without Buddy
 stdbuf -oL searchd --stopwait > /dev/null
 ––– output –––
 ––– input –––
-echo -e "searchd {\nlisten = 9306:mysql\nlisten = 9308:http\nlog = /var/log/manticore/searchd.log\nquery_log = /var/log/manticore/query.log\npid_file = /run/manticore/searchd.pid\ndata_dir = /var/lib/manticore\nbuddy_path = \n}" > /tmp/manticore_without_buddy.conf; echo $?
+echo -e "searchd {\nlisten = 9306:mysql\nlisten = 9308:http\nlog = /var/log/manticore/searchd.log\nquery_log = /var/log/manticore/query.log\npid_file = /run/manticore/searchd.pid\ndata_dir = /var/lib/manticore\n}" > /tmp/manticore_without_buddy.conf; echo $?
 ––– output –––
 0
 ––– input –––
@@ -210,71 +210,43 @@ Searchd started!
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@tx_isolation_eahhahfefhehfehf;"
 ––– output –––
-+---------------------------------+
-| @@tx_isolation_eahhahfefhehfehf |
-+---------------------------------+
-| <empty>                         |
-+---------------------------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@tx_isolation_eahhahfefhehfehf
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@nonexistent_variable;"
 ––– output –––
-+------------------------+
-| @@nonexistent_variable |
-+------------------------+
-| <empty>                |
-+------------------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@nonexistent_variable
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@random_name;"
 ––– output –––
-+---------------+
-| @@random_name |
-+---------------+
-| <empty>       |
-+---------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@random_name
 ––– comment –––
 1.3 Checking partial matches of variables (without Buddy)
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@autocomm;"
 ––– output –––
-+------------+
-| @@autocomm |
-+------------+
-| <empty>    |
-+------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@autocomm
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@character_set;"
 ––– output –––
-+-----------------+
-| @@character_set |
-+-----------------+
-| <empty>         |
-+-----------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@character_set
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@version;"
 ––– output –––
 +-----------+
 | @@version |
 +-----------+
-| <empty>   |
+| 8.0.43    |
 +-----------+
 ––– comment –––
 2.1 Test in Multi-Select Queries (without Buddy)
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@autocommit, @@nonexistent_variable;"
 ––– output –––
-+--------------+------------------------+
-| @@autocommit | @@nonexistent_variable |
-+--------------+------------------------+
-|            1 | <empty>                |
-+--------------+------------------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@nonexistent_variable
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@character_set_client, @@tx_isolation_fake, @@max_allowed_packet;"
 ––– output –––
-+------------------------+---------------------+----------------------+
-| @@character_set_client | @@tx_isolation_fake | @@max_allowed_packet |
-+------------------------+---------------------+----------------------+
-| utf8                   | <empty>             |            134217728 |
-+------------------------+---------------------+----------------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@tx_isolation_fake
 ––– comment –––
 3.1 Test with mysqldump/mariadb-dump (without Buddy)
 ––– input –––
@@ -318,27 +290,15 @@ ERROR 1064 (42000) at line 1: P09: syntax error, unexpected TOK_USERVAR near ''
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@123;"
 ––– output –––
-+---------+
-| @@123   |
-+---------+
-| <empty> |
-+---------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@123
 ––– input –––
 mysql -h0 -P9306 -e 'SELECT @@`quoted_name`;'
 ––– output –––
-+-----------------+
-| @@`quoted_name` |
-+-----------------+
-| <empty>         |
-+-----------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@`quoted_name`
 ––– input –––
 mysql -h0 -P9306 -e "SELECT @@very_long_variable_name_that_exceeds_normal_length_limits;"
 ––– output –––
-+-------------------------------------------------------------+
-| @@very_long_variable_name_that_exceeds_normal_length_limits |
-+-------------------------------------------------------------+
-| <empty>                                                     |
-+-------------------------------------------------------------+
+ERROR 1064 (42000) at line 1: unknown sysvar @@very_long_variable_name_that_exceeds_normal_length_limits
 ––– comment –––
 5.2 Checking case-sensitivity of system variables (without Buddy)
 ––– input –––

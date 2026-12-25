@@ -144,13 +144,6 @@ do
 
 	# Translate package names to the ones used in the repository
 	case $package in
-		buddy)
-			# We use github clone instead of package
-			# package="manticore-buddy"
-			# arch="all"
-			buddy_commit=$commit
-			continue
-			;;
 		backup)
 			package="manticore-backup"
 			arch="all"
@@ -207,33 +200,16 @@ docker create \
 	docker start manticore-test-kit
 
 # Let's list what's in the /build/ inside the container for debug purposes
-docker exec manticore-test-kit bash -c \
-	'echo "Removing /build/manticore_*, because it may depend on manticore-buddy of a newer version while we'\''re installing Buddy via git clone"; rm /build/manticore_*.deb; ls -la /build/'
+docker exec manticore-test-kit bash -c 'ls -la /build/'
 
 # Install packages from Manticore Repo
 docker exec manticore-test-kit bash -c \
 	'echo "apt list before update" && apt list --installed|grep manticore && apt-get -y update && echo "apt list after update" && apt list --installed|grep manticore && apt-get -y install manticore-galera && apt-get -y remove manticore-repo && apt-get update -y && rm -f /build/manticore_*.deb && dpkg -i --force-confnew /build/*.deb && apt-get install -y libxml2 libcurl4 libonig5 libzip4 librdkafka1 curl neovim git apache2-utils iproute2 bash && apt-get clean -y'
 
-# Use the packaged Executor as PHP for Composer and tests.
+# Use the packaged Executor as PHP for tests.
 docker exec manticore-test-kit bash -ec 'test -x /usr/bin/manticore-executor && ln -sf /usr/bin/manticore-executor /usr/bin/php && php -v && php -m'
 
 docker exec manticore-test-kit bash -c "cat /etc/manticoresearch/manticore.conf"
-
-# Install composer cuz we need it for buddy from the git and also development
-docker exec manticore-test-kit bash -c \
-	"curl -sSL https://getcomposer.org/download/2.7.0/composer.phar > /usr/bin/composer; chmod +x /usr/bin/composer"
-
-echo "Installing custom buddy from git repo with commit $buddy_commit"
-# Install custom buddy from git repo
-#
-buddy_path=/usr/share/manticore/modules/manticore-buddy
-docker exec manticore-test-kit bash -c \
-	"rm -fr $buddy_path && \
-	git clone https://github.com/manticoresoftware/manticoresearch-buddy.git $buddy_path && \
-	git config --global --add safe.directory $buddy_path && \
-	cd $buddy_path && \
-	git checkout $buddy_commit && \
-	composer install"
 
 docker exec manticore-test-kit bash -c "grep -q 'query_log = /var/log/manticore/query.log' /etc/manticoresearch/manticore.conf || sed -i '/listen = 127.0.0.1:9308:http/a\    query_log = /var/log/manticore/query.log' /etc/manticoresearch/manticore.conf"
 docker exec manticore-test-kit bash -c "grep -q 'log = /var/log/manticore/searchd.log' /etc/manticoresearch/manticore.conf || sed -i '/listen = 127.0.0.1:9308:http/a\    log = /var/log/manticore/searchd.log' /etc/manticoresearch/manticore.conf"

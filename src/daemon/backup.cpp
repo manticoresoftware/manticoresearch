@@ -376,7 +376,6 @@ bool Backup_c::WriteVersions ( CSphString & sError )
 	tVersions.AddStr ( "secondary", BackupVersion ( GetSecondaryVersionStr() ) );
 	tVersions.AddStr ( "embeddings", BackupVersion ( GetKNNEmbeddingsVersionStr() ) );
 	tVersions.AddStr ( "knn", BackupVersion ( GetKNNVersionStr() ) );
-	tVersions.AddStr ( "buddy", BackupVersion ( nullptr ) );
 
 	m_dManifest.Add ( "versions.json" );
 	return WriteFile ( "versions.json", tVersions.AsString(), sError );

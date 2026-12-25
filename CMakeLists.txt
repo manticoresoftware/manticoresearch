@@ -104,6 +104,8 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 			message ( STATUS "PACK_BUNDLE: DEB bundle depends: ${CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS}" )
 		endif ()
 	endif ()
+	# manticore-buddy is no longer bundled, so the download script does not list it. It is named here by hand,
+	# so that the bundle still replaces a manticore-buddy package left from an older version.
 	set ( _bundle_deb_replaces
 		"manticore-common"
 		"manticore-server-core"
@@ -114,6 +116,7 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 		"manticore-extra"
 		"manticore-icudata-65l"
 		"manticore-language-packs"
+		"manticore-buddy"
 	)
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.deb" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.deb" _bundle_deb_owned_lines )
@@ -134,6 +137,7 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 			message ( STATUS "PACK_BUNDLE: RPM bundle requires: ${CPACK_RPM_BUNDLE_PACKAGE_REQUIRES}" )
 		endif ()
 	endif ()
+	# manticore-buddy: named by hand for the same reason as in the DEB list above; it is not in the provides list
 	set ( _bundle_rpm_obsoletes
 		"manticore-common"
 		"manticore-server-core"
@@ -144,6 +148,7 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 		"manticore-extra"
 		"manticore-icudata"
 		"manticore-language-packs"
+		"manticore-buddy"
 	)
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.rpm" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.rpm" _bundle_rpm_owned_lines )
@@ -530,7 +535,6 @@ include ( ${MANTICORE_SOURCE_DIR}/sphinxrev.cmake )
 include ( CommonInfo )
 
 include( builds/VersionDeps )
-message("EXECUTOR image: manticoresearch/manticore-executor:${EXECUTOR_VERNUM}")
 
 # set final paths for build
 set ( only_set_paths ON )

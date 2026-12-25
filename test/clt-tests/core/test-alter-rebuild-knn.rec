@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -P9306 -v -h0 -E -e "create table t(f text); insert into t values(1, 'abc'); select * from t;"
 ––– output –––
@@ -87,7 +87,7 @@ stdbuf -oL searchd --stopwait > /dev/null
 ––– input –––
 rm -fr /var/lib/manticore/t/*.spknn
 ––– output –––
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -P9306 -h0 -v -E -e "select * from t where knn(v2, 10, (0.5,0.5,0.5))"
 ––– output –––

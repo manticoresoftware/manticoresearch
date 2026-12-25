@@ -14,7 +14,6 @@
 
 #include "columnarlib.h"
 #include "knnlib.h"
-#include "searchdbuddy.h"
 #include "searchdconfig.h"
 #include "secondarylib.h"
 #include "sphinx.h"
@@ -34,7 +33,6 @@ void HandleShowVersion ( RowBuffer_i & tOut )
 		{ "Secondary", "secondary", GetSecondaryVersionStr() },
 		{ "Knn", "knn", GetKNNVersionStr() },
 		{ "Embeddings", "embeddings", GetKNNEmbeddingsVersionStr() },
-		{ "Buddy", "buddy", GetBuddyVersion() }
 	};
 
 	tOut.HeadTuplet ( "Component", "Version" );

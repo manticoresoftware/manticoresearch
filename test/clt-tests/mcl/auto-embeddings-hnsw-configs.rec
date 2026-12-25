@@ -1,6 +1,6 @@
 ––– comment –––
-Start Manticore Search with buddy
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search
+––– block: ../base/start-searchd –––
 ––– comment –––
 Test 1: Create tables with different similarity metrics
 ––– input –––

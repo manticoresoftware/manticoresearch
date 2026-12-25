@@ -96,12 +96,6 @@ static void ShowModels ( RowBuffer_i & tOut )
 	tOut.Eof();
 }
 
-// Buddy must not run a chat statement a second time: it would pay for the model again and repeat the writes
-void SkipBuddyForChat()
-{
-	session::GetClientSession()->m_bSkipBuddy = true;
-}
-
 // the thread list may hold a copy of the query made before the key was taken out of it
 static void HideKeyInThreadList ( const char * szQuery )
 {
@@ -113,7 +107,6 @@ static void HideKeyInThreadList ( const char * szQuery )
 
 void HandleChatModel ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 {
-	SkipBuddyForChat();
 	CSphString sError;
 	switch ( tStmt.m_eStmt )
 	{
@@ -348,7 +341,6 @@ static bool Converse ( ChatRequest_t & tRequest, ChatAnswer_t & tAnswer, CSphStr
 
 void HandleCallChat ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 {
-	SkipBuddyForChat();
 	if ( !sphCheckWeCanModify ( tOut ) )
 		return;
 

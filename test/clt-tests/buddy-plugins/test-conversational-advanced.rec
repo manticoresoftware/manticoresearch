@@ -8,7 +8,7 @@ This test verifies advanced ConversationalSearch plugin features:
 export SEARCHD_FLAGS="--iostats --cpustats"
 set -o pipefail
 ––– output –––
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Install jq for JSON parsing
 ––– input –––

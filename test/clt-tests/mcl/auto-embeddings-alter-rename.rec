@@ -4,8 +4,8 @@ omits api_key, and Buddy recreates the destination table through the
 CREATE TABLE ... LIKE path, so the hidden key must be copied from the source schema.
 
 ––– comment –––
-Start Manticore Search with Buddy because ALTER TABLE ... RENAME is handled there.
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search
+––– block: ../base/start-searchd –––
 ––– block: ./base –––
 ––– comment –––
 Create and use the source table with the same real OpenAI API-key pattern as other

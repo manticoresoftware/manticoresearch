@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 apt-get update -y > /dev/null; echo $?
 ––– output –––
@@ -1385,11 +1385,11 @@ indexer --all --config /tmp/manticore_idx.conf > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-rm -f /tmp/searchd.log; stdbuf -oL searchd --stopwait > /dev/null; (stdbuf -oL searchd -c /tmp/manticore_idx.conf 2>&1 | tee /tmp/searchd.log | grep -i precach & disown); sleep 0.5; if timeout 10 grep -qm1 '\[BUDDY\] started' /tmp/searchd.log; then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /tmp/searchd.log; fi
+rm -f /tmp/searchd.log; stdbuf -oL searchd --stopwait > /dev/null; (stdbuf -oL searchd -c /tmp/manticore_idx.conf 2>&1 | tee /tmp/searchd.log | grep -i precach & disown); sleep 0.5; if timeout 10 grep -qm1 'accepting connections' /tmp/searchd.log; then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /tmp/searchd.log; fi
 ––– output –––
 precaching table 'idx_plain'
 precached 1 tables in #!/[0-9]{1,2}.[0-9]+/!# sec
-Buddy started!
+Accepting connections!
 ––– input –––
 mysql -h0 -P9306 -e "SHOW TABLES;"
 ––– output –––

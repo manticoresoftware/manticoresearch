@@ -131,7 +131,7 @@ Supported values:
 * `warning` - log errors and failed authentication attempts.
 * `info` - log warnings, successful authentication management changes, and cluster join auth-data backups.
 * `all` - log `info` events and successful user-facing authentication events.
-* `trace` - log `all` events plus successful internal transport authentication, such as Manticore Buddy and daemon-to-daemon API authentication.
+* `trace` - log `all` events plus successful internal transport authentication, such as daemon-to-daemon API authentication.
 
 Successful authorization allow checks are not logged at any level. Permission denials are logged, but allow checks can happen for every query and would make the authentication log noisy even in `trace` mode.
 
@@ -471,48 +471,7 @@ searchd {
 
 ### buddy_path
 
-<!-- example conf buddy_path -->
-This setting determines the path to the Manticore Buddy binary. It is optional, with a default value being the build-time configured path, which varies across different operating systems. Typically, you don't need to modify this setting. However, it may be useful if you wish to run Manticore Buddy in debug mode, make changes to Manticore Buddy, or implement a new plugin. In the latter case, you can `git clone` Buddy from https://github.com/manticoresoftware/manticoresearch-buddy, add a new plugin to the directory `./plugins/`, and run `composer install --prefer-source` for easier development after you change the directory to the Buddy source.
-
-To ensure you can run `composer`, your machine must have PHP 8.2 or higher installed with the following extensions:
-
-```
---enable-dom
---with-libxml
---enable-tokenizer
---enable-xml
---enable-xmlwriter
---enable-xmlreader
---enable-simplexml
---enable-phar
---enable-bcmath
---with-gmp
---enable-debug
---with-mysqli
---enable-mysqlnd
-```
-
-You can also opt for the special `manticore-executor-dev` version for Linux amd64 available in the releases, for example: https://github.com/manticoresoftware/executor/releases/tag/v1.0.13
-
-If you go this route, remember to link the dev version of the manticore executor to `/usr/bin/php`.
-
-To disable Manticore Buddy, set the value to empty as shown in the example.
-
-<!-- intro -->
-##### Example:
-
-<!-- request Example -->
-
-```ini
-buddy_path = manticore-executor -n /usr/share/manticore/modules/manticore-buddy/src/main.php # use the default Manticore Buddy in Linux
-buddy_path = manticore-executor -n /usr/share/manticore/modules/manticore-buddy/src/main.php --threads=1 # runs Buddy with a single worker
-buddy_path = manticore-executor -n /opt/homebrew/share/manticore/modules/manticore-buddy/bin/manticore-buddy/src/main.php # use the default Manticore Buddy in MacOS arm64
-buddy_path = manticore-executor -n /Users/username/manticoresearch-buddy/src/main.php # use Manticore Buddy from a non-default location
-buddy_path = # disables Manticore Buddy
-buddy_path = manticore-executor -n /Users/username/manticoresearch-buddy/src/main.php --skip=manticoresoftware/buddy-plugin-replace # --skip - skips plugins
-buddy_path = manticore-executor -n /usr/share/manticore/modules/manticore-buddy/src/main.php --enable-plugin=manticoresoftware/buddy-plugin-show # runs Buddy with only the SHOW plugin
-```
-<!-- end -->
+This setting is ignored. It gave the path to Manticore Buddy, a helper process which ran next to `searchd`. Its features are now parts of `searchd`. A configuration file which still has the setting does not stop the server from starting: `searchd` logs a warning. Remove the line.
 
 ### client_timeout
 
@@ -940,7 +899,6 @@ You can also specify a protocol handler (listener) to be used for connections on
 * **Not specified** - Manticore will accept connections at this port from:
   - other Manticore agents (i.e., a remote distributed table)
   - clients via HTTP and HTTPS
-  - [Manticore Buddy](https://manticoresearch.com/blog/manticoresearch-buddy-intro/). **Ensure you have a listener of this kind (or an `http` listener, as mentioned below) to avoid limitations in Manticore functionality.**
 * `mysql` MySQL protocol for connections from MySQL clients. Note:
   - Compressed protocol is also supported.
   - If [SSL](../Security/SSL.md#SSL) is enabled, you can make an encrypted connection.

@@ -190,9 +190,6 @@ $index_data_path = $locals['testdir'].$index_data_prefix;
 
 PublishLocals ( $locals, false );
 
-if ( !empty ( $locals['rt_indexer_mode'] ) )
-	putenv ( "MANTICORE_NO_BUDDY=1" );
-
 if ( !getenv("MANTICORE_MODULES") )
 {
 	$module_dirs = array (

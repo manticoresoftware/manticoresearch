@@ -297,7 +297,7 @@ static Sampling_e SampleOpenCode ( const char * szModel )
 	return Sampling_e::ALL;
 }
 
-// names, addresses and variables are those of octolib, the library Buddy asked the providers with
+// names, addresses and variables are those of the library octolib
 struct LlmProvider_t
 {
 	const char * m_szName;

@@ -39,3 +39,28 @@ table_rt_count_total
 rt_field_text_count_total
 1
 0
+––– input –––
+grep '^invocation_total' /tmp/body | sed 's/^[^{]*{//; s/}[^}]*$//' | grep -oE '(^|, )[a-z_]+="' | sed 's/^, //; s/="$//' | sort
+––– output –––
+collector
+columnar_version
+dockerized
+embeddings_version
+knn_version
+machine_id
+machine_type
+manticore_accurate_aggregation_enabled
+manticore_auto_optimize_enabled
+manticore_binlog_enabled
+manticore_distinct_precision_threshold
+manticore_max_allowed_packet
+manticore_mode
+manticore_pseudo_sharding_enabled
+manticore_query_log_format
+manticore_secondary_indexes_enabled
+manticore_version
+official_docker
+os_name
+os_release_name
+os_release_version
+secondary_version

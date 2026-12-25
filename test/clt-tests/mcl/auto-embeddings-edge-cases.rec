@@ -1,5 +1,5 @@
 ––– comment –––
-Start Manticore Search with buddy
+Start Manticore Search
 ––– block: ../base/start-searchd –––
 ––– comment –––
 Test empty values in FROM fields

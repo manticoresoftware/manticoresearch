@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE neg_test (id INT, content TEXT) min_infix_len='2'; INSERT INTO neg_test VALUES (1, 'test data');"
 ––– output –––

@@ -607,7 +607,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		break;
 	}
 
-	// FIXME!!! skip buddy for that failed query
 	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
 	return false;
 }
@@ -623,40 +622,6 @@ bool SqlCheckPerms ( const CSphString & sUser, const CSphVector<SqlStmt_t> & dSt
 			return false;
 
 	return true;
-}
-
-bool SqlSkipBuddy()
-{
-	auto pSession = session::Info().GetClientSession();
-	if ( !pSession )
-		return false;
-
-	if ( pSession->m_bSkipBuddy )
-		return true;
-
-	if ( pSession->m_bAuthErrorSkipBuddy )
-		return true;
-
-	switch ( pSession->m_eLastStmt )
-	{
-	case STMT_SHOW_USERS:
-	case STMT_SHOW_USAGE:
-	case STMT_SHOW_PERMISSIONS:
-	case STMT_SHOW_TOKEN:
-	case STMT_SET_PASSWORD:
-	case STMT_TOKEN:
-	case STMT_CREATE_USER:
-	case STMT_DROP_USER:
-	case STMT_GRANT:
-	case STMT_REVOKE:
-	case STMT_CREATE_CHAT_MODEL:
-	case STMT_SHOW_CHAT_MODELS:
-	case STMT_DESCRIBE_CHAT_MODEL:
-	case STMT_DROP_CHAT_MODEL:
-		return true;
-	default:
-		return false;
-	}
 }
 
 static bool HasAdminPerm ( const CSphString & sUser )

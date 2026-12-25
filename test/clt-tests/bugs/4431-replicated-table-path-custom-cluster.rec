@@ -2,16 +2,16 @@
 export INSTANCE=1
 ––– output –––
 ––– input –––
-mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
+mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export INSTANCE=2
 ––– output –––
 ––– input –––
-mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
+mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 mkdir -p /var/log/manticore-1/c_node1 /var/log/manticore-2/c_node2
 ––– output –––
@@ -39,9 +39,9 @@ ROOT_LOCK=yes
 CLUSTER_LOCK=no
 "path":"rt_4431_path"
 ––– input –––
-export INSTANCE=2; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /tmp/rt_4431_path_restart.out 2>&1; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /tmp/rt_4431_path_restart.out; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
+export INSTANCE=2; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /tmp/rt_4431_path_restart.out 2>&1; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /tmp/rt_4431_path_restart.out; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 if mysql -h0 -P2306 -e "SELECT COUNT(*) AS cnt FROM rt_4431_path;" >/tmp/rt_4431_path_query.out 2>&1; then echo "NODE2_TABLE_AFTER_RESTART=ok"; else echo "NODE2_TABLE_AFTER_RESTART=failed"; grep -E 'ERROR|NOT SERVING|prealloc|failed to open' /tmp/rt_4431_path_query.out /var/log/manticore-2/searchd.log || true; fi
 ––– output –––

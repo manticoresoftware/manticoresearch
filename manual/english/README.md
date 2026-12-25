@@ -7,7 +7,6 @@
     * [• MacOS](Installation/MacOS.md)
     * [• Windows](Installation/Windows.md)
     * [• Compiling from sources](Installation/Compiling_from_sources.md)
-    * [• Manticore Buddy](Installation/Manticore_Buddy.md)
     * [• Migration from Sphinx](Installation/Migration_from_Sphinx.md)
 * [🔰 Quick start guide](Quick_start_guide.md)
 * [2️⃣ Starting the server](Starting_the_server.md)
@@ -207,7 +206,6 @@
         * [≫ Plugins]
             * [• Creating a plugin](Extensions/UDFs_and_Plugins/Plugins/Creating_a_plugin.md)
             * [• Deleting a plugin](Extensions/UDFs_and_Plugins/Plugins/Deleting_a_plugin.md)
-            * [• Enabling and disabling Buddy plugins](Extensions/UDFs_and_Plugins/Plugins/Enabling_and_disabling_buddy_plugins.md)
             * [• Reloading plugins](Extensions/UDFs_and_Plugins/Plugins/Reloading_plugins.md)
             * [• Ranker plugins](Extensions/UDFs_and_Plugins/Plugins/Ranker_plugins.md)
             * [• Token filter plugins](Extensions/UDFs_and_Plugins/Plugins/Token_filter_plugins.md)

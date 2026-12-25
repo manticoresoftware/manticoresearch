@@ -30,7 +30,6 @@ public:
 	bool Expect100() const;
 	bool KeepAlive() const;
 	const char* Error() const;
-	bool IsBuddyQuery () const;
 
 	static void ParseList ( Str_t sData, OptionsHash_t & hOptions );
 
@@ -111,25 +110,6 @@ public:
 	const CSphString & GetErrorMessage() const;
 	EHTTP_STATUS GetErrorCode() const;
 };
-
-struct HttpProcessResult_t
-{
-	EHTTP_ENDPOINT m_eEndpoint { EHTTP_ENDPOINT::TOTAL };
-	EHTTP_STATUS m_eReplyHttpCode = EHTTP_STATUS::_200;
-	
-	bool m_bOk { false };
-	bool m_bSkipBuddy { false }; // keep daemon-owned results out of Buddy fallback
-
-	CSphString m_sError;
-};
-
-HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed );
-
-namespace bson {
-class Bson_c;
-}
-
-void ConvertJsonDataset ( const JsonObj_c & tRoot, const char * sStmt, RowBuffer_i & tOut );
 
 using SplitAction_fn = std::function<void(const char *, int)>;
 void SplitNdJson ( Str_t sBody, SplitAction_fn && fnAction);

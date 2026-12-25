@@ -26,7 +26,6 @@ EXPECTED: Admin sees usage rows for all users and empty placeholder usage values
 MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "SHOW USAGE;" | grep "username:" | sort | uniq
 ––– output –––
 #!/\s*username:\s*admin\s*$/!#
-#!/\s*username:\s*system\.buddy\s*$/!#
 #!/\s*username:\s*usageuser\s*$/!#
 ––– input –––
 MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "SHOW USAGE;" | grep -E "queries_per_min:|queries_per_day:|last_login:" | sort | uniq

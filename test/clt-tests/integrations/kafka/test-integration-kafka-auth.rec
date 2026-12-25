@@ -1,12 +1,12 @@
 # This test validates Queue plugin resources under authentication.
 #
 # It covers:
-# - authenticated Manticore startup with Buddy
+# - authenticated Manticore startup
 # - Kafka source and materialized-view CRUD
 # - full Kafka -> buffer -> materialized-view -> destination processing
 # - source/<name> and mva/<name> grants morphing to plugin resource tables
 # - read-only and writer users with different permissions
-# - DROP SOURCE succeeds without direct grants on system.buffer_* because buffer-table work is internal Buddy work
+# - DROP SOURCE succeeds without direct grants on system.buffer_* because buffer-table work is internal work of the daemon
 
 ––– block: ../../base/dind/init –––
 ––– comment –––
@@ -40,11 +40,11 @@ echo 'Auth configured'"
 ––– output –––
 Auth configured
 ––– comment –––
-Start authenticated searchd and wait for Buddy
+Start authenticated searchd
 ––– input –––
-docker exec manticore bash -lc "rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd --logdebugvv > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi"
+docker exec manticore bash -lc "rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd --logdebugvv > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi"
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– block: ../../base/start-kafka-kraft –––
 ––– input –––
 docker exec kafka /opt/kafka/bin/kafka-topics.sh --create --topic my-data --partitions 4 --bootstrap-server localhost:9092 2>&1 | grep -o 'Created topic my-data\.' | head -n 1
@@ -81,7 +81,7 @@ docker exec manticore bash -lc "MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -N 
 ––– comment –––
 Verify full Kafka processing
 ––– input –––
-timeout 60 bash -c 'docker exec manticore bash -c "tail -f /var/log/manticore/searchd.log" | grep -m2 "REPLACE%20INTO%20destination_kafka_auth" > /dev/null' & GREP_PID=$!; sleep 2; docker exec kafka bash /import.sh; wait $GREP_PID && echo "Data processing completed." || echo "Data processing failed."
+docker exec kafka bash /import.sh; timeout 60 bash -c 'until docker exec manticore bash -lc "MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -N -e \"SELECT COUNT(*) FROM destination_kafka_auth\"" | grep -qw 57; do sleep 0.5; done' && echo "Data processing completed." || echo "Data processing failed."
 ––– output –––
 Data processing completed.
 ––– input –––

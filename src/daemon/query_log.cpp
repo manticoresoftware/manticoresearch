@@ -782,7 +782,7 @@ void LogQuery ( const CSphQuery & q, const CSphQuery & tJoinOptions, const CSphQ
 {
 	if ( g_iQueryLogMinMs > 0 && tMeta.GetQueryTimeMs() < g_iQueryLogMinMs )
 		return;
-	// should not log query from buddy in the info but only in debug and more verbose
+	// queries the daemon sends on its own behalf show up only in debug and more verbose levels
 	bool bNoLogQuery = ((q.m_uDebugFlags & QUERY_DEBUG_NO_LOG) == QUERY_DEBUG_NO_LOG);
 	if ( bNoLogQuery && g_eLogLevel == SPH_LOG_INFO )
 		return;
@@ -821,40 +821,6 @@ void LogSphinxqlError ( const Str_t & sStmt, const Str_t & sError )
 	tBuf << " */ ";
 	tBuf.AppendEscaped ( sShown.first, EscBld::eFixupSpace, sShown.second );
 	tBuf << " # error=" << sError << '\n';
-
-	WriteQuery ( tBuf );
-}
-
-
-void LogBuddyQuery ( Str_t sQuery, BuddyQuery_e tType )
-{
-	if ( g_eLogFormat != LOG_FORMAT::SPHINXQL || g_iQueryLogFile < 0 || IsEmpty ( sQuery ) )
-		return;
-
-	const auto & tMeta = session::GetClientSession()->m_tLastMeta;
-
-	QuotationEscapedBuilder tBuf;
-
-	// real = elapsed wall-clock; wall = internal query wall-time metric used by query logging.
-	// In distributed/multi-source queries, wall and real may differ.
-	int iQueryTime = tMeta.GetQueryTimeMs();
-	int iRealTime = tMeta.GetRealQueryTimeMs();
-
-	tBuf << "/* ";
-	FormatTimeConnClient ( tBuf );
-	tBuf << " real " << FixedFrac ( iRealTime ) << " wall " << FixedFrac ( iQueryTime );
-
-	if ( tMeta.m_iMultiplier > 1 )
-		tBuf << " x" << tMeta.m_iMultiplier;
-	tBuf << " found " << tMeta.m_iTotalMatches << " */ ";
-
-	if ( tType == BuddyQuery_e::HTTP )
-		tBuf << "/* ";
-	tBuf.AppendEscaped ( sQuery.first, EscBld::eFixupSpace, sQuery.second );
-	if ( tType == BuddyQuery_e::HTTP )
-		tBuf << " */";
-
-	tBuf << ";\n";
 
 	WriteQuery ( tBuf );
 }
@@ -943,9 +909,6 @@ void LogSphinxqlClause ( Str_t sQuery, int iRealTime )
 {
 	if ( g_iQueryLogFile < 0 || g_eLogFormat != LOG_FORMAT::SPHINXQL || !IsFilled ( sQuery ) )
 		return;
-	if ( session::IsQueryLogDisabled() && g_eLogLevel == SPH_LOG_INFO )
-		return;
-
 	StringBuilder_c tBuf;
 	tBuf << "/* ";
 	FormatTimeConnClient ( tBuf );

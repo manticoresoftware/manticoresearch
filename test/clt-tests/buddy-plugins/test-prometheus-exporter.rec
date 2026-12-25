@@ -5,7 +5,7 @@ While the exporter may include additional custom metrics, all metrics based on S
 ––– input –––
 export SEARCHD_FLAGS="--iostats --cpustats"
 ––– output –––
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 curl -s 0:9308/metrics > /tmp/exporter_unfiltered_output.txt
 ––– output –––

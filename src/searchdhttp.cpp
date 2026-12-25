@@ -24,7 +24,6 @@
 #include "networking_daemon.h"
 #include "client_session.h"
 #include "tracer.h"
-#include "searchdbuddy.h"
 #include "compressed_http.h"
 #include "daemon/chat.h"
 #include "daemon/cli_table.h"
@@ -87,30 +86,6 @@ int HttpGetStatusCodes ( EHTTP_STATUS eStatus ) noexcept
 	default: return 503;
 	};
 };
-
-EHTTP_STATUS HttpGetStatusCodes ( int iStatus ) noexcept
-{
-	switch ( iStatus )
-	{
-	case 100: return EHTTP_STATUS::_100;
-	case 200: return EHTTP_STATUS::_200;
-	case 206: return EHTTP_STATUS::_206;
-	case 400: return EHTTP_STATUS::_400;
-	case 401: return EHTTP_STATUS::_401;
-	case 403: return EHTTP_STATUS::_403;
-	case 404: return EHTTP_STATUS::_404;
-	case 405: return EHTTP_STATUS::_405;
-	case 409: return EHTTP_STATUS::_409;
-	case 413: return EHTTP_STATUS::_413;
-	case 415: return EHTTP_STATUS::_415;
-	case 500: return EHTTP_STATUS::_500;
-	case 501: return EHTTP_STATUS::_501;
-	case 503: return EHTTP_STATUS::_503;
-	case 526: return EHTTP_STATUS::_526;
-
-	default: return EHTTP_STATUS::_503;
-	};
-}
 
 inline constexpr const char* HttpGetStatusName ( EHTTP_STATUS eStatus ) noexcept
 {
@@ -601,11 +576,6 @@ bool HttpRequestParser_c::KeepAlive() const
 const char* HttpRequestParser_c::Error() const
 {
 	return m_szError;
-}
-
-bool HttpRequestParser_c::IsBuddyQuery () const
-{
-	return ::IsBuddyQuery ( m_hOptions );
 }
 
 inline int Char2Hex ( BYTE uChar )
@@ -1274,9 +1244,6 @@ public:
 		if ( !pQueryParser )
 			return m_eHttpCode==EHTTP_STATUS::_200; // there is no query to run: it is either refused or already answered
 
-		if ( IsBuddyQuery ( m_tOptions ) )
-			m_tParsed.m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
-
 		CSphString sError;
 		auto tHandler = CreateMsearchHandler ( std::move ( pQueryParser ), m_eQueryType, m_tParsed, sError );
 		if ( !sError.IsEmpty() )
@@ -1318,8 +1285,7 @@ public:
 			const auto & tMeta = tHandler.m_dAggrResults[i];
 			auto uMatches = tMeta.m_dResults.IsEmpty() ? 0 : tMeta.m_dResults.First().m_dMatches.GetLength();
 
-			if ( !session::GetBuddy() )
-				gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tMeta.GetQueryTimeUs() );
+			gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tMeta.GetQueryTimeUs() );
 		}
 
 		CSphString sResult = EncodeResult ( tHandler.m_dAggrResults, bNeedProfile ? &tProfile : nullptr );
@@ -1388,11 +1354,9 @@ protected:
 		// The text goes there unparsed, as the parser masks the api_key in it
 		if ( IsChatStatement ( FromStr ( *pRawQl ) ) )
 		{
-			SkipBuddyForChat();
 			ReplyAsRawSql ( FromStr ( *pRawQl ) );
 			return nullptr;
 		}
-
 		if ( !sphParseSqlQuery ( FromStr ( *pRawQl ), m_dStmt, m_sError, SPH_COLLATION_DEFAULT ) )
 		{
 			ReportError ( EHTTP_STATUS::_400 );
@@ -1472,30 +1436,6 @@ static const char * GetMysqlTypeName ( MysqlColumnType_e eType )
 		case MYSQL_COL_STRING:		return "string";
 		default: return "unknown";
 	};
-}
-
-static MysqlColumnType_e GetMysqlTypeByName ( const CSphString& sType )
-{
-	if ( sType=="decimal")
-		return MYSQL_COL_DECIMAL;
-
-	if ( sType == "long" )
-		return MYSQL_COL_LONG;
-
-	if ( sType == "bool" )
-		return MYSQL_COL_LONG;
-
-	if ( sType == "float" )
-		return MYSQL_COL_FLOAT;
-
-	if ( sType == "double" )
-		return MYSQL_COL_DOUBLE;
-
-	if ( sType == "long long" )
-		return MYSQL_COL_LONGLONG;
-
-	assert ( (sType == "string" || sType == "multi" || sType == "json") && "Unknown column");
-	return MYSQL_COL_STRING;
 }
 
 JsonEscapedBuilder& operator<< ( JsonEscapedBuilder& tOut, MysqlColumnType_e eType )
@@ -1755,142 +1695,6 @@ private:
 }]
  */
 
-inline static void PutAnyValAsString ( RowBuffer_i & tOut, const JsonObj_c& tDataCol ) noexcept
-{
-	if ( tDataCol.IsInt () )
-		tOut.PutNumAsString ( tDataCol.IntVal() );
-	else if ( tDataCol.IsDbl () )
-		tOut.PutDoubleAsString ( tDataCol.DblVal() );
-	else if ( tDataCol.IsBool () )
-		tOut.PutString ( tDataCol.BoolVal() ? "true" : "false" );
-	else
-		tOut.PutString ( tDataCol.StrVal() );
-}
-
-inline static int64_t NumberAsInt ( const JsonObj_c& tDataCol ) noexcept
-{
-	if ( tDataCol.IsInt () )
-		return tDataCol.IntVal();
-	if ( tDataCol.IsDbl () )
-		return (int64_t)tDataCol.DblVal();
-	assert (false && "Wrong value");
-	return 0;
-}
-
-inline static double NumberAsDouble ( const JsonObj_c& tDataCol ) noexcept
-{
-	if ( tDataCol.IsInt () )
-		return (double)tDataCol.IntVal();
-	if ( tDataCol.IsDbl () )
-		return tDataCol.DblVal();
-	assert (false && "Wrong value");
-	return 0.0;
-}
-
-
-void ConvertJsonDataset ( const JsonObj_c & tRoot, const char * sStmt, RowBuffer_i & tOut )
-{
-	assert ( tRoot.IsArray() );
-
-	int iItem = 0;
-	int iItemsCount = tRoot.Size();
-	CSphString sParseError;
-
-	for ( const auto & tItem : tRoot )
-	{
-		int iTotal = 0;
-		CSphString sError, sWarning;
-
-		if ( !tItem.FetchIntItem ( iTotal, "total", sParseError, true ) )
-		{
-			tOut.Error ( sParseError.cstr() );
-			break;
-		}
-		if ( !tItem.FetchStrItem ( sError, "error", sParseError, true ) )
-		{
-			tOut.Error ( sParseError.cstr() );
-			break;
-		}
-		if ( !tItem.FetchStrItem ( sWarning, "warning", sParseError, true ) )
-		{
-			tOut.Error ( sParseError.cstr() );
-			break;
-		}
-
-		if ( !sError.IsEmpty() )
-		{
-			LogSphinxqlError ( sStmt, FromStr ( sError ) );
-			session::GetClientSession()->m_sError = sError;
-			session::GetClientSession()->m_tLastMeta.m_sError = sError;
-			tOut.Error ( sError.cstr() );
-			break;
-		}
-		if ( !iItem ) // only zero result set sets meta
-		{
-			session::GetClientSession()->m_tLastMeta.m_iTotalMatches = iTotal;
-			session::GetClientSession()->m_tLastMeta.m_sWarning = sWarning;
-		}
-
-		using ColType_t = std::pair<CSphString, MysqlColumnType_e>;
-		CSphVector<ColType_t> dSqlColumns;
-		assert ( tItem.IsObj() );
-		JsonObj_c tColumnsNode = tItem.GetArrayItem ( "columns", sParseError, true );
-		for ( const auto & tColumnNode : tColumnsNode )
-		{
-			assert ( tColumnNode.IsObj() ); // like {"id":{"type":"long long"}}
-			for ( const auto & tColumn : tColumnNode )
-			{
-				CSphString sType;
-				if ( !tColumn.FetchStrItem ( sType, "type", sParseError, false ) )
-					return;
-				auto eType = GetMysqlTypeByName ( sType );
-				dSqlColumns.Add ( { tColumn.Name(), eType } );
-			}
-		}
-
-
-		// fill headers
-		if ( !dSqlColumns.IsEmpty() )
-		{
-			tOut.HeadBegin ();
-			dSqlColumns.for_each ( [&] ( const auto& tColumn ) { tOut.HeadColumn ( tColumn.first.cstr(), tColumn.second ); } );
-			tOut.HeadEnd();
-		} else
-		{
-			// just simple OK reply without table
-			tOut.Ok ( iTotal, ( sWarning.IsEmpty() ? 0 : 1 ) );
-			break;
-		}
-
-		JsonObj_c tDataNodes = tItem.GetItem ( "data" );
-		for ( const auto & tDataRow : tDataNodes )
-		{
-			assert ( tDataRow.IsObj() ); // like {"id":2,"proto":"http","state":"query","host":"127.0.0.1:50787","connid":9,"killed":"0","last cmd":"select"}
-			int iCol = 0;
-			for ( const auto & tDataCol : tDataRow )
-			{
-				assert ( iCol < dSqlColumns.GetLength() );
-				if ( tDataCol.IsNull() )
-					tOut.PutNULL();
-				else
-					switch ( dSqlColumns[iCol].second ) {
-						case MYSQL_COL_LONG : tOut.PutDWORD (NumberAsInt(tDataCol)); break;
-						case MYSQL_COL_LONGLONG : tOut.PutInt64 (NumberAsInt(tDataCol)); break;
-						case MYSQL_COL_FLOAT : tOut.PutFloat (NumberAsDouble(tDataCol)); break;
-						case MYSQL_COL_DOUBLE : tOut.PutDouble (NumberAsDouble(tDataCol)); break;
-						default: PutAnyValAsString ( tOut, tDataCol );
-					}
-				++iCol;
-			}
-			if ( !tOut.Commit() )
-				return;
-		}
-
-		tOut.Eof ( iItem+1!=iItemsCount, ( sWarning.IsEmpty() ? 0 : 1 ) );
-		iItem++;
-	}
-}
-
 class HttpRawSqlHandler_c final: public HttpHandler_c, public HttpOptionTrait_t
 {
 	Str_t m_sQuery;
@@ -1910,9 +1714,6 @@ public:
 			ReportError ( "query missing", EHTTP_STATUS::_400 );
 			return false;
 		}
-
-		if ( IsBuddyQuery ( m_tOptions ) )
-			session::SetQueryDisableLog();
 
 		if ( m_bCliTable )
 			return ReplyCliTable();
@@ -2032,7 +1833,6 @@ private:
 	// {"chat":{...}} is CALL CHAT and is answered as /sql?mode=raw answers it
 	bool ReplyChat ( const JsonObj_c & tChat )
 	{
-		SkipBuddyForChat();
 		CSphVector<SqlStmt_t> dStmt;
 		SqlStmt_t & tStmt = dStmt.Add();
 		if ( !ParseChatRequest ( tChat, tStmt, m_sError ) )
@@ -3207,7 +3007,7 @@ bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth )
 	return false;
 }
 
-HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed )
+static bool ProcessHttpQuery ( CharStream_c & tSource, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed )
 {
 	TRACE_CONN ( "conn", "ProcessHttpQuery" );
 	auto & tCrashQuery = GlobalCrashQueryGetRef();
@@ -3215,59 +3015,55 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 	tCrashQuery.m_dQuery = {};
 	tCrashQuery.m_dIndex = {};
 
-	HttpProcessResult_t tRes;
-
 	const CSphString * pEndpoint = hOptions ( "endpoint" );
 	if ( !pEndpoint )
 	{
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_400;
-		tRes.m_sError = "missing HTTP endpoint";
-		tRes.m_bSkipBuddy = true;
-		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
-		return tRes;
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_400, "missing HTTP endpoint" );
+		return false;
 	}
 	const CSphString & sEndpoint = *pEndpoint;
-	tRes.m_eEndpoint = StrToHttpEndpoint ( sEndpoint );
-	if ( IsLogManagementEnabled() && tRes.m_eEndpoint==EHTTP_ENDPOINT::TOTAL && sEndpoint.Ends ( "/_bulk" ) )
-		tRes.m_eEndpoint = EHTTP_ENDPOINT::ES_BULK;
+	EHTTP_ENDPOINT eEndpoint = StrToHttpEndpoint ( sEndpoint );
+	if ( IsLogManagementEnabled() && eEndpoint==EHTTP_ENDPOINT::TOTAL && sEndpoint.Ends ( "/_bulk" ) )
+		eEndpoint = EHTTP_ENDPOINT::ES_BULK;
 	CSphString sUser;
-	if ( !bSkipAuth && !CheckAuth ( hOptions, tRes, dResult, sUser ) )
-		return tRes;
+	if ( !bSkipAuth && !CheckAuth ( hOptions, dResult, sUser ) )
+		return false;
 
 	// should set client user to pass it further into distributed index
 	session::SetUser ( sUser );
-	session::GetClientSession()->m_bSkipBuddy = false; // the connection may be reused
 
 	// Keeps the decoded /bulk blob stream alive while the handler reads it.
 	std::unique_ptr<CharStream_c> pDecodedSource;
-	std::unique_ptr<HttpHandler_c> pHandler = CreateHttpHandler ( tRes.m_eEndpoint, tSource, sSrcQuery, hOptions, eRequestType, bCompressed, pDecodedSource );
+	Str_t sQuery;
+	std::unique_ptr<HttpHandler_c> pHandler = CreateHttpHandler ( eEndpoint, tSource, sQuery, hOptions, eRequestType, bCompressed, pDecodedSource );
 	if ( !pHandler )
 	{
-		if ( tRes.m_eEndpoint == EHTTP_ENDPOINT::INDEX )
+		if ( eEndpoint == EHTTP_ENDPOINT::INDEX )
 		{
 			HttpHandlerIndexPage ( dResult );
+			return false;
+		}
+
+		DumpHttp ( eRequestType, sEndpoint, tSource.ReadAll() );
+		EHTTP_STATUS eStatus = EHTTP_STATUS::_501;
+		CSphString sError;
+		if ( tSource.GetError() )
+		{
+			sError = tSource.GetErrorMessage();
+			if ( sError.Begins ( "length out of bounds" ) )
+				eStatus = EHTTP_STATUS::_413;
+			else
+				eStatus = tSource.GetErrorCode();
 		} else
 		{
-			DumpHttp ( eRequestType, sEndpoint, tSource.ReadAll() );
-			tRes.m_eReplyHttpCode = EHTTP_STATUS::_501;
-			if ( tSource.GetError() )
-			{
-				tRes.m_sError = tSource.GetErrorMessage();
-				if ( tRes.m_sError.Begins ( "length out of bounds" ) )
-					tRes.m_eReplyHttpCode = EHTTP_STATUS::_413;
-				else
-					tRes.m_eReplyHttpCode = tSource.GetErrorCode();
-			} else
-			{
-				tRes.m_sError.SetSprintf ( "/%s - unsupported endpoint", sEndpoint.cstr() );
-			}
-			sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
+			sError.SetSprintf ( "/%s - unsupported endpoint", sEndpoint.cstr() );
 		}
-		return tRes;
+		sphHttpErrorReply ( dResult, eStatus, sError.cstr() );
+		return false;
 	}
 	pHandler->SetErrorFormat ( bNeedHttpResponse );
 	const bool bJsonEndpoint = [&] {
-		switch ( tRes.m_eEndpoint )
+		switch ( eEndpoint )
 		{
 		case EHTTP_ENDPOINT::INDEX:
 		case EHTTP_ENDPOINT::SQL:
@@ -3281,29 +3077,22 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 		}
 	} ();
 
-	if ( tRes.m_eEndpoint==EHTTP_ENDPOINT::TOTAL && IsJsonNestedTooDeep ( sSrcQuery, MAX_JSON_NESTING ) )
+	if ( eEndpoint==EHTTP_ENDPOINT::TOTAL && IsJsonNestedTooDeep ( sQuery, MAX_JSON_NESTING ) )
 	{
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_400;
-		tRes.m_sError.SetSprintf ( "request body is nested deeper than %d levels", MAX_JSON_NESTING );
-		tRes.m_bSkipBuddy = true;
-		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
-		return tRes;
+		CSphString sError;
+		sError.SetSprintf ( "request body is nested deeper than %d levels", MAX_JSON_NESTING );
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_400, sError.cstr() );
+		return false;
 	}
 
 	// cJSON limits nesting to 1000 levels, so JSON handlers use a 1 MiB stack.
 	// Revisit this size if the parser or its nesting limit changes.
 	const int iStackForCjson = 1024 * 1024;
 	const int iRequiredStack = bJsonEndpoint ? ((iStackForCjson>Threads::DEFAULT_CORO_STACK_SIZE)?iStackForCjson:-1):-1;
-	tRes.m_bOk = Threads::Coro::ContinueBool ( iRequiredStack, [&pHandler] { return pHandler->Process(); } );
-	tRes.m_sError = pHandler->GetError();
-	tRes.m_eReplyHttpCode = pHandler->GetStatusCode();
-	// error with status code 403 Forbidden should not route into buddy
-	// bulk can not be procesed by buddy due to buddy unsupported Transfer-Encoding: chunked
-	tRes.m_bSkipBuddy = ( tRes.m_eReplyHttpCode==EHTTP_STATUS::_403 || tRes.m_eEndpoint==EHTTP_ENDPOINT::JSON_BULK
-		|| session::GetClientSession()->m_bSkipBuddy );
+	const bool bOk = Threads::Coro::ContinueBool ( iRequiredStack, [&pHandler] { return pHandler->Process(); } );
 	dResult = std::move ( pHandler->GetResult() );
 
-	return tRes;
+	return bOk;
 }
 
 /// json command over API
@@ -3312,10 +3101,8 @@ void ProcessHttpJsonQuery ( const CSphString & sQuery, OptionsHash_t & hOptions,
 	http_method eReqType = HTTP_POST;
 
 	BlobStream_c tQuery ( sQuery );
-	Str_t sSrcQuery;
 	// no need to issue authentification as it checked at the API interface
-	HttpProcessResult_t tRes = ProcessHttpQuery ( tQuery, sSrcQuery, hOptions, dResult, false, eReqType, true, false );
-	ProcessHttpQueryBuddy ( tRes, sSrcQuery, hOptions, dResult, false, eReqType );
+	ProcessHttpQuery ( tQuery, hOptions, dResult, false, eReqType, true, false );
 }
 
 static bool IsCompressed ( const OptionsHash_t & hOptions )
@@ -3344,36 +3131,26 @@ bool HttpRequestParser_c::ProcessClientHttp ( AsyncNetInputBuffer_c& tIn, CSphVe
 		pSource = std::make_unique<RawSocketStream_c> ( &tIn, iFullLength, bCompressed );
 	}
 
-	EHTTP_ENDPOINT eEndpoint = StrToHttpEndpoint ( m_sEndpoint );
-	if ( IsLogManagementEnabled() && eEndpoint==EHTTP_ENDPOINT::TOTAL && m_sEndpoint.Ends ( "_bulk" ) )
-		eEndpoint = EHTTP_ENDPOINT::ES_BULK;
-
-	HttpProcessResult_t tRes;
-	tRes.m_eEndpoint = eEndpoint;
-	Str_t sSrcQuery;
-
 	if ( bCompressed && !HasGzip() )
 	{
 		// 14.11 Content-Encoding
 		// If the content-coding of an entity in a request message is not acceptable to the origin server, the server SHOULD respond with a status code of 415 (Unsupported Media Type)
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_415;
-		tRes.m_bOk = false;
-		tRes.m_sError = "gzip error: unpack is not supported, rebuild with zlib";
-		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
-
-	} else if ( bCompressed && ( m_tParser.flags & F_CHUNKED ) )
-	{
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_415;
-		tRes.m_bOk = false;
-		tRes.m_sError = "can not process chunked transfer-coding along with gzip";
-		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
-
-	} else
-	{
-		tRes = ProcessHttpQuery ( *pSource, sSrcQuery, m_hOptions, dResult, true, m_eType, false, bCompressed );
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_415, "gzip error: unpack is not supported, rebuild with zlib" );
+		return false;
 	}
 
-	return ProcessHttpQueryBuddy ( tRes, sSrcQuery, m_hOptions, dResult, true, m_eType );
+	if ( bCompressed && ( m_tParser.flags & F_CHUNKED ) )
+	{
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_415, "can not process chunked transfer-coding along with gzip" );
+		return false;
+	}
+
+	if ( ProcessHttpQuery ( *pSource, m_hOptions, dResult, true, m_eType, false, bCompressed ) )
+		return true;
+
+	// after a failure the connection stays only if nothing of this request is left unread:
+	// the next request would otherwise start in the middle of this one
+	return pSource->Eof() && pSource->BodyComplete() && !pSource->GetError();
 }
 
 void sphHttpErrorReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, const char * szError )
@@ -4342,7 +4119,7 @@ bool HttpHandlerEsBulk_c::Process()
 	tRoot.AddInt ( "took", 1 ); // FIXME!!! add delta
 	BuildReply ( tRoot.AsString(), EHTTP_STATUS::_200 );
 
-	// Restore NDJSON separators for Buddy after the in-place parsing, without replacing the HTTP 200 reply.
+	// log the failed request without replacing the HTTP 200 reply
 	if ( !bOk )
 		ReportLogError ( "failed to commit", HttpErrorType_e::Unknown, EHTTP_STATUS::_400, true );
 

@@ -81,8 +81,6 @@ public:
 	bool m_bShardPhysicalUpdate = false;
 	StrVec_t m_dLockedTables;
 	PreparedStatements m_dPreparedStatements;
-	bool m_bAuthErrorSkipBuddy = false;
-	bool m_bSkipBuddy = false;	// the request is answered by the daemon alone
 
 public:
 	NONCOPYMOVABLE ( ClientSession_c );

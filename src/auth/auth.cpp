@@ -31,9 +31,6 @@ static int g_iAuthPasswordMinLength = 8;
 /////////////////////////////////////////////////////////////////////////////
 /// auth load
 
-static void AddBuddyToken ( const AuthUserCred_t * pSrcBuddy, AuthUsers_t & tDst );
-static bool MakeBuddyToken ( AuthUsers_t & tAuth, CSphString & sError );
-
 void AuthConfigure ( const CSphConfigSection & hSearchd )
 {
 	g_ePasswordPolicy = ParsePasswordPolicy ( hSearchd );
@@ -57,9 +54,6 @@ void AuthConfigure ( const CSphConfigSection & hSearchd )
 
 	AuthUsersMutablePtr_t tAuth = ReadAuthFile ( g_sAuthFile, sError );
 	if ( !tAuth )
-		sphFatal ( "%s", sError.cstr() );
-
-	if ( !MakeBuddyToken ( *tAuth.get(), sError ) )
 		sphFatal ( "%s", sError.cstr() );
 
 	tAuth->m_bEnabled = true;
@@ -127,8 +121,6 @@ bool AuthReload ( CSphString & sError )
 
 	{
 		ScopedMutex_t tLock ( g_tAuthLock );
-		const AuthUserCred_t * pSrcBuddy = g_tAuth->m_hUserToken ( GetAuthBuddyName() );
-		AddBuddyToken ( pSrcBuddy, *tAuth );
 		tAuth->m_bEnabled = true;
 		g_tAuth = std::move ( tAuth );
 	}
@@ -137,61 +129,6 @@ bool AuthReload ( CSphString & sError )
 	AuthLog().Reload ( AuthLogGetSessionCtx(), CSphString() );
 
 	return true;
-}
-
-bool MakeBuddyToken ( AuthUsers_t & tAuth, CSphString & sError )
-{
-	AuthUserCred_t & tEntry = tAuth.m_hUserToken.AddUnique ( GetAuthBuddyName() );
-
-	// username
-	tEntry.m_sUser = GetAuthBuddyName();
-
-	// salt
-	tEntry.m_dSalt.Reset ( HASH20_SIZE );
-	if ( !MakeRandBuf ( tEntry.m_dSalt, sError ) )
-		return false;
-
-	// mysql sha1
-	VecTraits_T<BYTE> dSha1 ( tEntry.m_tPwdSha1.data(), tEntry.m_tPwdSha1.size() );
-	if ( !MakeRandBuf ( dSha1, sError ) )
-		return false;
-
-	// sha256
-	tEntry.m_dPwdSha256.Reset ( HASH256_SIZE );
-	if ( !MakeRandBuf ( tEntry.m_dPwdSha256, sError ) )
-		return false;
-
-	// add admin perms
-	UserPerms_t & dPerms = tAuth.m_hUserPerms.AddUnique ( GetAuthBuddyName() );
-	for ( int i=0; i<(int)AuthAction_e::UNKNOWN; i++ )
-	{
-		UserPerm_t tPerm;
-		tPerm.m_eAction = (AuthAction_e)i;
-		tPerm.m_bAllow = true;
-		tPerm.SetTarget ( "*" );
-		dPerms.Add ( tPerm );
-	}
-
-	return true;
-}
-
-void AddBuddyToken ( const AuthUserCred_t * pSrcBuddy, AuthUsers_t & tAuth )
-{
-	if ( !pSrcBuddy )
-		return;
-
-	tAuth.m_hUserToken.Add ( *pSrcBuddy, pSrcBuddy->m_sUser );
-	if ( !tAuth.m_hUserPerms.Exists ( pSrcBuddy->m_sUser ) )
-	{
-		UserPerms_t & tPerms = tAuth.m_hUserPerms.AddUnique ( pSrcBuddy->m_sUser );
-		for ( int iAction=0; iAction<(int)AuthAction_e::UNKNOWN; iAction++ )
-		{
-			UserPerm_t & tPerm = tPerms.Add();
-			tPerm.m_eAction = (AuthAction_e)iAction;
-			tPerm.m_bAllow = true;
-			tPerm.SetTarget ( "*" );
-		};
-	}
 }
 
 class DynamicAuthIndex_c : public GenericTableIndex_c
@@ -911,6 +848,12 @@ static bool ApplyUser ( const SqlStmt_t & tStmt, bool bReplace, MemoryWriter_c &
 		return false;
 	}
 
+	if ( IsRemovedAuthUser ( tUser.m_sUser ) )
+	{
+		sError.SetSprintf ( "user '%s' can not be created: the name is reserved", tUser.m_sUser.cstr() );
+		return false;
+	}
+
 	auto * pCurUser = tAuthValidate->m_hUserToken ( tUser.m_sUser );
 	if ( pCurUser && !bReplace )
 	{
@@ -1248,9 +1191,6 @@ bool ChangeAuth ( char * sSrc, const CSphString & sClusterName, const CSphString
 	}
 
 	AuthUsersPtr_t pCurAuth = GetAuth();
-	const AuthUserCred_t * pSrcBuddy = pCurAuth->m_hUserToken ( GetAuthBuddyName() );
-	AddBuddyToken ( pSrcBuddy, *tAuth );
-
 	bool bOk = SaveAuth ( std::move( tAuth ), sError );
 	if ( bOk )
 	{
@@ -1314,7 +1254,7 @@ static bool CreateBearerToken ( const CSphString & sUser, CSphString & sToken, C
 	DeleteUser ( tNewUsers, sUser, false );
 	AddUser ( tNewUser, tNewUsers );
 
-	// FIXMEE!!! save only via replicate, bot not for the buddy user
+	// FIXMEE!!! save only via replicate
 	if ( !SaveAuth ( std::move ( tNewUsers ), sError ) )
 	{
 		AuthLog().ActionFailed ( AuthLogGetSessionCtx(), ( "bearer token" ), sUser, sError );
@@ -1393,11 +1333,6 @@ bool UserCreateToken ( const CSphString & sTargetUser, CSphString & sToken, CSph
 bool CreateSessionToken ( CSphString & sToken, CSphString & sError )
 {
 	return CreateBearerToken ( session::GetUser(), sToken, sError );
-}
-
-bool CreateBuddyToken ( CSphString & sToken, CSphString & sError )
-{
-	return CreateBearerToken ( GetAuthBuddyName(), sToken, sError );
 }
 
 static SqlInsert_t MakeAuthInsertStringVal ( const CSphString & sValue )

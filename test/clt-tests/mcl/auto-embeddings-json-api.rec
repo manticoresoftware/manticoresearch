@@ -1,8 +1,8 @@
 Test auto-embeddings functionality via JSON API
 
 ––– comment –––
-Start Manticore Search with buddy
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search
+––– block: ../base/start-searchd –––
 ––– comment –––
 Install jq for JSON parsing
 ––– input –––

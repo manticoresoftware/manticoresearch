@@ -342,6 +342,9 @@ int AuthBootstrap ( const CSphConfigSection & hSearchd, const CSphString & sConf
 	if ( !bOk )
 		sphFatal ( "failed to read bootstrap credentials: %s", sError.cstr() );
 
+	if ( IsRemovedAuthUser ( sLogin ) )
+		sphFatal ( "user '%s' can not be created: the name is reserved", sLogin.cstr() );
+
 	AuthUserCred_t tEntry;
 	// username
 	tEntry.m_sUser = sLogin;

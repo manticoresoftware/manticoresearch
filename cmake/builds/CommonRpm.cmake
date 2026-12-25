@@ -53,7 +53,6 @@ set ( CPACK_GENERATOR RPM )
 # Parse version dependencies from file and assign it to vars
 include( builds/VersionDeps )
 set ( DEP_TZDATA_VERSION "${TZDATA_VERNUM}_${TZDATA_VERDATE}.${TZDATA_VERHASH}" )
-set ( DEP_BUDDY_VERSION "${BUDDY_VERNUM}_${BUDDY_VERDATE}.${BUDDY_VERHASH}" )
 set ( DEP_BACKUP_VERSION "${BACKUP_VERNUM}_${BACKUP_VERDATE}.${BACKUP_VERHASH}" )
 
 set ( CPACK_COMPONENTS_GROUPING IGNORE )
@@ -95,9 +94,10 @@ set ( CPACK_RPM_COMMON_PACKAGE_ARCHITECTURE noarch )
 set ( CPACK_RPM_COMMON_PACKAGE_CONFLICTS "sphinx" )
 
 set ( CPACK_RPM_META_PACKAGE_NAME "manticore" )
-set ( CPACK_RPM_META_PACKAGE_REQUIRES "manticore-server = ${MYVER}, manticore-tools = ${MYVER}, manticore-devel = ${MYVER}, manticore-icudata, manticore-buddy => ${DEP_BUDDY_VERSION}, manticore-buddy < ${BUDDY_VERNUM_MAX}" )
+set ( CPACK_RPM_META_PACKAGE_REQUIRES "manticore-server = ${MYVER}, manticore-tools = ${MYVER}, manticore-devel = ${MYVER}, manticore-icudata" )
 set ( CPACK_RPM_META_PACKAGE_CONFLICTS "sphinx" )
-set ( CPACK_RPM_META_PACKAGE_OBSOLETES "manticore-all" )
+# manticore-buddy was a helper package whose features are now in searchd: the upgrade removes it
+set ( CPACK_RPM_META_PACKAGE_OBSOLETES "manticore-all, manticore-buddy" )
 set ( CPACK_RPM_META_BUILD_SOURCE_DIRS_PREFIX OFF )
 
 set ( CPACK_RPM_CONVERTER_PACKAGE_NAME "manticore-converter" )

@@ -26,7 +26,6 @@ mysql> SHOW VERSION;
 | Secondary  | secondary 8.1.0 e1522a2@25100213    |
 | Knn        | knn 8.1.0 e1522a2@25100213          |
 | Embeddings | embeddings 1.0.1                    |
-| Buddy      | buddy v3.35.1+25090418-41d9811f-dev |
 +------------+-------------------------------------+
 ```
 
@@ -39,7 +38,7 @@ POST /sql?mode=raw -d "SHOW VERSION"
 ```JSON
 [
   {
-    "total": 6,
+    "total": 5,
     "error": "",
     "warning": "",
     "columns": [
@@ -74,10 +73,6 @@ POST /sql?mode=raw -d "SHOW VERSION"
       {
         "Component": "Embeddings",
         "Version": "embeddings 1.0.1"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy v3.35.1+25090418-41d9811f-dev"
       }
     ]
   }

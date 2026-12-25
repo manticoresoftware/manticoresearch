@@ -9,7 +9,7 @@
 //
 
 // Conversion of message and view values to the types of columns.
-// A value is taken as text first, as Buddy did, and then read according to the column.
+// A value is taken as text first and then read according to the column.
 
 #include "kafka_source.h"
 

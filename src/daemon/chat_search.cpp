@@ -224,7 +224,7 @@ void SetSearch ( ChatSelect_c & tSelect, const ChatVectorField_t & tField, const
 	tFilter.m_dValues.Uniq();
 }
 
-// values have the type which the reply of /sql?mode=raw gives them: clients parse this JSON, and Buddy made it from that reply
+// values have the type which the reply of /sql?mode=raw gives them: clients parse this JSON
 static void AddSourceValue ( JsonEscapedBuilder & sJson, const CSphColumnInfo & tColumn, const CSphMatch & tMatch )
 {
 	const char * szName = tColumn.m_sName.cstr();

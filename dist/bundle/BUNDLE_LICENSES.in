@@ -50,9 +50,6 @@ refer to each project or to the documentation installed by that component.
 - manticore-backup: GPL-3.0
   https://github.com/manticoresoftware/manticoresearch-backup
 
-- manticore-buddy: GPL-3.0
-  https://github.com/manticoresoftware/manticoresearch-buddy
-
 - manticore-executor: PHP License
   https://github.com/manticoresoftware/executor
   (Not included on Windows.)

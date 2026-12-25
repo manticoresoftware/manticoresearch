@@ -29,7 +29,7 @@ Users ready
 Restart node 2 with the lowest supported local packet limit. Valid cluster
 transfer frames must remain compatible with a donor using the default limit.
 ––– input –––
-stdbuf -oL searchd --stopwait -c /tmp/searchd-with-flexible-ports-auth-2.conf >/dev/null; sed '/^searchd {/a\    max_packet_size = 128K' /tmp/searchd-with-flexible-ports-auth-2.conf > /tmp/searchd-with-flexible-ports-auth-2-small-packet.conf; stdbuf -oL searchd -c /tmp/searchd-with-flexible-ports-auth-2-small-packet.conf >/dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-2/searchd.log); then echo NODE2_RESTARTED; else cat /var/log/manticore-2/searchd.log; exit 1; fi
+stdbuf -oL searchd --stopwait -c /tmp/searchd-with-flexible-ports-auth-2.conf >/dev/null; sed '/^searchd {/a\    max_packet_size = 128K' /tmp/searchd-with-flexible-ports-auth-2.conf > /tmp/searchd-with-flexible-ports-auth-2-small-packet.conf; stdbuf -oL searchd -c /tmp/searchd-with-flexible-ports-auth-2-small-packet.conf >/dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-2/searchd.log); then echo NODE2_RESTARTED; else cat /var/log/manticore-2/searchd.log; exit 1; fi
 ––– output –––
 NODE2_RESTARTED
 ––– comment –––
@@ -114,7 +114,7 @@ bash -c 'for INSTANCE in 1 2; do json=$(tr -d " \n\t" < /var/log/manticore-${INS
 ––– output –––
 CLUSTER_USER_PERSISTED=yes
 ––– input –––
-bash -c 'export INSTANCE=1; stdbuf -oL searchd --stopwait -c /tmp/searchd-with-flexible-ports-auth-${INSTANCE}.conf >/dev/null; : > /var/log/manticore-${INSTANCE}/searchd.log; stdbuf -oL searchd -c /tmp/searchd-with-flexible-ports-auth-${INSTANCE}.conf >/dev/null; if timeout 30 grep -qm1 "\[BUDDY\] started" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NODE1_RESTARTED=yes"; else echo "NODE1_RESTARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
+bash -c 'export INSTANCE=1; stdbuf -oL searchd --stopwait -c /tmp/searchd-with-flexible-ports-auth-${INSTANCE}.conf >/dev/null; : > /var/log/manticore-${INSTANCE}/searchd.log; stdbuf -oL searchd -c /tmp/searchd-with-flexible-ports-auth-${INSTANCE}.conf >/dev/null; if timeout 30 grep -qm1 "accepting connections" <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo "NODE1_RESTARTED=yes"; else echo "NODE1_RESTARTED=no"; cat /var/log/manticore-${INSTANCE}/searchd.log; fi'
 ––– output –––
 NODE1_RESTARTED=yes
 ––– input –––

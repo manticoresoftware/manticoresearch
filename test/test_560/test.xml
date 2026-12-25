@@ -246,7 +246,7 @@ drop table emptyct;
 select id from ct where contains(body, 'NEAR((alpha, beta), 3)') and match('alpha');
 select id from ct where contains(body, 'alpha');
 
-<!-- other statements of MySQL clients which Buddy used to take over after an error -->
+<!-- other statements which MySQL clients send -->
 select quarter(ts) from ct where id=1;
 select DATE_ADD(DATE(ts), INTERVAL HOUR(ts) HOUR) as h from ct where id=1;
 select version() from ct limit 0;

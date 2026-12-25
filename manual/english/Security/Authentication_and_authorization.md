@@ -255,7 +255,7 @@ The [auth_log_level](../Server_settings/Searchd.md#auth_log_level) setting contr
 * `warning` - log errors and failed authentication attempts.
 * `info` - log warnings and successful authentication management changes.
 * `all` - log `info` events and successful user-facing authentication events.
-* `trace` - log `all` events plus successful internal transport authentication, such as Manticore Buddy and daemon-to-daemon API authentication.
+* `trace` - log `all` events plus successful internal transport authentication, such as daemon-to-daemon API authentication.
 
 Successful authorization allow checks are not logged at any level. Permission denials are logged, but allow checks can happen for every query and would make the authentication log noisy even in `trace` mode.
 

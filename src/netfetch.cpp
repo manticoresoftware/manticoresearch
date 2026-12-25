@@ -777,14 +777,6 @@ static std::pair<bool, CSphString> PostWithHeaders ( CSphString sUrl, Str_t sQue
 	return InvokeCurl ( std::move ( sUrl ), dOptions, std::move ( fnAbort ), pStatus, iMaxReply );
 }
 
-std::pair<bool, CSphString> PostToHelperUrl ( CSphString sUrl, Str_t sQuery, const VecTraits_T<CSphString>& dHeaders )
-{
-	CurlHttpHeaders_c tHeaders;
-	dHeaders.for_each ( [&tHeaders] ( const auto& sHeader ) { tHeaders.Append ( sHeader.cstr() ); } );
-	tHeaders.Append ( "Content-Type: application/json; charset=UTF-8" );
-	return PostWithHeaders ( std::move ( sUrl ), sQuery, tHeaders, 0 );
-}
-
 std::pair<bool, CSphString> PostUrl ( CSphString sUrl, Str_t sBody, const VecTraits_T<CSphString>& dHeaders, int iTimeoutS )
 {
 	CurlHttpHeaders_c tHeaders;
@@ -828,11 +820,6 @@ CSphString FetchUrl ( const CSphString& sUrl )
 	return szNoCurlMsg;
 }
 
-
-std::pair<bool, CSphString> PostToHelperUrl ( CSphString sUrl, Str_t sQuery, const VecTraits_T<CSphString>& dHeaders )
-{
-	return { false, szNoCurlMsg };
-}
 
 std::pair<bool, CSphString> PostUrl ( CSphString sUrl, Str_t sBody, const VecTraits_T<CSphString>& dHeaders, int iTimeoutS )
 {

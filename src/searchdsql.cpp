@@ -249,6 +249,7 @@ static Str_t NextWord ( const char *& sFrom, const char * sEnd )
 	return { sWord, int ( sFrom-sWord ) };
 }
 
+// whether the text begins as CREATE, DROP, DESCRIBE, DESC or SHOW CHAT MODEL(S) or CALL CHAT, whether it parses or not
 bool IsChatStatement ( Str_t sText )
 {
 	const char * sFrom = sText.first;
@@ -3219,7 +3220,7 @@ static void ApplySelectDistinct ( CSphQuery & tQuery )
 			++iColumns;
 		}
 
-	// the header which Buddy gave, and which clients have seen since
+	// clients already rely on this column header
 	CSphQueryItem & tFirst = tQuery.m_dItems.First();
 	if ( tFirst.m_sAlias==tFirst.m_sExpr )
 	{
@@ -4667,13 +4668,13 @@ bool RouteToUser ( const char * szMessage, const char * pLastTokenStart )
 	// auth grammar adds CREATE/DROP USER to the main parser.
 	// CREATE/DROP TABLE then fails at TABLE with "expecting USER"
 	// (or "expecting TOK_USER"), and should be routed to DDL parser
-	// for canonical P03 diagnostics \ inportant for Buddy
+	// for canonical P03 diagnostics
 	const bool bExpectsUser = strstr ( szMessage, "expecting USER" ) || strstr ( szMessage, "expecting TOK_USER" );
 	if ( !bExpectsUser )
 		return false;
 
 	// auth grammar adds CREATE/DROP USER to the main parser.
 	// unrelated CREATE/DROP TABLE/CLUSTER should be routed to DDL parser
-	// for canonical diagnostics and Buddy fallback
+	// for canonical diagnostics
 	return AtTokenStart ( pLastTokenStart, "table" ) || AtTokenStart ( pLastTokenStart, "cluster" );
 }

@@ -37,7 +37,7 @@ C++ unit tests located in `src/gtests/`. These tests verify core C++ functionali
 Located in `test/clt-tests/` and organized by functionality. Key categories include:
 
 - **base/** - Reusable blocks for starting/stopping searchd
-- **buddy-plugins/** - Tests for Buddy plugins (fuzzy search, autocomplete, etc.)
+- **buddy-plugins/** - Tests for fuzzy search, autocomplete, authorization and other features
 - **expected-errors/** - Negative tests validating error handling
 - **fulltext-search/** - Full-text search functionality tests
 - **performance/** - Performance benchmarks
@@ -274,7 +274,7 @@ CLT uses two types of files:
 **Example `.rec` file** (complete test):
 
 ```
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE test(content TEXT);"
 ––– output –––
@@ -286,7 +286,7 @@ mysql -h0 -P9306 -e "SELECT * FROM test;"
 +------+---------+
 ```
 
-The first line includes a reusable block from `../base/start-searchd-with-buddy.recb` which contains common setup steps (starting searchd and Buddy).
+The first line includes a reusable block from `../base/start-searchd.recb` which contains common setup steps (starting searchd).
 
 **When to use each:**
 - Use `.rec` for your actual test cases
@@ -313,7 +313,7 @@ Example:
 ```bash
 # Create new test
 cat > test/clt-tests/buddy-plugins/test-my-feature.rec << 'EOF'
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "SELECT 1;"
 ––– output –––

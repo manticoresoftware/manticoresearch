@@ -356,7 +356,7 @@ bool EsEntity_t::Load ( CSphString & sError )
 	else
 		m_sType = m_sId;
 
-	// Buddy did not keep "_index" the same for one object, so rows are found by the alias
+	// "_index" is not the same in every stored row of one object, so rows are found by the alias
 	const EsJson_t tFilter = { { "bool", { { "must", { EsEquals ( "_id", m_sId.scstr() ), EsEquals ( "_index_alias", m_sAlias.scstr() ) } } } } };
 	if ( !SelectEsRows ( ES_ENTITY_TABLE, tFilter, m_dRows, sError ) )
 		return false;

@@ -1265,8 +1265,7 @@ static bool DoSearch ( const CSphString & sDefaultIndex, nljson & tReq, const CS
 			const auto & tMeta = tHandler.m_dAggrResults[i];
 			auto uMatches = tMeta.m_dResults.IsEmpty() ? 0 : tMeta.m_dResults.First().m_dMatches.GetLength();
 
-			if ( !session::GetBuddy() )
-				gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tMeta.GetQueryTimeUs() );
+			gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tMeta.GetQueryTimeUs() );
 		}
 	}
 

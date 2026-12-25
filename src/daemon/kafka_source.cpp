@@ -153,7 +153,7 @@ static KafkaSource_t ReadSourceRow ( const KafkaRow_t & tRow )
 	for ( const auto & tPartition : tAttrs.GetItem ( "partitions" ) )
 		tSource.m_dPartitions.Add ( (int)tPartition.IntVal() );
 	JsonObj_c tBatch = tAttrs.GetItem ( "batch" );
-	tSource.m_iBatch = tBatch.IsStr() ? atoi ( tBatch.SzVal() ) : (int)tBatch.IntVal(); // Buddy may store it as a string
+	tSource.m_iBatch = tBatch.IsStr() ? atoi ( tBatch.SzVal() ) : (int)tBatch.IntVal(); // a stored source may keep it as a string
 
 	for ( const auto & tKey : tRow.GetJson ( "custom_mapping" ) )
 		if ( tKey.IsStr() )
@@ -298,7 +298,7 @@ static bool BuildConsumerSettings ( const CSphString & sName, const KafkaSource_
 		tTarget.m_sDestination = tView.m_sDestination;
 		tTarget.m_tQuery = dStmt[0].m_tQuery;
 		tTarget.m_tQuery.m_sIndexes = tSource.m_sBuffer;
-		// Buddy stores the SELECT with FROM system.buffer_..., which parses as a name with a subkey
+		// a stored view selects FROM system.buffer_..., which parses as a name with a subkey
 		tTarget.m_tQuery.m_dStringSubkeys.Reset();
 		tTarget.m_tQuery.m_iLimit = tSource.m_iBatch;
 		tTarget.m_tQuery.m_iMaxMatches = Max ( tSource.m_iBatch, DEFAULT_MAX_MATCHES );
@@ -518,7 +518,7 @@ static void AddSystemField ( CreateTableSettings_t & tSettings, const char * szN
 	tField.m_uFieldFlags = uFlags;
 }
 
-// the columns are those of Buddy, so that its sources and views keep working
+// a format contract: sources and views already stored in these columns must keep working
 static CreateTableSettings_t SourceTableSettings()
 {
 	CreateTableSettings_t tSettings;
@@ -854,7 +854,7 @@ static bool DropView ( const CSphString & sName, const SqlStmt_t & tStmt, int & 
 
 //////////////////////////////////////////////////////////////////////////
 
-// Buddy shows the statement with a line per bracket and per quoted option
+// clients see the statement with a line per bracket and per quoted option
 static CSphString FormatCreateSource ( const CSphString & sQuery )
 {
 	StringBuilder_c sResult;

@@ -10,6 +10,8 @@
 // did not, you can find it at http://www.gnu.org/
 //
 
+#include <optional>
+
 #include "sphinxint.h"
 #include "fastcount.h"
 #include "sphinxrt.h"
@@ -131,6 +133,9 @@ static void SetTightConcurrencyLimits()
 
 // ops for save RAM segments as disk chunk
 static const bool LOG_LEVEL_RTSAVEDIAG = env_exists ( "MANTICORE_LOG_RTSAVEDIAG" );
+
+// Experimental: serialize RT commit publication with readers (issue #397).
+static const bool RT_ATOMIC_COMMIT = env_long ( "MANTICORE_RT_ATOMIC_COMMIT" ).value_or(0)!=0;
 #define RTSAVELOG LOGINFO ( RTSAVEDIAG, RTSEG )
 #define RTLOGV LOGINFO ( RTDIAGV, RTSEG )
 
@@ -1789,6 +1794,7 @@ private:
 
 	ChunkID_c					m_tChunkID;
 	RtData_c					m_tRtChunks;				// that is main set of disk chunks and RAM segments
+	mutable Coro::RWLock_c		m_tCommitVisibility;		// protects kill-list application and publication from concurrent readers
 	WorkerSchedulers_c			m_tWorkers;
 	Coro::Waitable_T<int>		m_tUnLockedSegments { 0 }; // how many segments are not participating in any locked ops (like merge, save to disk).
 	Coro::Waitable_T<MergeSeg_e> m_eSegMergeQueued { MergeSeg_e::NEWSEG };
@@ -1881,7 +1887,7 @@ private:
 	bool						ReadNextWord ( SuggestResult_t & tRes, DictWord_t & tWord ) const final;
 
 	ConstRtSegmentRefPtf_t		AdoptSegment ( RtSegment_t * pNewSeg );
-	int							ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
+	int							ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist, std::optional<SccWL_t> * pCommitLock = nullptr ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 
 	bool						AddRemoveColumnarAttr ( RtGuard_t & tGuard, bool bAdd, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
 	void						AddRemoveRowwiseAttr ( RtGuard_t & tGuard, bool bAdd, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
@@ -1928,6 +1934,14 @@ private:
 	// internal helpers/hooks
 	inline RtWriter_c			RtWriter() { return { m_tRtChunks, [this] { UpdateUnlockedCount(); } }; }
 	inline void					CopyChunksTo ( RtWriter_c& tWriter ) REQUIRES ( m_tWorkers.SerialChunkAccess() ) { tWriter.InitDiskChunks ( RtWriter_c::copy ); }
+
+	// Keep a read guard for the whole local search (not just snapshot acquisition).
+	std::optional<SccRL_t> LockCommitRead() const
+	{
+		if ( RT_ATOMIC_COMMIT )
+			return std::optional<SccRL_t> { std::in_place, m_tCommitVisibility };
+		return {};
+	}
 
 	// set of my rt; suitable for any usage
 	inline RtGuard_t			RtGuard() const { return RtGuard_t { RtData() }; }
@@ -3924,7 +3938,7 @@ ConstRtSegmentRefPtf_t RtIndex_c::AdoptSegment ( RtSegment_t * pNewSeg )
 
 // CommitReplayable -> ApplyKillList
 // AttachDiskIndex -> ApplyKillList
-int RtIndex_c::ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist )
+int RtIndex_c::ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist, std::optional<SccWL_t> * pCommitLock )
 {
 	if ( dAccKlist.IsEmpty() )
 		return 0;
@@ -3945,12 +3959,23 @@ int RtIndex_c::ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist )
 		bool bNeedWait = true;
 		bool bEnabled = false;
 		for ( auto& pChunk : *pChunks )
-			iKilled += pChunk->CastIdx().CheckThenKillMulti ( dAccKlist, [this,&bNeedWait, &bEnabled]()
+			iKilled += pChunk->CastIdx().CheckThenKillMulti ( dAccKlist, [this,&bNeedWait, &bEnabled,pCommitLock]()
 			{
 				if ( bNeedWait )
 				{
 					bNeedWait = false;
-					bEnabled = m_tSaving.WaitEnabledOrShutdown();
+					// This is before the first actual disk kill. Do not block searches
+					// during FREEZE; reacquire before applying any kills. Acquiring the
+					// lock may yield, so recheck the saving state afterwards.
+					const bool bRelease = pCommitLock && pCommitLock->has_value();
+					do
+					{
+						if ( bRelease )
+							pCommitLock->reset();
+						bEnabled = m_tSaving.WaitEnabledOrShutdown();
+						if ( bRelease )
+							pCommitLock->emplace ( m_tCommitVisibility );
+					} while ( bRelease && bEnabled && !m_tSaving.IsInterrupted() && !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) );
 				}
 				return bEnabled;
 			});
@@ -4306,12 +4331,26 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 	// We're going to modify segments, so fall into serial fiber. From here no concurrent changes may happen
 	ScopedScheduler_c tSerialFiber { m_tWorkers.SerialChunkAccess() };
 
-	// for pure kills it is not necessary to wait, as it can't increase N of segments.
-	if ( pNewSeg )
+	std::optional<SccWL_t> tCommitLock;
+	do
 	{
-		TRACE_VARID ( "rt", "wait_segments", iId );
-		m_tUnLockedSegments.Wait ( [] ( int iVals ) { return iVals < MAX_SEGMENTS; } );
-	}
+		// for pure kills it is not necessary to wait, as it can't increase N of segments.
+		if ( pNewSeg )
+		{
+			TRACE_VARID ( "rt", "wait_segments", iId );
+			m_tUnLockedSegments.Wait ( [] ( int iVals ) { return iVals < MAX_SEGMENTS; } );
+		}
+		if ( !RT_ATOMIC_COMMIT )
+			break;
+
+		// Acquire before binlog commit, so competing commits cannot log in one
+		// order and publish in another just because they wait for this lock.
+		tCommitLock.emplace ( m_tCommitVisibility );
+		if ( !pNewSeg || m_tUnLockedSegments.GetValue() < MAX_SEGMENTS )
+			break;
+		// Lock acquisition can yield to another commit; check the segment cap again.
+		tCommitLock.reset();
+	} while ( true );
 
 	TRACE_VARID ( "rt", "CommitReplayable.serial", iId );
 
@@ -4322,9 +4361,10 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 		return false;
 
 	// 1. Apply kill-list to existing chunks/segments
-	iTotalKilled = ApplyKillList ( dAccKlist );
+	iTotalKilled = ApplyKillList ( dAccKlist, &tCommitLock );
 
-	// 2. Add new RAM-segment (if any). As we 1-st kill, then add - whole change is *not* atomic, ACID is broken here.
+	// 2. Add new RAM-segment (if any). In experimental atomic mode, the
+	// exclusive guard covers both the kills and publication of the segment.
 	if ( pNewSeg )
 	{
 		auto tNewState = RtWriter();
@@ -4342,6 +4382,9 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 			m_dFieldLensRam[i] += dLengths[i];
 			m_dFieldLens[i] = m_dFieldLensRam[i] + m_dFieldLensDisk[i];
 		}
+
+	// Readers can proceed as soon as the new segment and statistics are visible.
+	tCommitLock.reset();
 
 	// backoff segments merging and m.b. saving disk chunk (that is not our deal, other worker will do it).
 	StartMergeSegments ( pNewSeg ? MergeSeg_e::NEWSEG : MergeSeg_e::KILLED );
@@ -9301,6 +9344,8 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 
 	QueryExecutionSettings_t tQuerySettings = BuildQueryExecutionSettings ( tQuery, m_tMutableSettings );
 
+	auto tCommitRead = LockCommitRead();
+
 	// force ext2 mode for them
 	// FIXME! eliminate this const breakage
 	const_cast<CSphQuery*> ( &tQuery )->m_eMode = SPH_MATCH_EXTENDED2;
@@ -9778,6 +9823,7 @@ bool RtIndex_c::DoGetKeywords ( CSphVector<CSphKeywordInfo> & dKeywords, const c
 
 bool RtIndex_c::GetKeywords ( CSphVector<CSphKeywordInfo> & dKeywords, const char * sQuery, const GetKeywordsSettings_t & tSettings, CSphString * pError ) const
 {
+	auto tCommitRead = LockCommitRead();
 	auto tGuard = RtGuard();
 	return DoGetKeywords ( dKeywords, sQuery, tSettings, false, pError, tGuard );
 }
@@ -9785,6 +9831,7 @@ bool RtIndex_c::GetKeywords ( CSphVector<CSphKeywordInfo> & dKeywords, const cha
 
 bool RtIndex_c::FillKeywords ( CSphVector<CSphKeywordInfo> & dKeywords ) const
 {
+	auto tCommitRead = LockCommitRead();
 	auto tGuard = RtGuard();
 	return DoGetKeywords ( dKeywords, nullptr, GetKeywordsSettings_t(), true, nullptr, tGuard );
 }
@@ -10938,11 +10985,13 @@ int RtIndex_c::ChunkIDByChunkIdx ( int iChunkIdx ) const
 
 int64_t	RtIndex_c::GetCountDistinct ( const CSphString & sAttr, CSphString & sModifiedAttr ) const
 {
+	auto tCommitRead = LockCommitRead();
 	// fixme! add code to calculate distinct values in RAM segments
-	if ( m_tRtChunks.GetRamSegmentsCount() )
+	auto tData = RtData();
+	if ( !tData.m_pSegs->IsEmpty() )
 		return -1;
 
-	auto pDiskChunks = m_tRtChunks.DiskChunks();
+	auto pDiskChunks = tData.m_pChunks;
 	if ( !pDiskChunks || pDiskChunks->GetLength()!=1 )
 		return -1;
 
@@ -10952,11 +11001,13 @@ int64_t	RtIndex_c::GetCountDistinct ( const CSphString & sAttr, CSphString & sMo
 
 int64_t RtIndex_c::GetCountFilter ( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ) const
 {
+	auto tCommitRead = LockCommitRead();
 	// fixme! add code to calculate count(*) in RAM segments
-	if ( m_tRtChunks.GetRamSegmentsCount() )
+	auto tData = RtData();
+	if ( !tData.m_pSegs->IsEmpty() )
 		return -1;
 
-	auto pDiskChunks = m_tRtChunks.DiskChunks();
+	auto pDiskChunks = tData.m_pChunks;
 	if ( !pDiskChunks || !pDiskChunks->GetLength() )
 		return 0;
 
@@ -10976,13 +11027,15 @@ int64_t RtIndex_c::GetCountFilter ( const CSphFilterSettings & tFilter, CSphStri
 
 int64_t RtIndex_c::GetCount() const
 {
+	auto tCommitRead = LockCommitRead();
 	int64_t iCount = 0;
-	auto pSegs = m_tRtChunks.RamSegs();
+	auto tData = RtData();
+	auto pSegs = tData.m_pSegs;
 	if ( pSegs )
 		for ( auto & pSeg : *pSegs )
 			iCount += const_cast<RtSegment_t*> ( pSeg.Ptr() )->m_tAliveRows;
 
-	auto pDiskChunks = m_tRtChunks.DiskChunks();
+	auto pDiskChunks = tData.m_pChunks;
 	if ( pDiskChunks )
 		for ( const auto & i : *pDiskChunks )
 		{
@@ -12614,6 +12667,7 @@ void RtIndex_c::CreateReader ( int64_t iSessionId ) const
 
 bool RtIndex_c::GetDoc ( DocstoreDoc_t & tDoc, DocID_t tDocID, const VecTraits_T<int> * pFieldIds, int64_t iSessionId, bool bPack ) const
 {
+	auto tCommitRead = LockCommitRead();
 	auto tGuard = RtGuard();
 
 	for ( const auto & i : tGuard.m_dRamSegs )

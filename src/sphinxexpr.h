@@ -103,7 +103,8 @@ enum ESphExprCommand
 	SPH_EXPR_GET_COLUMNAR_COL,
 	SPH_EXPR_SET_ITERATOR,			///< set link between JsonIn expr and iterator
 	SPH_EXPR_FORMAT_AS_TEXT,
-	SPH_EXPR_COLLECT_CONST_ARGS
+	SPH_EXPR_COLLECT_CONST_ARGS,
+	SPH_EXPR_GET_COLUMNAR_DEPENDENT_COLS	///< collect columnar dependencies for filter scheduling, not expression hashes
 };
 
 class CSphFilterSettings;

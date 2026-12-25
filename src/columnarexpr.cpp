@@ -404,7 +404,7 @@ void Expr_GetColumnar_Traits_c::Command ( ESphExprCommand eCmd, void * pArg )
 	}
 	break;
 
-	case SPH_EXPR_GET_DEPENDENT_COLS:
+	case SPH_EXPR_GET_COLUMNAR_DEPENDENT_COLS:
 		static_cast<StrVec_t*>(pArg)->Add ( m_sName );
 		break;
 

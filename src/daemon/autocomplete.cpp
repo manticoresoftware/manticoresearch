@@ -11,6 +11,7 @@
 #include "autocomplete.h"
 #include "fuzzy.h"
 #include "suggest.h"
+#include "coroutine.h"
 
 #include "sphinxint.h"
 #include "sphinxjson.h"
@@ -191,7 +192,7 @@ static bool ExpandLastWord ( Variation_t & tLast, int iDistance, const Autocompl
 		dTyped.Add ( tLast.m_sOriginal );
 
 	CSphFixedVector<StrVec_t> dExpansions { dTyped.GetLength() };
-	if ( !RunConcurrently ( dTyped.GetLength(), [&] ( int iJob, CSphString & sJobError )
+	if ( !Threads::Coro::RunConcurrently ( dTyped.GetLength(), FUZZY_CONCURRENCY, [&] ( int iJob, CSphString & sJobError )
 		{
 			return ExpandByKeywords ( dTyped[iJob], tArgs, dExpansions[iJob], sJobError )
 				&& ExpandBySuggestions ( dTyped[iJob], tArgs, dExpansions[iJob], sJobError );
@@ -378,7 +379,7 @@ static void SortByRelevance ( StrVec_t & dRes, const StrVec_t & dPhrases, const 
 static bool DropUnmatched ( StrVec_t & dRes, const CSphString & sTable, bool bEveryWord, CSphString & sError )
 {
 	CSphFixedVector<bool> dFound { dRes.GetLength() };
-	if ( !RunConcurrently ( dRes.GetLength(), [&] ( int iJob, CSphString & sJobError )
+	if ( !Threads::Coro::RunConcurrently ( dRes.GetLength(), FUZZY_CONCURRENCY, [&] ( int iJob, CSphString & sJobError )
 		{
 			CSphVector<CSphKeywordInfo> dKeywords;
 			if ( !FetchKeywords ( dRes[iJob], sTable, GetKeywordsSettings_t(), dKeywords, sJobError ) )
@@ -489,7 +490,7 @@ CSphString AutocompleteResultToJson ( const StrVec_t & dRes )
 }
 
 
-void SendAutocompleteResult ( const StrVec_t & dRes, RowBuffer_i & tOut )
+static void SendAutocompleteResult ( const StrVec_t & dRes, RowBuffer_i & tOut )
 {
 	tOut.HeadBegin();
 	tOut.HeadColumn ( "query" );

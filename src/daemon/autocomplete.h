@@ -30,7 +30,6 @@ bool ParseAutocompleteJson ( Str_t sBody, AutocompleteArgs_t & tArgs, CSphString
 /// phrases of the table which complete the typed one, the most relevant first
 bool Autocomplete ( const AutocompleteArgs_t & tArgs, StrVec_t & dRes, CSphString & sError );
 
-void SendAutocompleteResult ( const StrVec_t & dRes, RowBuffer_i & tOut );
 CSphString AutocompleteResultToJson ( const StrVec_t & dRes );
 
 void HandleMysqlCallAutocomplete ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );

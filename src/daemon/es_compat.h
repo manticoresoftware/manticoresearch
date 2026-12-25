@@ -32,10 +32,6 @@ EsReply_t EsError ( EHTTP_STATUS eStatus, const char * szError );
 // defined by the HTTP compatibility handler
 bool InsertDoc ( Str_t sSrc, bool bReplace, CSphString & sError );
 
-// startup settings
-void SetKibanaVersion ( const CSphString & sVersion );
-void AddEsNodeListener ( const ListenerDesc_t & tDesc );
-
 // aliases, saved objects and templates, kept in system.kibana_* tables
 bool ParseEsAliasRequest ( Str_t sBody, CSphString & sIndex, CSphString & sAlias, CSphString & sError );
 EsReply_t AddEsAlias ( const CSphString & sIndex, const CSphString & sAlias );
@@ -49,8 +45,6 @@ EsReply_t DeleteEsEntity ( const CSphString & sAlias, const CSphString & sId );
 EsReply_t SearchEsEntities ( Str_t sBody );
 bool ParseEsMgetIndexes ( Str_t sBody, StrVec_t & dIndexes, CSphString & sError );
 EsReply_t MgetEsEntities ( Str_t sBody );
-// Kibana's own tables: recreated at start from the stored mappings, so their names may break the usual rule
-bool IsKbnTableName ( const CSphString & sName );
 
 /// stores the saved objects of the source lines of /_bulk actions; lines with other objects are skipped
 bool ImportEsObjects ( const VecTraits_T<Str_t> & dSources, int & iImported, CSphString & sError );

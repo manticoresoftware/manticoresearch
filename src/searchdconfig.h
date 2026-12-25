@@ -13,7 +13,6 @@
 
 #include "sphinxutils.h"
 #include "indexsettings.h"
-#include "daemon/sharding_placement.h"
 #include "coroutine.h"
 
 enum class IndexType_e
@@ -139,6 +138,7 @@ const CSphVector<ClusterDesc_t> & GetClustersInt();
 
 struct DistributedIndex_t;
 struct ShardIndex_c;
+struct ShardLayouts_t;
 class ServedIndex_c;
 using cServedIndexRefPtr_c = CSphRefcountedPtr<const ServedIndex_c>;
 CSphString	BuildCreateTableDistr ( const CSphString & sName, const DistributedIndex_t & tDistr );

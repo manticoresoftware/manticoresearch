@@ -110,28 +110,6 @@ static bool SyncPath ( const CSphString & sPath, CSphString & sError )
 	return false;
 }
 
-// runs fnAction for each index on the copy threads; stops at the first error, which is reported
-template<typename ACTION>
-static bool ForEachInParallel ( int iCount, CSphString & sError, ACTION && fnAction )
-{
-	if ( !iCount )
-		return true;
-
-	std::atomic<int> iNext { 0 };
-	std::atomic<bool> bFailed { false };
-	Coro::ExecuteN ( Min ( BACKUP_COPY_THREADS, iCount ), [&]
-	{
-		for ( int i = iNext++; i<iCount && !bFailed; i = iNext++ )
-		{
-			CSphString sActionError;
-			if ( !fnAction ( i, sActionError ) && !bFailed.exchange ( true ) )
-				sError = sActionError;
-		}
-	});
-
-	return !bFailed;
-}
-
 class Backup_c : ISphNoncopyable
 {
 public:
@@ -492,7 +470,7 @@ bool Backup_c::CopyFiles ( const CSphVector<BackupFile_t> & dFiles, CSphString &
 	for ( const BackupFile_t & tFile : dFiles )
 		m_dManifest.Add ( tFile.m_sTarget );
 
-	return ForEachInParallel ( dFiles.GetLength(), sError, [this, &dFiles] ( int i, CSphString & sCopyError )
+	return Coro::RunConcurrently ( dFiles.GetLength(), BACKUP_COPY_THREADS, [this, &dFiles] ( int i, CSphString & sCopyError )
 	{
 		FrozenTable_c * pTable = dFiles[i].m_pTable;
 		if ( CopyOne ( dFiles[i], sCopyError ) )
@@ -501,7 +479,7 @@ bool Backup_c::CopyFiles ( const CSphVector<BackupFile_t> & dFiles, CSphString &
 		if ( pTable )
 			sCopyError.SetSprintf ( "table '%s': %s", pTable->GetName().cstr(), CSphString ( sCopyError ).cstr() );
 		return false;
-	});
+	}, sError );
 }
 
 // all copied files, then every directory which got an entry, up to the one the backup was created in
@@ -520,10 +498,10 @@ bool Backup_c::SyncFiles ( CSphString & sError ) const
 				dPaths.Add ( sDir );
 	}
 
-	return ForEachInParallel ( dPaths.GetLength(), sError, [&dPaths] ( int i, CSphString & sSyncError )
+	return Coro::RunConcurrently ( dPaths.GetLength(), BACKUP_COPY_THREADS, [&dPaths] ( int i, CSphString & sSyncError )
 	{
 		return SyncPath ( dPaths[i], sSyncError );
-	});
+	}, sError );
 }
 
 // the daemon may run as root; restore gives the restored files the owner found in the backup

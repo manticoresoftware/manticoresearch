@@ -15,6 +15,7 @@
 #include "attribute.h"
 #include "docstore.h"
 #include "searchdha.h"
+#include "searchdhttp.h"
 #include "searchdreplication.h"
 #include "replication/api_command_cluster.h"
 #include "replication/cluster_bulk_chunk.h"
@@ -63,6 +64,7 @@
 #include "daemon/mysql_vars.h"
 #include "daemon/information_schema.h"
 #include "daemon/table_ops.h"
+#include "daemon/table_name_reservation.h"
 #include "daemon/api_commands.h"
 #include "dict/stem/sphinxstem.h"
 #include "tdigest_aggr_utils.h"
@@ -78,7 +80,6 @@
 #include "daemon/partial_replace.h"
 #include "daemon/backup.h"
 #include "daemon/chat.h"
-#include "daemon/es_compat.h"
 #include "api_reply_stream.h"
 
 // services
@@ -1210,7 +1211,7 @@ OneResultset_t::~OneResultset_t()
 	ClampAllMatches();
 }
 
-inline static bool ClusterFlavour () noexcept
+bool ClusterFlavour () noexcept
 {
 	return !g_sClusterUser.IsEmpty () && session::GetClientSession ()->m_sUser==g_sClusterUser;
 }
@@ -6919,32 +6920,6 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 		tOut.DataTable ( dOut );
 }
 
-struct NamedIndexType_t
-{
-	CSphString m_sName;
-	CSphString m_sCluster;
-	IndexType_e m_eType;
-
-
-	NamedIndexType_t() = default;
-	NamedIndexType_t ( NamedIndexType_t && ) noexcept = default;
-	NamedIndexType_t & operator= ( NamedIndexType_t && ) noexcept = default;
-	NamedIndexType_t ( const NamedIndexType_t & ) noexcept = default;
-	NamedIndexType_t & operator= ( const NamedIndexType_t & ) noexcept = default;
-
-
-	NamedIndexType_t ( CSphString sName, CSphString sCluster, IndexType_e eType )
-		: m_sName { std::move (sName) }
-		, m_sCluster { std::move (sCluster) }
-		, m_eType { eType }
-	{}
-
-	NamedIndexType_t ( CSphString sName, IndexType_e eType )
-		: m_sName { std::move (sName) }
-		, m_eType { eType }
-	{}
-};
-
 CSphVector<NamedIndexType_t> GetAllServedIndexes()
 {
 	CSphVector<NamedIndexType_t> dIndexes;
@@ -6980,32 +6955,6 @@ CSphVector<NamedIndexType_t> GetAllServedIndexes()
 	return dIndexes;
 }
 
-CSphVector<VisibleTable_t> GetVisibleTables ( bool bSystem )
-{
-	bool bWithClusters = ClusterFlavour();
-	CSphString sUser;
-	CSphString sPermsError;
-	bool bAuthCheck = IsAuthEnabled();
-	if ( bAuthCheck )
-		sUser = session::GetUser();
-
-	CSphVector<VisibleTable_t> dTables;
-	for ( auto& dPair : GetAllServedIndexes() )
-	{
-		if ( bSystem!=dPair.m_sName.SubString ( 0, 7 ).EqN ("system.") )
-			continue;
-
-		if ( bAuthCheck && !CheckPerms ( sUser, AuthAction_e::READ, dPair.m_sName, false, sPermsError ) )
-			continue;
-
-		if ( bWithClusters && !dPair.m_sCluster.IsEmpty ())
-			dTables.Add ( { dPair.m_sName, SphSprintf ("%s:%s", dPair.m_sCluster.cstr(), dPair.m_sName.cstr()), dPair.m_eType } );
-		else
-			dTables.Add ( { dPair.m_sName, dPair.m_sName, dPair.m_eType } );
-	}
-	return dTables;
-}
-
 void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 {
 	if ( pStmt->m_sShowDb=="information_schema" )
@@ -7019,42 +6968,6 @@ void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 		else
 			SendTables ( tOut, pStmt->m_sStringParam, dTables );
 	}
-}
-
-void SendTables ( RowBuffer_i & tOut, const CSphString & sLike, const VecTraits_T<VisibleTable_t> & dTables )
-{
-	// output the results
-	VectorLike dTable ( sLike, { "Table", "Type" } );
-	for ( const auto & tTable : dTables )
-		dTable.MatchTuplet ( tTable.m_sShownName.cstr(), szIndexType ( tTable.m_eType ) );
-	tOut.DataTable ( dTable );
-}
-
-bool DescribeTableColumns ( VectorLike & dOut, const CSphString & sTable )
-{
-	if ( auto pServed = GetServed ( sTable ) )
-	{
-		DescribeLocalSchema ( dOut, RIdx_c(pServed)->GetMatchSchema(), true );
-		return true;
-	}
-
-	auto pDistr = GetDistr ( sTable );
-	if ( !pDistr )
-		return false;
-
-	if ( auto pShard = AsShard ( pDistr.Ptr() ) )
-	{
-		DescribeLocalSchema ( dOut, pShard->m_tSchema, true );
-		return true;
-	}
-
-	// a distributed table has the columns of its parts; only a local one can tell them without a request
-	auto pLocal = pDistr->m_dLocal.IsEmpty() ? cServedIndexRefPtr_c() : GetServed ( pDistr->m_dLocal.First() );
-	if ( !pLocal )
-		return false;
-
-	DescribeLocalSchema ( dOut, RIdx_c(pLocal)->GetMatchSchema(), true );
-	return true;
 }
 
 template <typename T, typename GETNAME>

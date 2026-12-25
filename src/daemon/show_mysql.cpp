@@ -12,11 +12,79 @@
 
 #include "information_schema.h"
 
+#include "auth/auth.h"
+#include "auth/auth_perms.h"
 #include "columnarlib.h"
 #include "knnlib.h"
 #include "searchdconfig.h"
+#include "searchdha.h"
 #include "secondarylib.h"
 #include "sphinx.h"
+
+CSphVector<VisibleTable_t> GetVisibleTables ( bool bSystem )
+{
+	bool bWithClusters = ClusterFlavour();
+	CSphString sUser;
+	CSphString sPermsError;
+	bool bAuthCheck = IsAuthEnabled();
+	if ( bAuthCheck )
+		sUser = session::GetUser();
+
+	CSphVector<VisibleTable_t> dTables;
+	for ( auto& dPair : GetAllServedIndexes() )
+	{
+		if ( bSystem!=dPair.m_sName.SubString ( 0, 7 ).EqN ("system.") )
+			continue;
+
+		if ( bAuthCheck && !CheckPerms ( sUser, AuthAction_e::READ, dPair.m_sName, false, sPermsError ) )
+			continue;
+
+		if ( bWithClusters && !dPair.m_sCluster.IsEmpty ())
+			dTables.Add ( { dPair.m_sName, SphSprintf ("%s:%s", dPair.m_sCluster.cstr(), dPair.m_sName.cstr()), dPair.m_eType } );
+		else
+			dTables.Add ( { dPair.m_sName, dPair.m_sName, dPair.m_eType } );
+	}
+	return dTables;
+}
+
+
+void SendTables ( RowBuffer_i & tOut, const CSphString & sLike, const VecTraits_T<VisibleTable_t> & dTables )
+{
+	// output the results
+	VectorLike dTable ( sLike, { "Table", "Type" } );
+	for ( const auto & tTable : dTables )
+		dTable.MatchTuplet ( tTable.m_sShownName.cstr(), szIndexType ( tTable.m_eType ) );
+	tOut.DataTable ( dTable );
+}
+
+
+bool DescribeTableColumns ( VectorLike & dOut, const CSphString & sTable )
+{
+	if ( auto pServed = GetServed ( sTable ) )
+	{
+		DescribeLocalSchema ( dOut, RIdx_c(pServed)->GetMatchSchema(), true );
+		return true;
+	}
+
+	auto pDistr = GetDistr ( sTable );
+	if ( !pDistr )
+		return false;
+
+	if ( auto pShard = AsShard ( pDistr.Ptr() ) )
+	{
+		DescribeLocalSchema ( dOut, pShard->m_tSchema, true );
+		return true;
+	}
+
+	// a distributed table has the columns of its parts; only a local one can tell them without a request
+	auto pLocal = pDistr->m_dLocal.IsEmpty() ? cServedIndexRefPtr_c() : GetServed ( pDistr->m_dLocal.First() );
+	if ( !pLocal )
+		return false;
+
+	DescribeLocalSchema ( dOut, RIdx_c(pLocal)->GetMatchSchema(), true );
+	return true;
+}
+
 
 void HandleShowVersion ( RowBuffer_i & tOut )
 {

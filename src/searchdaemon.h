@@ -101,7 +101,6 @@
 #include "client_task_info.h"
 #include "coroutine.h"
 #include "conversion.h"
-#include "daemon/table_name_reservation.h"
 
 constexpr int SPHINXAPI_PORT	= 9312;
 constexpr int SPHINXQL_PORT		= 9306;
@@ -1436,6 +1435,12 @@ void				sphHttpErrorReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, const 
 void				LoadCompatHttp ( const char * sData );
 void				SaveCompatHttp ( JsonEscapedBuilder & tOut );
 void				SetupCompatHttp();
+
+// startup settings of the Elasticsearch API
+void				SetKibanaVersion ( const CSphString & sVersion );
+void				AddEsNodeListener ( const ListenerDesc_t & tDesc );
+// Kibana's own tables: recreated at start from the stored mappings, so their names may break the usual rule
+bool				IsKbnTableName ( const CSphString & sName );
 bool				SetLogManagement ( const CSphString & sVal, CSphString & sError );
 bool				IsLogManagementEnabled ();
 int64_t				GetDocID ( const char * szID );
@@ -1451,6 +1456,37 @@ void BuildStatus ( VectorLike & dStatus );
 bool BuildTableStatus ( VectorLike & dStatus, const CSphString & sName );
 /// rows of DESCRIBE of a local table
 void DescribeLocalSchema ( VectorLike & dOut, const CSphSchema & tSchema, bool bShowFields );
+
+struct NamedIndexType_t
+{
+	CSphString m_sName;
+	CSphString m_sCluster;
+	IndexType_e m_eType;
+
+
+	NamedIndexType_t() = default;
+	NamedIndexType_t ( NamedIndexType_t && ) noexcept = default;
+	NamedIndexType_t & operator= ( NamedIndexType_t && ) noexcept = default;
+	NamedIndexType_t ( const NamedIndexType_t & ) noexcept = default;
+	NamedIndexType_t & operator= ( const NamedIndexType_t & ) noexcept = default;
+
+
+	NamedIndexType_t ( CSphString sName, CSphString sCluster, IndexType_e eType )
+		: m_sName { std::move (sName) }
+		, m_sCluster { std::move (sCluster) }
+		, m_eType { eType }
+	{}
+
+	NamedIndexType_t ( CSphString sName, IndexType_e eType )
+		: m_sName { std::move (sName) }
+		, m_eType { eType }
+	{}
+};
+
+/// local and distributed tables, sorted by name
+CSphVector<NamedIndexType_t> GetAllServedIndexes();
+/// true for the session of the cluster user, who sees table names with the cluster prefix
+bool ClusterFlavour() noexcept;
 
 void UpdateLastMeta ( VecTraits_T<AggrResult_t> tResults, const VecTraits_T<CSphQuery> & dQueries );
 

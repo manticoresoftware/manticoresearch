@@ -18,12 +18,10 @@
 #include "sphinxjson.h"
 #include "sphinxutils.h"
 
-#include <atomic>
 #include <cmath>
 
 #include "keyboard_layouts.inl"
 
-static const int FUZZY_CONCURRENCY = 8;
 static const int FUZZY_SUGGEST_LIMIT = 3;
 static const int PRESERVED_WORD_DISTANCE = 999;
 static const double MERGE_DISTANCE_PENALTY = 1.5;
@@ -48,34 +46,6 @@ bool CheckInfixEnabled ( const CSphString & sTable, const char * szFeature, CSph
 		return true;
 
 	sError.SetSprintf ( "%s requires min_infix_len to be set", szFeature );
-	return false;
-}
-
-
-bool RunConcurrently ( int iJobs, const std::function<bool ( int iJob, CSphString & sError )> & fnJob, CSphString & sError )
-{
-	if ( !iJobs )
-		return true;
-
-	CSphFixedVector<CSphString> dErrors { iJobs };
-	std::atomic<int> iNextJob { 0 };
-	std::atomic<bool> bFailed { false };
-	Threads::Coro::ExecuteN ( Min ( iJobs, FUZZY_CONCURRENCY ), [&]
-	{
-		for ( int iJob = iNextJob++; iJob<iJobs && !bFailed; iJob = iNextJob++ )
-			if ( !fnJob ( iJob, dErrors[iJob] ) )
-				bFailed = true;
-	} );
-
-	if ( !bFailed )
-		return true;
-
-	for ( const auto & sJobError : dErrors )
-		if ( !sJobError.IsEmpty() )
-		{
-			sError = sJobError;
-			break;
-		}
 	return false;
 }
 
@@ -333,7 +303,7 @@ static bool FetchWordGroups ( const CSphString & sPhrase, const StrVec_t & dTabl
 
 	const int iTables = dTables.GetLength();
 	CSphFixedVector<Variations_t> dVariations { dPhrases.GetLength()*iTables };
-	if ( !RunConcurrently ( dVariations.GetLength(), [&] ( int iJob, CSphString & sJobError )
+	if ( !Threads::Coro::RunConcurrently ( dVariations.GetLength(), FUZZY_CONCURRENCY, [&] ( int iJob, CSphString & sJobError )
 		{
 			return FetchVariations ( dPhrases[iJob/iTables], dTables[iJob%iTables], tSettings, dVariations[iJob], sJobError );
 		}, sError ) )
@@ -537,9 +507,13 @@ static bool ExpandText ( const CSphString & sText, const CSphString & sTableList
 {
 	StrVec_t dTables;
 	ParseIndexList ( sTableList, dTables );
-	for ( const auto & sTable : dTables )
+	for ( auto & sTable : dTables )
+	{
+		// the search fixes the letter case of the names only after the expansion
+		CanonicalizeIndexName ( sTable );
 		if ( !CheckInfixEnabled ( sTable, "Fuzzy search", sError ) )
 			return false;
+	}
 
 	if ( tQuery.m_eQueryType!=QUERY_JSON )
 		return BuildFuzzyQuery ( sText, dTables, tQuery.m_tFuzzy, sRes, sError );

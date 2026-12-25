@@ -4,6 +4,15 @@ mysql -P9306 -h0 -e "create table t(title text, brand string) min_infix_len='2';
 ––– output –––
 0
 ––– input –––
+mysql -P9306 -h0 -e "select id from T where match('helo') option fuzzy=1"
+––– output –––
++------+
+| id   |
++------+
+|    1 |
+|    2 |
++------+
+––– input –––
 : > /var/log/manticore/query.log; echo $?
 ––– output –––
 0

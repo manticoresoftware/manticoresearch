@@ -11,7 +11,9 @@
 #pragma once
 
 #include "sphinx.h"
-#include <functional>
+
+/// suggestion and keyword requests which one statement runs at once
+static constexpr int FUZZY_CONCURRENCY = 8;
 
 /// words which may stand at one position of a phrase
 struct Variation_t
@@ -37,9 +39,6 @@ bool FetchVariations ( const CSphString & sPhrase, const CSphString & sTable, co
 
 /// take the first item of every list, then the second ones and so on, skipping repeats
 StrVec_t BlendUnique ( const VecTraits_T<StrVec_t> & dLists );
-
-/// run independent jobs concurrently; the error reported is the one of the lowest job number
-bool RunConcurrently ( int iJobs, const std::function<bool ( int iJob, CSphString & sError )> & fnJob, CSphString & sError );
 
 /// replace the full-text query of every query with OPTION fuzzy by one that also matches similar words
 bool ExpandFuzzyQueries ( VecTraits_T<CSphQuery> & dQueries, CSphString & sError );

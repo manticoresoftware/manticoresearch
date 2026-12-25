@@ -846,6 +846,33 @@ void ExecuteN ( int iConcurrency, Threads::Handler&& fnWorker )
 	WaitForDeffered ( std::move ( dWaiter ));
 }
 
+bool RunConcurrently ( int iJobs, int iConcurrency, const std::function<bool ( int iJob, CSphString & sError )> & fnJob, CSphString & sError )
+{
+	if ( !iJobs )
+		return true;
+
+	CSphFixedVector<CSphString> dErrors { iJobs };
+	std::atomic<int> iNextJob { 0 };
+	std::atomic<bool> bFailed { false };
+	ExecuteN ( Min ( iJobs, iConcurrency ), [&]
+	{
+		for ( int iJob = iNextJob++; iJob<iJobs && !bFailed; iJob = iNextJob++ )
+			if ( !fnJob ( iJob, dErrors[iJob] ) )
+				bFailed = true;
+	} );
+
+	if ( !bFailed )
+		return true;
+
+	for ( const auto & sJobError : dErrors )
+		if ( !sJobError.IsEmpty() )
+		{
+			sError = sJobError;
+			break;
+		}
+	return false;
+}
+
 int tmThrotleTimeQuantumMs = tmDefaultThrotleTimeQuantumMs; // how long task may work before rescheduling (in milliseconds)
 
 void SetDefaultThrottlingPeriodMS ( int tmPeriodMs )

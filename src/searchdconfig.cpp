@@ -9,7 +9,6 @@
 //
 
 #include "searchdconfig.h"
-#include "daemon/es_compat.h"
 #include "daemon/frozen_table.h"
 #include "sphinxjson.h"
 #include "searchdaemon.h"

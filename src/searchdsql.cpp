@@ -230,7 +230,8 @@ static const char * SkipSpacesAndComments ( const char * s, const char * sEnd )
 {
 	while ( s<sEnd )
 	{
-		if ( isspace ( (BYTE)*s ) )
+		// sphIsSpace() lacks the vertical tab and the form feed
+		if ( sphIsSpace ( (BYTE)*s ) || *s=='\v' || *s=='\f' )
 			++s;
 		else if ( sEnd-s>1 && s[0]=='/' && s[1]=='*' )
 		{
@@ -249,7 +250,7 @@ static Str_t NextWord ( const char *& sFrom, const char * sEnd )
 {
 	sFrom = SkipSpacesAndComments ( sFrom, sEnd );
 	const char * sWord = sFrom;
-	while ( sFrom<sEnd && ( isalnum ( (BYTE)*sFrom ) || *sFrom=='_' ) )
+	while ( sFrom<sEnd && ( sphIsAlphaOnly ( (BYTE)*sFrom ) || *sFrom=='_' ) )
 		++sFrom;
 	return { sWord, int ( sFrom-sWord ) };
 }
@@ -3127,7 +3128,7 @@ static CSphString QueryWord ( CSphString sWord )
 	StringBuilder_c sEscaped;
 	for ( const char * pChar = sWord.cstr(); *pChar; ++pChar )
 	{
-		if ( (BYTE)*pChar<0x80 && !isalnum ( (BYTE)*pChar ) )
+		if ( (BYTE)*pChar<0x80 && !sphIsAlphaOnly ( (BYTE)*pChar ) )
 			sEscaped.AppendRawChunk ( { "\\", 1 } );
 		sEscaped.AppendRawChunk ( { pChar, 1 } );
 	}

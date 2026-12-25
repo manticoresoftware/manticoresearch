@@ -11,6 +11,10 @@
 //
 
 #include "searchnode.h"
+#include "windowtraversal.h"
+#include "postings/hitcursor.h"
+#include "postingsproducers/termproducer.h"
+#include "postingsproducers/andproducer.h"
 #include "sphinxquery/sphinxquery.h"
 #include "sphinxint.h"
 #include "sphinxqcache.h"
@@ -48,6 +52,36 @@ int g_iPredictorCostMatch	= 64;
 static const float COST_SCALE = 1.0f/1000000.0f;
 
 static volatile bool g_bInterruptNow = false;
+
+
+void QueryExecution_c::Stop ( const char * szWarning )
+{
+	if ( !m_bStopped && szWarning && m_tSetup.m_pWarning )
+		*m_tSetup.m_pWarning = szWarning;
+
+	m_bStopped = true;
+}
+
+
+bool QueryExecution_c::CheckContinue()
+{
+	if ( m_bStopped )
+		return false;
+
+	if ( m_tSetup.m_iMaxTimer>0 && sph::TimeExceeded(m_tSetup.m_iMaxTimer) )
+		Stop ( "query time exceeded max_query_time" );
+	else if ( Threads::Coro::RuntimeExceeded() )
+	{
+		if ( sphInterrupted() )
+			Stop ( "Server shutdown in progress" );
+		else if ( session::GetKilled() )
+			Stop ( "query was killed" );
+		else
+			Threads::Coro::RescheduleAndKeepCrashQuery();
+	}
+
+	return !m_bStopped;
+}
 
 
 static void PrintDocsChunk ( int QDEBUGARG(iCount), int QDEBUGARG(iAtomPos), const ExtDoc_t * QDEBUGARG(pDocs), const char * QDEBUGARG(sNode), void * QDEBUGARG(pNode), const char * sTerm=nullptr )
@@ -164,7 +198,6 @@ protected:
 	CSphVector<ExtHit_t>	m_dHits;
 	bool					m_bQPosReverse {false};
 	int						m_iAtomPos {0};		///< we now need it on this level for tricks like expanded keywords within phrases
-	const int64_t&			m_iCheckTimePoint { Threads::Coro::GetNextTimePointUS() };
 	int64_t					m_iMaxTimer; ///< work until this timestamp
 
 	virtual void			CollectHits ( const ExtDoc_t * pDocs ) = 0;
@@ -188,7 +221,7 @@ public:
 	uint64_t			GetWordID () const override { return 0; }
 	const ExtDoc_t *	GetDocsChunk() override;
 	const ExtHit_t *	GetHits ( const ExtDoc_t * pDocs ) final { return nullptr; }
-	void				Reset ( const ISphQwordSetup & tSetup ) override {}
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override {}
 	void				HintRowID ( RowID_t tRowID ) override { m_pIterator->HintRowID(tRowID); }
 	bool				GotHitless() override { return false; }
 	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override { return { 0.0f, 0, 0 }; }
@@ -232,17 +265,21 @@ const ExtDoc_t * ExtIterator_c::GetDocsChunk()
 //////////////////////////////////////////////////////////////////////////
 
 /// single keyword streamer
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
+template<bool USE_BM25, bool STATS>
 class ExtTerm_T : public ExtNode_c, ISphNoncopyable
 {
 public:
 						ExtTerm_T ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted ) { Init ( pQword, dFields, tSetup, bNotWeighted ); }
 						ExtTerm_T ( ISphQword * pQword, const ISphQwordSetup & tSetup );
 						ExtTerm_T() { m_dQueriedFields.UnsetAll(); }
-						~ExtTerm_T () override { SafeDelete ( m_pQword ); }
 
+	// The native window borrows m_pQword, which is destroyed before the base class.
+						~ExtTerm_T() override { ReleaseWindow(); }
+
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_c & tContext ) const override;
+	bool				WasStopped() const override { return m_pExecution->IsStopped(); }
 	void				Init ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted );
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	const ExtDoc_t *	GetDocsChunk() override;
 	void				CollectHits ( const ExtDoc_t * pMatched ) override;
 
@@ -254,13 +291,16 @@ public:
 	int					GetHitsCount() const override { return m_pQword->m_iHits; }
 	uint64_t			GetWordID () const override;
 	void				HintRowID ( RowID_t tRowID ) override;
-	void				SetCollectHits() override { m_bCollectHits = true; }
+	void				SetCollectHits() override;
+	bool				SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override;
 	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override { return { float(m_pQword->m_iDocs)*COST_SCALE*60.0f, m_pQword->m_iDocs, 1 }; }
 	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries ) override;
 
 	void				DebugDump ( int iLevel ) override;
 
 protected:
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & tContext ) override;
+
 	struct StoredHit_t
 	{
 		SphOffset_t	m_tHitlistOffset;
@@ -268,29 +308,31 @@ protected:
 		DWORD		m_uHits;	///< hit count of the document, sizes the hitlist prefetch
 	};
 
-	int					FillDocsBatched ( StoredHit_t * & pStoredHit );
-	int					FillDocsWideFields ( StoredHit_t * & pStoredHit );
+	std::unique_ptr<PostingProducer_i> CreateProducer ( PostingCandidateFilter_c * pFilter );
 	void				PrefetchMatchedHits ( const ExtDoc_t * pMatched, const StoredHit_t * pStoredHit ) const;
 
-	ISphQword *			m_pQword = nullptr;
+	std::unique_ptr<ISphQword> m_pQword;
 	FieldMask_t			m_dQueriedFields;	///< accepted fields mask
 	bool				m_bHasWideFields = false;	///< whether fields mask for this term refer to fields 32+
 	float				m_fIDF = 0.0f;		///< IDF for this term (might be 0.0f for non-1st occurences in query)
-	CSphString *		m_pWarning = nullptr;
+	QueryExecution_c *	m_pExecution = nullptr;
 	bool				m_bNotWeighted = true;
 	CSphQueryStats *	m_pStats = nullptr;
 	bool				m_bCollectHits = false;
 	RowIdBoundaries_t	m_tBoundaries;
+
+	std::unique_ptr<PostingProducer_i> m_pProducer;
+	RowID_t				m_tProducerHint = 0;
 
 	CSphVector<StoredHit_t> m_dStoredHits;
 };
 
 
 /// single keyword streamer with artificial hitlist
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-class ExtTermHitless_T : public ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>
+template<bool USE_BM25, bool STATS>
+class ExtTermHitless_T : public ExtTerm_T<USE_BM25,STATS>
 {
-	using BASE = ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>;
+	using BASE = ExtTerm_T<USE_BM25,STATS>;
 
 public:
 						ExtTermHitless_T ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted );
@@ -368,7 +410,7 @@ class ExtConditional_T : public ExtNode_c, public BufferedNode_c, protected Term
 	using Acceptor_c = TermAcceptor_T<T>;
 
 public:
-	void				Reset ( const ISphQwordSetup & tSetup ) final;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) final;
 	const ExtDoc_t *	GetDocsChunk() final;
 	void				CollectHits ( const ExtDoc_t * pDocs ) final;
 	void				HintRowID ( RowID_t tRowID ) override;
@@ -389,12 +431,12 @@ protected:
 };
 
 /// single keyword streamer, with term position filtering
-template <TermPosFilter_e T, bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-class ExtTermPos_T : public ExtConditional_T<T,ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>>
+template <TermPosFilter_e T, bool USE_BM25, bool STATS>
+class ExtTermPos_T : public ExtConditional_T<T,ExtTerm_T<USE_BM25,STATS>>
 {
 public:
 	ExtTermPos_T( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup )
-		: ExtConditional_T<T,ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>> ( pQword, pNode, tSetup )
+		: ExtConditional_T<T,ExtTerm_T<USE_BM25,STATS>> ( pQword, pNode, tSetup )
 	{
 		this->m_tNode.Init ( pQword, pNode->m_dSpec.m_dFieldMask, tSetup, pNode->m_bNotWeighted );
 	}
@@ -409,7 +451,7 @@ public:
 						ExtTwofer_c () {} ///< to be used in pair with Init();
 
 	void				Init ( ExtNode_i * pLeft, ExtNode_i * pRight );
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hQwords ) override;
 	void				GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const override;
@@ -458,12 +500,12 @@ public:
 
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override	{ assert(m_pRight); return m_pRight->GetQwords(hQwords); }
 	const ExtHit_t *	GetHits ( const ExtDoc_t * pDocs ) override			{ assert(m_pRight); return m_pRight->GetHits(pDocs); }
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	void				DebugDump ( int iLevel ) override					{ DebugDumpT ( "ExtAndRightHits", iLevel ); }
 };
 
 
-void ExtAndRightHits_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtAndRightHits_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	assert(m_pRight);
 	m_pRight->Reset(tSetup);
@@ -471,16 +513,61 @@ void ExtAndRightHits_c::Reset ( const ISphQwordSetup & tSetup )
 }
 
 
-template <bool USE_BM25, bool TEST_FIELDS, bool ROWID_LIMITS>
+struct MultiAndTerm_t
+{
+	ISphQword *		m_pQword;
+	const XQNode_t *	m_pNode;
+};
+
+
+// Collect verified matches for the document consumer.
+struct PositionalDocCollector_t
+{
+	ExtDoc_t *	m_pDocs;
+	int			m_iDocs = 0;
+
+	bool NeedsBatch() const { return !m_iDocs; }
+
+	void Add ( RowID_t tRow, DWORD uFields, float fTFIDF )
+	{
+		m_pDocs[m_iDocs++] = { tRow, uFields, fTFIDF };
+	}
+};
+
+
+// Set bits in the requested range and buffer the verified suffix of the last batch.
+struct PhraseBitmapCollector_t : PositionalDocCollector_t
+{
+	const MatchWindow_t &			m_tWindow;
+	DWORD *							m_pBits;
+	int								m_iRows = 0;
+
+	void Add ( RowID_t tRow, DWORD uFields, float fTFIDF )
+	{
+		if ( tRow<m_tWindow.m_tMin )
+			return;
+
+		if ( tRow>=m_tWindow.m_uEnd )
+			return PositionalDocCollector_t::Add ( tRow, uFields, fTFIDF );
+
+		const DWORD uBit = tRow-m_tWindow.m_tBase;
+		m_pBits[uBit>>5] |= DWORD(1)<<(uBit&31);
+		++m_iRows;
+	}
+};
+
+
+template <bool USE_BM25, bool TEST_FIELDS>
 class ExtMultiAnd_T : public ExtNode_c
 {
 public:
-						ExtMultiAnd_T ( const VecTraits_T<XQNode_t*> & dXQNodes, const ISphQwordSetup & tSetup );
+						ExtMultiAnd_T ( const VecTraits_T<MultiAndTerm_t> & dTerms, const ISphQwordSetup & tSetup, bool bPositional, const VecTraits_T<MultiAndTerm_t> & dExcluded );
 						~ExtMultiAnd_T() override;
 
 	const ExtDoc_t *	GetDocsChunk() override;
+	bool				WasStopped() const override { return m_pExecution->IsStopped(); }
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hQwords ) override;
 	void				GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const override;
@@ -488,16 +575,21 @@ public:
 	bool				GotHitless () override { return false; }
 	int					GetDocsCount() const override;
 	void				HintRowID ( RowID_t tRowID ) override;
-	void				SetCollectHits() override { m_bCollectHits = true; }
+	void				SetCollectHits() override;
 	void				DebugDump ( int iLevel ) override;
 	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
-	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries ) override { m_tBoundaries = tBoundaries; }
+	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries ) override { assert(!m_pProducer); m_tBoundaries = tBoundaries; }
+
+	bool				SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override;
+
+	PositionalMatcher_t	GetPositionalMatcher ( bool bProximity ) const override;
 
 private:
+	static constexpr int MAX_LAZY_PHRASE_TERMS = 8;
+
 	struct NodeInfo_t
 	{
 		ISphQword *		m_pQword {nullptr};
-		RowID_t			m_tRowID {INVALID_ROWID};
 		bool			m_bHitsOver {false};
 
 		float			m_fIDF {0.0f};
@@ -508,7 +600,6 @@ private:
 		bool			m_bNotWeighted {true};
 
 		void			UpdateWideFieldFlag ( const ISphQwordSetup & tSetup );
-		bool			FitsFields() const;
 	};
 
 	struct StoredMultiHit_t
@@ -520,12 +611,56 @@ private:
 		StoredMultiHit_t () : m_dHitlistOffsets ( 0 ) {}
 	};
 
+	template<bool PROXIMITY>
+	static int			MatchPositionalBatch ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
+	static MatchWindowResult_t FillPhraseOr ( ExtNode_i * pNode, const MatchWindow_t & tWindow, DWORD * pBits, ExtDoc_t * pNext, const PostingWindowContext_c & tContext );
+	static std::optional<MatchProbeResult_t> ProbePhraseRow ( ExtNode_i * pNode, RowID_t tRow );
+
+	std::optional<MatchProbeResult_t> ProbePhrase ( RowID_t tRow );
+
+	// Fetch candidates until a batch yields a match or the producer is exhausted.
+	template<bool PROXIMITY>
+	int					NextPositionalMatches ( ExtDoc_t * pMatches, int iMaxGap );
+
+	// Verify two-term candidates directly from the producer's hit references.
+	template<bool PROXIMITY, typename OUTPUT>
+	void				MatchPairs ( OUTPUT & tOutput, int iMaxGap, const PostingWindowContext_c * pContext=nullptr );
+
+	template<bool PROXIMITY>
+	int					MatchDocs ( const ExtDoc_t * pDocs, ExtDoc_t * pMatches, int iMaxGap );
+
+	// Verify exact phrases from candidate rows and their per-term hit references.
+	void				MatchPhraseCandidates ( PhraseBitmapCollector_t & tOutput, const PostingWindowContext_c & tContext );
+
+	// Check a two-term phrase or proximity constraint against a pair of tagged hit references.
+	template<bool PROXIMITY>
+	DWORD				MatchPairPositions ( SphOffset_t iLeft, SphOffset_t iRight, int iMaxGap, DWORD & uReads, int64_t & iHits );
+
+	// Verify a phrase or proximity match in one document. Return the first matching field's bit, or zero on a miss.
+	template<bool PROXIMITY>
+	DWORD				MatchDocPositions ( const SphOffset_t * pRefs, bool bCheckInlineHits, int iMaxGap, DWORD & uReads, int64_t & iHits );
+
+	// Walk the terms' hitlists to find the first set of positions satisfying the phrase or proximity constraint in one field.
+	template<bool PROXIMITY>
+	DWORD				MatchHitlistPositions ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits );
+
+	// Match two sorted inline hitlists in a common field, advancing only the earlier position.
+	template<bool PROXIMITY>
+	DWORD				MatchInlinePair ( postings::HitRef_c tLeft, postings::HitRef_c tRight, int iMaxGap, int64_t & iHits ) const;
+
+	// Search an external hitlist within iMaxGap of a single inline position.
+	DWORD				MatchAnchoredProximity ( int iAnchor, Hitpos_t uAnchor, postings::HitRef_c tOtherRef, int iMaxGap, DWORD & uReads, int64_t & iHits );
+
+	// Use a single inline hit to determine the required position of every other term in an exact phrase.
+	std::optional<DWORD>	MatchAnchoredPhrase ( const SphOffset_t * pRefs, DWORD & uReads, int64_t & iHits );
+
 	struct HitInfo_t
 	{
 		ISphQword * m_pQword;
 		WORD		m_uNodePos;
 		WORD		m_uQueryPos;
 		Hitpos_t	m_uHitpos;
+		int			m_iNode;
 	};
 
 	struct SelectivitySorter_t
@@ -546,37 +681,42 @@ private:
 	};
 
 
-	bool							m_bFirstChunk {true};
+	std::unique_ptr<PostingProducer_i> m_pProducer;
+	RowID_t							m_tProducerHint = 0;
+
+	std::unique_ptr<PostingProducer_i> CreateProducer ( PostingCandidateFilter_c * pFilter );
+	bool				CheckContinue ( const PostingWindowContext_c * pContext=nullptr );
+	bool				GatherDocs ( PostingCandidateBatch_t tRows, int iStart );
+
 	bool							m_bCollectHits {false};
 	CSphVector<NodeInfo_t>			m_dNodes;
+	CSphVector<NodeInfo_t>			m_dExcluded;
 	CSphVector<StoredMultiHit_t>	m_dStoredHits;
 	int								m_iNodesSet {0};
+	int64_t							m_iTotalDocs = 0;
+	DWORD							m_uPhraseFields = UINT32_MAX;	// Fields accepted by every term in the phrase.
 	RowIdBoundaries_t				m_tBoundaries;
 
-	CSphString *					m_pWarning {nullptr};
+	QueryExecution_c *				m_pExecution = nullptr;
 	CSphQueryStats *				m_pStats {nullptr};
 
 	CSphFixedVector<uint64_t>		m_dWordIds;
 	CSphQueue<HitWithQpos_t, HitWithQpos_t > m_tQueue;
 
-	FORCE_INLINE bool	AdvanceQwords();
-	FORCE_INLINE RowID_t Advance ( int iNode );
-	FORCE_INLINE RowID_t Advance ( int iNode, RowID_t tRowID );
-	FORCE_INLINE bool	FitsFields ( const NodeInfo_t & tNode ) const;
-	FORCE_INLINE DWORD	GetDocFieldsMask() const;
-	FORCE_INLINE float	GetTFIDF() const;
 	int					GetQword ( NodeInfo_t & tNode, ExtQwordsHash_t & hQwords );
 	FORCE_INLINE void	PushNextHit ( int iNode );
+	FORCE_INLINE void	CopySingleHits ( const StoredMultiHit_t & tStoredHit );
 	FORCE_INLINE void	MergeHitsN ( const StoredMultiHit_t & tStoredHit );
 	FORCE_INLINE void	MergeHits2 ( const StoredMultiHit_t & tStoredHit );
 	FORCE_INLINE void	MergeHits3 ( const StoredMultiHit_t & tStoredHit );
+	void				MergeHits4 ( const StoredMultiHit_t & tStoredHit );
 
 	void				InitHitMerge ( HitInfo_t & tHitInfo, int iNode, const StoredMultiHit_t & tStoredHit );
 	void				PrefetchMatchedHits ( const ExtDoc_t * pMatched, const StoredMultiHit_t * pStoredHit ) const;
 	void				DoHitMerge ( RowID_t tRowID, HitInfo_t & tLeft, HitInfo_t & tRight );
 	void				DoHitMerge ( RowID_t tRowID, HitInfo_t & tHit1, HitInfo_t & tHit2, HitInfo_t & tHit3 );
 	void				CopyHits ( RowID_t tRowID, HitInfo_t & tHitInfo, int iNode );
-	FORCE_INLINE void	AddHit ( RowID_t tRowID, HitInfo_t & tHit, int iNode );
+	FORCE_INLINE void	AddHit ( RowID_t tRowID, HitInfo_t & tHit );
 
 	static bool			IsHitLess ( const HitInfo_t & tLeft, const HitInfo_t & tRight ) { return tLeft.m_uHitpos<tRight.m_uHitpos || ( tLeft.m_uHitpos==tRight.m_uHitpos && tLeft.m_uQueryPos<=tRight.m_uQueryPos ); }
 };
@@ -616,11 +756,42 @@ class ExtOr_c : public ExtTwofer_c
 {
 public:
 						ExtOr_c ( ExtNode_i * pLeft, ExtNode_i * pRight );
+	void				SetFlatTerms ( const std::vector<ExtNode_i *> & dTerms );
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_c & tContext ) const override;
+	CountWindowIterator_i * GetCountWindows() override;
+	static ExtOr_c *	CreateMixed ( const XQNode_t & tRoot, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly );
+	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override;
+	void				HintRowID ( RowID_t tRow ) override;
+	void				SetCollectHits() override;
 
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
+	bool				SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override;
 	const ExtDoc_t *	GetDocsChunk() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
 	void				DebugDump ( int iLevel ) override;
 	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
+
+private:
+	struct Term_t
+	{
+		ExtNode_i *		m_pNode;
+		const ExtDoc_t *	m_pDoc = nullptr;
+		bool			m_bEOF = false;
+	};
+
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & tContext ) override;
+
+	class Matcher_c;
+	std::unique_ptr<Matcher_c>	m_pMatcher;
+
+	std::unique_ptr<PostingCandidateFilter_c> m_pRightFilter;
+	std::vector<Term_t>	m_dTerms;
+	bool				m_bStopped = false;
+
+	bool	RefillTerm ( Term_t & tTerm );
+	int		MergeFlatDocs();
+	template<int TERMS>
+	int		MergeFlatDocs();
 };
 
 
@@ -630,8 +801,14 @@ class ExtMaybe_c : public ExtOr_c
 public:
 						ExtMaybe_c ( ExtNode_i * pLeft, ExtNode_i * pRight );
 
+	bool				SetCandidateFilter ( PostingCandidateFilter_c * ) override { return false; }
 	const ExtDoc_t *	GetDocsChunk() override;
 	void				DebugDump ( int iLevel ) override;
+
+private:
+	// MAYBE only emits rows from the left operand.
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_c & ) const override { return {}; }
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & tContext ) override { return CreateDocsToWindowAdapter ( *this, tContext ); }
 };
 
 
@@ -643,7 +820,7 @@ public:
 
 	const ExtDoc_t *	GetDocsChunk() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	void				SetCollectHits() override;
 	void				DebugDump ( int iLevel ) override;
 
@@ -656,10 +833,11 @@ protected:
 class ExtNWay_c : public ExtNode_c, public BufferedNode_c
 {
 public:
-						ExtNWay_c ( const CSphVector<ExtNode_i *> & dNodes, const ISphQwordSetup & tSetup );
+						ExtNWay_c ( int iAtomPos, const ISphQwordSetup & tSetup );
 						~ExtNWay_c() override;
 
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	bool				WasStopped() const override { return m_pNode && m_pNode->WasStopped(); }
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hQwords ) override;
 	void				GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const override;
@@ -668,6 +846,7 @@ public:
 	uint64_t			GetWordID() const override;
 	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override { assert(m_pNode); return m_pNode->Estimate(iTotalDocs); }
 	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries ) override { assert(m_pNode); m_pNode->SetRowidBoundaries(tBoundaries); }
+	bool				SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override { return m_pNode && m_pNode->SetCandidateFilter(pFilter); }
 
 protected:
 	ExtNode_i *			m_pNode	{nullptr};					///< my and-node for all the terms
@@ -717,15 +896,28 @@ class ExtNWay_T : public ExtNWay_c, private FSM
 {
 public:
 						ExtNWay_T ( const CSphVector<ExtNode_i *> & dNodes, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
+						ExtNWay_T ( ExtNode_i * pAnd, const VecTraits_T<int> & dAtomPos, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
 
 	const ExtDoc_t *	GetDocsChunk() override;
+	void				SetCollectHits() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
 	void				DebugDump ( int iLevel ) override;
+	MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_c & tContext ) const override;
+
+private:
+	PositionalMatcher_t	SelectPositionalMatcher() const;
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & tContext ) override;
+
+	template<bool COLLECT_HITS>
+	const ExtDoc_t *	GetDocsChunkImpl();
 };
 
 
 class FSMphrase_c
 {
+	template<bool,bool>
+	friend class ExtMultiAnd_T;
+
 protected:
 	struct State_t
 	{
@@ -737,9 +929,10 @@ protected:
 	CSphVector<int>			m_dAtomPos;				///< lets use it as finite automata states and keep references on it
 	CSphVector<State_t>		m_dStates;				///< pointers to states of finite automata
 	DWORD					m_uQposMask {0};
+	bool					m_bCollectHits = false;
 
 
-							FSMphrase_c ( const CSphVector<ExtNode_i *> & dQwords, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
+							FSMphrase_c ( const VecTraits_T<int> & dAtomPos, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
 
 	inline bool				HitFSM ( const ExtHit_t* pHit, CSphVector<ExtHit_t> & dHits );
 	inline void				ResetFSM();
@@ -754,6 +947,7 @@ using ExtPhrase_c = ExtNWay_T<FSMphrase_c>;
 class FSMproximity_c
 {
 protected:
+	bool						m_bCollectHits = false;
 	int						m_iMaxDistance;
 	DWORD					m_uWordsExpected;
 	DWORD					m_uMinQpos;
@@ -766,7 +960,7 @@ protected:
 	DWORD					m_uQposMask = 0;
 
 
-							FSMproximity_c ( const CSphVector<ExtNode_i *> & dQwords, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
+							FSMproximity_c ( const VecTraits_T<int> & dAtomPos, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
 
 	inline bool				HitFSM ( const ExtHit_t * pHit, CSphVector<ExtHit_t> & dHits );
 	inline void				ResetFSM();
@@ -802,7 +996,7 @@ protected:
 	bool					m_bQposMask;
 
 
-							FSMmultinear_c ( const CSphVector<ExtNode_i *> & dNodes, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
+							FSMmultinear_c ( const VecTraits_T<int> & dAtomPos, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
 
 	inline bool				HitFSM ( const ExtHit_t * pHit, CSphVector<ExtHit_t> & dHits );
 	inline void				ResetFSM();
@@ -827,8 +1021,9 @@ public:
 						ExtQuorum_c ( CSphVector<ExtNode_i*> & dQwords, const XQNode_t & tNode, const ISphQwordSetup & tSetup );
 						~ExtQuorum_c() override;
 
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	const ExtDoc_t *	GetDocsChunk() override;
+	void				SetCollectHits() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hQwords ) override;
@@ -845,18 +1040,18 @@ private:
 	struct TermTuple_t
 	{
 		ExtNode_i *			m_pTerm;		///< my children nodes (simply ExtTerm_c for now, not true anymore)
-		const ExtDoc_t *	m_pCurDoc;		///< current positions into children doclists
-		const ExtHit_t *	m_pCurHit;		///< current positions into children hitlists
+		const ExtDoc_t *	m_pCurDoc = nullptr;	///< current positions into children doclists
+		const ExtHit_t *	m_pCurHit = nullptr;	///< current positions into children hitlists
 		int					m_iCount;		///< terms count in case of dupes
 	};
 
 	CSphVector<TermTuple_t>	m_dInitialChildren;			///< my children nodes (simply ExtTerm_c for now)
 	CSphVector<TermTuple_t>	m_dChildren;
 	int						m_iThresh;					///< keyword count threshold
-	// FIXME!!! also skip hits processing for children w\o constrains ( zones or field limit )
-	bool					m_bHasDupes;				///< should we analyze hits on docs collecting
+	bool					m_bHasDupes = false;
+	bool					m_bCollectHits = false;
 
-	// check for hits that matches and return flag that docs might be advanced
+	bool				FetchChildDocs ( TermTuple_t & tChild );
 	bool				CollectMatchingHits ( RowID_t tRowID, int iQuorum );
 	int					CountQuorum ( bool bFixDupes );
 };
@@ -869,7 +1064,7 @@ public:
 								ExtOrder_c ( const CSphVector<ExtNode_i *> & dChildren, const ISphQwordSetup & tSetup );
 								~ExtOrder_c() override;
 
-	void						Reset ( const ISphQwordSetup & tSetup ) override;
+	void						ResetNode ( const ISphQwordSetup & tSetup ) override;
 	const ExtDoc_t *			GetDocsChunk() override;
 	void						CollectHits ( const ExtDoc_t * pDocs ) override;
 	int							GetQwords ( ExtQwordsHash_t & hQwords ) override;
@@ -904,7 +1099,7 @@ public:
 
 	const ExtDoc_t *	GetDocsChunk() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
 	void				SetQwordsIDF ( const ExtQwordsHash_t & hQwords ) override;
 	void				GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const override;
@@ -947,7 +1142,7 @@ public:
 
 	const ExtDoc_t *	GetDocsChunk() override;
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	void				DebugDump ( int iLevel ) override;
 
 private:
@@ -998,6 +1193,30 @@ static ISphQword * CreateQueryWord ( const XQKeyword_t & tWord, const ISphQwordS
 	return pWord;
 }
 
+
+void ExtNode_i::Reset ( const ISphQwordSetup & tSetup )
+{
+	ReleaseWindow();
+	ResetNode(tSetup);
+}
+
+
+bool ExtNode_i::BindWindow ( const PostingWindowContext_c & tContext )
+{
+	if ( m_pMembership )
+		return false;
+
+	m_pMembership = CreateMembershipCursor(tContext);
+	return bool(m_pMembership);
+}
+
+
+std::unique_ptr<MatchWindow_c> ExtNode_i::CreateMembershipCursor ( const PostingWindowContext_c & tContext )
+{
+	return CreateDocsToWindowAdapter ( *this, tContext );
+}
+
+
 // Adapts any membership-window producer to sorted, unranked document chunks.
 // The source is exclusively owned and its window capability is not forwarded.
 class WindowDocsAdapter_c final : public WindowDocsAdapter_i
@@ -1015,22 +1234,7 @@ public:
 		if ( !m_pWindows->CheckContinue() )
 			return nullptr;
 
-		int iDocs = 0;
-		while ( iDocs<MAX_BLOCK_DOCS-1 )
-		{
-			if ( !m_pWindow )
-			{
-				m_pWindow = m_pWindows->NextWindow();
-				if ( !m_pWindow )
-					break;
-
-				m_iWord = 0;
-				m_iRow = 0;
-			}
-
-			iDocs = m_pWindow->m_pRows ? ReadRows(iDocs) : ReadBitmap(iDocs);
-		}
-
+		const int iDocs = m_tDocs.Read ( m_dDocs, m_tBounds, [this] { return m_pWindows->NextWindow(); } );
 		m_dDocs[iDocs].m_tRowID = INVALID_ROWID;
 
 #if QDEBUG
@@ -1039,10 +1243,9 @@ public:
 		return iDocs ? m_dDocs : nullptr;
 	}
 
-	void Reset ( const ISphQwordSetup & tSetup ) override
+	void ResetNode ( const ISphQwordSetup & tSetup ) override
 	{
-		m_pWindow = nullptr;
-		m_iWord = m_iRow = 0;
+		m_tDocs.Reset();
 		m_tBounds = m_tInitialBounds;
 		m_pSource->Reset(tSetup);
 	}
@@ -1050,10 +1253,7 @@ public:
 	void HintRowID ( RowID_t tRow ) override
 	{
 		m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow );
-		// Retain any buffered rows at or above the hint, including row batches.
-		if ( m_pWindow && uint64_t(tRow)>=uint64_t(m_pWindow->m_tBase)+CountWindow_t::ROWS )
-			m_pWindow = nullptr;
-
+		m_tDocs.HintRowID(tRow);
 		m_pSource->HintRowID(tRow);
 	}
 
@@ -1066,11 +1266,12 @@ public:
 
 	std::unique_ptr<QueryNode_i> ReleaseSource() override
 	{
-		m_pWindow = nullptr;
+		m_tDocs.Reset();
 		m_pWindows = nullptr;
 		return std::move(m_pSource);
 	}
 
+	bool	SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override { return m_pSource->SetCandidateFilter(pFilter); }
 	int		GetQwords ( ExtQwordsHash_t & hWords ) override { return m_pSource->GetQwords(hWords); }
 	void	SetQwordsIDF ( const ExtQwordsHash_t & hWords ) override { m_pSource->SetQwordsIDF(hWords); }
 	void	GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dTerms ) const override { m_pSource->GetTerms ( hWords, dTerms ); }
@@ -1095,54 +1296,11 @@ public:
 	}
 
 private:
-	int ReadRows ( int iDocs )
-	{
-		while ( m_iRow<m_pWindow->m_iRows && iDocs<MAX_BLOCK_DOCS-1 )
-		{
-			const RowID_t tRow = m_pWindow->m_pRows[m_iRow++];
-			if ( tRow>=m_tBounds.m_tMinRowID && tRow<=m_tBounds.m_tMaxRowID )
-				m_dDocs[iDocs++] = { tRow, 0, 0.0f };
-		}
-
-		if ( m_iRow==m_pWindow->m_iRows )
-			m_pWindow = nullptr;
-
-		return iDocs;
-	}
-
-	int ReadBitmap ( int iDocs )
-	{
-		while ( m_iWord<CountWindow_t::WORDS && iDocs<MAX_BLOCK_DOCS-1 )
-		{
-			DWORD uBits = m_pWindow->m_dBits[m_iWord];
-			const RowID_t tBase = m_pWindow->m_tBase+m_iWord*32;
-			while ( uBits && iDocs<MAX_BLOCK_DOCS-1 )
-			{
-				const int iBit = sphLog2 ( uBits & ( DWORD(0)-uBits ) )-1;
-				uBits &= uBits-1;
-				const RowID_t tRow = tBase+iBit;
-				if ( tRow>=m_tBounds.m_tMinRowID && tRow<=m_tBounds.m_tMaxRowID )
-					m_dDocs[iDocs++] = { tRow, 0, 0.0f };
-			}
-
-			m_pWindow->m_dBits[m_iWord] = uBits;
-			if ( !uBits )
-				++m_iWord;
-		}
-
-		if ( m_iWord==CountWindow_t::WORDS )
-			m_pWindow = nullptr;
-
-		return iDocs;
-	}
-
 	std::unique_ptr<QueryNode_i> m_pSource;
 	CountWindowIterator_i *	m_pWindows;
-	CountWindow_t *			m_pWindow = nullptr;
+	WindowToDocs_c			m_tDocs;
 	RowIdBoundaries_t		m_tBounds;
 	RowIdBoundaries_t		m_tInitialBounds;
-	int						m_iWord = 0;
-	int						m_iRow = 0;
 	ExtDoc_t				m_dDocs[MAX_BLOCK_DOCS];
 };
 
@@ -1153,15 +1311,41 @@ std::unique_ptr<WindowDocsAdapter_i> CreateWindowDocsAdapter ( std::unique_ptr<Q
 }
 
 
+class ExtWindowRoot_c : public WindowNode_i, protected WindowTraversal_c
+{
+public:
+	bool				CheckContinue() override				{ return CheckInterrupted(); }
+	void				SetAtomPos ( int iPos ) override		{ m_iAtomPos = iPos; }
+	int					GetAtomPos() const override				{ return m_iAtomPos; }
+	bool				TimeExceeded() const override			{ return sph::TimeExceeded(m_iMaxTimer); }
+	int64_t				GetMaxTimeout() const override			{ return m_iMaxTimer; }
+
+protected:
+	explicit ExtWindowRoot_c ( const ISphQwordSetup & tSetup ) : WindowTraversal_c(tSetup) {}
+
+	int					m_iAtomPos = 0;
+};
+
+
+static bool IsSparseWindowTerm ( int64_t iDocs, const ISphQwordSetup & tSetup )
+{
+	return iDocs && iDocs*32<tSetup.m_pIndex->GetStats().m_iTotalDocuments;
+}
+
+
 // Membership-only boolean windows over disk qwords. Document consumers use WindowDocsAdapter_c.
-template<bool IS_AND>
-class ExtWindowBool_T final : public WindowNode_i
+template<bool IS_AND, bool IS_QUORUM=false>
+class ExtWindowBool_T final : public ExtWindowRoot_c
 {
 	struct Term_t
 	{
 		std::unique_ptr<ISphQword>			m_pWord;
-		std::unique_ptr<PostingWindow_i>	m_pCursor;
+		std::unique_ptr<QwordWindow_i>		m_pCursor;
+		std::unique_ptr<XQKeyword_t>		m_pPackedWord;
 		RowID_t								m_tNext = INVALID_ROWID;
+		DWORD								m_uFields = 0;
+
+		QwordWindow_i & Matches() const { return *m_pCursor; }
 	};
 
 public:
@@ -1171,18 +1355,25 @@ public:
 		DWORD m_uFields;
 	};
 
-	ExtWindowBool_T ( const VecTraits_T<Leaf_t> & dLeaves, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
-		: m_dTerms ( dLeaves.GetLength() )
-		, m_pWarning ( tSetup.m_pWarning )
-		, m_pStats ( tSetup.m_pStats )
-		, m_iMaxTimer ( tSetup.m_iMaxTimer )
+	ExtWindowBool_T ( const VecTraits_T<Leaf_t> & dLeaves, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, int iThreshold=1 )
+		: ExtWindowRoot_c(tSetup)
+		, m_dTerms ( dLeaves.GetLength() )
+		, m_iThreshold(iThreshold)
 	{
 		ARRAY_FOREACH ( i, m_dTerms )
 		{
 			auto & tTerm = m_dTerms[i];
+			tTerm.m_uFields = dLeaves[i].m_uFields;
+			if ( dLeaves[i].m_pWord->m_pPayload )
+			{
+				tTerm.m_pPackedWord = std::make_unique<XQKeyword_t>(*dLeaves[i].m_pWord);
+				SetupPackedTerm ( tTerm, tSetup );
+				continue;
+			}
+
 			tTerm.m_pWord.reset ( CreateQueryWord ( *dLeaves[i].m_pWord, tSetup ) );
-			if constexpr ( IS_AND )
-				if ( tTerm.m_pWord->m_iDocs && int64_t(tTerm.m_pWord->m_iDocs)*32<tSetup.m_pIndex->GetStats().m_iTotalDocuments )
+			if ( IS_AND || dLeaves.GetLength()==1 )
+				if ( IsSparseWindowTerm ( tTerm.m_pWord->m_iDocs, tSetup ) )
 				{
 					// Reject at the first sparse clause, before allocating the other
 					// cursors/readers. The legacy factory will set up its own qwords.
@@ -1190,7 +1381,15 @@ public:
 					return;
 				}
 
-			tTerm.m_pCursor = CreateBufferedPostingWindow ( *tTerm.m_pWord, dLeaves[i].m_uFields, CursorContext() );
+			if constexpr ( IS_QUORUM )
+				for ( int j=0; j<i; ++j )
+					if ( tTerm.m_pWord->m_sDictWord==m_dTerms[j].m_pWord->m_sDictWord )
+					{
+						m_bDistinct = false;
+						return; // repeated terms require hit-count semantics
+					}
+
+			tTerm.m_pCursor = tTerm.m_pWord->CreatePostingWindow ( tTerm.m_uFields, CursorContext() );
 		}
 
 		if constexpr ( IS_AND )
@@ -1201,42 +1400,98 @@ public:
 	}
 
 	bool IsDense() const { return m_bDense; }
-	const char * GetName() const override { return IS_AND ? "WindowAndCount" : "WindowOrCount"; }
+	bool HasDistinctTerms() const { return m_bDistinct; }
+	const char * GetName() const override { return m_dTerms.GetLength()==1 ? "WindowTermCount" : IS_QUORUM ? "WindowQuorumCount" : IS_AND ? "WindowAndCount" : "WindowOrCount"; }
+
+	bool SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override
+	{
+		if ( !pFilter )
+		{
+			m_pProducer.reset();
+			m_pOrFilter = nullptr;
+			return true;
+		}
+
+		if ( m_dTerms.GetLength()!=1 )
+		{
+			if constexpr ( IS_AND || IS_QUORUM )
+				return false;
+
+			m_dFilteredRows.Reset(CountWindow_t::ROWS);
+			m_pOrFilter = pFilter;
+			return true;
+		}
+
+		auto & tTerm = m_dTerms[0];
+		TermProducerSetup_t tSetup;
+		tSetup.m_tFields.Assign32(tTerm.m_uFields);
+		tSetup.m_tContext = CursorContext();
+		tSetup.m_pFilter = pFilter;
+		tSetup.m_tMin = m_tBounds.m_tMinRowID;
+		tSetup.m_uEnd = m_tBounds.m_tMaxRowID==INVALID_ROWID ? INVALID_ROWID : m_tBounds.m_tMaxRowID+1;
+		tSetup.m_iCapacity = MAX_BLOCK_DOCS-1;
+		m_pProducer = CreateTermProducer ( *tTerm.m_pWord, tSetup );
+		return bool(m_pProducer);
+	}
 
 	CountWindow_t * NextWindow() override
 	{
-		if constexpr ( IS_AND )
+		if ( m_pOrFilter )
+			return FillFilteredOrWindow();
+
+		if ( m_pProducer )
+		{
+			auto tRows = m_pProducer->NextCandidates(MAX_BLOCK_DOCS-1);
+			if ( !tRows.m_iCount )
+				return nullptr;
+
+			m_tWindow.m_tBase = tRows.m_pRows[0] & ~(RowID_t(CountWindow_t::ROWS)-1);
+			m_tWindow.m_pRows = tRows.m_pRows;
+			m_tWindow.m_iRows = tRows.m_iCount;
+			return &m_tWindow;
+		}
+
+		if constexpr ( IS_QUORUM )
+			return FillQuorumWindow();
+		else if constexpr ( IS_AND )
 			return FillAndWindow();
 		else
-			return FillWindow();
+			return FillOrWindow(m_dTerms);
 	}
 
-	bool				CheckContinue() override				{ return CheckInterrupted(); }
-	void				SetAtomPos ( int iPos ) override		{ m_iAtomPos = iPos; }
-	int					GetAtomPos() const override				{ return m_iAtomPos; }
-	bool				TimeExceeded() const override			{ return sph::TimeExceeded(m_iMaxTimer); }
-	int64_t				GetMaxTimeout() const override			{ return m_iMaxTimer; }
-	void				HintRowID ( RowID_t tRow ) override		{ m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow ); }
+	void HintRowID ( RowID_t tRow ) override
+	{
+		m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow );
+		m_tFilteredHint = Max ( m_tFilteredHint, tRow );
+		if ( m_pProducer )
+			m_pProducer->HintRowID(tRow);
+	}
 
 	void SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override
 	{
+		assert(!m_pProducer);
 		m_tInitialBounds = m_tBounds = tBounds;
 		HintRowID ( tBounds.m_tMinRowID );
 	}
 
 	void Reset ( const ISphQwordSetup & tSetup ) override
 	{
-		m_iMaxTimer = tSetup.m_iMaxTimer;
-		m_pWarning = tSetup.m_pWarning;
-		m_pStats = tSetup.m_pStats;
-		m_bStopped = false;
-		m_iSingleTerm = -1;
-		m_tWindow.m_pRows = nullptr;
-		m_tWindow.m_iRows = 0;
-		m_tBounds = m_tInitialBounds;
+		ResetWindow(tSetup);
+		m_pProducer.reset();
+		m_pOrFilter = nullptr;
+		m_iFilteredRead = m_iFilteredCount = 0;
+		m_tFilteredNext = 0;
+		m_tFilteredHint = m_tInitialBounds.m_tMinRowID;
 
 		for ( auto & tTerm : m_dTerms )
 		{
+			if ( tTerm.m_pPackedWord )
+			{
+				SetupPackedTerm ( tTerm, tSetup );
+				tTerm.m_tNext = INVALID_ROWID;
+				continue;
+			}
+
 			tTerm.m_pWord->Reset();
 			const bool bHasDocs = tSetup.QwordSetup ( tTerm.m_pWord.get() );
 			tTerm.m_pCursor->Reset ( bHasDocs, CursorContext() );
@@ -1266,7 +1521,7 @@ public:
 			tInfo.m_iQueryPos = tWord.m_iAtomPos;
 			tInfo.m_fIDF = -1.0f;
 			tInfo.m_fBoost = tWord.m_fBoost;
-			tInfo.m_bExpanded = false;
+			tInfo.m_bExpanded = tWord.m_bExpanded;
 			tInfo.m_bExcluded = false;
 			hWords.Add ( tInfo, tWord.m_sWord );
 		}
@@ -1316,6 +1571,18 @@ public:
 			return tResult;
 		}
 
+		if constexpr ( IS_QUORUM )
+		{
+			NodeEstimate_t tResult { 0.0f, 0, 0 };
+			for ( const auto & tTerm : m_dTerms )
+				tResult += NodeEstimate_t { float(tTerm.m_pWord->m_iDocs)*COST_SCALE*60.0f, tTerm.m_pWord->m_iDocs, 1 };
+
+			return tResult;
+		}
+
+		if ( m_dTerms.GetLength()==1 )
+			return { float(m_dTerms[0].m_pWord->m_iDocs)*COST_SCALE*60.0f, m_dTerms[0].m_pWord->m_iDocs, 1 };
+
 		// Preserve the legacy OR estimate until a measured window cost model is available.
 		NodeEstimate_t tResult { 0.0f, 0, 0 };
 		for ( const auto & tTerm : m_dTerms )
@@ -1332,80 +1599,26 @@ public:
 	}
 
 private:
+	PostingCandidateFilter_c * m_pOrFilter = nullptr;
+	CSphFixedVector<RowID_t> m_dFilteredRows { 0 };
+	int						m_iFilteredRead = 0;
+	int						m_iFilteredCount = 0;
+	RowID_t					m_tFilteredNext = 0;
+	RowID_t					m_tFilteredHint = 0;
 	CSphFixedVector<Term_t> m_dTerms;
-	CountWindow_t			m_tWindow;
-	RowIdBoundaries_t		m_tBounds;
-	RowIdBoundaries_t		m_tInitialBounds;
-	CSphString *			m_pWarning = nullptr;
-	CSphQueryStats *		m_pStats = nullptr;
-	RowID_t					m_dSingleRows[128];
-	int						m_iSingleTerm = -1;
-	uint64_t				m_uSingleEnd = 0;
-	bool					m_bStopped = false;
+	std::unique_ptr<PostingProducer_i> m_pProducer;
+	int						m_iThreshold = 1;
+	bool					m_bDistinct = true;
 	bool					m_bDense = true;
-	int						m_iAtomPos = 0;
-	int64_t					m_iMaxTimer;
-	const int64_t &			m_iCheckTimePoint { Threads::Coro::GetNextTimePointUS() };
 
-	bool CheckInterrupted()
+	void SetupPackedTerm ( Term_t & tTerm, const ISphQwordSetup & tSetup )
 	{
-		if ( m_bStopped )
-			return false;
-
-		const char * sWarning = nullptr;
-		if ( TimeExceeded() )
-			sWarning = "query time exceeded max_query_time";
-
-		else if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
-		{
-			if ( g_bInterruptNow )
-				sWarning = "Server shutdown in progress";
-			else if ( session::GetKilled() )
-				sWarning = "query was killed";
-			else
-				Threads::Coro::RescheduleAndKeepCrashQuery();
-		}
-		if ( !sWarning )
-			return true;
-
-		if ( m_pWarning )
-			*m_pWarning = sWarning;
-
-		m_bStopped = true;
-		return false;
+		// Packed qwords advance across several doclists. Reopen the first one on reset.
+		tTerm.m_pCursor.reset();
+		tTerm.m_pWord.reset ( CreateQueryWord ( *tTerm.m_pPackedWord, tSetup ) );
+		tTerm.m_pCursor = CreatePackedExpansionWindow ( *tTerm.m_pWord, tTerm.m_uFields, CursorContext() );
 	}
 
-	PostingWindowContext_t CursorContext()
-	{
-		return { this, [] ( void * pContext ) { return static_cast<ExtWindowBool_T *>(pContext)->CheckInterrupted(); }, m_pStats };
-	}
-
-	PostingWindow_t WindowRange() const
-	{
-		return { m_tWindow.m_tBase, Max ( m_tWindow.m_tBase, m_tBounds.m_tMinRowID ),
-			Min ( uint64_t(m_tWindow.m_tBase)+CountWindow_t::ROWS, uint64_t(m_tBounds.m_tMaxRowID)+1 ) };
-	}
-
-	CountWindow_t * FillSingleTerm()
-	{
-		const auto tRange = WindowRange();
-		if ( tRange.m_tMin>=tRange.m_uEnd ) // a hint skipped the remaining range
-		{
-			m_iSingleTerm = -1;
-			return nullptr;
-		}
-
-		auto & tTerm = m_dTerms[m_iSingleTerm];
-		const auto tResult = tTerm.m_pCursor->ReadRows ( tRange, m_dSingleRows, 128 );
-		tTerm.m_tNext = tResult.m_tNext;
-		m_bStopped |= tResult.m_bStopped;
-		m_tWindow.m_pRows = m_dSingleRows;
-		m_tWindow.m_iRows = tResult.m_iRows;
-		if ( tResult.m_tNext==INVALID_ROWID || uint64_t(tResult.m_tNext)>=m_uSingleEnd )
-			m_iSingleTerm = -1;
-
-		return !m_bStopped && m_tWindow.m_iRows ? &m_tWindow : nullptr;
-	}
 
 	// Only candidates surviving the materialized clauses are probed. A cursor
 	// that jumps ahead lets us discard all candidates before its next posting.
@@ -1456,7 +1669,7 @@ private:
 		return true;
 	}
 
-	bool FillAndBitmap ( const PostingWindow_t & tRange )
+	bool FillAndBitmap ( const MatchWindow_t & tRange )
 	{
 		m_tWindow.m_pRows = nullptr;
 		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
@@ -1509,115 +1722,120 @@ private:
 		return nullptr;
 	}
 
-	RowID_t AdvanceOrTerms()
+	CountWindow_t * FillQuorumWindow()
 	{
-		RowID_t tFirst = INVALID_ROWID;
-		for ( auto & tTerm : m_dTerms )
-		{
-			const auto tResult = tTerm.m_pCursor->AdvanceTo(m_tBounds.m_tMinRowID);
-			tTerm.m_tNext = tResult.m_tNext;
-			m_bStopped |= tResult.m_bStopped;
-			if ( m_bStopped )
-				return INVALID_ROWID;
-
-			tFirst = Min ( tFirst, tTerm.m_tNext );
-		}
-
-		return tFirst;
-	}
-
-	bool SelectSingleTerm ( uint64_t uEnd )
-	{
-		int iContributors = 0;
-		ARRAY_FOREACH ( i, m_dTerms )
-		{
-			const auto & tTerm = m_dTerms[i];
-			// Each cursor retains its first unread candidate. A clause
-			// outside this window cannot contribute before uEnd. Field masks may
-			// overestimate contributors, which only forgoes the shortcut.
-			if ( tTerm.m_tNext!=INVALID_ROWID && uint64_t(tTerm.m_tNext)<uEnd )
-			{
-				m_iSingleTerm = i;
-				if ( ++iContributors==2 )
-					break;
-			}
-		}
-
-		if ( iContributors==1 )
-		{
-			m_uSingleEnd = uEnd;
-			return true; // stream rows without clearing, setting or scanning a bitmap
-		}
-
-		m_iSingleTerm = -1;
-		return false;
-	}
-
-	bool FillOrBitmap ( const PostingWindow_t & tRange )
-	{
-		m_tWindow.m_pRows = nullptr;
-		m_tWindow.m_iRows = 0;
-		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
-		bool bAny = false;
-		for ( auto & tTerm : m_dTerms )
-		{
-			if ( tTerm.m_tNext==INVALID_ROWID || uint64_t(tTerm.m_tNext)>=tRange.m_uEnd )
-				continue;
-
-			const auto tResult = tTerm.m_pCursor->FillOr ( tRange, m_tWindow.m_dBits );
-			tTerm.m_tNext = tResult.m_tNext;
-			m_bStopped |= tResult.m_bStopped;
-			if ( m_bStopped )
-				return false;
-
-			bAny |= tResult.m_iRows!=0;
-		}
-
-		return bAny;
-	}
-
-	CountWindow_t * FillWindow()
-	{
+		PostingQuorum_c tQuorum(m_iThreshold);
 		while ( CheckInterrupted() )
 		{
-			if ( m_iSingleTerm>=0 )
-			{
-				if ( auto * pRows = FillSingleTerm() )
-					return pRows;
+			if ( AdvanceOrChildren(m_dTerms)==INVALID_ROWID )
+				return nullptr;
 
-				if ( m_bStopped )
-					return nullptr;
-			}
+			RowID_t dStarts[32];
+			ARRAY_FOREACH ( i, m_dTerms )
+				dStarts[i] = m_dTerms[i].m_tNext;
 
-			const RowID_t tFirst = AdvanceOrTerms();
+			std::nth_element ( dStarts, dStarts+m_iThreshold-1, dStarts+m_dTerms.GetLength() );
+
+			const RowID_t tFirst = dStarts[m_iThreshold-1];
 			if ( tFirst==INVALID_ROWID || tFirst>m_tBounds.m_tMaxRowID )
 				return nullptr;
 
 			m_tWindow.m_tBase = tFirst & ~(RowID_t(CountWindow_t::ROWS)-1);
 			const auto tRange = WindowRange();
-			if ( SelectSingleTerm(tRange.m_uEnd) )
-				continue;
+			tQuorum.Reset();
+			for ( auto & tTerm : m_dTerms )
+			{
+				if ( tTerm.m_tNext==INVALID_ROWID || uint64_t(tTerm.m_tNext)>=tRange.m_uEnd )
+					continue;
 
-			const bool bAny = FillOrBitmap(tRange);
-			if ( m_bStopped )
-				return nullptr;
+				DWORD dBits[CountWindow_t::WORDS] {};
+				const auto tResult = tTerm.m_pCursor->FillOr ( tRange, dBits );
+				tTerm.m_tNext = tResult.m_tNext;
+				m_bStopped |= tResult.m_bStopped;
+				if ( m_bStopped )
+					return nullptr;
 
-			if ( bAny )
+				tQuorum.Add(dBits);
+			}
+
+			m_tBounds.m_tMinRowID = RowID_t ( Min ( tRange.m_uEnd, uint64_t(INVALID_ROWID) ) );
+			if ( tQuorum.Finish(m_tWindow.m_dBits) )
 				return &m_tWindow;
 		}
 
 		return nullptr;
 	}
+
+
+	bool ReadFilteredOrRows ( RowID_t tMin )
+	{
+		m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tMin );
+		auto * pWindow = FillOrWindow(m_dTerms);
+		if ( !pWindow )
+			return false;
+
+		m_iFilteredRead = m_iFilteredCount = 0;
+		if ( pWindow->m_pRows )
+		{
+			m_iFilteredCount = pWindow->m_iRows;
+			std::copy_n ( pWindow->m_pRows, m_iFilteredCount, m_dFilteredRows.Begin() );
+		} else
+			for ( int i=0; i<CountWindow_t::WORDS; ++i )
+			{
+				DWORD uBits = pWindow->m_dBits[i];
+				while ( uBits )
+				{
+					m_dFilteredRows[m_iFilteredCount++] = pWindow->m_tBase+i*32+sphLog2(uBits & (DWORD(0)-uBits))-1;
+					uBits &= uBits-1;
+				}
+			}
+
+		assert(m_iFilteredCount);
+		m_tFilteredNext = m_dFilteredRows[m_iFilteredCount-1]+1;
+		return true;
+	}
+
+
+	CountWindow_t * FillFilteredOrWindow()
+	{
+		while ( CheckInterrupted() )
+		{
+			RowID_t tFirst = m_iFilteredRead<m_iFilteredCount ? m_dFilteredRows[m_iFilteredRead] : m_tFilteredNext;
+			tFirst = m_pOrFilter->AdvanceTo ( Max ( tFirst, m_tFilteredHint ) );
+			if ( tFirst==INVALID_ROWID || tFirst>m_tBounds.m_tMaxRowID )
+				return nullptr;
+
+			m_iFilteredRead = int(std::lower_bound ( m_dFilteredRows.Begin()+m_iFilteredRead, m_dFilteredRows.Begin()+m_iFilteredCount, tFirst )-m_dFilteredRows.Begin());
+			if ( m_iFilteredRead==m_iFilteredCount && !ReadFilteredOrRows(tFirst) )
+				return nullptr;
+
+			int iCount = Min ( MAX_BLOCK_DOCS-1, m_iFilteredCount-m_iFilteredRead );
+			RowID_t * pRows = m_dFilteredRows.Begin()+m_iFilteredRead;
+			m_iFilteredRead += iCount;
+			iCount = m_pOrFilter->SelectRows ( pRows, iCount );
+			if ( !iCount )
+				continue;
+
+			m_tWindow.m_tBase = pRows[0] & ~(RowID_t(CountWindow_t::ROWS)-1);
+			m_tWindow.m_pRows = pRows;
+			m_tWindow.m_iRows = iCount;
+			return &m_tWindow;
+		}
+
+		return nullptr;
+	}
+
 };
 
 using ExtWindowOr_c = ExtWindowBool_T<false>;
 using ExtWindowAnd_c = ExtWindowBool_T<true>;
+using ExtWindowQuorum_c = ExtWindowBool_T<false,true>;
 
 // Check the whole transformed tree before creating any readers. Field specs on
 // boolean parents have already been propagated by the parser; like Create(),
 // use each leaf's effective mask (a nested explicit spec can override it).
 template<bool IS_AND>
-static bool CollectWindowLeaves ( const XQNode_t * pNode, CSphVector<typename ExtWindowBool_T<IS_AND>::Leaf_t> & dLeaves, int iDepth=0 )
+static bool CollectWindowLeaves ( const XQNode_t * pNode, CSphVector<typename ExtWindowBool_T<IS_AND>::Leaf_t> & dLeaves, bool bAllowExpanded=false, int iDepth=0 )
 {
 	if ( !pNode || iDepth>64 || pNode->m_bVirtuallyPlain || pNode->m_bNotWeighted || pNode->m_iAtomPos!=-1
 		|| pNode->m_dSpec.m_iFieldMaxPos || pNode->m_dSpec.m_bZoneSpan || !pNode->m_dSpec.m_dZones.IsEmpty() )
@@ -1629,7 +1847,7 @@ static bool CollectWindowLeaves ( const XQNode_t * pNode, CSphVector<typename Ex
 			return false;
 
 		for ( const auto * pChild : pNode->dChildren() )
-			if ( !CollectWindowLeaves<IS_AND> ( pChild, dLeaves, iDepth+1 ) )
+			if ( !CollectWindowLeaves<IS_AND> ( pChild, dLeaves, bAllowExpanded, iDepth+1 ) )
 				return false;
 
 		return true;
@@ -1639,8 +1857,8 @@ static bool CollectWindowLeaves ( const XQNode_t * pNode, CSphVector<typename Ex
 
 	for ( const auto & tWord : pNode->dWords() )
 	{
-		if ( dLeaves.GetLength()==32 || tWord.m_bFieldStart || tWord.m_bFieldEnd || tWord.m_pPayload
-			|| tWord.m_bExpanded || tWord.m_bExcluded || tWord.m_bRegex || tWord.m_iBlendedGroup!=-1 || tWord.m_sWord.IsEmpty() )
+		if ( dLeaves.GetLength()==32 || tWord.m_bFieldStart || tWord.m_bFieldEnd || ( !bAllowExpanded && ( tWord.m_bExpanded || tWord.m_pPayload ) )
+			|| tWord.m_bExcluded || tWord.m_bRegex || tWord.m_iBlendedGroup!=-1 || tWord.m_sWord.IsEmpty() )
 			return false;
 
 		dLeaves.Add ( { &tWord, pNode->m_dSpec.m_dFieldMask.GetMask32() } );
@@ -1649,6 +1867,26 @@ static bool CollectWindowLeaves ( const XQNode_t * pNode, CSphVector<typename Ex
 	return !pNode->dWords().IsEmpty();
 }
 
+
+WindowNode_i * CreateWindowTermCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+{
+	if ( !tSetup.m_pIndex || !tSetup.m_pIndex->GetSettings().m_uPostingsFormat
+		|| tSetup.m_pIndex->GetMatchSchema().GetFieldsCount()>32
+		|| tSetup.m_pIndex->GetSettings().m_eHitless!=SPH_HITLESS_NONE )
+		return nullptr;
+
+	CSphVector<ExtWindowOr_c::Leaf_t> dLeaves;
+	if ( !CollectWindowLeaves<false> ( pNode, dLeaves ) || dLeaves.GetLength()!=1 )
+		return nullptr;
+
+	auto pTerm = std::make_unique<ExtWindowOr_c> ( dLeaves, tSetup, pBounds );
+	if ( !pTerm->IsDense() )
+		return nullptr;
+
+	return pTerm.release();
+}
+
+
 WindowNode_i * CreateWindowOrCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
 {
 	if ( !tSetup.m_pIndex || tSetup.m_pIndex->GetMatchSchema().GetFieldsCount()>32
@@ -1656,7 +1894,7 @@ WindowNode_i * CreateWindowOrCountNode ( const XQNode_t * pNode, const ISphQword
 		return nullptr;
 
 	CSphVector<ExtWindowOr_c::Leaf_t> dLeaves;
-	if ( !CollectWindowLeaves<false> ( pNode, dLeaves ) || dLeaves.GetLength()<2 )
+	if ( !CollectWindowLeaves<false> ( pNode, dLeaves, true ) || dLeaves.GetLength()<2 )
 		return nullptr;
 
 	return new ExtWindowOr_c ( dLeaves, tSetup, pBounds );
@@ -1678,6 +1916,58 @@ WindowNode_i * CreateWindowAndCountNode ( const XQNode_t * pNode, const ISphQwor
 		return nullptr;
 
 	return pNodeAnd.release();
+}
+
+
+static bool CollectWindowQuorumWords ( const XQNode_t & tNode, CSphVector<ExtWindowQuorum_c::Leaf_t> & dLeaves )
+{
+	if ( tNode.GetCount() || tNode.m_bVirtuallyPlain || tNode.m_bNotWeighted || !tNode.dChildren().IsEmpty()
+		|| tNode.m_dSpec.m_iFieldMaxPos || tNode.m_dSpec.m_bZoneSpan || !tNode.m_dSpec.m_dZones.IsEmpty() )
+		return false;
+
+	for ( const auto & tWord : tNode.dWords() )
+	{
+		if ( tWord.m_bFieldStart || tWord.m_bFieldEnd || tWord.m_pPayload || tWord.m_bExpanded || tWord.m_bExcluded
+			|| tWord.m_bRegex || tWord.m_iBlendedGroup!=-1 || tWord.m_sWord.IsEmpty() )
+			return false;
+
+		dLeaves.Add ( { &tWord, tNode.m_dSpec.m_dFieldMask.GetMask32() } );
+	}
+
+	return true;
+}
+
+
+WindowNode_i * CreateWindowQuorumCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+{
+	if ( pNode->GetOp()!=SPH_QUERY_QUORUM || pNode->GetCount() || pNode->m_bNotWeighted
+		|| pNode->m_dSpec.m_iFieldMaxPos || pNode->m_dSpec.m_bZoneSpan || !pNode->m_dSpec.m_dZones.IsEmpty()
+		|| !tSetup.m_pIndex || tSetup.m_pIndex->GetMatchSchema().GetFieldsCount()>32 || tSetup.m_pIndex->GetSettings().m_eHitless!=SPH_HITLESS_NONE )
+		return nullptr;
+
+	int iTerms = pNode->dChildren().IsEmpty() ? pNode->dWords().GetLength() : pNode->dChildren().GetLength();
+	int iThreshold = ExtQuorum_c::GetThreshold ( *pNode, iTerms );
+	if ( iTerms>32 || iThreshold<2 || iThreshold>=iTerms )
+		return nullptr;
+
+	CSphVector<ExtWindowQuorum_c::Leaf_t> dLeaves;
+	if ( pNode->dChildren().IsEmpty() )
+	{
+		if ( !CollectWindowQuorumWords ( *pNode, dLeaves ) )
+			return nullptr;
+	} else
+	{
+		if ( !pNode->dWords().IsEmpty() )
+			return nullptr;
+
+		// Expansion can wrap ordinary words in child nodes without expanding them.
+		for ( const XQNode_t * pChild : pNode->dChildren() )
+			if ( pChild->GetOp()!=SPH_QUERY_AND || pChild->dWords().GetLength()!=1 || !CollectWindowQuorumWords ( *pChild, dLeaves ) )
+				return nullptr;
+	}
+
+	auto pQuorum = std::make_unique<ExtWindowQuorum_c> ( dLeaves, tSetup, pBounds, iThreshold );
+	return pQuorum->HasDistinctTerms() ? pQuorum.release() : nullptr;
 }
 
 
@@ -1722,9 +2012,816 @@ int CountAtomPos ( const CSphVector<T *> & dNodes, const NODE_CHECK & fnCheck )
 }
 
 
+static ExtNode_i * CreateMultiAndTerms ( const VecTraits_T<MultiAndTerm_t> & dTerms, const ISphQwordSetup & tSetup, bool bUseBM25, bool bPositional, const VecTraits_T<MultiAndTerm_t> & dExcluded = {} )
+{
+	bool bNeedFieldSpec = false;
+	for ( const auto & tTerm : dTerms )
+		bNeedFieldSpec |= !tTerm.m_pNode->m_dSpec.m_dFieldMask.TestAll(true);
+
+	int iSwitch = 2*(bUseBM25?1:0) + (bNeedFieldSpec?1:0);
+	switch ( iSwitch )
+	{
+	case 0:	return new ExtMultiAnd_T<false, false> ( dTerms, tSetup, bPositional, dExcluded );
+	case 1:	return new ExtMultiAnd_T<false, true>  ( dTerms, tSetup, bPositional, dExcluded );
+	case 2:	return new ExtMultiAnd_T<true,  false> ( dTerms, tSetup, bPositional, dExcluded );
+	case 3:	return new ExtMultiAnd_T<true,  true>  ( dTerms, tSetup, bPositional, dExcluded );
+	default:
+		assert ( 0 && "Internal error" );
+		return nullptr;
+	}
+}
+
+
+// Only ordinary terms can bypass their query nodes. Restrictions that need
+// per-term positional checks and compound operands retain the binary tree.
+static bool CanUsePositionalMultiAnd ( const XQNode_t & tNode )
+{
+	if ( tNode.m_dSpec.m_iFieldMaxPos || tNode.m_dSpec.m_dZones.GetLength() || tNode.m_dSpec.m_bZoneSpan || tNode.GetCount() )
+		return false;
+
+	for ( const XQKeyword_t & tWord : tNode.dWords() )
+		if ( tWord.m_bFieldStart || tWord.m_bFieldEnd || tWord.m_pPayload || tWord.m_bExpanded || tWord.m_bExcluded || tWord.m_bRegex || tWord.m_iBlendedGroup!=-1 )
+			return false;
+
+	return true;
+}
+
+
+static bool CollectBlockAndNotTerms ( const XQNode_t & tNode, bool bExcluded, CSphVector<const XQNode_t *> & dTerms, bool bWrapped = false )
+{
+	if ( tNode.GetCount() || tNode.m_dSpec.m_iFieldMaxPos || tNode.m_dSpec.m_dZones.GetLength() || tNode.m_dSpec.m_bZoneSpan )
+		return false;
+
+	if ( bExcluded && tNode.GetOp()==SPH_QUERY_NOT && tNode.dChildren().GetLength()==1 && !bWrapped )
+		return CollectBlockAndNotTerms ( *tNode.dChildren()[0], true, dTerms, true );
+
+	if ( tNode.dChildren().GetLength() )
+	{
+		if ( tNode.GetOp()!=(bExcluded ? SPH_QUERY_OR : SPH_QUERY_AND) )
+			return false;
+
+		for ( const XQNode_t * pChild : tNode.dChildren() )
+		{
+			// Preserve score accumulation order for compound positive operands.
+			if ( !bExcluded && pChild->dChildren().GetLength() )
+				return false;
+
+			if ( !CollectBlockAndNotTerms ( *pChild, bExcluded, dTerms, bWrapped ) )
+				return false;
+		}
+
+		return true;
+	}
+
+	if ( tNode.GetOp()!=SPH_QUERY_AND || tNode.dWords().GetLength()!=1 )
+		return false;
+
+	const auto & tWord = tNode.dWord(0);
+	if ( tWord.m_bFieldStart || tWord.m_bFieldEnd || tWord.m_pPayload || tWord.m_bExpanded || tWord.m_bRegex || tWord.m_iBlendedGroup!=-1 )
+		return false;
+
+	dTerms.Add(&tNode);
+	return true;
+}
+
+
+static ExtNode_i * CreateBlockAndNotNode ( const XQNode_t & tNode, const ISphQwordSetup & tSetup, bool bUseBM25 )
+{
+	if ( tNode.GetOp()!=SPH_QUERY_ANDNOT || tNode.dChildren().GetLength()!=2 || tNode.GetCount() || tSetup.m_bHasWideFields || !tSetup.m_pIndex
+		|| !tSetup.m_pIndex->GetSettings().m_uPostingsFormat || tSetup.m_pIndex->GetSettings().m_eHitless!=SPH_HITLESS_NONE )
+		return nullptr;
+
+	// OR and other optional operands can request hits for rows rejected here.
+	// Keep their existing hit forwarding; block subtraction retains only survivors.
+	for ( const XQNode_t * pChild=&tNode, * pParent=tNode.m_pParent; pParent; pChild=pParent, pParent=pParent->m_pParent )
+		if ( pParent->GetOp()!=SPH_QUERY_AND && !(pParent->GetOp()==SPH_QUERY_ANDNOT && pParent->dChildren()[0]==pChild) )
+			return nullptr;
+
+	CSphVector<const XQNode_t *> dPositiveNodes, dExcludedNodes;
+	if ( !CollectBlockAndNotTerms ( *tNode.dChildren()[0], false, dPositiveNodes ) || !CollectBlockAndNotTerms ( *tNode.dChildren()[1], true, dExcludedNodes ) )
+		return nullptr;
+
+	CSphVector<MultiAndTerm_t> dTerms, dExcluded;
+	bool bBlocks = true;
+	auto Create = [&] ( const VecTraits_T<const XQNode_t *> & dNodes, CSphVector<MultiAndTerm_t> & dWords )
+	{
+		for ( const XQNode_t * pNode : dNodes )
+		{
+			ISphQword * pWord = CreateQueryWord ( pNode->dWord(0), tSetup );
+			dWords.Add ( { pWord, pNode } );
+			bBlocks &= bool(pWord->CreatePostingBlock ( pNode->m_dSpec.m_dFieldMask.GetMask32(), {} ));
+		}
+	};
+	Create ( dPositiveNodes, dTerms );
+	Create ( dExcludedNodes, dExcluded );
+
+	// No subtraction is needed when every excluded term is absent.
+	bBlocks &= dExcluded.any_of ( [] ( const MultiAndTerm_t & tTerm ) { return tTerm.m_pQword->m_iDocs!=0; } );
+	if ( !bBlocks )
+	{
+		for ( auto & tTerm : dTerms )
+			SafeDelete(tTerm.m_pQword);
+
+		for ( auto & tTerm : dExcluded )
+			SafeDelete(tTerm.m_pQword);
+
+		return nullptr;
+	}
+
+	ExtNode_i * pResult = CreateMultiAndTerms ( dTerms, tSetup, bUseBM25, false, dExcluded );
+	pResult->SetAtomPos(dTerms[0].m_pQword->m_iAtomPos);
+	return pResult;
+}
+
+
+template <typename T>
+static ExtNode_i * CreatePositionalMultiAnd ( const XQNode_t & tNode, const ISphQwordSetup & tSetup, bool bUseBM25, int * pMinTermDocFreq=nullptr )
+{
+	if ( !CanUsePositionalMultiAnd(tNode) )
+		return nullptr;
+
+	CSphVector<const XQNode_t *> dNodes;
+	CSphVector<const XQKeyword_t *> dWords;
+	if ( tNode.dChildren().GetLength() )
+	{
+		for ( const XQNode_t * pChild : tNode.dChildren() )
+		{
+			if ( pChild->dChildren().GetLength() || pChild->dWords().GetLength()!=1 || pChild->GetOp()!=SPH_QUERY_AND || !CanUsePositionalMultiAnd(*pChild) )
+				return nullptr;
+
+			dNodes.Add(pChild);
+			dWords.Add ( &pChild->dWord(0) );
+		}
+	} else
+	{
+		for ( const XQKeyword_t & tWord : tNode.dWords() )
+		{
+			dNodes.Add ( &tNode );
+			dWords.Add ( &tWord );
+		}
+	}
+
+	if ( dWords.GetLength()<2 )
+		return nullptr;
+
+	CSphVector<int> dAtomPos;
+	ARRAY_FOREACH ( i, dWords )
+	{
+		if ( dWords[i]->m_iAtomPos<0 || ( i && dWords[i]->m_iAtomPos<=dWords[i-1]->m_iAtomPos ) )
+			return nullptr;
+
+		dAtomPos.Add ( dWords[i]->m_iAtomPos );
+	}
+
+	CSphVector<MultiAndTerm_t> dTerms;
+	bool bHasHits = true;
+	ARRAY_FOREACH ( i, dWords )
+	{
+		ISphQword * pWord = CreateQueryWord ( *dWords[i], tSetup );
+		dTerms.Add ( { pWord, dNodes[i] } );
+		bHasHits &= pWord->m_bHasHitlist;
+	}
+
+	if ( !bHasHits )
+	{
+		for ( auto & tTerm : dTerms )
+			SafeDelete ( tTerm.m_pQword );
+
+		return nullptr;
+	}
+
+	if ( pMinTermDocFreq )
+	{
+		*pMinTermDocFreq = INT_MAX;
+		for ( const auto & tTerm : dTerms )
+			*pMinTermDocFreq = Min ( *pMinTermDocFreq, tTerm.m_pQword->m_iDocs );
+	}
+
+	ExtNode_i * pAnd = CreateMultiAndTerms ( dTerms, tSetup, bUseBM25, true );
+	return new T ( pAnd, dAtomPos, tNode, tSetup );
+}
+
+
+// Merge child matches over a parent-selected range or produce complete windows for the ranker.
+class ExtOr_c::Matcher_c final : public MatchWindow_c, public CountWindowIterator_i, private WindowTraversal_c
+{
+public:
+						Matcher_c() = default;
+	explicit			Matcher_c ( const ISphQwordSetup & tSetup ) : WindowTraversal_c(tSetup) {}
+
+	void				Add ( ExtNode_i & tNode, bool bPhrase = false );
+	bool				Bind ( const PostingWindowContext_c & tContext );
+	using WindowTraversal_c::CursorContext;
+
+	MatchWindowResult_t		AdvanceTo ( RowID_t tMin ) override;
+	MatchProbeResult_t		Probe ( RowID_t tRow ) override;
+	MatchWindowResult_t		FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) override;
+	MatchWindowResult_t		ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) override;
+
+	void				Reset ( const ISphQwordSetup & tSetup );
+	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBounds );
+	void				HintRowID ( RowID_t tRow );
+
+	bool				CheckContinue() override		{ return CheckInterrupted(); }
+	CountWindow_t *		NextWindow() override;
+	int					ReadDocs ( ExtDoc_t * pDocs );
+
+private:
+	struct Child_t
+	{
+		ExtNode_i *		m_pNode = nullptr;
+		RowID_t			m_tNext = INVALID_ROWID;
+		bool			m_bPhrase = false;
+
+		ExtNode_i & Matches() const { return *m_pNode; }
+	};
+
+	enum class Output_e { NONE, WINDOWS, DOCS };
+
+	CSphVector<Child_t>			m_dChildren;
+	WindowToDocs_c				m_tDocs;
+	Output_e					m_eOutput = Output_e::NONE;
+};
+
+
+void ExtOr_c::Matcher_c::Add ( ExtNode_i & tNode, bool bPhrase )
+{
+	auto & tChild = m_dChildren.Add();
+	tChild.m_pNode = &tNode;
+	tChild.m_bPhrase = bPhrase;
+}
+
+
+bool ExtOr_c::Matcher_c::Bind ( const PostingWindowContext_c & tContext )
+{
+	for ( auto & tChild : m_dChildren )
+	{
+		tChild.m_tNext = INVALID_ROWID;
+		if ( !tChild.m_pNode->BindWindow(tContext) )
+			return false;
+	}
+
+	return true;
+}
+
+
+MatchCapabilities_t ExtOr_c::GetMatchCapabilities ( const PostingWindowContext_c & tContext ) const
+{
+	if ( m_pMatcher )
+		return {};
+
+	const auto tLeft = m_pLeft->GetMatchCapabilities(tContext);
+	const auto tRight = m_pRight->GetMatchCapabilities(tContext);
+
+	// Any direct fill avoids materializing that branch. A probe must check both
+	// branches, and ReadRows still enumerates the union one match at a time.
+	return { tLeft.m_bNativeFill || tRight.m_bNativeFill, tLeft.m_bNativeProbe && tRight.m_bNativeProbe, false };
+}
+
+
+std::unique_ptr<MatchWindow_c> ExtOr_c::CreateMembershipCursor ( const PostingWindowContext_c & tContext )
+{
+	if ( m_pMatcher )
+		return nullptr;
+
+	auto pMatcher = std::make_unique<Matcher_c>();
+	if ( m_dTerms.empty() )
+	{
+		pMatcher->Add(*m_pLeft);
+		pMatcher->Add(*m_pRight);
+	} else
+	{
+		for ( const auto & tTerm : m_dTerms )
+			pMatcher->Add(*tTerm.m_pNode);
+	}
+
+	if ( !pMatcher->Bind(tContext) )
+		return nullptr;
+
+	return pMatcher;
+}
+
+
+MatchWindowResult_t ExtOr_c::Matcher_c::AdvanceTo ( RowID_t tMin )
+{
+	RowID_t tFirst = INVALID_ROWID;
+	for ( const auto & tChild : m_dChildren )
+	{
+		if ( m_bStopped )
+			break;
+
+		const auto tResult = tChild.m_pNode->AdvanceTo(tMin);
+		m_bStopped = tResult.m_bStopped;
+		tFirst = Min ( tFirst, tResult.m_tNext );
+	}
+
+	return { tFirst, 0, m_bStopped };
+}
+
+
+MatchProbeResult_t ExtOr_c::Matcher_c::Probe ( RowID_t tRow )
+{
+	RowID_t tFirst = INVALID_ROWID;
+	bool bMatch = false;
+	for ( const auto & tChild : m_dChildren )
+	{
+		if ( m_bStopped )
+			break;
+
+		const auto tProbe = tChild.m_pNode->Probe(tRow);
+		m_bStopped = tProbe.m_tState.m_bStopped;
+		bMatch |= tProbe.m_bMatch;
+
+		tFirst = Min ( tFirst, tProbe.m_tState.m_tNext );
+	}
+
+	return { { tFirst, 0, m_bStopped }, bMatch && !m_bStopped };
+}
+
+
+MatchWindowResult_t ExtOr_c::Matcher_c::FillOr ( const MatchWindow_t & tWindow, DWORD * pBits )
+{
+	// Count the union once, including rows already present in the caller's bitmap.
+	const int iWords = int ( (tWindow.m_uEnd-tWindow.m_tBase+31)>>5 );
+	DWORD dUnion[MatchWindow_t::WORDS];
+	std::fill_n ( dUnion, iWords, 0 );
+
+	RowID_t tFirst = INVALID_ROWID;
+	for ( const auto & tChild : m_dChildren )
+	{
+		if ( m_bStopped )
+			break;
+
+		const auto tResult = tChild.m_pNode->FillOr ( tWindow, dUnion );
+		m_bStopped = tResult.m_bStopped;
+		tFirst = Min ( tFirst, tResult.m_tNext );
+	}
+
+	bitmap::Or ( pBits, pBits, dUnion, iWords );
+	return { tFirst, int ( bitmap::Count ( dUnion, iWords ) ), m_bStopped };
+}
+
+
+MatchWindowResult_t ExtOr_c::Matcher_c::ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity )
+{
+	// Consume every copy of a row before returning a batch at the capacity limit.
+	auto tResult = AdvanceTo(tWindow.m_tMin);
+	int iRows = 0;
+	while ( !tResult.m_bStopped && tResult.m_tNext!=INVALID_ROWID && tResult.m_tNext<tWindow.m_uEnd && iRows<iCapacity )
+	{
+		const RowID_t tRow = tResult.m_tNext;
+		const auto tProbe = Probe(tRow);
+		if ( tProbe.m_bMatch )
+			pRows[iRows++] = tRow;
+
+		tResult = tProbe.m_bMatch ? AdvanceTo(tRow+1) : tProbe.m_tState;
+	}
+
+	tResult.m_iRows = iRows;
+	return tResult;
+}
+
+
+void ExtOr_c::Matcher_c::Reset ( const ISphQwordSetup & tSetup )
+{
+	ResetWindow(tSetup);
+	m_tDocs.Reset();
+	m_eOutput = Output_e::NONE;
+	SetRowidBoundaries(m_tInitialBounds);
+	if ( !Bind ( CursorContext() ) )
+	{
+		m_bStopped = true;
+		if ( tSetup.m_pWarning && !m_pExecution->IsStopped() )
+			*tSetup.m_pWarning = "failed to reset OR window cursors";
+	}
+}
+
+
+void ExtOr_c::Matcher_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBounds )
+{
+	m_tInitialBounds = m_tBounds = tBounds;
+	m_tDocs.HintRowID(tBounds.m_tMinRowID);
+
+	// The window clips native term reads. Limit phrase verification before it produces a batch.
+	for ( const auto & tChild : m_dChildren )
+		if ( tChild.m_bPhrase )
+			tChild.m_pNode->SetRowidBoundaries(tBounds);
+}
+
+
+void ExtOr_c::Matcher_c::HintRowID ( RowID_t tRow )
+{
+	m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow );
+	m_tDocs.HintRowID(tRow);
+}
+
+
+CountWindow_t * ExtOr_c::Matcher_c::NextWindow()
+{
+	if ( m_eOutput==Output_e::DOCS )
+		return nullptr;
+
+	m_eOutput = Output_e::WINDOWS;
+	return FillOrWindow(m_dChildren);
+}
+
+
+int ExtOr_c::Matcher_c::ReadDocs ( ExtDoc_t * pDocs )
+{
+	if ( m_eOutput==Output_e::WINDOWS || !CheckInterrupted() )
+		return 0;
+
+	m_eOutput = Output_e::DOCS;
+	return m_tDocs.Read ( pDocs, m_tBounds, [this] { return FillOrWindow(m_dChildren); } );
+}
+
+
+// Intersect a phrase and a term, using the selective operand to drive the search.
+class ExtMixedAnd_c final : public ExtWindowRoot_c
+{
+public:
+	explicit ExtMixedAnd_c ( const ISphQwordSetup & tSetup ) : ExtWindowRoot_c(tSetup) {}
+
+	const char *		GetName() const override { return "WindowAndCount"; }
+	CountWindow_t *		NextWindow() override;
+	NodeEstimate_t		Estimate ( int64_t iTotalDocs ) const override;
+
+	bool				Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, bool bTermLead, const RowIdBoundaries_t * pBounds );
+	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				SetRowidBoundaries ( const RowIdBoundaries_t & tBounds ) override;
+	void				HintRowID ( RowID_t tRow ) override { m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tRow ); }
+
+	int					GetQwords ( ExtQwordsHash_t & hWords ) override;
+	void				SetQwordsIDF ( const ExtQwordsHash_t & hWords ) override;
+	void				GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dDupes ) const override;
+	bool				GotHitless() override { return false; }
+	uint64_t			GetWordID() const override { return 0; }
+	void				DebugDump ( int iLevel ) override;
+
+private:
+	std::unique_ptr<ExtNode_i>	m_dChildren[2];
+	int							m_iPhrase = 0;
+	bool						m_bTermLead = false;
+
+	bool				BindChildren();
+	CountWindow_t *		NextPhraseWindow ( ExtNode_i & tPhrase, ExtNode_i & tTerm );
+	CountWindow_t *		NextTermWindow ( ExtNode_i & tTerm, ExtNode_i & tPhrase );
+};
+
+
+bool ExtMixedAnd_c::BindChildren()
+{
+	for ( auto & pChild : m_dChildren )
+		if ( !pChild->BindWindow ( CursorContext() ) )
+			return false;
+
+	return true;
+}
+
+
+bool ExtMixedAnd_c::Bind ( std::unique_ptr<ExtNode_i> pPhrase, std::unique_ptr<ExtNode_i> pTerm, int iPhrase, bool bTermLead, const RowIdBoundaries_t * pBounds )
+{
+	const auto tContext = CursorContext();
+	if ( bTermLead && ( !pPhrase->GetMatchCapabilities(tContext).m_bNativeProbe || !pTerm->GetMatchCapabilities(tContext).m_bNativeRows ) )
+		return false;
+
+	m_bTermLead = bTermLead;
+	m_iPhrase = iPhrase;
+	m_dChildren[iPhrase] = std::move(pPhrase);
+	m_dChildren[1-iPhrase] = std::move(pTerm);
+	m_iAtomPos = m_dChildren[0]->GetAtomPos();
+	const int iRight = m_dChildren[1]->GetAtomPos();
+	if ( iRight && iRight<m_iAtomPos && m_iAtomPos )
+		m_iAtomPos = iRight;
+
+	if ( pBounds )
+		SetRowidBoundaries(*pBounds);
+
+	return BindChildren();
+}
+
+
+void ExtMixedAnd_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBounds )
+{
+	m_tInitialBounds = m_tBounds = tBounds;
+
+	// The root clips native term reads. Limit phrase verification before it produces a batch.
+	m_dChildren[m_iPhrase]->SetRowidBoundaries(tBounds);
+}
+
+
+void ExtMixedAnd_c::Reset ( const ISphQwordSetup & tSetup )
+{
+	ResetWindow(tSetup);
+	for ( auto & pChild : m_dChildren )
+		pChild->Reset(tSetup);
+
+	SetRowidBoundaries(m_tInitialBounds);
+	if ( !BindChildren() )
+	{
+		m_bStopped = true;
+		if ( tSetup.m_pWarning && !m_pExecution->IsStopped() )
+			*tSetup.m_pWarning = "failed to reset mixed window cursors";
+	}
+}
+
+
+int ExtMixedAnd_c::GetQwords ( ExtQwordsHash_t & hWords )
+{
+	int iMax = -1;
+	for ( auto & pChild : m_dChildren )
+		iMax = Max ( iMax, pChild->GetQwords(hWords) );
+
+	return iMax;
+}
+
+
+void ExtMixedAnd_c::SetQwordsIDF ( const ExtQwordsHash_t & hWords )
+{
+	for ( auto & pChild : m_dChildren )
+		pChild->SetQwordsIDF(hWords);
+}
+
+
+void ExtMixedAnd_c::GetTerms ( const ExtQwordsHash_t & hWords, CSphVector<TermPos_t> & dDupes ) const
+{
+	for ( const auto & pChild : m_dChildren )
+		pChild->GetTerms ( hWords, dDupes );
+}
+
+
+void ExtMixedAnd_c::DebugDump ( int iLevel )
+{
+	DebugIndent(iLevel);
+	printf ( "%s (mixed phrase/term)\n", GetName() );
+	for ( auto & pChild : m_dChildren )
+		pChild->DebugDump(iLevel+1);
+}
+
+
+CountWindow_t * ExtMixedAnd_c::NextWindow()
+{
+	auto & tPhrase = *m_dChildren[m_iPhrase];
+	auto & tTerm = *m_dChildren[1-m_iPhrase];
+	return m_bTermLead ? NextTermWindow ( tTerm, tPhrase ) : NextPhraseWindow ( tPhrase, tTerm );
+}
+
+
+CountWindow_t * ExtMixedAnd_c::NextTermWindow ( ExtNode_i & tTerm, ExtNode_i & tPhrase )
+{
+	while ( m_tBounds.m_tMinRowID!=INVALID_ROWID && m_tBounds.m_tMinRowID<=m_tBounds.m_tMaxRowID && CheckInterrupted() )
+	{
+		const auto tLead = tTerm.AdvanceTo(m_tBounds.m_tMinRowID);
+		m_bStopped |= tLead.m_bStopped;
+		if ( m_bStopped || tLead.m_tNext==INVALID_ROWID || tLead.m_tNext>m_tBounds.m_tMaxRowID )
+			return nullptr;
+
+		m_tWindow.m_tBase = tLead.m_tNext & ~(RowID_t(CountWindow_t::ROWS)-1);
+		const auto tBatch = tTerm.ReadRows ( WindowRange(), m_dSingleRows, std::size(m_dSingleRows) );
+		m_bStopped |= tBatch.m_bStopped;
+		if ( m_bStopped )
+			return nullptr;
+
+		// A phrase term can overshoot several candidates or even the entire batch.
+		RowID_t tSkipTo = 0;
+		int iMatches = 0;
+		for ( int i=0; i<tBatch.m_iRows; ++i )
+		{
+			RowID_t tRow = m_dSingleRows[i];
+			if ( tRow<tSkipTo )
+				continue;
+
+			const auto tProbe = tPhrase.Probe(tRow);
+			m_bStopped |= tProbe.m_tState.m_bStopped;
+			if ( m_bStopped )
+				return nullptr;
+
+			if ( tProbe.m_bMatch )
+				m_dSingleRows[iMatches++] = tRow;
+			else
+				tSkipTo = tProbe.m_tState.m_tNext;
+		}
+
+		m_tBounds.m_tMinRowID = Max ( tBatch.m_tNext, tSkipTo );
+		if ( iMatches )
+		{
+			m_tWindow.m_pRows = m_dSingleRows;
+			m_tWindow.m_iRows = iMatches;
+			return &m_tWindow;
+		}
+	}
+
+	return nullptr;
+}
+
+
+CountWindow_t * ExtMixedAnd_c::NextPhraseWindow ( ExtNode_i & tPhrase, ExtNode_i & tTerm )
+{
+	while ( m_tBounds.m_tMinRowID!=INVALID_ROWID && m_tBounds.m_tMinRowID<=m_tBounds.m_tMaxRowID && CheckInterrupted() )
+	{
+		// The phrase supplies verified rows. The term may skip ahead to a later window.
+		const auto tLead = tPhrase.AdvanceTo(m_tBounds.m_tMinRowID);
+		m_bStopped |= tLead.m_bStopped;
+		if ( m_bStopped || tLead.m_tNext==INVALID_ROWID || tLead.m_tNext>m_tBounds.m_tMaxRowID )
+			return nullptr;
+
+		const auto tFollower = tTerm.AdvanceTo(tLead.m_tNext);
+		m_bStopped |= tFollower.m_bStopped;
+		if ( m_bStopped || tFollower.m_tNext==INVALID_ROWID || tFollower.m_tNext>m_tBounds.m_tMaxRowID )
+			return nullptr;
+
+		m_tBounds.m_tMinRowID = tFollower.m_tNext;
+		m_tWindow.m_tBase = tFollower.m_tNext & ~(RowID_t(CountWindow_t::ROWS)-1);
+
+		const auto tRange = WindowRange();
+		memset ( m_tWindow.m_dBits, 0, sizeof(m_tWindow.m_dBits) );
+
+		const auto tBatch = tPhrase.FillOr ( tRange, m_tWindow.m_dBits );
+		m_bStopped |= tBatch.m_bStopped;
+		if ( m_bStopped )
+			return nullptr;
+
+		m_tBounds.m_tMinRowID = tBatch.m_tNext;
+		if ( !tBatch.m_iRows )
+			continue;
+
+		// Fill the dense term once into scratch space and intersect whole words.
+		// This avoids repeated seeks and per-leaf masking in the native AND path.
+		const auto tResult = tTerm.MatchWindow_c::FillAnd ( tRange, m_tWindow.m_dBits );
+		m_bStopped |= tResult.m_bStopped;
+		if ( m_bStopped )
+			return nullptr;
+
+		m_tBounds.m_tMinRowID = Max ( m_tBounds.m_tMinRowID, tResult.m_tNext );
+		if ( tResult.m_iRows )
+			return &m_tWindow;
+	}
+
+	return nullptr;
+}
+
+
+static bool IsSimpleWindowOperand ( const XQNode_t & tNode )
+{
+	return !tNode.m_bNotWeighted && tNode.m_iAtomPos==-1 && CanUsePositionalMultiAnd(tNode);
+}
+
+
+static bool CanUseMixedRoot ( const XQNode_t * pNode, XQOperator_e eOp, const ISphQwordSetup & tSetup )
+{
+	return pNode && pNode->GetOp()==eOp && pNode->dChildren().GetLength()>=2 && pNode->dWords().IsEmpty()
+		&& !pNode->m_bVirtuallyPlain && IsSimpleWindowOperand(*pNode) && tSetup.m_pIndex && tSetup.m_pIndex->GetMatchSchema().GetFieldsCount()<=32
+		&& tSetup.m_pIndex->GetSettings().m_eHitless==SPH_HITLESS_NONE;
+}
+
+
+static bool IsMixedOperand ( const XQNode_t & tNode )
+{
+	if ( tNode.GetOp()!=SPH_QUERY_PHRASE )
+		return IsSimpleWindowOperand(tNode) && !tNode.m_bVirtuallyPlain && ( tNode.GetOp()==SPH_QUERY_AND || tNode.GetOp()==SPH_QUERY_OR )
+			&& tNode.dChildren().IsEmpty() && tNode.dWords().GetLength()==1 && !tNode.dWord(0).m_sWord.IsEmpty();
+
+	if ( tNode.m_bNotWeighted || !CanUsePositionalMultiAnd(tNode) )
+		return false;
+
+	// TransformCommonPhrase records the first word's position even for unchanged phrases.
+	// Infix-enabled indexes can then split the words into separate child nodes.
+	for ( const auto * pChild : tNode.dChildren() )
+		if ( pChild->m_bNotWeighted || pChild->m_bVirtuallyPlain )
+			return false;
+
+	const auto & tFirst = tNode.dChildren().IsEmpty() ? tNode : *tNode.dChild(0);
+	return !tFirst.dWords().IsEmpty() && ( tNode.m_iAtomPos==-1 || tNode.m_iAtomPos==tFirst.dWord(0).m_iAtomPos );
+}
+
+
+// The document tree owns the operands and supplies query metadata. The window
+// matcher binds the leaves directly, avoiding intermediate document merges.
+static std::unique_ptr<ExtOr_c> BuildWindowOrTree ( std::unique_ptr<ExtNode_i> * pNodes, int iCount )
+{
+	assert ( iCount>=2 );
+	const int iLeft = iCount/2;
+	const int iRight = iCount-iLeft;
+
+	std::unique_ptr<ExtNode_i> pLeft = iLeft==1 ? std::move(pNodes[0]) : BuildWindowOrTree ( pNodes, iLeft );
+	std::unique_ptr<ExtNode_i> pRight = iRight==1 ? std::move(pNodes[iLeft]) : BuildWindowOrTree ( pNodes+iLeft, iRight );
+	return std::make_unique<ExtOr_c> ( pLeft.release(), pRight.release() );
+}
+
+
+ExtNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly )
+{
+	if ( !CanUseMixedRoot ( pNode, SPH_QUERY_OR, tSetup ) )
+		return nullptr;
+
+	bool bPhrase = false;
+	for ( const auto * pChild : pNode->dChildren() )
+	{
+		if ( !IsMixedOperand(*pChild) )
+			return nullptr;
+
+		bPhrase |= pChild->GetOp()==SPH_QUERY_PHRASE;
+	}
+
+	return bPhrase ? ExtOr_c::CreateMixed ( *pNode, tSetup, pBounds, bCountOnly ) : nullptr;
+}
+
+
+ExtOr_c * ExtOr_c::CreateMixed ( const XQNode_t & tRoot, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly )
+{
+	const auto & dChildren = tRoot.dChildren();
+	CSphFixedVector<std::unique_ptr<ExtNode_i>> dNodes ( dChildren.GetLength() );
+	auto pMatcher = std::make_unique<Matcher_c> ( tSetup );
+	const auto tContext = pMatcher->CursorContext();
+	bool bNativeTerm = false;
+
+	ARRAY_FOREACH ( i, dChildren )
+	{
+		const auto & tChild = *dChildren[i];
+		const bool bPhrase = tChild.GetOp()==SPH_QUERY_PHRASE;
+		dNodes[i].reset ( bPhrase
+			? CreatePositionalMultiAnd<ExtPhrase_c> ( tChild, tSetup, false )
+			: ExtNode_i::Create ( tChild.dWord(0), &tChild, tSetup, false ) );
+		if ( !dNodes[i] || dNodes[i]->GotHitless() )
+			return nullptr;
+
+		if ( !bCountOnly && !bPhrase && !bNativeTerm )
+			bNativeTerm = dNodes[i]->GetMatchCapabilities(tContext).m_bNativeFill;
+
+		pMatcher->Add ( *dNodes[i], bPhrase );
+	}
+
+	auto pOr = BuildWindowOrTree ( dNodes.Begin(), dNodes.GetLength() );
+
+	// Merge document streams directly when no term can populate the bitmap natively.
+	if ( !bCountOnly && !bNativeTerm )
+	{
+		if ( pBounds )
+			pOr->SetRowidBoundaries(*pBounds);
+
+		return pOr.release();
+	}
+
+	if ( pBounds )
+		pMatcher->SetRowidBoundaries(*pBounds);
+
+	if ( !pMatcher->Bind(tContext) )
+		return nullptr;
+
+	pOr->m_pMatcher = std::move(pMatcher);
+	return pOr.release();
+}
+
+
+WindowNode_i * CreateMixedAndNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds )
+{
+	if ( !CanUseMixedRoot ( pNode, SPH_QUERY_AND, tSetup ) || pNode->dChildren().GetLength()!=2 )
+		return nullptr;
+
+	const int iPhrase = pNode->dChildren()[0]->GetOp()==SPH_QUERY_PHRASE ? 0 : 1;
+	const auto & tPhrase = *pNode->dChildren()[iPhrase];
+	const auto & tTerm = *pNode->dChildren()[1-iPhrase];
+	if ( tPhrase.GetOp()!=SPH_QUERY_PHRASE || tPhrase.m_iAtomPos!=-1 || tTerm.GetOp()==SPH_QUERY_PHRASE || !IsMixedOperand(tPhrase) || !IsMixedOperand(tTerm) )
+		return nullptr;
+
+	int iMinPhraseTermDocFreq = 0;
+	std::unique_ptr<ExtNode_i> pPhrase ( CreatePositionalMultiAnd<ExtPhrase_c> ( tPhrase, tSetup, false, &iMinPhraseTermDocFreq ) );
+	if ( !pPhrase )
+		return nullptr;
+
+	std::unique_ptr<ExtNode_i> pTerm ( ExtNode_i::Create ( tTerm.dWord(0), &tTerm, tSetup, false ) );
+	if ( !pTerm || pTerm->GotHitless() )
+		return nullptr;
+
+	const int64_t iTermDocs = pTerm->GetDocsCount();
+	const bool bTermLead = IsSparseWindowTerm ( iTermDocs, tSetup );
+	if ( bTermLead )
+	{
+		// Compare against the rarest phrase word. Two-term phrases have a cheaper
+		// batch matcher, so require a larger selectivity advantage before probing.
+		const int iWords = tPhrase.dWords().GetLength() + tPhrase.dChildren().GetLength();
+		if ( iTermDocs*3>int64_t(iMinPhraseTermDocFreq)*( iWords==2 ? 1 : 2 ) )
+			return nullptr;
+	}
+
+	auto pRoot = std::make_unique<ExtMixedAnd_c>(tSetup);
+	if ( !pRoot->Bind ( std::move(pPhrase), std::move(pTerm), iPhrase, bTermLead, pBounds ) )
+		return nullptr;
+
+	return pRoot.release();
+}
+
+
 template < typename T >
 static ExtNode_i * CreateMultiNode ( const XQNode_t * pQueryNode, const ISphQwordSetup & tSetup, bool bNeedsHitlist, bool bUseBM25, const RowIdBoundaries_t * pBoundaries )
 {
+	if constexpr ( std::is_same_v<T,ExtPhrase_c> || std::is_same_v<T,ExtProximity_c> || std::is_same_v<T,ExtMultinear_c> )
+	{
+		ExtNode_i * pResult = CreatePositionalMultiAnd<T> ( *pQueryNode, tSetup, bUseBM25 );
+		if ( pResult )
+			return pResult;
+	}
+
 	///////////////////////////////////
 	// virtually plain (expanded) node
 	///////////////////////////////////
@@ -1818,7 +2915,7 @@ static ExtNode_i * CreateMultiNode ( const XQNode_t * pQueryNode, const ISphQwor
 		CSphVector<ExtNode_i *> dNodes;
 		ARRAY_FOREACH ( i, dQwordsHit )
 		{
-			dNodes.Add ( ExtNode_i::Create ( dQwordsHit[i], pQueryNode, tSetup, bUseBM25, pBoundaries ) );
+			dNodes.Add ( ExtNode_i::Create ( dQwordsHit[i], pQueryNode, tSetup, bUseBM25 ) );
 			dNodes.Last()->SetAtomPos ( dQwordsHit[i]->m_iAtomPos );
 		}
 
@@ -1828,9 +2925,9 @@ static ExtNode_i * CreateMultiNode ( const XQNode_t * pQueryNode, const ISphQwor
 	// AND result with the words that had no hitlist
 	if ( dQwords.GetLength() )
 	{
-		ExtNode_i * pNode = ExtNode_i::Create ( dQwords[0], pQueryNode, tSetup, bUseBM25, pBoundaries );
+		ExtNode_i * pNode = ExtNode_i::Create ( dQwords[0], pQueryNode, tSetup, bUseBM25 );
 		for ( int i=1; i<dQwords.GetLength(); i++ )
-			pNode = new ExtAnd_c ( pNode, ExtNode_i::Create ( dQwords[i], pQueryNode, tSetup, bUseBM25, pBoundaries ) );
+			pNode = new ExtAnd_c ( pNode, ExtNode_i::Create ( dQwords[i], pQueryNode, tSetup, bUseBM25 ) );
 
 		pResult = new ExtAnd_c ( pResult, pNode );
 	}
@@ -1872,26 +2969,22 @@ static ExtNode_i * CreateOrderNode ( const XQNode_t * pNode, const ISphQwordSetu
 	return pResult;
 }
 
-ExtNode_i * ExtNode_i::Create ( const XQKeyword_t & tWord, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits )
+ExtNode_i * ExtNode_i::Create ( const XQKeyword_t & tWord, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25 )
 {
-	return Create ( CreateQueryWord ( tWord, tSetup ), pNode, tSetup, bUseBM25, bRowidLimits );
+	return Create ( CreateQueryWord ( tWord, tSetup ), pNode, tSetup, bUseBM25 );
 }
 
 
 template <TermPosFilter_e TERMPOS>
-static ExtNode_i * CreateTermposNode ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits )
+static ExtNode_i * CreateTermposNode ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25 )
 {
-	int iSwitch = 4*(bUseBM25?1:0) + 2*(bRowidLimits?1:0) + (tSetup.m_pStats?1:0);
+	int iSwitch = 2*(bUseBM25?1:0) + (tSetup.m_pStats?1:0);
 	switch ( iSwitch )
 	{
-	case 0:	return new ExtTermPos_T<TERMPOS, false, false, false>	( pQword, pNode, tSetup );
-	case 1:	return new ExtTermPos_T<TERMPOS, false, false, true>	( pQword, pNode, tSetup );
-	case 2:	return new ExtTermPos_T<TERMPOS, false, true,  false>	( pQword, pNode, tSetup );
-	case 3:	return new ExtTermPos_T<TERMPOS, false, true,  true>	( pQword, pNode, tSetup );
-	case 4:	return new ExtTermPos_T<TERMPOS, true,  false, false>	( pQword, pNode, tSetup );
-	case 5:	return new ExtTermPos_T<TERMPOS, true,  false, true>	( pQword, pNode, tSetup );
-	case 6:	return new ExtTermPos_T<TERMPOS, true,  true,  false>	( pQword, pNode, tSetup );
-	case 7:	return new ExtTermPos_T<TERMPOS, true,  true,  true>	( pQword, pNode, tSetup );
+	case 0:	return new ExtTermPos_T<TERMPOS, false, false>	( pQword, pNode, tSetup );
+	case 1:	return new ExtTermPos_T<TERMPOS, false, true>	( pQword, pNode, tSetup );
+	case 2:	return new ExtTermPos_T<TERMPOS, true, false>	( pQword, pNode, tSetup );
+	case 3:	return new ExtTermPos_T<TERMPOS, true, true>	( pQword, pNode, tSetup );
 	default:
 		assert ( 0 && "Internal error" );
 		return nullptr;
@@ -1899,19 +2992,15 @@ static ExtNode_i * CreateTermposNode ( ISphQword * pQword, const XQNode_t * pNod
 }
 
 
-static ExtNode_i * CreateHitlessNode ( ISphQword * pQword, const FieldMask_t & tFieldMask, const ISphQwordSetup & tSetup, bool bNotWeighted, bool bUseBM25, bool bRowidLimits )
+static ExtNode_i * CreateHitlessNode ( ISphQword * pQword, const FieldMask_t & tFieldMask, const ISphQwordSetup & tSetup, bool bNotWeighted, bool bUseBM25 )
 {
-	int iSwitch = 4*(bUseBM25?1:0) + 2*(bRowidLimits?1:0) + (tSetup.m_pStats?1:0);
+	int iSwitch = 2*(bUseBM25?1:0) + (tSetup.m_pStats?1:0);
 	switch ( iSwitch )
 	{
-	case 0:	return new ExtTermHitless_T<false, false, false>( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 1:	return new ExtTermHitless_T<false, false, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 2:	return new ExtTermHitless_T<false, true,  false>( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 3:	return new ExtTermHitless_T<false, true,  true>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 4:	return new ExtTermHitless_T<true,  false, false>( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 5:	return new ExtTermHitless_T<true,  false, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 6:	return new ExtTermHitless_T<true,  true,  false>( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 7:	return new ExtTermHitless_T<true,  true,  true>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 0:	return new ExtTermHitless_T<false, false>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 1:	return new ExtTermHitless_T<false, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 2:	return new ExtTermHitless_T<true, false>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 3:	return new ExtTermHitless_T<true, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
 	default:
 		assert ( 0 && "Internal error" );
 		return nullptr;
@@ -1919,19 +3008,15 @@ static ExtNode_i * CreateHitlessNode ( ISphQword * pQword, const FieldMask_t & t
 }
 
 
-static ExtNode_i * CreateTermNode ( ISphQword * pQword, const FieldMask_t & tFieldMask, const ISphQwordSetup & tSetup, bool bNotWeighted, bool bUseBM25, bool bRowidLimits )
+static ExtNode_i * CreateTermNode ( ISphQword * pQword, const FieldMask_t & tFieldMask, const ISphQwordSetup & tSetup, bool bNotWeighted, bool bUseBM25 )
 {
-	int iSwitch = 4*(bUseBM25?1:0) + 2*(bRowidLimits?1:0) + (tSetup.m_pStats?1:0);
+	int iSwitch = 2*(bUseBM25?1:0) + (tSetup.m_pStats?1:0);
 	switch ( iSwitch )
 	{
-	case 0:	return new ExtTerm_T<false, false, false>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 1:	return new ExtTerm_T<false, false, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 2:	return new ExtTerm_T<false, true,  false>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 3:	return new ExtTerm_T<false, true,  true>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 4:	return new ExtTerm_T<true,  false, false>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 5:	return new ExtTerm_T<true,  false, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 6:	return new ExtTerm_T<true,  true,  false>	( pQword, tFieldMask, tSetup, bNotWeighted );
-	case 7:	return new ExtTerm_T<true,  true,  true>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 0:	return new ExtTerm_T<false, false>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 1:	return new ExtTerm_T<false, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 2:	return new ExtTerm_T<true, false>	( pQword, tFieldMask, tSetup, bNotWeighted );
+	case 3:	return new ExtTerm_T<true, true>	( pQword, tFieldMask, tSetup, bNotWeighted );
 	default:
 		assert ( 0 && "Internal error" );
 		return nullptr;
@@ -1939,19 +3024,15 @@ static ExtNode_i * CreateTermNode ( ISphQword * pQword, const FieldMask_t & tFie
 }
 
 
-static ExtNode_i * CreateTermNode ( ISphQword * pQword, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits )
+static ExtNode_i * CreateTermNode ( ISphQword * pQword, const ISphQwordSetup & tSetup, bool bUseBM25 )
 {
-	int iSwitch = 4*(bUseBM25?1:0) + 2*(bRowidLimits?1:0) + (tSetup.m_pStats?1:0);
+	int iSwitch = 2*(bUseBM25?1:0) + (tSetup.m_pStats?1:0);
 	switch ( iSwitch )
 	{
-	case 0:	return new ExtTerm_T<false, false, false>	( pQword, tSetup );
-	case 1:	return new ExtTerm_T<false, false, true>	( pQword, tSetup );
-	case 2:	return new ExtTerm_T<false, true,  false>	( pQword, tSetup );
-	case 3:	return new ExtTerm_T<false, true,  true>	( pQword, tSetup );
-	case 4:	return new ExtTerm_T<true,  false, false>	( pQword, tSetup );
-	case 5:	return new ExtTerm_T<true,  false, true>	( pQword, tSetup );
-	case 6:	return new ExtTerm_T<true,  true,  false>	( pQword, tSetup );
-	case 7:	return new ExtTerm_T<true,  true,  true>	( pQword, tSetup );
+	case 0:	return new ExtTerm_T<false, false>	( pQword, tSetup );
+	case 1:	return new ExtTerm_T<false, true>	( pQword, tSetup );
+	case 2:	return new ExtTerm_T<true, false>	( pQword, tSetup );
+	case 3:	return new ExtTerm_T<true, true>	( pQword, tSetup );
 	default:
 		assert ( 0 && "Internal error" );
 		return nullptr;
@@ -1959,31 +3040,17 @@ static ExtNode_i * CreateTermNode ( ISphQword * pQword, const ISphQwordSetup & t
 }
 
 
-static ExtNode_i * CreateMultiAndNode ( const VecTraits_T<XQNode_t*> & dXQNodes, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits )
+static ExtNode_i * CreateMultiAndNode ( const VecTraits_T<XQNode_t*> & dXQNodes, const ISphQwordSetup & tSetup, bool bUseBM25 )
 {
-	bool bNeedFieldSpec = false;
-	for ( const auto & i : dXQNodes )
-		bNeedFieldSpec |= !i->m_dSpec.m_dFieldMask.TestAll(true);
+	CSphVector<MultiAndTerm_t> dTerms;
+	for ( const XQNode_t * pNode : dXQNodes )
+		dTerms.Add ( { CreateQueryWord ( pNode->dWord(0), tSetup ), pNode } );
 
-	int iSwitch = 4*(bUseBM25?1:0) + 2*(bNeedFieldSpec?1:0) + (bRowidLimits?1:0);
-	switch ( iSwitch )
-	{
-	case 0:	return new ExtMultiAnd_T<false, false, false> ( dXQNodes, tSetup );
-	case 1:	return new ExtMultiAnd_T<false, false, true>  ( dXQNodes, tSetup );
-	case 2:	return new ExtMultiAnd_T<false, true,  false> ( dXQNodes, tSetup );
-	case 3:	return new ExtMultiAnd_T<false, true,  true>  ( dXQNodes, tSetup );
-	case 4:	return new ExtMultiAnd_T<true,  false, false> ( dXQNodes, tSetup );
-	case 5:	return new ExtMultiAnd_T<true,  false, true>  ( dXQNodes, tSetup );
-	case 6:	return new ExtMultiAnd_T<true,  true,  false> ( dXQNodes, tSetup );
-	case 7:	return new ExtMultiAnd_T<true,  true,  true>  ( dXQNodes, tSetup );
-	default:
-		assert ( 0 && "Internal error" );
-		return nullptr;
-	}
+	return CreateMultiAndTerms ( dTerms, tSetup, bUseBM25, false );
 }
 
 
-ExtNode_i * ExtNode_i::Create ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits )
+ExtNode_i * ExtNode_i::Create ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25 )
 {
 	assert ( pQword );
 
@@ -1998,23 +3065,23 @@ ExtNode_i * ExtNode_i::Create ( ISphQword * pQword, const XQNode_t * pNode, cons
 		if ( tSetup.m_pWarning && pQword->m_iTermPos!=TERM_POS_NONE )
 			tSetup.m_pWarning->SetSprintf ( "hitlist unavailable, position limit ignored" );
 
-		return CreateHitlessNode ( pQword, pNode->m_dSpec.m_dFieldMask, tSetup, pNode->m_bNotWeighted, bUseBM25, bRowidLimits );
+		return CreateHitlessNode ( pQword, pNode->m_dSpec.m_dFieldMask, tSetup, pNode->m_bNotWeighted, bUseBM25 );
 	}
 
 	switch ( pQword->m_iTermPos )
 	{
-		case TERM_POS_FIELD_STARTEND:	return CreateTermposNode<TERM_POS_FIELD_STARTEND> ( pQword, pNode, tSetup, bUseBM25, bRowidLimits );
-		case TERM_POS_FIELD_START:		return CreateTermposNode<TERM_POS_FIELD_START> ( pQword, pNode, tSetup, bUseBM25, bRowidLimits );
-		case TERM_POS_FIELD_END:		return CreateTermposNode<TERM_POS_FIELD_END> ( pQword, pNode, tSetup, bUseBM25, bRowidLimits );
-		case TERM_POS_FIELD_LIMIT:		return CreateTermposNode<TERM_POS_FIELD_LIMIT> ( pQword, pNode, tSetup, bUseBM25, bRowidLimits );
-		case TERM_POS_ZONES:			return CreateTermposNode<TERM_POS_ZONES> ( pQword, pNode, tSetup, bUseBM25, bRowidLimits );
-		default:						return CreateTermNode ( pQword, pNode->m_dSpec.m_dFieldMask, tSetup, pNode->m_bNotWeighted, bUseBM25, bRowidLimits );
+		case TERM_POS_FIELD_STARTEND:	return CreateTermposNode<TERM_POS_FIELD_STARTEND> ( pQword, pNode, tSetup, bUseBM25 );
+		case TERM_POS_FIELD_START:		return CreateTermposNode<TERM_POS_FIELD_START> ( pQword, pNode, tSetup, bUseBM25 );
+		case TERM_POS_FIELD_END:		return CreateTermposNode<TERM_POS_FIELD_END> ( pQword, pNode, tSetup, bUseBM25 );
+		case TERM_POS_FIELD_LIMIT:		return CreateTermposNode<TERM_POS_FIELD_LIMIT> ( pQword, pNode, tSetup, bUseBM25 );
+		case TERM_POS_ZONES:			return CreateTermposNode<TERM_POS_ZONES> ( pQword, pNode, tSetup, bUseBM25 );
+		default:						return CreateTermNode ( pQword, pNode->m_dSpec.m_dFieldMask, tSetup, pNode->m_bNotWeighted, bUseBM25 );
 	}
 }
 
-ExtNode_i * ExtNode_i::Create ( const XQKeyword_t & tWord, const ISphQwordSetup & tSetup, DictRefPtr_c pZonesDict, bool bUseBM25, bool bRowidLimits )
+ExtNode_i * ExtNode_i::Create ( const XQKeyword_t & tWord, const ISphQwordSetup & tSetup, DictRefPtr_c pZonesDict, bool bUseBM25 )
 {
-	return CreateTermNode ( CreateQueryWord ( tWord, tSetup, std::move (pZonesDict) ), tSetup, bUseBM25, bRowidLimits );
+	return CreateTermNode ( CreateQueryWord ( tWord, tSetup, std::move (pZonesDict) ), tSetup, bUseBM25 );
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -2158,7 +3225,7 @@ class ExtPayloadBase_T : public ExtNode_c
 public:
 						ExtPayloadBase_T ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBoundaries );
 
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	void				HintRowID ( RowID_t ) override {} // FIXME!!! implement with tree
 	void				CollectHits ( const ExtDoc_t * pDocs ) override;
 	int					GetQwords ( ExtQwordsHash_t & hQwords ) override;
@@ -2176,7 +3243,7 @@ protected:
 	int					m_iCurDocsEnd;		///< end of the last docs chunk returned, exclusive, ie [begin,end)
 	int					m_iCurHit;			///< end of the last hits chunk (within the last docs chunk) returned, exclusive
 
-	CSphString *		m_pWarning;
+	QueryExecution_c *	m_pExecution = nullptr;
 
 private:
 	FieldMask_t			m_dFieldMask;
@@ -2225,7 +3292,7 @@ ExtPayloadBase_T<ROWID_LIMITS>::ExtPayloadBase_T ( const XQNode_t * pNode, const
 	m_tWord.m_iDocs = 0;
 	m_tWord.m_iHits = 0;
 
-	m_pWarning = tSetup.m_pWarning;
+	m_pExecution = &tSetup.m_tExecution;
 	SetMaxTimeout ( tSetup.m_iMaxTimer );
 
 	if ( pBoundaries )
@@ -2362,8 +3429,9 @@ void ExtPayloadBase_T<ROWID_LIMITS>::PopulateCache ( const ISphQwordSetup & tSet
 }
 
 template<bool ROWID_LIMITS>
-void ExtPayloadBase_T<ROWID_LIMITS>::Reset ( const ISphQwordSetup & tSetup )
+void ExtPayloadBase_T<ROWID_LIMITS>::ResetNode ( const ISphQwordSetup & tSetup )
 {
+	m_pExecution = &tSetup.m_tExecution;
 	SetMaxTimeout ( tSetup.m_iMaxTimer );
 	m_dCache.Resize ( 0 );
 	PopulateCache ( tSetup, false );
@@ -2459,32 +3527,8 @@ void ExtPayloadBase_T<ROWID_LIMITS>::GetTerms ( const ExtQwordsHash_t & hQwords,
 template <bool USE_BM25, bool ROWID_LIMITS>
 const ExtDoc_t * ExtPayload_T<USE_BM25,ROWID_LIMITS>::GetDocsChunk()
 {
-	// max_query_time
-	if ( BASE::TimeExceeded() )
-	{
-		if ( BASE::m_pWarning )
-			*BASE::m_pWarning = "query time exceeded max_query_time";
+	if ( !BASE::m_pExecution->CheckContinue() )
 		return nullptr;
-	}
-
-	// interrupt by sitgerm
-	if ( sph::TimeExceeded ( BASE::m_iCheckTimePoint ) )
-	{
-		if ( g_bInterruptNow )
-		{
-			if ( BASE::m_pWarning )
-				*BASE::m_pWarning = "Server shutdown in progress";
-			return nullptr;
-		}
-
-		if ( session::GetKilled() )
-		{
-			if ( BASE::m_pWarning )
-				*BASE::m_pWarning = "query was killed";
-			return nullptr;
-		}
-		Threads::Coro::RescheduleAndKeepCrashQuery();
-	}
 
 	int iDoc = 0;
 	int iEnd = BASE::m_iCurDocsEnd;
@@ -2533,6 +3577,30 @@ static ExtNode_i * CreatePayloadNode ( const XQNode_t * pNode, const ISphQwordSe
 }
 
 
+// Select flat merging for ordinary scored term ORs with at least four operands.
+static bool CanUseFlatOr ( const XQNode_t & tNode, bool bUseBM25 )
+{
+	const int iTerms = tNode.dChildren().GetLength();
+	if ( tNode.GetOp()!=SPH_QUERY_OR || !bUseBM25 || tNode.GetCount() || iTerms<4 || iTerms>32 )
+		return false;
+
+	for ( const auto * pChild : tNode.dChildren() )
+	{
+		if ( !pChild->dChildren().IsEmpty() || pChild->dWords().GetLength()!=1 || pChild->GetCount()
+			|| pChild->m_bVirtuallyPlain || pChild->m_iAtomPos!=-1 || pChild->m_dSpec.m_iFieldMaxPos
+			|| pChild->m_dSpec.m_bZoneSpan || !pChild->m_dSpec.m_dZones.IsEmpty() )
+			return false;
+
+		const auto & tWord = pChild->dWords()[0];
+		if ( tWord.m_pPayload || tWord.m_bExpanded || tWord.m_bExcluded || tWord.m_bRegex
+			|| tWord.m_bFieldStart || tWord.m_bFieldEnd || tWord.m_iBlendedGroup!=-1 )
+			return false;
+	}
+
+	return true;
+}
+
+
 ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, const RowIdBoundaries_t * pBoundaries )
 {
 	// empty node?
@@ -2542,7 +3610,7 @@ ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & t
 	bool bRowidLimits = !!pBoundaries;
 
 	if ( pNode->GetOp()==SPH_QUERY_SCAN )
-		return CreateHitlessNode ( tSetup.ScanSpawn ( pNode->m_iAtomPos ), pNode->m_dSpec.m_dFieldMask, tSetup, true, bUseBM25, bRowidLimits );
+		return CreateHitlessNode ( tSetup.ScanSpawn ( pNode->m_iAtomPos ), pNode->m_dSpec.m_dFieldMask, tSetup, true, bUseBM25 );
 
 	if ( pNode->dWords().GetLength() || pNode->m_bVirtuallyPlain )
 	{
@@ -2557,7 +3625,7 @@ ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & t
 
 			if ( pNode->m_bVirtuallyPlain )
 				return Create ( pNode->dChildren()[0], tSetup, bUseBM25, pBoundaries );
-			return Create ( pNode->dWord(0), pNode, tSetup, bUseBM25, bRowidLimits );
+			return Create ( pNode->dWord(0), pNode, tSetup, bUseBM25 );
 		}
 
 		switch ( pNode->GetOp() )
@@ -2602,7 +3670,7 @@ ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & t
 				dTerms.Reserve ( iQuorumCount );
 
 				for ( const XQKeyword_t& tWord: pNode->dWords() )
-					dTerms.Add ( Create ( tWord, pNode, tSetup, bUseBM25, bRowidLimits ) );
+					dTerms.Add ( Create ( tWord, pNode, tSetup, bUseBM25 ) );
 
 				for ( const XQNode_t* tNode: pNode->dChildren() )
 					dTerms.Add ( Create ( tNode, tSetup, bUseBM25, pBoundaries ) );
@@ -2705,7 +3773,7 @@ ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & t
 				return pCur;
 			}
 
-			return CreateMultiAndNode ( pNode->dChildren(), tSetup, bUseBM25, bRowidLimits );
+			return CreateMultiAndNode ( pNode->dChildren(), tSetup, bUseBM25 );
 		}
 
 		// Multinear and phrase could be also non-plain, so here is the second entry for it.
@@ -2714,12 +3782,21 @@ ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & t
 		if ( pNode->GetOp()==SPH_QUERY_PHRASE )
 			return CreateMultiNode<ExtPhrase_c> ( pNode, tSetup, true, bUseBM25, pBoundaries );
 
+		if ( ExtNode_i * pBlockAndNot = CreateBlockAndNotNode ( *pNode, tSetup, bUseBM25 ) )
+			return pBlockAndNot;
+
+		const bool bFlatOr = CanUseFlatOr ( *pNode, bUseBM25 );
+
+		std::vector<ExtNode_i *> dOrTerms;
 		// generic create
 		ExtNode_i * pCur = NULL;
 		for ( int i=0; i<iChildren; i++ )
 		{
 			ExtNode_i * pNext = Create ( pNode->dChildren()[i], tSetup, bUseBM25, pBoundaries );
 			if ( !pNext ) continue;
+			if ( bFlatOr )
+				dOrTerms.push_back(pNext);
+
 			if ( !pCur )
 			{
 				pCur = pNext;
@@ -2745,6 +3822,9 @@ ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & t
 				default:					assert ( 0 && "internal error: unhandled op in ExtNode_i::Create()" ); break;
 			}
 		}
+		if ( bFlatOr && dOrTerms.size()>=4 )
+			static_cast<ExtOr_c *>(pCur)->SetFlatTerms(dOrTerms);
+
 		if ( pCur && pNode->GetCount() )
 			return tSetup.m_pNodeCache->CreateProxy ( pCur, pNode, tSetup );
 		return pCur;
@@ -2753,11 +3833,13 @@ ExtNode_i * ExtNode_i::Create ( const XQNode_t * pNode, const ISphQwordSetup & t
 
 //////////////////////////////////////////////////////////////////////////
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-inline void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::Init ( ISphQword * pQword, const FieldMask_t & tFields, const ISphQwordSetup & tSetup, bool bNotWeighted )
+template<bool USE_BM25, bool STATS>
+inline void ExtTerm_T<USE_BM25,STATS>::Init ( ISphQword * pQword, const FieldMask_t & tFields, const ISphQwordSetup & tSetup, bool bNotWeighted )
 {
-	m_pQword = pQword;
-	m_pWarning = tSetup.m_pWarning;
+	m_pProducer.reset();
+	m_pQword.reset(pQword);
+	m_pExecution = &tSetup.m_tExecution;
+	m_pQword->SetPayloadRequirements ( USE_BM25, m_bCollectHits );
 	m_bNotWeighted = bNotWeighted;
 	m_iAtomPos = pQword->m_iAtomPos;
 	m_dQueriedFields = tFields;
@@ -2774,11 +3856,14 @@ inline void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::Init ( ISphQword * pQword, c
 	}
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::ExtTerm_T ( ISphQword * pQword, const ISphQwordSetup & tSetup )
+
+template<bool USE_BM25, bool STATS>
+ExtTerm_T<USE_BM25,STATS>::ExtTerm_T ( ISphQword * pQword, const ISphQwordSetup & tSetup )
 	: m_pQword ( pQword )
-	, m_pWarning ( tSetup.m_pWarning )
+	, m_pExecution ( &tSetup.m_tExecution )
 {
+	m_pQword->SetPayloadRequirements ( USE_BM25, m_bCollectHits );
+
 	m_iAtomPos = pQword->m_iAtomPos;
 	m_dQueriedFields.SetAll();
 	m_bHasWideFields = tSetup.m_bHasWideFields;
@@ -2790,160 +3875,112 @@ ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::ExtTerm_T ( ISphQword * pQword, const IS
 	}
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::Reset ( const ISphQwordSetup & tSetup )
+
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::SetCollectHits()
 {
+	m_bCollectHits = true;
+	if ( m_pProducer )
+		m_pProducer->SetPayloadRequirements ( { USE_BM25, true } );
+	else if ( m_pQword )
+		m_pQword->SetPayloadRequirements ( USE_BM25, true );
+}
+
+
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::ResetNode ( const ISphQwordSetup & tSetup )
+{
+	m_pProducer.reset();
+	m_pExecution = &tSetup.m_tExecution;
+	m_tProducerHint = 0;
 	SetMaxTimeout ( tSetup.m_iMaxTimer );
 	m_pQword->Reset ();
-	tSetup.QwordSetup ( m_pQword );
+	tSetup.QwordSetup ( m_pQword.get() );
 	m_dStoredHits.Resize(0);
 }
 
-// chunk fill for terms whose fields all fit the low 32 bits: the qword decodes whole batches, no per-document calls
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-int ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::FillDocsBatched ( StoredHit_t * & pStoredHit )
+
+template<bool USE_BM25, bool STATS>
+MatchCapabilities_t ExtTerm_T<USE_BM25,STATS>::GetMatchCapabilities ( const PostingWindowContext_c & tContext ) const
 {
-	const DWORD uQueriedFields = m_dQueriedFields.GetMask32();
-	QwordDoc_t dBatch[MAX_BLOCK_DOCS];
-	int iDoc = 0;
-	while ( iDoc<MAX_BLOCK_DOCS-1 )
-	{
-		const int iWant = MAX_BLOCK_DOCS-1-iDoc;
-		const int iGot = m_pQword->GetNextDocs ( dBatch, iWant );
-		bool bDone = iGot<iWant; // end of doclist
-		for ( int i=0; i<iGot; i++ )
-		{
-			const QwordDoc_t & tSrc = dBatch[i];
-			if constexpr ( ROWID_LIMITS )
-			{
-				if ( tSrc.m_tRowID<m_tBoundaries.m_tMinRowID )
-					continue;
+	// Without a parent continuation check, keep the term node in charge of cancellation.
+	if ( !m_pQword || WasStopped() || m_pProducer || !tContext.HasControl() || USE_BM25 || m_bCollectHits || m_bHasWideFields
+		|| m_pQword->m_bExpanded || !m_pQword->m_bHasHitlist || m_pQword->m_iTermPos!=TERM_POS_NONE || m_tProducerHint || m_tBoundaries.m_tMaxRowID!=INVALID_ROWID )
+		return {};
 
-				if ( tSrc.m_tRowID>m_tBoundaries.m_tMaxRowID )
-				{
-					bDone = true;
-					break;
-				}
-			}
-
-			if (!( tSrc.m_uFields & uQueriedFields ))
-				continue;
-
-			ExtDoc_t & tDoc = m_dDocs[iDoc++];
-			tDoc.m_tRowID = tSrc.m_tRowID;
-			tDoc.m_uDocFields = tSrc.m_uFields & uQueriedFields; // OPTIMIZE: only needed for phrase node
-
-			if_const ( USE_BM25 )
-				tDoc.m_fTFIDF = float(tSrc.m_uMatchHits) / float(tSrc.m_uMatchHits+SPH_BM25_K1) * m_fIDF;
-
-			// store some hit info here, we can't reuse m_dDocs in CollectHits
-			// but only if the ranker uses hits
-			if ( m_bCollectHits )
-			{
-				pStoredHit->m_tHitlistOffset = tSrc.m_iHitlistPos;
-				pStoredHit->m_tRowID = tDoc.m_tRowID;
-				pStoredHit->m_uHits = tSrc.m_uMatchHits;
-				pStoredHit++;
-			}
-		}
-
-		if ( bDone )
-		{
-			m_pQword->m_iDocs = 0;
-			break;
-		}
-	}
-
-	return iDoc;
+	return { true, true, true };
 }
 
 
-// chunk fill for terms that refer to fields 32+: each document needs CollectHitMask(), so the qword is read one document at a time
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-int ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::FillDocsWideFields ( StoredHit_t * & pStoredHit )
+template<bool USE_BM25, bool STATS>
+std::unique_ptr<MatchWindow_c> ExtTerm_T<USE_BM25,STATS>::CreateMembershipCursor ( const PostingWindowContext_c & tContext )
 {
-	int iDoc = 0;
-	while ( iDoc<MAX_BLOCK_DOCS-1 )
-	{
-		const CSphMatch & tMatch = m_pQword->GetNextDoc();
-		if constexpr ( ROWID_LIMITS )
-		{
-			if ( tMatch.m_tRowID<m_tBoundaries.m_tMinRowID )
-				continue;
+	if ( !m_pQword || WasStopped() || m_pProducer )
+		return nullptr;
 
-			if ( tMatch.m_tRowID>m_tBoundaries.m_tMaxRowID )
-			{
-				m_pQword->m_iDocs = 0;
-				break;
-			}
-		}
+	if ( !GetMatchCapabilities(tContext).m_bNativeFill )
+		return CreateDocsToWindowAdapter ( *this, tContext );
 
-		if ( tMatch.m_tRowID==INVALID_ROWID )
-		{
-			m_pQword->m_iDocs = 0;
-			break;
-		}
-
-		m_pQword->CollectHitMask();
-		bool bHasSameFields = false;
-		for ( int i=0; i<FieldMask_t::SIZE && !bHasSameFields; i++ )
-			bHasSameFields = ( m_pQword->m_dQwordFields[i] & m_dQueriedFields[i] )!=0;
-		if ( !bHasSameFields )
-			continue;
-
-		ExtDoc_t & tDoc = m_dDocs[iDoc++];
-		tDoc.m_tRowID = tMatch.m_tRowID;
-		tDoc.m_uDocFields = m_pQword->m_dQwordFields.GetMask32() & m_dQueriedFields.GetMask32(); // OPTIMIZE: only needed for phrase node
-
-		if_const ( USE_BM25 )
-			tDoc.m_fTFIDF = float(m_pQword->m_uMatchHits) / float(m_pQword->m_uMatchHits+SPH_BM25_K1) * m_fIDF;
-
-		// store some hit info here, we can't reuse m_dDocs in CollectHits
-		// but only if the ranker uses hits
-		if ( m_bCollectHits )
-		{
-			pStoredHit->m_tHitlistOffset = m_pQword->m_iHitlistPos;
-			pStoredHit->m_tRowID = tDoc.m_tRowID;
-			pStoredHit->m_uHits = m_pQword->m_uMatchHits;
-			pStoredHit++;
-		}
-	}
-
-	return iDoc;
+	return m_pQword->CreatePostingWindow ( m_dQueriedFields.GetMask32(), tContext );
 }
 
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-const ExtDoc_t * ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetDocsChunk()
+template<bool USE_BM25, bool STATS>
+std::unique_ptr<PostingProducer_i> ExtTerm_T<USE_BM25,STATS>::CreateProducer ( PostingCandidateFilter_c * pFilter )
+{
+	TermProducerSetup_t tSetup;
+	tSetup.m_tFields = m_dQueriedFields;
+	tSetup.m_bWideFields = m_bHasWideFields;
+	tSetup.m_tMin = m_tBoundaries.m_tMinRowID;
+	tSetup.m_uEnd = m_tBoundaries.m_tMaxRowID==INVALID_ROWID ? INVALID_ROWID : m_tBoundaries.m_tMaxRowID+1;
+	tSetup.m_iCapacity = MAX_BLOCK_DOCS-1;
+	tSetup.m_tPayloads = { USE_BM25, m_bCollectHits };
+	tSetup.m_pFilter = pFilter;
+	tSetup.m_tContext = { *m_pExecution, m_pStats };
+	auto pProducer = CreateTermProducer ( *m_pQword, tSetup );
+	if ( pProducer && m_tProducerHint )
+		pProducer->HintRowID(m_tProducerHint);
+
+	return pProducer;
+}
+
+
+template<bool USE_BM25, bool STATS>
+bool ExtTerm_T<USE_BM25,STATS>::SetCandidateFilter ( PostingCandidateFilter_c * pFilter )
+{
+	if ( !pFilter )
+	{
+		m_pProducer.reset();
+		return true;
+	}
+
+	auto pProducer = CreateProducer(pFilter);
+	if ( !pProducer )
+		return false;
+
+	m_pProducer = std::move(pProducer);
+	return true;
+}
+
+
+template<bool USE_BM25, bool STATS>
+const ExtDoc_t * ExtTerm_T<USE_BM25,STATS>::GetDocsChunk()
 {
 	if ( !m_pQword->m_iDocs )
 		return NULL;
 
-	// max_query_time
-	if ( TimeExceeded () )
-	{
-		if ( m_pWarning )
-			*m_pWarning = "query time exceeded max_query_time";
-		return NULL;
-	}
+	if ( !m_pProducer )
+		m_pProducer = CreateProducer(nullptr);
 
-	if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
-	{
-		// interrupt by sitgerm
-		if ( g_bInterruptNow )
-		{
-			if ( m_pWarning )
-				*m_pWarning = "Server shutdown in progress";
-			return nullptr;
-		}
+	const auto tBatch = m_pProducer->NextCandidates(MAX_BLOCK_DOCS-1);
+	if ( !tBatch.m_iCount )
+		return nullptr;
 
-		if ( session::GetKilled() )
-		{
-			if ( m_pWarning )
-				*m_pWarning = "query was killed";
-			return nullptr;
-		}
-		Threads::Coro::RescheduleAndKeepCrashQuery();
+	const QwordDoc_t * pDocs = tBatch.m_pDocs ? tBatch.m_pDocs : m_pProducer->ReadPayloads();
+	if ( !pDocs )
+	{
+		m_pExecution->Stop();
+		return nullptr;
 	}
 
 	StoredHit_t * pStoredHit = nullptr;
@@ -2956,7 +3993,19 @@ const ExtDoc_t * ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetDocsChunk()
 		pFirstHit = pStoredHit-iLength;	// hack to get to m_pData
 	}
 
-	int iDoc = m_bHasWideFields ? FillDocsWideFields ( pStoredHit ) : FillDocsBatched ( pStoredHit );
+	int iDoc = tBatch.m_iCount;
+	for ( int i=0; i<iDoc; ++i )
+	{
+		const auto & tSrc = pDocs[i];
+		auto & tDoc = m_dDocs[i];
+		tDoc.m_tRowID = tSrc.m_tRowID;
+		tDoc.m_uDocFields = tSrc.m_uFields & m_dQueriedFields.GetMask32();
+		if constexpr ( USE_BM25 )
+			tDoc.m_fTFIDF = float(tSrc.m_uMatchHits) / float(tSrc.m_uMatchHits+SPH_BM25_K1) * m_fIDF;
+
+		if ( m_bCollectHits )
+			*pStoredHit++ = { tSrc.m_iHitlistPos, tSrc.m_tRowID, tSrc.m_uMatchHits };
+	}
 
 	if ( m_bCollectHits )
 		m_dStoredHits.Resize ( pStoredHit-pFirstHit );
@@ -2972,8 +4021,8 @@ const ExtDoc_t * ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetDocsChunk()
 
 // let the OS fetch the hitlists of the matched documents in one go before CollectHits walks them one by one;
 // pStoredHit is the first stored hit of the current chunk, the matched docs and the stored hits are both in rowid order
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::PrefetchMatchedHits ( const ExtDoc_t * pMatched, const StoredHit_t * pStoredHit ) const
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::PrefetchMatchedHits ( const ExtDoc_t * pMatched, const StoredHit_t * pStoredHit ) const
 {
 	if ( !m_pQword->WantHitPrefetch() )
 		return;
@@ -2997,8 +4046,8 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::PrefetchMatchedHits ( const ExtDoc_
 }
 
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::CollectHits ( const ExtDoc_t * pMatched )
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::CollectHits ( const ExtDoc_t * pMatched )
 {
 	if ( !pMatched )
 		return;
@@ -3057,8 +4106,9 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::CollectHits ( const ExtDoc_t * pMat
 	m_dStoredHits.Remove ( 0, nProcessed );
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-int ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetQwords ( ExtQwordsHash_t & hQwords )
+
+template<bool USE_BM25, bool STATS>
+int ExtTerm_T<USE_BM25,STATS>::GetQwords ( ExtQwordsHash_t & hQwords )
 {
 	m_fIDF = 0.0f;
 
@@ -3084,8 +4134,9 @@ int ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetQwords ( ExtQwordsHash_t & hQword
 	return m_pQword->m_bExcluded ? -1 : m_pQword->m_iAtomPos;
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::SetQwordsIDF ( const ExtQwordsHash_t & hQwords )
+
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::SetQwordsIDF ( const ExtQwordsHash_t & hQwords )
 {
 	if ( m_fIDF<0.0f )
 	{
@@ -3094,8 +4145,9 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::SetQwordsIDF ( const ExtQwordsHash_
 	}
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const
+
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const
 {
 	if ( m_bNotWeighted || m_pQword->m_bExcluded )
 		return;
@@ -3107,8 +4159,9 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetTerms ( const ExtQwordsHash_t & 
 	tPos.m_uQueryPos = (WORD)tQword.m_iQueryPos;
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-uint64_t ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetWordID () const
+
+template<bool USE_BM25, bool STATS>
+uint64_t ExtTerm_T<USE_BM25,STATS>::GetWordID () const
 {
 	if ( m_pQword->m_uWordID )
 		return m_pQword->m_uWordID;
@@ -3116,10 +4169,15 @@ uint64_t ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::GetWordID () const
 	return sphFNV64 ( m_pQword->m_sDictWord.cstr() );
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::HintRowID ( RowID_t tRowID )
+
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::HintRowID ( RowID_t tRowID )
 {
-	m_pQword->HintRowID ( tRowID );
+	m_tProducerHint = Max ( m_tProducerHint, tRowID );
+	if ( m_pProducer )
+		m_pProducer->HintRowID(tRowID);
+	else
+		m_pQword->HintRowID(tRowID);
 
 	if constexpr ( STATS )
 	{
@@ -3128,15 +4186,19 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::HintRowID ( RowID_t tRowID )
 	}
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries )
+
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries )
 {
+	assert ( !m_pProducer );
 	m_tBoundaries = tBoundaries;
+
 	HintRowID ( tBoundaries.m_tMinRowID );
 }
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::DebugDump ( int iLevel )
+
+template<bool USE_BM25, bool STATS>
+void ExtTerm_T<USE_BM25,STATS>::DebugDump ( int iLevel )
 {
 	DebugIndent ( iLevel );
 	printf ( "ExtTerm: %s at: %d ", m_pQword->m_sWord.cstr(), m_pQword->m_iAtomPos );
@@ -3164,13 +4226,14 @@ void ExtTerm_T<USE_BM25,ROWID_LIMITS,STATS>::DebugDump ( int iLevel )
 
 //////////////////////////////////////////////////////////////////////////
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-ExtTermHitless_T<USE_BM25,ROWID_LIMITS,STATS>::ExtTermHitless_T ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted )
+template<bool USE_BM25, bool STATS>
+ExtTermHitless_T<USE_BM25,STATS>::ExtTermHitless_T ( ISphQword * pQword, const FieldMask_t & dFields, const ISphQwordSetup & tSetup, bool bNotWeighted )
 	: BASE ( pQword, dFields, tSetup, bNotWeighted )
 {}
 
-template<bool USE_BM25, bool ROWID_LIMITS, bool STATS>
-void ExtTermHitless_T<USE_BM25,ROWID_LIMITS,STATS>::CollectHits ( const ExtDoc_t * pMatched )
+
+template<bool USE_BM25, bool STATS>
+void ExtTermHitless_T<USE_BM25,STATS>::CollectHits ( const ExtDoc_t * pMatched )
 {
 	if ( !pMatched )
 		return;
@@ -3281,7 +4344,7 @@ ExtConditional_T<T,NODE>::ExtConditional_T ( ISphQword * pQword, const XQNode_t 
 
 
 template < TermPosFilter_e T, class NODE >
-void ExtConditional_T<T,NODE>::Reset ( const ISphQwordSetup & tSetup )
+void ExtConditional_T<T,NODE>::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	BufferedNode_c::Reset();
 	TermAcceptor_T<T>::Reset();
@@ -3523,7 +4586,7 @@ inline void	ExtTwofer_c::Init ( ExtNode_i * pLeft, ExtNode_i * pRight )
 	SetMaxTimeout ( tmTimeout );
 }
 
-void ExtTwofer_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtTwofer_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	m_pLeft->Reset ( tSetup );
 	m_pRight->Reset ( tSetup );
@@ -3770,12 +4833,10 @@ void ExtAnd_c::CollectHits ( const ExtDoc_t * pDocs )
 }
 
 
-NodeEstimate_t ExtAnd_c::Estimate ( int64_t iTotalDocs ) const
+static NodeEstimate_t EstimateAnd ( const ExtNode_i & tLeft, const ExtNode_i & tRight, int64_t iTotalDocs )
 {
-	assert ( m_pLeft && m_pRight );
-
-	auto tLeftEstimate = m_pLeft->Estimate(iTotalDocs);
-	auto tRightEstimate = m_pRight->Estimate(iTotalDocs);
+	auto tLeftEstimate = tLeft.Estimate(iTotalDocs);
+	auto tRightEstimate = tRight.Estimate(iTotalDocs);
 
 	if ( !tLeftEstimate.m_iDocs || !tRightEstimate.m_iDocs || iTotalDocs<=0 )
 		return { 0.0f, 0, tLeftEstimate.m_iTerms+tRightEstimate.m_iTerms };
@@ -3789,6 +4850,19 @@ NodeEstimate_t ExtAnd_c::Estimate ( int64_t iTotalDocs ) const
 }
 
 
+NodeEstimate_t ExtAnd_c::Estimate ( int64_t iTotalDocs ) const
+{
+	assert ( m_pLeft && m_pRight );
+	return EstimateAnd ( *m_pLeft, *m_pRight, iTotalDocs );
+}
+
+
+NodeEstimate_t ExtMixedAnd_c::Estimate ( int64_t iTotalDocs ) const
+{
+	return EstimateAnd ( *m_dChildren[0], *m_dChildren[1], iTotalDocs );
+}
+
+
 void ExtAnd_c::DebugDump ( int iLevel )
 {
 	DebugDumpT ( "ExtAnd", iLevel );
@@ -3796,8 +4870,8 @@ void ExtAnd_c::DebugDump ( int iLevel )
 
 //////////////////////////////////////////////////////////////////////////
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::NodeInfo_t::UpdateWideFieldFlag ( const ISphQwordSetup & tSetup )
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::NodeInfo_t::UpdateWideFieldFlag ( const ISphQwordSetup & tSetup )
 {
 	m_bHasWideFields = false;
 	if ( tSetup.m_bHasWideFields )
@@ -3806,165 +4880,181 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::NodeInfo_t::UpdateWideFie
 				m_bHasWideFields = true;
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-bool ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::NodeInfo_t::FitsFields() const
-{
-	if ( !m_bHasWideFields )
-	{
-		// fields 0-31 can be quickly checked right here, right now
-		if (!( m_pQword->m_dQwordFields.GetMask32() & m_dQueriedFields.GetMask32() ))
-			return false;
-	} else
-	{
-		// fields 32+ need to be checked with CollectHitMask() and stuff
-		m_pQword->CollectHitMask();
-		bool bHasSameFields = false;
-		for ( int i=0; i<FieldMask_t::SIZE && !bHasSameFields; i++ )
-			bHasSameFields = ( m_pQword->m_dQwordFields[i] & m_dQueriedFields[i] )!=0;
 
-		if ( !bHasSameFields )
-			return false;
-	}
-
-	return true;
-}
-
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::HitWithQpos_t::HitWithQpos_t ( int iNode, Hitpos_t uHit, WORD uQueryPos )
+template <bool USE_BM25,bool TEST_FIELDS>
+ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::HitWithQpos_t::HitWithQpos_t ( int iNode, Hitpos_t uHit, WORD uQueryPos )
 	: m_iNode ( iNode )
 	, m_uHit ( uHit )
 	, m_uQueryPos ( uQueryPos )
 {}
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::ExtMultiAnd_T ( const VecTraits_T<XQNode_t*> & dXQNodes, const ISphQwordSetup & tSetup )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ExtMultiAnd_T ( const VecTraits_T<MultiAndTerm_t> & dTerms, const ISphQwordSetup & tSetup, bool bPositional, const VecTraits_T<MultiAndTerm_t> & dExcluded )
 	: ExtNode_c { tSetup.m_iMaxTimer }
-	, m_dWordIds ( dXQNodes.GetLength() )
-	, m_tQueue ( dXQNodes.GetLength() )
+	, m_dWordIds ( dTerms.GetLength()+(dExcluded.GetLength() ? dExcluded.GetLength()+1 : 0) )
+	, m_tQueue ( dTerms.GetLength() )
 {
-	m_dNodes.Resize ( dXQNodes.GetLength() );
+	m_dNodes.Resize ( dTerms.GetLength() );
 	ARRAY_FOREACH ( i, m_dNodes )
 	{
 		NodeInfo_t & tNode = m_dNodes[i];
-		const XQNode_t & tXQNode = *dXQNodes[i];
+		const XQNode_t & tXQNode = *dTerms[i].m_pNode;
 
-		tNode.m_pQword = CreateQueryWord ( tXQNode.dWord(0), tSetup );
+		tNode.m_pQword = dTerms[i].m_pQword;
 		assert ( tNode.m_pQword );
 		tNode.m_iAtomPos = tNode.m_pQword->m_iAtomPos;
 		m_iAtomPos = i ? Min ( m_iAtomPos, tNode.m_iAtomPos ) : tNode.m_iAtomPos; // the node starts at its first word, as other nodes do
-		tNode.m_uNodepos = (WORD)i;
+		tNode.m_uNodepos = WORD(i+(bPositional?1:0));
 		tNode.m_bNotWeighted = tXQNode.m_bNotWeighted;
 		tNode.m_dQueriedFields = tXQNode.m_dSpec.m_dFieldMask;
 		tNode.UpdateWideFieldFlag(tSetup);
+		if constexpr ( TEST_FIELDS )
+			m_uPhraseFields &= tNode.m_dQueriedFields.GetMask32();
+	}
+
+	m_dExcluded.Resize(dExcluded.GetLength());
+	ARRAY_FOREACH ( i, m_dExcluded )
+	{
+		auto & tTerm = m_dExcluded[i];
+		tTerm.m_pQword = dExcluded[i].m_pQword;
+		tTerm.m_iAtomPos = tTerm.m_pQword->m_iAtomPos;
+		tTerm.m_dQueriedFields = dExcluded[i].m_pNode->m_dSpec.m_dFieldMask;
+		tTerm.m_bNotWeighted = dExcluded[i].m_pNode->m_bNotWeighted;
+		tTerm.UpdateWideFieldFlag(tSetup);
 	}
 
 	m_dNodes.Sort ( SelectivitySorter_t() );
 	m_iNodesSet = m_dNodes.GetLength();
+	m_iTotalDocs = tSetup.m_pIndex ? tSetup.m_pIndex->GetStats().m_iTotalDocuments : 0;
 
-	m_pWarning = tSetup.m_pWarning;
+	m_pExecution = &tSetup.m_tExecution;
 	m_pStats = tSetup.m_pStats;
+	if ( bPositional )
+		SetQPosReverse();
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::~ExtMultiAnd_T()
+template <bool USE_BM25,bool TEST_FIELDS>
+ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::~ExtMultiAnd_T()
 {
+	m_pProducer.reset();
 	for ( auto & i : m_dNodes )
+		SafeDelete ( i.m_pQword );
+
+	for ( auto & i : m_dExcluded )
 		SafeDelete ( i.m_pQword );
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetDocFieldsMask() const
+template <bool USE_BM25,bool TEST_FIELDS>
+std::unique_ptr<PostingProducer_i> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::CreateProducer ( PostingCandidateFilter_c * pFilter )
 {
-	DWORD uMask = 0;
-	for ( const auto & i : m_dNodes )
-		uMask |= i.m_pQword->m_dQwordFields.GetMask32() & i.m_dQueriedFields.GetMask32();
+	if ( m_iNodesSet!=m_dNodes.GetLength() )
+		return nullptr;
 
-	return uMask;
+	AndProducerSetup_t tSetup;
+	for ( const auto & tNode : m_dNodes )
+		tSetup.m_dTerms.push_back ( { tNode.m_pQword, tNode.m_dQueriedFields, tNode.m_bHasWideFields } );
+
+	for ( const auto & tNode : m_dExcluded )
+		tSetup.m_dExcluded.push_back ( { tNode.m_pQword, tNode.m_dQueriedFields, tNode.m_bHasWideFields } );
+
+	tSetup.m_tMin = m_tBoundaries.m_tMinRowID;
+	tSetup.m_uEnd = m_tBoundaries.m_tMaxRowID==INVALID_ROWID ? INVALID_ROWID : m_tBoundaries.m_tMaxRowID+1;
+	tSetup.m_iCapacity = MAX_BLOCK_DOCS-1;
+	tSetup.m_tPayloads = { USE_BM25, m_bCollectHits };
+	tSetup.m_pFilter = pFilter;
+	tSetup.m_tContext = { *m_pExecution, m_pStats };
+
+	auto pProducer = CreateAndProducer(tSetup);
+	if ( pProducer && m_tProducerHint )
+		pProducer->HintRowID(m_tProducerHint);
+
+	return pProducer;
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-float ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetTFIDF() const
+template <bool USE_BM25,bool TEST_FIELDS>
+bool ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::SetCandidateFilter ( PostingCandidateFilter_c * pFilter )
 {
-	float fTFIDF = 0.0f;
-
-	if constexpr ( USE_BM25 )
+	if ( !pFilter )
 	{
-		for ( const auto & i : m_dNodes )	
-			fTFIDF += float(i.m_pQword->m_uMatchHits) / float(i.m_pQword->m_uMatchHits+SPH_BM25_K1) * i.m_fIDF;
+		m_pProducer.reset();
+		return true;
 	}
 
-	return fTFIDF;
+	auto pProducer = CreateProducer(pFilter);
+	if ( !pProducer )
+		return false;
+
+	m_pProducer = std::move(pProducer);
+	return true;
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-RowID_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::Advance ( int iNode )
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::SetCollectHits()
 {
-	NodeInfo_t & tNode = m_dNodes[iNode];
-	do
-	{
-		tNode.m_tRowID = tNode.m_pQword->GetNextDoc().m_tRowID;
-	}
-	while ( tNode.m_tRowID!=INVALID_ROWID && !tNode.FitsFields() );
-
-	return tNode.m_tRowID;
+	m_bCollectHits = true;
+	if ( m_pProducer )
+		m_pProducer->SetPayloadRequirements ( { USE_BM25, true } );
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-RowID_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::Advance ( int iNode, RowID_t tRowID )
+template <bool USE_BM25,bool TEST_FIELDS>
+bool ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::CheckContinue ( const PostingWindowContext_c * pContext )
 {
-	NodeInfo_t & tNode = m_dNodes[iNode];
-	if ( tRowID==tNode.m_tRowID )
-		return tRowID;
+	// A standalone phrase cursor may have its own continuation policy.
+	if ( pContext && pContext->GetExecution()!=m_pExecution && !pContext->CheckContinue() )
+		m_pExecution->Stop();
 
-	tNode.m_tRowID = tNode.m_pQword->AdvanceTo ( tRowID );
-	while ( tNode.m_tRowID!=INVALID_ROWID )
+	return m_pExecution->CheckContinue();
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+bool ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GatherDocs ( PostingCandidateBatch_t tRows, int iStart )
+{
+	int iStored = m_dStoredHits.GetLength();
+	if ( m_bCollectHits )
 	{
-		if constexpr ( ROWID_LIMITS )
+		m_dStoredHits.Resize(iStored+tRows.m_iCount);
+		for ( int i=0; i<tRows.m_iCount; ++i )
 		{
-			// don't check left boundary as we already enforced it when we advanced node #0
-			if ( tNode.m_tRowID > m_tBoundaries.m_tMaxRowID )
-			{
-				tNode.m_tRowID = INVALID_ROWID;
-				break;
-			}
+			auto & tHit = m_dStoredHits[iStored+i];
+			tHit.m_tRowID = tRows.GetRowID(i);
+			tHit.m_dHitlistOffsets.Reset(m_dNodes.GetLength());
+		}
+	}
+
+	for ( int i=0; i<tRows.m_iCount; ++i )
+	{
+		auto & tDoc = m_dDocs[iStart+i];
+		tDoc.m_tRowID = tRows.GetRowID(i);
+		tDoc.m_uDocFields = 0;
+		tDoc.m_fTFIDF = 0.0f;
+	}
+
+	ARRAY_FOREACH ( iTerm, m_dNodes )
+	{
+		const QwordDoc_t * pPayloads = m_pProducer->ReadPayloads(iTerm);
+		if ( !pPayloads )
+		{
+			m_pExecution->Stop();
+			return false;
 		}
 
-		if ( tNode.FitsFields() )
-			break;
-		
-		tNode.m_tRowID = tNode.m_pQword->GetNextDoc().m_tRowID;
-	}
-
-	return tNode.m_tRowID;
-}
-
-
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-bool ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::AdvanceQwords()
-{
-	RowID_t tMaxRowID = m_dNodes[0].m_tRowID;
-	for ( int i=1; i < m_dNodes.GetLength(); i++ )
-	{
-		NodeInfo_t & tCurNode = m_dNodes[i];
-		if ( tCurNode.m_tRowID==tMaxRowID )
-			continue;
-		
-		Advance ( i, tMaxRowID );
-		
-		if ( tCurNode.m_tRowID==INVALID_ROWID )
-			return false;
-		else if ( tCurNode.m_tRowID>tMaxRowID )
+		const auto & tNode = m_dNodes[iTerm];
+		for ( int i=0; i<tRows.m_iCount; ++i )
 		{
-			if ( Advance ( 0, tCurNode.m_tRowID )==INVALID_ROWID )
-				return false;
+			auto & tDoc = m_dDocs[iStart+i];
+			tDoc.m_uDocFields |= pPayloads[i].m_uFields & tNode.m_dQueriedFields.GetMask32();
+			if constexpr ( USE_BM25 )
+				tDoc.m_fTFIDF += float(pPayloads[i].m_uMatchHits) / float(pPayloads[i].m_uMatchHits+SPH_BM25_K1) * tNode.m_fIDF;
 
-			tMaxRowID = m_dNodes[0].m_tRowID;
-			i = 0;
+			if ( m_bCollectHits )
+				m_dStoredHits[iStored+i].m_dHitlistOffsets[iTerm] = pPayloads[i].m_iHitlistPos;
 		}
 	}
 
@@ -3972,100 +5062,32 @@ bool ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::AdvanceQwords()
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-const ExtDoc_t * ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetDocsChunk()
+template <bool USE_BM25,bool TEST_FIELDS>
+const ExtDoc_t * ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetDocsChunk()
 {
-	// since we're working directly with qwords, we need to check all those things here and not in ExtTerm
-	// max_query_time
-	if ( TimeExceeded () )
+	if ( !CheckContinue() )
+		return nullptr;
+
+	if ( !m_pProducer )
+		m_pProducer = CreateProducer(nullptr);
+
+	if ( !m_pProducer )
+		return nullptr;
+
+	int iDocs = 0;
+	while ( iDocs<MAX_BLOCK_DOCS-1 )
 	{
-		if ( m_pWarning )
-			*m_pWarning = "query time exceeded max_query_time";
-		return NULL;
-	}
-
-	if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
-	{
-		// interrupt by sitgerm
-		if ( g_bInterruptNow )
-		{
-			if ( m_pWarning )
-				*m_pWarning = "Server shutdown in progress";
-			return nullptr;
-		}
-
-		if ( session::GetKilled() )
-		{
-			if ( m_pWarning )
-				*m_pWarning = "query was killed";
-			return nullptr;
-		}
-		Threads::Coro::RescheduleAndKeepCrashQuery();
-	}
-
-	if ( m_bFirstChunk )
-	{
-		if ( m_iNodesSet!=m_dNodes.GetLength() || !m_dNodes[0].m_pQword->m_iDocs )
-			return nullptr;
-
-		if constexpr ( ROWID_LIMITS )
-			Advance ( 0, m_tBoundaries.m_tMinRowID );
-		else
-			Advance(0);
-
-		m_bFirstChunk = false;
-	}
-
-	StoredMultiHit_t * pStoredHit = nullptr;
-	StoredMultiHit_t * pFirstHit = nullptr;
-	if ( m_bCollectHits )
-	{
-		int iLength = m_dStoredHits.GetLength();
-		m_dStoredHits.Reserve ( iLength+MAX_BLOCK_DOCS );
-		pStoredHit = m_dStoredHits.End();
-		pFirstHit = pStoredHit-iLength;	// hack to get to m_pData
-	}
-
-	int iDoc = 0;
-	while ( iDoc<MAX_BLOCK_DOCS-1 )
-	{
-		if ( m_dNodes[0].m_tRowID==INVALID_ROWID )
+		auto tRows = m_pProducer->NextCandidates(MAX_BLOCK_DOCS-1-iDocs);
+		if ( !tRows.m_iCount )
 			break;
 
-		if ( !AdvanceQwords() )
-		{
-			m_dNodes[0].m_tRowID=INVALID_ROWID;
-			break;
-		}
+		if ( !GatherDocs ( tRows, iDocs ) )
+			return nullptr;
 
-		RowID_t tMatchedRowID = m_dNodes[0].m_tRowID;
-
-		ExtDoc_t & tDoc = m_dDocs[iDoc++];
-		tDoc.m_tRowID = tMatchedRowID;
-		tDoc.m_uDocFields = GetDocFieldsMask();
-		tDoc.m_fTFIDF = GetTFIDF();
-
-		if ( m_bCollectHits )
-		{
-			pStoredHit->m_tRowID = tMatchedRowID;
-			pStoredHit->m_dHitlistOffsets.Reset(m_dNodes.GetLength());
-			ARRAY_FOREACH ( i, m_dNodes )
-				pStoredHit->m_dHitlistOffsets[i] = m_dNodes[i].m_pQword->m_iHitlistPos;
-
-			pStoredHit++;
-		}
-
-		// we assume that the 1st node returns the least docs
-		Advance(0);
+		iDocs += tRows.m_iCount;
 	}
 
-	if ( m_bCollectHits )
-		m_dStoredHits.Resize ( pStoredHit-pFirstHit );
-
-	if (m_pStats)
-		m_pStats->m_iFetchedDocs += iDoc;
-
-	return ReturnDocsChunk ( iDoc, "multiand" );
+	return ReturnDocsChunk ( iDocs, "multiand" );
 }
 
 
@@ -4094,11 +5116,12 @@ struct HitWithQpos_t
 	}
 };
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::InitHitMerge ( HitInfo_t & tHitInfo, int iNode, const StoredMultiHit_t & tStoredHit )
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::InitHitMerge ( HitInfo_t & tHitInfo, int iNode, const StoredMultiHit_t & tStoredHit )
 {
 	const NodeInfo_t & tNode = m_dNodes[iNode];
 
+	tHitInfo.m_iNode = iNode;
 	tHitInfo.m_pQword = tNode.m_pQword;
 	assert ( tHitInfo.m_pQword );
 	tHitInfo.m_uNodePos = tNode.m_uNodepos;
@@ -4107,12 +5130,13 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::InitHitMerge ( HitInfo_t 
 	tHitInfo.m_uHitpos = tHitInfo.m_pQword->GetNextHit();
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::AddHit ( RowID_t tRowID, HitInfo_t & tHit, int iNode )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::AddHit ( RowID_t tRowID, HitInfo_t & tHit )
 {
 	if constexpr(TEST_FIELDS)
 	{
-		if ( m_dNodes[iNode].m_dQueriedFields.Test ( HITMAN::GetField ( tHit.m_uHitpos ) ) )
+		if ( m_dNodes[tHit.m_iNode].m_dQueriedFields.Test ( HITMAN::GetField ( tHit.m_uHitpos ) ) )
 			m_dHits.Add ( ExtHit_t { tRowID, tHit.m_uHitpos, tHit.m_uQueryPos, tHit.m_uNodePos, 1, 1, 1, 0 } );
 	}
 	else
@@ -4121,29 +5145,31 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::AddHit ( RowID_t tRowID, 
 	tHit.m_uHitpos = tHit.m_pQword->GetNextHit();
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::DoHitMerge ( RowID_t tRowID, HitInfo_t & tLeft, HitInfo_t & tRight )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::DoHitMerge ( RowID_t tRowID, HitInfo_t & tLeft, HitInfo_t & tRight )
 {
 	while ( tLeft.m_uHitpos!=EMPTY_HIT && tRight.m_uHitpos!=EMPTY_HIT )
 	{		
 		if ( IsHitLess ( tLeft, tRight ) )
-			AddHit ( tRowID, tLeft, 0 );
+			AddHit ( tRowID, tLeft );
 		else
-			AddHit ( tRowID, tRight, 1 );
+			AddHit ( tRowID, tRight );
 	}
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::DoHitMerge ( RowID_t tRowID, HitInfo_t & tHit1, HitInfo_t & tHit2, HitInfo_t & tHit3 )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::DoHitMerge ( RowID_t tRowID, HitInfo_t & tHit1, HitInfo_t & tHit2, HitInfo_t & tHit3 )
 {
 	while ( tHit1.m_uHitpos!=EMPTY_HIT && tHit2.m_uHitpos!=EMPTY_HIT && tHit3.m_uHitpos!=EMPTY_HIT )
 	{
 		if ( IsHitLess ( tHit1, tHit2 ) && IsHitLess ( tHit1, tHit3 ) )
-			AddHit ( tRowID, tHit1, 0 );
+			AddHit ( tRowID, tHit1 );
 		else if ( IsHitLess ( tHit2, tHit1 ) && IsHitLess ( tHit2, tHit3 ) )
-			AddHit ( tRowID, tHit2, 1 );
+			AddHit ( tRowID, tHit2 );
 		else
-			AddHit ( tRowID, tHit3, 2 );
+			AddHit ( tRowID, tHit3 );
 	}
 
 	if ( tHit1.m_uHitpos==EMPTY_HIT )
@@ -4154,8 +5180,9 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::DoHitMerge ( RowID_t tRow
 		DoHitMerge ( tRowID, tHit1, tHit2 );
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::CopyHits ( RowID_t tRowID, HitInfo_t & tHitInfo, int iNode )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::CopyHits ( RowID_t tRowID, HitInfo_t & tHitInfo, int iNode )
 {
 	while ( tHitInfo.m_uHitpos!=EMPTY_HIT )
 	{
@@ -4171,8 +5198,18 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::CopyHits ( RowID_t tRowID
 	}
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::MergeHits2 ( const StoredMultiHit_t & tStoredHit )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::CopySingleHits ( const StoredMultiHit_t & tStoredHit )
+{
+	HitInfo_t tHit;
+	InitHitMerge ( tHit, 0, tStoredHit );
+	CopyHits ( tStoredHit.m_tRowID, tHit, 0 );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MergeHits2 ( const StoredMultiHit_t & tStoredHit )
 {
 	const int NUM_STREAMS = 2;
 	HitInfo_t dHits[NUM_STREAMS];
@@ -4188,8 +5225,8 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::MergeHits2 ( const Stored
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::MergeHits3 ( const StoredMultiHit_t & tStoredHit )
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MergeHits3 ( const StoredMultiHit_t & tStoredHit )
 {
 	const int NUM_STREAMS = 3;
 	HitInfo_t dHits[NUM_STREAMS];
@@ -4204,8 +5241,39 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::MergeHits3 ( const Stored
 		CopyHits ( tRowID, dHits[i], i );
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::PushNextHit ( int iNode )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MergeHits4 ( const StoredMultiHit_t & tStoredHit )
+{
+	auto GetKey = [] ( const HitInfo_t & tHit )
+	{
+		return tHit.m_uHitpos ? (uint64_t(tHit.m_uHitpos)<<16) | tHit.m_uQueryPos : UINT64_MAX;
+	};
+
+	HitInfo_t dHits[4];
+	uint64_t dKeys[4];
+	for ( int i=0; i<4; ++i )
+	{
+		InitHitMerge ( dHits[i], i, tStoredHit );
+		dKeys[i] = GetKey(dHits[i]);
+	}
+
+	while ( true )
+	{
+		int iLeft = dKeys[0]<=dKeys[1] ? 0 : 1;
+		int iRight = dKeys[2]<=dKeys[3] ? 2 : 3;
+		int iNext = dKeys[iLeft]<=dKeys[iRight] ? iLeft : iRight;
+		if ( dKeys[iNext]==UINT64_MAX )
+			return;
+
+		AddHit ( tStoredHit.m_tRowID, dHits[iNext] );
+		dKeys[iNext] = GetKey(dHits[iNext]);
+	}
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::PushNextHit ( int iNode )
 {
 	NodeInfo_t & tNode = m_dNodes[iNode];
 	while ( !tNode.m_bHitsOver )
@@ -4221,8 +5289,9 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::PushNextHit ( int iNode )
 	}
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::MergeHitsN ( const StoredMultiHit_t & tStoredHit )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MergeHitsN ( const StoredMultiHit_t & tStoredHit )
 {
 	// setup hitlist reader
 	ARRAY_FOREACH ( i, m_dNodes )
@@ -4256,8 +5325,8 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::MergeHitsN ( const Stored
 
 // one hitlist prefetch request per term for the matched documents, before CollectHits walks them one by one;
 // hit counts are not stored here, so each document gets one page. pStoredHit is the first stored hit of the chunk
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::PrefetchMatchedHits ( const ExtDoc_t * pMatched, const StoredMultiHit_t * pStoredHit ) const
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::PrefetchMatchedHits ( const ExtDoc_t * pMatched, const StoredMultiHit_t * pStoredHit ) const
 {
 	ARRAY_FOREACH ( iNode, m_dNodes )
 	{
@@ -4282,8 +5351,25 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::PrefetchMatchedHits ( con
 	}
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::CollectHits ( const ExtDoc_t * pMatched )
+
+// The merge already orders documents, hit positions and increasing query
+// positions. Positional matchers only need the equal-position runs reversed.
+static void ReverseHitQueryPositions ( VecTraits_T<ExtHit_t> dHits )
+{
+	for ( int i=0; i<dHits.GetLength(); )
+	{
+		int iStart = i++;
+		while ( i<dHits.GetLength() && dHits[i].m_tRowID==dHits[iStart].m_tRowID && dHits[i].m_uHitpos==dHits[iStart].m_uHitpos )
+			i++;
+
+		if ( i-iStart>1 )
+			std::reverse ( dHits.Begin()+iStart, dHits.Begin()+i );
+	}
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::CollectHits ( const ExtDoc_t * pMatched )
 {
 	if ( !pMatched )
 		return;
@@ -4303,8 +5389,16 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::CollectHits ( const ExtDo
 
 		switch ( m_dNodes.GetLength() )
 		{
+		case 1:		CopySingleHits ( *pStoredHit );	break;
 		case 2:		MergeHits2 ( *pStoredHit );	break;
 		case 3:		MergeHits3 ( *pStoredHit );	break;
+		case 4:
+			if ( m_bQPosReverse )
+			{
+				MergeHits4 ( *pStoredHit );
+				break;
+			}
+			[[fallthrough]];
 		default:	MergeHitsN ( *pStoredHit );	break;
 		}
 	}
@@ -4319,19 +5413,23 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::CollectHits ( const ExtDo
 	m_dStoredHits.Remove ( 0, nProcessed );
 
 	if ( m_bQPosReverse )
-		m_dHits.Sort ( CmpAndHitReverse_fn() );
+		ReverseHitQueryPositions(m_dHits);
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::Reset ( const ISphQwordSetup & tSetup )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ResetNode ( const ISphQwordSetup & tSetup )
 {
-	m_bFirstChunk = true;
+	m_pProducer.reset();
+	m_tProducerHint = 0;
+	m_pExecution = &tSetup.m_tExecution;
 	m_iNodesSet = 0;
+	m_iTotalDocs = tSetup.m_pIndex ? tSetup.m_pIndex->GetStats().m_iTotalDocuments : 0;
 	SetMaxTimeout ( tSetup.m_iMaxTimer );
 	for ( auto & i : m_dNodes )
 	{
-		i.m_tRowID = INVALID_ROWID;
 		i.m_bHitsOver = false;
+		i.UpdateWideFieldFlag(tSetup);
 		i.m_pQword->Reset ();
 		// need to track active nodes for every segment
 		// however AND requires all nodes that is why can use fast reject
@@ -4339,12 +5437,19 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::Reset ( const ISphQwordSe
 			m_iNodesSet++;
 	}
 	
+	for ( auto & tNode : m_dExcluded )
+	{
+		tNode.UpdateWideFieldFlag(tSetup);
+		tNode.m_pQword->Reset();
+		tSetup.QwordSetup(tNode.m_pQword);
+	}
+
 	m_dStoredHits.Resize(0);
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetQword ( NodeInfo_t & tNode, ExtQwordsHash_t & hQwords )
+template <bool USE_BM25,bool TEST_FIELDS>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetQword ( NodeInfo_t & tNode, ExtQwordsHash_t & hQwords )
 {
 	tNode.m_fIDF = 0.0f;
 
@@ -4371,8 +5476,8 @@ int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetQword ( NodeInfo_t & tN
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetQwords ( ExtQwordsHash_t & hQwords )
+template <bool USE_BM25,bool TEST_FIELDS>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetQwords ( ExtQwordsHash_t & hQwords )
 {
 	int iMax = -1;
 	for ( auto & i : m_dNodes )
@@ -4381,12 +5486,15 @@ int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetQwords ( ExtQwordsHash_
 		iMax = Max ( iRes, iMax );
 	}
 
+	for ( auto & tNode : m_dExcluded )
+		GetQword ( tNode, hQwords );
+
 	return iMax;
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::SetQwordsIDF ( const ExtQwordsHash_t & hQwords )
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::SetQwordsIDF ( const ExtQwordsHash_t & hQwords )
 {
 	for ( auto & i : m_dNodes )
 		if ( i.m_fIDF<0.0f )
@@ -4397,8 +5505,8 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::SetQwordsIDF ( const ExtQ
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetTerms ( const ExtQwordsHash_t & hQwords, CSphVector<TermPos_t> & dTermDupes ) const
 {
 	for ( const auto & i : m_dNodes )
 		if ( i.m_bNotWeighted || !i.m_pQword->m_bExcluded )
@@ -4412,8 +5520,8 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetTerms ( const ExtQword
 }
 
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-uint64_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetWordID() const
+template <bool USE_BM25,bool TEST_FIELDS>
+uint64_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetWordID() const
 {
 	ARRAY_FOREACH ( i, m_dNodes )
 	{
@@ -4424,11 +5532,20 @@ uint64_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetWordID() const
 			m_dWordIds[i] = sphFNV64 ( tNode.m_pQword->m_sDictWord.cstr() );
 	}
 
+	if ( m_dExcluded.GetLength() )
+	{
+		int iOffset = m_dNodes.GetLength();
+		m_dWordIds[iOffset++] = 0; // separate positive and excluded operands
+		for ( const auto & tNode : m_dExcluded )
+			m_dWordIds[iOffset++] = tNode.m_pQword->m_uWordID ? tNode.m_pQword->m_uWordID : sphFNV64(tNode.m_pQword->m_sDictWord.cstr());
+	}
+
 	return sphFNV64 ( m_dWordIds.Begin(), (int) m_dWordIds.GetLengthBytes() );
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetDocsCount() const
+
+template <bool USE_BM25,bool TEST_FIELDS>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetDocsCount() const
 {
 	if ( !m_dNodes.GetLength() || !m_dNodes[0].m_pQword->m_iDocs )
 		return 0;
@@ -4436,30 +5553,21 @@ int ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::GetDocsCount() const
 	return ExtNode_c::GetDocsCount();
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::HintRowID ( RowID_t tRowID )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::HintRowID ( RowID_t tRowID )
 {
-	if ( !m_dNodes[0].m_pQword->m_iDocs )
-		return;
-
-	if constexpr ( ROWID_LIMITS )
-		tRowID = Max ( tRowID, m_tBoundaries.m_tMinRowID );
-
-	if ( m_bFirstChunk || ( m_dNodes[0].m_tRowID!=INVALID_ROWID && tRowID>m_dNodes[0].m_tRowID ) )
-	{
-		if ( m_bFirstChunk && m_iNodesSet!=m_dNodes.GetLength() )
-			return;
-
-		Advance ( 0, tRowID );
-		m_bFirstChunk = false;
-	}
+	m_tProducerHint = Max ( m_tProducerHint, tRowID );
+	if ( m_pProducer )
+		m_pProducer->HintRowID(tRowID);
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::DebugDump ( int iLevel )
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::DebugDump ( int iLevel )
 {
 	DebugIndent ( iLevel );
-	printf ( "ExtMultiAnd\n" );
+	printf ( "%s\n", m_dExcluded.GetLength() ? "ExtMultiAndNot" : "ExtMultiAnd" );
 
 	DebugIndent ( iLevel+1 );
 	for ( const auto & i : m_dNodes )
@@ -4485,6 +5593,12 @@ void ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::DebugDump ( int iLevel )
 			printf ( "\n" );
 		}
 	}	
+
+	for ( const auto & tNode : m_dExcluded )
+	{
+		DebugIndent(iLevel+1);
+		printf ( "!%s at: %d fields: %08x\n", tNode.m_pQword->m_sWord.cstr(), tNode.m_pQword->m_iAtomPos, tNode.m_dQueriedFields.GetMask32() );
+	}
 }
 
 
@@ -4494,8 +5608,9 @@ static float CalcQwordReadCost ( ISphQword * pQword )
 	return float(pQword->m_iDocs)*COST_SCALE*55.0f;
 }
 
-template <bool USE_BM25,bool TEST_FIELDS,bool ROWID_LIMITS>
-NodeEstimate_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::Estimate ( int64_t iTotalDocs ) const
+
+template <bool USE_BM25,bool TEST_FIELDS>
+NodeEstimate_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::Estimate ( int64_t iTotalDocs ) const
 {
 	float fRatio = 1.0f;
 	float fCostLeft = 0.0f;
@@ -4517,7 +5632,10 @@ NodeEstimate_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS,ROWID_LIMITS>::Estimate ( int6
 		fRatio *= float(tNode.m_pQword->m_iDocs) / iTotalDocs;
 	}
 
-	return { fCostLeft, int64_t(fRatio*iTotalDocs), m_dNodes.GetLength() };
+	for ( const auto & tNode : m_dExcluded )
+		fCostLeft += CalcQwordReadCost(tNode.m_pQword);
+
+	return { fCostLeft, int64_t(fRatio*iTotalDocs), m_dNodes.GetLength()+m_dExcluded.GetLength() };
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -4596,13 +5714,209 @@ ExtOr_c::ExtOr_c ( ExtNode_i * pLeft, ExtNode_i * pRight )
 	: ExtTwofer_c ( pLeft, pRight )
 {}
 
+
+void ExtOr_c::SetFlatTerms ( const std::vector<ExtNode_i *> & dTerms )
+{
+	assert ( dTerms.size()>=2 );
+	m_dTerms.clear();
+	for ( auto * pTerm : dTerms )
+		m_dTerms.push_back ( { pTerm } );
+}
+
+
+CountWindowIterator_i * ExtOr_c::GetCountWindows()
+{
+	return m_pMatcher.get();
+}
+
+
+void ExtOr_c::HintRowID ( RowID_t tRow )
+{
+	if ( m_pMatcher )
+		m_pMatcher->HintRowID(tRow);
+	else
+		ExtTwofer_c::HintRowID(tRow);
+}
+
+
+void ExtOr_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBounds )
+{
+	if ( m_pMatcher )
+		m_pMatcher->SetRowidBoundaries(tBounds);
+	else
+		ExtTwofer_c::SetRowidBoundaries(tBounds);
+}
+
+
+void ExtOr_c::SetCollectHits()
+{
+	assert ( !m_pMatcher );
+
+	// Disable flat merging so intermediate OR nodes maintain the document cursors needed for hit collection.
+	m_dTerms.clear();
+	ExtTwofer_c::SetCollectHits();
+}
+
+
+void ExtOr_c::ResetNode ( const ISphQwordSetup & tSetup )
+{
+	ExtTwofer_c::ResetNode(tSetup);
+	if ( m_pMatcher )
+	{
+		SetMaxTimeout(tSetup.m_iMaxTimer);
+		m_pMatcher->Reset(tSetup);
+		return;
+	}
+
+	m_pRightFilter.reset();
+	for ( auto & tTerm : m_dTerms )
+	{
+		tTerm.m_pDoc = nullptr;
+		tTerm.m_bEOF = false;
+	}
+
+	m_bStopped = false;
+}
+
+
+bool ExtOr_c::SetCandidateFilter ( PostingCandidateFilter_c * pFilter )
+{
+	if ( m_pMatcher )
+		return false;
+
+	if ( !pFilter )
+	{
+		m_pLeft->SetCandidateFilter(nullptr);
+		m_pRight->SetCandidateFilter(nullptr);
+		m_pRightFilter.reset();
+		return true;
+	}
+
+	auto pRightFilter = pFilter->CloneCursor();
+	if ( !pRightFilter || !m_pLeft->SetCandidateFilter(pFilter) )
+		return false;
+
+	if ( !m_pRight->SetCandidateFilter(pRightFilter.get()) )
+	{
+		m_pLeft->SetCandidateFilter(nullptr);
+		return false;
+	}
+
+	m_pRightFilter = std::move(pRightFilter);
+	return true;
+}
+
+
+bool ExtOr_c::RefillTerm ( Term_t & tTerm )
+{
+	if ( !tTerm.m_bEOF && (!tTerm.m_pDoc || tTerm.m_pDoc->m_tRowID==INVALID_ROWID) )
+	{
+		tTerm.m_pDoc = tTerm.m_pNode->GetDocsChunk();
+		tTerm.m_bEOF = !tTerm.m_pDoc;
+		m_bStopped |= tTerm.m_bEOF && tTerm.m_pNode->TimeExceeded();
+	}
+
+	return !m_bStopped;
+}
+
+
+template<int TERMS>
+int ExtOr_c::MergeFlatDocs()
+{
+	if ( m_bStopped )
+		return 0;
+
+	for ( auto & tTerm : m_dTerms )
+		if ( !RefillTerm(tTerm) )
+			return 0;
+
+	int iDocs = 0;
+	const int iTerms = TERMS ? TERMS : int(m_dTerms.size());
+	while ( iDocs<MAX_BLOCK_DOCS-1 )
+	{
+		int iFirst = -1;
+		RowID_t tFirst = INVALID_ROWID;
+		RowID_t tSecond = INVALID_ROWID;
+		for ( int i=0; i<iTerms; ++i )
+		{
+			auto & tTerm = m_dTerms[i];
+			if ( tTerm.m_bEOF )
+				continue;
+
+			RowID_t tRow = tTerm.m_pDoc->m_tRowID;
+			if ( tRow<tFirst )
+			{
+				tSecond = tFirst;
+				tFirst = tRow;
+				iFirst = i;
+			} else
+				tSecond = Min ( tSecond, tRow );
+		}
+
+		if ( iFirst<0 )
+			break;
+
+		auto & tLead = m_dTerms[iFirst];
+		if ( tFirst<tSecond )
+		{
+			// A sole contributor can copy a run without another multiway comparison.
+			do
+				m_dDocs[iDocs++] = *tLead.m_pDoc++;
+			while ( iDocs<MAX_BLOCK_DOCS-1 && tLead.m_pDoc->m_tRowID<tSecond );
+
+			if ( !RefillTerm(tLead) )
+				return iDocs;
+		} else
+		{
+			ExtDoc_t tDoc = *tLead.m_pDoc++;
+			for ( int i=iFirst+1; i<iTerms; ++i )
+			{
+				auto & tTerm = m_dTerms[i];
+				if ( tTerm.m_bEOF || tTerm.m_pDoc->m_tRowID!=tFirst )
+					continue;
+
+				tDoc.m_uDocFields |= tTerm.m_pDoc->m_uDocFields;
+				tDoc.m_fTFIDF += tTerm.m_pDoc++->m_fTFIDF;
+				if ( !RefillTerm(tTerm) )
+					return iDocs;
+			}
+
+			m_dDocs[iDocs++] = tDoc;
+			if ( !RefillTerm(tLead) )
+				return iDocs;
+		}
+	}
+
+	return iDocs;
+}
+
+
+int ExtOr_c::MergeFlatDocs()
+{
+	switch ( m_dTerms.size() )
+	{
+	case 4:		return MergeFlatDocs<4>();
+	case 8:		return MergeFlatDocs<8>();
+	default:	return MergeFlatDocs<0>();
+	}
+}
+
+
 const ExtDoc_t * ExtOr_c::GetDocsChunk()
 {
+	if ( m_pMatcher )
+		return ReturnDocsChunk ( m_pMatcher->ReadDocs(m_dDocs), "or" );
+
+	// The flat path merges term chunks directly, skipping intermediate OR nodes.
+	if ( !m_dTerms.empty() )
+		return ReturnDocsChunk ( MergeFlatDocs(), "or" );
+
 	int iDoc = 0;
 
 	const ExtDoc_t * pDocL = m_pDocL;
 	const ExtDoc_t * pDocR = m_pDocR;
 
+	// Refill each child when its chunk ends. Reserve the last output slot for the row ID sentinel.
 	while ( iDoc<MAX_BLOCK_DOCS-1 )
 	{
 		if ( !HasDocs(pDocL) )
@@ -4619,35 +5933,46 @@ const ExtDoc_t * ExtOr_c::GetDocsChunk()
 				break;
 		}
 
-		if ( !HasDocs(pDocL) && !HasDocs(pDocR) )
-			break;
-
-		ExtDoc_t & tNewDoc = m_dDocs[iDoc];
-
-		// merge lists while we can, copy tail while if we can not
-		if ( HasDocs(pDocL) && HasDocs(pDocR) )
+		if ( !pDocL || !pDocR )
 		{
-			if ( pDocL->m_tRowID==pDocR->m_tRowID )
-			{
-				tNewDoc = *pDocL;
-				tNewDoc.m_uDocFields = pDocL->m_uDocFields | pDocR->m_uDocFields; // not necessary
-				tNewDoc.m_fTFIDF = pDocL->m_fTFIDF + pDocR->m_fTFIDF;
-				pDocL++;
-				pDocR++;
-			}
-			else if ( pDocL->m_tRowID<pDocR->m_tRowID )
-				tNewDoc = *pDocL++;
-			else
-				tNewDoc = *pDocR++;
-		}
-		else if ( HasDocs(pDocL) )
-			tNewDoc = *pDocL++;
-		else
-			tNewDoc = *pDocR++;
+			if ( !pDocL && !pDocR )
+				break;
 
-		iDoc++;
+			// Only one child has rows left, so its remaining rows are already in output order.
+			const ExtDoc_t * & pTail = pDocL ? pDocL : pDocR;
+			do
+				m_dDocs[iDoc++] = *pTail++;
+			while ( iDoc<MAX_BLOCK_DOCS-1 && HasDocs(pTail) );
+
+			continue;
+		}
+
+		// Copy consecutive rows from the leading child while they precede the other child's next row.
+		// The INVALID_ROWID sentinel at the end of each input chunk stops either run.
+		do
+		{
+			if ( pDocL->m_tRowID<pDocR->m_tRowID )
+			{
+				do
+					m_dDocs[iDoc++] = *pDocL++;
+				while ( iDoc<MAX_BLOCK_DOCS-1 && pDocL->m_tRowID<pDocR->m_tRowID );
+			} else if ( pDocR->m_tRowID<pDocL->m_tRowID )
+			{
+				do
+					m_dDocs[iDoc++] = *pDocR++;
+				while ( iDoc<MAX_BLOCK_DOCS-1 && pDocR->m_tRowID<pDocL->m_tRowID );
+			} else
+			{
+				// Both children matched this row. Emit it once with their combined fields and score.
+				ExtDoc_t & tDoc = m_dDocs[iDoc++];
+				tDoc = *pDocL++;
+				tDoc.m_uDocFields |= pDocR->m_uDocFields;
+				tDoc.m_fTFIDF += pDocR++->m_fTFIDF;
+			}
+		} while ( iDoc<MAX_BLOCK_DOCS-1 && HasDocs(pDocL) && HasDocs(pDocR) );
 	}
 
+	// The output can fill midway through an input chunk. Resume at the first unconsumed row on each side.
 	m_pDocL = pDocL;
 	m_pDocR = pDocR;
 
@@ -4693,12 +6018,10 @@ void ExtOr_c::DebugDump ( int iLevel )
 }
 
 
-NodeEstimate_t ExtOr_c::Estimate ( int64_t iTotalDocs ) const
+static NodeEstimate_t EstimateOr ( const ExtNode_i & tLeft, const ExtNode_i & tRight, int64_t iTotalDocs )
 {
-	assert ( m_pLeft && m_pRight );
-
-	auto tLeftEstimate = m_pLeft->Estimate(iTotalDocs);
-	auto tRightEstimate = m_pRight->Estimate(iTotalDocs);
+	auto tLeftEstimate = tLeft.Estimate(iTotalDocs);
+	auto tRightEstimate = tRight.Estimate(iTotalDocs);
 
 	float fIntersection = float(tLeftEstimate.m_iDocs)/iTotalDocs*float(tRightEstimate.m_iDocs)/iTotalDocs;
 	int64_t iIntersectionDocs = int64_t(fIntersection*iTotalDocs);
@@ -4708,6 +6031,14 @@ NodeEstimate_t ExtOr_c::Estimate ( int64_t iTotalDocs ) const
 	float fMergeCost = float(tLeftEstimate.m_iDocs + tRightEstimate.m_iDocs)*COST_SCALE*10.0f;
 	return { tLeftEstimate.m_fCost + tRightEstimate.m_fCost + fMergeCost, iResDocs, tLeftEstimate.m_iTerms + tRightEstimate.m_iTerms };
 }
+
+
+NodeEstimate_t ExtOr_c::Estimate ( int64_t iTotalDocs ) const
+{
+	assert ( m_pLeft && m_pRight );
+	return EstimateOr ( *m_pLeft, *m_pRight, iTotalDocs );
+}
+
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -4861,10 +6192,10 @@ void ExtAndNot_c::CollectHits ( const ExtDoc_t * pDocs )
 		m_dHits.Add ( *pHit++ );
 }
 
-void ExtAndNot_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtAndNot_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	m_bPassthrough = false;
-	ExtTwofer_c::Reset ( tSetup );
+	ExtTwofer_c::ResetNode ( tSetup );
 }
 
 void ExtAndNot_c::SetCollectHits()
@@ -4880,21 +6211,22 @@ void ExtAndNot_c::DebugDump ( int iLevel )
 
 //////////////////////////////////////////////////////////////////////////
 
-ExtNWay_c::ExtNWay_c ( const CSphVector<ExtNode_i *> & dNodes, const ISphQwordSetup & tSetup )
+ExtNWay_c::ExtNWay_c ( int iAtomPos, const ISphQwordSetup & tSetup )
 	: ExtNode_c { tSetup.m_iMaxTimer }
 {
-	assert ( dNodes.GetLength()>1 );
-	m_iAtomPos = dNodes[0]->GetAtomPos();
+	m_iAtomPos = iAtomPos;
 }
+
 
 ExtNWay_c::~ExtNWay_c ()
 {
 	SafeDelete ( m_pNode );
 }
 
-void ExtNWay_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtNWay_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	BufferedNode_c::Reset();
+	SetMaxTimeout ( tSetup.m_iMaxTimer );
 
 	m_pNode->Reset ( tSetup );
 	m_pDocs = nullptr;
@@ -4958,10 +6290,20 @@ inline void ExtNWay_c::ConstructNode ( const CSphVector<ExtNode_i *> & dNodes, c
 
 //////////////////////////////////////////////////////////////////////////
 
+static CSphVector<int> GetAtomPositions ( const CSphVector<ExtNode_i *> & dNodes )
+{
+	CSphVector<int> dAtomPos;
+	for ( const ExtNode_i * pNode : dNodes )
+		dAtomPos.Add ( pNode->GetAtomPos() );
+
+	return dAtomPos;
+}
+
+
 template < class FSM >
 ExtNWay_T<FSM>::ExtNWay_T ( const CSphVector<ExtNode_i *> & dNodes, const XQNode_t & tNode, const ISphQwordSetup & tSetup )
-	: ExtNWay_c ( dNodes, tSetup )
-	, FSM ( dNodes, tNode, tSetup )
+	: ExtNWay_c ( dNodes[0]->GetAtomPos(), tSetup )
+	, FSM ( GetAtomPositions(dNodes), tNode, tSetup )
 {
 	CSphVector<WORD> dPositions ( dNodes.GetLength() );
 	ARRAY_FOREACH ( i, dPositions )
@@ -4971,8 +6313,86 @@ ExtNWay_T<FSM>::ExtNWay_T ( const CSphVector<ExtNode_i *> & dNodes, const XQNode
 }
 
 
+template <class FSM>
+ExtNWay_T<FSM>::ExtNWay_T ( ExtNode_i * pAnd, const VecTraits_T<int> & dAtomPos, const XQNode_t & tNode, const ISphQwordSetup & tSetup )
+	: ExtNWay_c ( dAtomPos[0], tSetup )
+	, FSM ( dAtomPos, tNode, tSetup )
+{
+	m_pNode = pAnd;
+	m_pNode->SetCollectHits();
+}
+
+
+template <class FSM>
+PositionalMatcher_t ExtNWay_T<FSM>::SelectPositionalMatcher() const
+{
+	if constexpr ( std::is_same_v<FSM,FSMphrase_c> || std::is_same_v<FSM,FSMproximity_c> )
+		if ( !FSM::m_bCollectHits )
+			return m_pNode->GetPositionalMatcher ( std::is_same_v<FSM,FSMproximity_c> );
+
+	return {};
+}
+
+
+template <class FSM>
+MatchCapabilities_t ExtNWay_T<FSM>::GetMatchCapabilities ( const PostingWindowContext_c & ) const
+{
+	const auto tMatcher = SelectPositionalMatcher();
+	return { tMatcher.m_fnFillOr!=nullptr, tMatcher.m_fnProbe!=nullptr, false };
+}
+
+
+template <class FSM>
+std::unique_ptr<MatchWindow_c> ExtNWay_T<FSM>::CreateMembershipCursor ( const PostingWindowContext_c & tContext )
+{
+	const auto tMatcher = SelectPositionalMatcher();
+	if ( tMatcher.m_fnProbe || tMatcher.m_fnFillOr )
+		return CreatePhraseWindow ( *this, tContext, *m_pNode, tMatcher );
+
+	return CreateDocsToWindowAdapter ( *this, tContext );
+}
+
+
+template < class FSM >
+void ExtNWay_T<FSM>::SetCollectHits()
+{
+	if constexpr ( std::is_same_v<FSM,FSMphrase_c> || std::is_same_v<FSM,FSMproximity_c> )
+		FSM::m_bCollectHits = true;
+}
+
+
 template < class FSM >
 const ExtDoc_t * ExtNWay_T<FSM>::GetDocsChunk()
+{
+	if constexpr ( std::is_same_v<FSM,FSMphrase_c> || std::is_same_v<FSM,FSMproximity_c> )
+	{
+		if ( auto fnNext = SelectPositionalMatcher().m_fnNext )
+		{
+			int iMaxGap = 0;
+			if constexpr ( std::is_same_v<FSM,FSMproximity_c> )
+			{
+				// Leave proximity windows large enough to cross a packed field boundary to the FSM.
+				const int64_t iGap = int64_t(FSM::m_iMaxDistance) + FSM::m_uQLen - 1;
+				if ( iGap>=HITMAN::GetPos(UINT32_MAX) )
+					return GetDocsChunkImpl<false>();
+
+				iMaxGap = int(iGap);
+			}
+
+			return ReturnDocsChunk ( fnNext ( m_pNode, m_dDocs, iMaxGap ), FSM::GetName() );
+		}
+
+		if ( !FSM::m_bCollectHits )
+			return GetDocsChunkImpl<false>();
+	}
+
+	return GetDocsChunkImpl<true>();
+}
+
+
+template < class FSM >
+template<bool COLLECT_HITS>
+const ExtDoc_t * ExtNWay_T<FSM>::GetDocsChunkImpl()
 {
 	if ( !WarmupDocs ( m_pDocs, m_pHits, m_pNode ) )
 		return nullptr;
@@ -4999,6 +6419,18 @@ const ExtDoc_t * ExtNWay_T<FSM>::GetDocsChunk()
 				m_dDocs[iDoc].m_uDocFields = 1<< ( HITMAN::GetField ( pHit->m_uHitpos ) ); // not necessary
 				m_dDocs[iDoc].m_fTFIDF = pDoc->m_fTFIDF;
 				iDoc++;
+
+				if constexpr ( !COLLECT_HITS )
+				{
+					// Document-only consumers need one positional match per document.
+					if constexpr ( std::is_same_v<FSM,FSMphrase_c> )
+						m_dMyHits.Pop();
+					do
+						++pHit;
+					while ( pHit->m_tRowID==pDoc->m_tRowID );
+
+					break;
+				}
 			}
 
 			pHit++;
@@ -5035,12 +6467,11 @@ void ExtNWay_T<FSM>::DebugDump ( int iLevel )
 
 //////////////////////////////////////////////////////////////////////////
 
-static DWORD GetQposMask ( const CSphVector<ExtNode_i *> & dQwords )
+static DWORD GetQposMask ( const VecTraits_T<int> & dAtomPos )
 {
 	DWORD uQposMask = 0;
-	for ( const ExtNode_i * pNode : dQwords )
+	for ( int iQpos : dAtomPos )
 	{
-		int iQpos = pNode->GetAtomPos();
 		// no more than 32 query terms could be checked, all other skipped
 		if ( iQpos<0x1f )
 			uQposMask |= ( 1 << iQpos );
@@ -5050,22 +6481,23 @@ static DWORD GetQposMask ( const CSphVector<ExtNode_i *> & dQwords )
 }
 
 
-FSMphrase_c::FSMphrase_c ( const CSphVector<ExtNode_i *> & dQwords, const XQNode_t & , const ISphQwordSetup & tSetup )
-	: m_dAtomPos ( dQwords.GetLength() )
+FSMphrase_c::FSMphrase_c ( const VecTraits_T<int> & dAtomPos, const XQNode_t & , const ISphQwordSetup & tSetup )
+	: m_dAtomPos ( dAtomPos.GetLength() )
 {
-	ARRAY_FOREACH ( i, dQwords )
-		m_dAtomPos[i] = dQwords[i]->GetAtomPos();
+	ARRAY_FOREACH ( i, dAtomPos )
+		m_dAtomPos[i] = dAtomPos[i];
 
 	assert ( ( m_dAtomPos.Last()-m_dAtomPos[0]+1 )>0 );
 	m_dQposDelta.Resize ( m_dAtomPos.Last()-m_dAtomPos[0]+1 );
 	ARRAY_FOREACH ( i, m_dQposDelta )
 		m_dQposDelta[i] = -INT_MAX;
 	for ( int i=1; i<(int)m_dAtomPos.GetLength(); i++ )
-		m_dQposDelta [ dQwords[i-1]->GetAtomPos() - dQwords[0]->GetAtomPos() ] = dQwords[i]->GetAtomPos() - dQwords[i-1]->GetAtomPos();
+		m_dQposDelta [ dAtomPos[i-1] - dAtomPos[0] ] = dAtomPos[i] - dAtomPos[i-1];
 
 	if ( tSetup.m_bSetQposMask )
-		m_uQposMask = GetQposMask ( dQwords );
+		m_uQposMask = GetQposMask ( dAtomPos );
 }
+
 
 inline bool FSMphrase_c::HitFSM ( const ExtHit_t * pHit, CSphVector<ExtHit_t> & dHits )
 {
@@ -5122,20 +6554,518 @@ inline void FSMphrase_c::ResetFSM()
 }
 
 
+template <bool USE_BM25,bool TEST_FIELDS>
+PositionalMatcher_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::GetPositionalMatcher ( bool bProximity ) const
+{
+	if ( !m_bQPosReverse || m_dNodes.GetLength()<2 || m_dNodes.GetLength()>MAX_LAZY_PHRASE_TERMS )
+		return {};
+
+	if ( bProximity && m_dNodes.GetLength()!=2 )
+		return {};
+
+	int iMinTermDocFreq = INT_MAX;
+	for ( const auto & tNode : m_dNodes )
+	{
+		if ( tNode.m_bHasWideFields )
+			return {};
+
+		iMinTermDocFreq = Min ( iMinTermDocFreq, tNode.m_pQword->m_iDocs );
+	}
+
+	if ( bProximity )
+		return { MatchPositionalBatch<true>, nullptr };
+
+	PositionalMatcher_t tMatcher { MatchPositionalBatch<false>, nullptr };
+	if ( !USE_BM25 && !m_pProducer && !WasStopped() && m_bCollectHits && m_dExcluded.IsEmpty() )
+	{
+		tMatcher.m_fnProbe = ProbePhraseRow;
+
+		// A sparse phrase can serve several windows from one verified document batch.
+		if ( int64_t(iMinTermDocFreq)*MatchWindow_t::ROWS>=m_iTotalDocs*(MAX_BLOCK_DOCS-1) )
+			tMatcher.m_fnFillOr = FillPhraseOr;
+	}
+
+	return tMatcher;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+MatchWindowResult_t ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::FillPhraseOr ( ExtNode_i * pNode, const MatchWindow_t & tWindow, DWORD * pBits, ExtDoc_t * pNext, const PostingWindowContext_c & tContext )
+{
+	auto * pAnd = static_cast<ExtMultiAnd_T *>(pNode);
+	PhraseBitmapCollector_t tOutput { { pNext }, tWindow, pBits };
+	pAnd->MatchPhraseCandidates ( tOutput, tContext );
+	pNext[tOutput.m_iDocs].m_tRowID = INVALID_ROWID;
+	return { pNext[0].m_tRowID, tOutput.m_iRows, pAnd->WasStopped() };
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchPositionalBatch ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap )
+{
+	return static_cast<ExtMultiAnd_T *>(pNode)->template NextPositionalMatches<PROXIMITY> ( pMatches, iMaxGap );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+std::optional<MatchProbeResult_t> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ProbePhraseRow ( ExtNode_i * pNode, RowID_t tRow )
+{
+	return static_cast<ExtMultiAnd_T *>(pNode)->ProbePhrase(tRow);
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchInlinePair ( postings::HitRef_c tLeft, postings::HitRef_c tRight, int iMaxGap, int64_t & iHits ) const
+{
+	Hitpos_t uLeft = tLeft.GetFirstHit();
+	Hitpos_t uRight = tRight.GetFirstHit();
+	const int iField = HITMAN::GetField(uLeft);
+	const int iRightField = HITMAN::GetField(uRight);
+	if constexpr ( TEST_FIELDS )
+	{
+		if ( !m_dNodes[0].m_dQueriedFields.Test(iField) )
+			return 0;
+
+		if ( !m_dNodes[1].m_dQueriedFields.Test(iRightField) )
+		{
+			++iHits;
+			return 0;
+		}
+	}
+
+	iHits += 2;
+	if ( iField!=iRightField )
+		return 0;
+
+	// Exact phrases align positions relative to their query offsets, even after term reordering.
+	const int64_t iOffset = PROXIMITY ? 0 : int64_t(m_dNodes[0].m_iAtomPos)-m_dNodes[1].m_iAtomPos;
+	while ( true )
+	{
+		const int64_t iDelta = int64_t(HITMAN::GetPos(uLeft))-HITMAN::GetPos(uRight)-iOffset;
+		if ( iDelta>=-iMaxGap && iDelta<=iMaxGap )
+			return 1U<<iField;
+
+		if ( iDelta<0 )
+		{
+			if ( tLeft.IsSingle() )
+				return 0;
+
+			tLeft.PopHit();
+			uLeft = tLeft.GetFirstHit();
+		} else
+		{
+			if ( tRight.IsSingle() )
+				return 0;
+
+			tRight.PopHit();
+			uRight = tRight.GetFirstHit();
+		}
+
+		++iHits;
+	}
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchAnchoredProximity ( int iAnchor, Hitpos_t uAnchor, postings::HitRef_c tOtherRef, int iMaxGap, DWORD & uReads, int64_t & iHits )
+{
+	const int iField = HITMAN::GetField(uAnchor);
+	if constexpr ( TEST_FIELDS )
+		if ( !m_dNodes[iAnchor].m_dQueriedFields.Test(iField) )
+			return 0;
+
+	++iHits;
+	const auto & tOther = m_dNodes[1-iAnchor];
+	if constexpr ( TEST_FIELDS )
+		if ( !tOther.m_dQueriedFields.Test(iField) )
+			return 0;
+
+	// Only hits in the anchor's field and within the inclusive distance can match.
+	const int iPos = HITMAN::GetPos(uAnchor);
+	const Hitpos_t uMin = HITMAN::Create ( iField, std::max ( 0, iPos-iMaxGap ) );
+	const Hitpos_t uMax = HITMAN::Create ( iField, std::min ( HITMAN::GetPos(UINT32_MAX), iPos+iMaxGap ) );
+
+	postings::HitCursor_c tCursor ( *tOther.m_pQword, tOtherRef );
+	const Hitpos_t uPos = tCursor.AdvanceTo ( uMin, uReads, iHits, [this]() { return CheckContinue(); } );
+	return uPos!=EMPTY_HIT && uPos<=uMax ? 1U<<iField : 0;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+std::optional<DWORD> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchAnchoredPhrase ( const SphOffset_t * pRefs, DWORD & uReads, int64_t & iHits )
+{
+	int iAnchor = 0;
+	while ( iAnchor<m_dNodes.GetLength() && !postings::HitRef_c(pRefs[iAnchor]).IsSingle() )
+		++iAnchor;
+
+	if ( iAnchor==m_dNodes.GetLength() )
+		return {};
+
+	const Hitpos_t uAnchor = postings::HitRef_c(pRefs[iAnchor]).GetFirstHit();
+	const int iField = HITMAN::GetField(uAnchor);
+	if constexpr ( TEST_FIELDS )
+		if ( iField>=32 || !(m_uPhraseFields & (1U<<iField)) )
+			return 0;
+
+	++iHits;
+
+	// Terms are ordered by document frequency. Their original query positions
+	// determine the only possible alignment relative to the single hit.
+	const int64_t iStart = int64_t(HITMAN::GetPos(uAnchor))-m_dNodes[iAnchor].m_iAtomPos;
+	ARRAY_FOREACH ( i, m_dNodes )
+	{
+		if ( i==iAnchor )
+			continue;
+
+		const auto & tNode = m_dNodes[i];
+		const int64_t iPos = iStart+tNode.m_iAtomPos;
+		if ( iPos<=0 || iPos>HITMAN::GetPos(UINT32_MAX) )
+			return 0;
+
+		const Hitpos_t uTarget = HITMAN::Create ( iField, int(iPos) );
+		const postings::HitRef_c tRef ( pRefs[i] );
+		if ( tRef.IsSingle() )
+		{
+			++iHits;
+			if ( HITMAN::GetPosWithField(tRef.GetFirstHit())!=uTarget )
+				return 0;
+		} else
+		{
+			postings::HitCursor_c tCursor ( *tNode.m_pQword, tRef );
+			if ( tCursor.AdvanceTo ( uTarget, uReads, iHits, [this]() { return CheckContinue(); } )!=uTarget )
+				return 0;
+		}
+	}
+
+	return 1U<<iField;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchHitlistPositions ( const SphOffset_t * pRefs, int iMaxGap, DWORD & uReads, int64_t & iHits )
+{
+	const int iTerms = m_dNodes.GetLength();
+	for ( int i=0; i<iTerms; ++i )
+		m_dNodes[i].m_pQword->SeekHitlist ( pRefs[i] );
+
+	// Exact phrases align positions after subtracting query offsets. Two-term
+	// proximity accepts either order within iMaxGap positions of the anchor.
+	int64_t iStart = -int64_t(UINT32_MAX);
+	int iAligned = 0;
+	int iTerm = 0;
+	while ( true )
+	{
+		const auto & tNode = m_dNodes[iTerm];
+		Hitpos_t uHit = tNode.m_pQword->GetNextHit();
+		if ( uHit==EMPTY_HIT || (!(++uReads & 4095) && !CheckContinue()) )
+			return 0;
+
+		int iField = HITMAN::GetField(uHit);
+		if constexpr ( TEST_FIELDS )
+			if ( !tNode.m_dQueriedFields.Test(iField) )
+				continue;
+
+		++iHits;
+		// Keep fields disjoint even when the position minus the query offset is negative.
+		int64_t iHitStart = (int64_t(iField)<<32) + HITMAN::GetPos(uHit) - (PROXIMITY ? 0 : tNode.m_iAtomPos);
+		if ( iHitStart+(PROXIMITY ? iMaxGap : 0)<iStart )
+			continue;
+
+		if ( iHitStart>iStart+(PROXIMITY ? iMaxGap : 0) )
+		{
+			iStart = iHitStart;
+			iAligned = 0;
+		}
+
+		if ( ++iAligned==iTerms )
+			return 1U<<iField;
+
+		if ( ++iTerm==iTerms )
+			iTerm = 0;
+	}
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchPairPositions ( SphOffset_t iLeft, SphOffset_t iRight, int iMaxGap, DWORD & uReads, int64_t & iHits )
+{
+	const postings::HitRef_c tLeft ( iLeft );
+	const postings::HitRef_c tRight ( iRight );
+	if ( tLeft.IsInline() && tRight.IsInline() )
+		return MatchInlinePair<PROXIMITY> ( tLeft, tRight, iMaxGap, iHits );
+
+	if constexpr ( PROXIMITY )
+	{
+		if ( tLeft.IsSingle() )
+			return MatchAnchoredProximity ( 0, tLeft.GetFirstHit(), tRight, iMaxGap, uReads, iHits );
+
+		if ( tRight.IsSingle() )
+			return MatchAnchoredProximity ( 1, tRight.GetFirstHit(), tLeft, iMaxGap, uReads, iHits );
+	}
+
+	const SphOffset_t dPair[] = { iLeft, iRight };
+	return MatchHitlistPositions<PROXIMITY> ( dPair, iMaxGap, uReads, iHits );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+DWORD ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocPositions ( const SphOffset_t * pRefs, bool bCheckInlineHits, int iMaxGap, DWORD & uReads, int64_t & iHits )
+{
+	if ( !bCheckInlineHits )
+		return MatchHitlistPositions<PROXIMITY> ( pRefs, iMaxGap, uReads, iHits );
+
+	if ( PROXIMITY || m_dNodes.GetLength()==2 )
+		return MatchPairPositions<PROXIMITY> ( pRefs[0], pRefs[1], iMaxGap, uReads, iHits );
+
+	if ( auto uFields = MatchAnchoredPhrase ( pRefs, uReads, iHits ) )
+		return *uFields;
+
+	return MatchHitlistPositions<PROXIMITY> ( pRefs, iMaxGap, uReads, iHits );
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+std::optional<MatchProbeResult_t> ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::ProbePhrase ( RowID_t tRow )
+{
+	if ( !CheckContinue() )
+		return MatchProbeResult_t { { INVALID_ROWID, 0, true }, false };
+
+	if ( !m_pProducer )
+		m_pProducer = CreateProducer(nullptr);
+
+	if ( !m_pProducer || tRow==INVALID_ROWID )
+		return MatchProbeResult_t {};
+
+	const auto tNext = m_pProducer->ProbeCandidate(tRow);
+	if ( !tNext )
+		return std::nullopt;
+
+	if ( *tNext!=tRow || WasStopped() )
+		return MatchProbeResult_t { { *tNext, 0, WasStopped() }, false };
+
+	// Gather references only after all terms pass at this row. The producer
+	// can reuse the same payload buffer for successive terms.
+	SphOffset_t dRefs[MAX_LAZY_PHRASE_TERMS];
+	ARRAY_FOREACH ( i, m_dNodes )
+	{
+		const auto * pDoc = m_pProducer->ReadPayloads(i);
+		if ( !pDoc )
+		{
+			m_pExecution->Stop();
+			return MatchProbeResult_t { { INVALID_ROWID, 0, true }, false };
+		}
+
+		dRefs[i] = pDoc->m_iHitlistPos;
+	}
+
+	DWORD uReads = 0;
+	int64_t iHits = 0;
+	bool bMatch = MatchDocPositions<false> ( dRefs, m_pProducer->HasTaggedHitRefs(), 0, uReads, iHits )!=0;
+	if ( m_pStats )
+		m_pStats->m_iFetchedHits += iHits;
+
+	return MatchProbeResult_t { { bMatch ? tRow : tRow+1, 0, WasStopped() }, bMatch && !WasStopped() };
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::NextPositionalMatches ( ExtDoc_t * pMatches, int iMaxGap )
+{
+	if constexpr ( !USE_BM25 )
+		if ( m_dNodes.GetLength()==2 )
+		{
+			if ( !m_pProducer )
+				m_pProducer = CreateProducer(nullptr);
+
+			if ( m_pProducer && m_pProducer->HasTaggedHitRefs() )
+			{
+				PositionalDocCollector_t tOutput { pMatches };
+				MatchPairs<PROXIMITY> ( tOutput, iMaxGap );
+				return tOutput.m_iDocs;
+			}
+		}
+
+	while ( const ExtDoc_t * pDocs = GetDocsChunk() )
+	{
+		int iDocs = MatchDocs<PROXIMITY> ( pDocs, pMatches, iMaxGap );
+		if ( iDocs )
+			return iDocs;
+	}
+
+	return 0;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchPhraseCandidates ( PhraseBitmapCollector_t & tOutput, const PostingWindowContext_c & tContext )
+{
+	if ( !m_pProducer )
+		m_pProducer = CreateProducer(nullptr);
+
+	if ( !m_pProducer )
+		return;
+
+	const bool bTagged = m_pProducer->HasTaggedHitRefs();
+	if ( bTagged && m_dNodes.GetLength()==2 )
+		return MatchPairs<false> ( tOutput, 0, &tContext );
+
+	SphOffset_t dRefs[MAX_BLOCK_DOCS-1][MAX_LAZY_PHRASE_TERMS];
+	DWORD uReads = 0;
+	int64_t iHits = 0;
+	while ( tOutput.NeedsBatch() && CheckContinue(&tContext) )
+	{
+		const auto tRows = m_pProducer->NextCandidates(MAX_BLOCK_DOCS-1);
+		if ( !tRows.m_iCount )
+			break;
+
+		// The next payload read can reuse the same storage. Keep only the references.
+		ARRAY_FOREACH ( iTerm, m_dNodes )
+		{
+			const auto * pDocs = m_pProducer->ReadPayloads(iTerm);
+			if ( !pDocs )
+			{
+				m_pExecution->Stop();
+				break;
+			}
+
+			for ( int i=0; i<tRows.m_iCount; ++i )
+				dRefs[i][iTerm] = pDocs[i].m_iHitlistPos;
+
+			auto * pWord = m_dNodes[iTerm].m_pQword;
+			if ( pWord->WantHitPrefetch() )
+			{
+				SphOffset_t dOffsets[MAX_BLOCK_DOCS-1];
+				for ( int i=0; i<tRows.m_iCount; ++i )
+					dOffsets[i] = pDocs[i].m_iHitlistPos;
+
+				pWord->PrefetchHits ( dOffsets, nullptr, tRows.m_iCount );
+			}
+		}
+
+		for ( int i=0; i<tRows.m_iCount && !m_pExecution->IsStopped(); ++i )
+		{
+			const DWORD uFields = MatchDocPositions<false> ( dRefs[i], bTagged, 0, uReads, iHits );
+			if ( uFields )
+				tOutput.Add ( tRows.GetRowID(i), uFields, 0.0f );
+		}
+	}
+
+	if ( m_pStats )
+		m_pStats->m_iFetchedHits += iHits;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY, typename OUTPUT>
+void ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchPairs ( OUTPUT & tOutput, int iMaxGap, const PostingWindowContext_c * pContext )
+{
+	DWORD uReads = 0;
+	int64_t iHits = 0;
+	while ( tOutput.NeedsBatch() && CheckContinue(pContext) )
+	{
+		auto tRows = m_pProducer->NextCandidates(MAX_BLOCK_DOCS-1);
+		if ( !tRows.m_iCount )
+			break;
+
+		// ReadPayloads reuses the same buffer for both terms. Save the left references
+		// and verify each pair against the right term's payloads.
+		const QwordDoc_t * pLeft = m_pProducer->ReadPayloads(0);
+		if ( !pLeft )
+		{
+			m_pExecution->Stop();
+			break;
+		}
+
+		SphOffset_t dLeftRefs[MAX_BLOCK_DOCS-1];
+		for ( int i=0; i<tRows.m_iCount; ++i )
+			dLeftRefs[i] = pLeft[i].m_iHitlistPos;
+
+		auto * pLeftWord = m_dNodes[0].m_pQword;
+		if ( pLeftWord->WantHitPrefetch() )
+			pLeftWord->PrefetchHits ( dLeftRefs, nullptr, tRows.m_iCount );
+
+		const QwordDoc_t * pRight = m_pProducer->ReadPayloads(1);
+		if ( !pRight )
+		{
+			m_pExecution->Stop();
+			break;
+		}
+
+		auto * pRightWord = m_dNodes[1].m_pQword;
+		if ( pRightWord->WantHitPrefetch() )
+		{
+			SphOffset_t dRightRefs[MAX_BLOCK_DOCS-1];
+			for ( int i=0; i<tRows.m_iCount; ++i )
+				dRightRefs[i] = pRight[i].m_iHitlistPos;
+
+			pRightWord->PrefetchHits ( dRightRefs, nullptr, tRows.m_iCount );
+		}
+
+		for ( int i=0; i<tRows.m_iCount && !m_pExecution->IsStopped(); ++i )
+		{
+			const DWORD uFields = MatchPairPositions<PROXIMITY> ( dLeftRefs[i], pRight[i].m_iHitlistPos, iMaxGap, uReads, iHits );
+			if ( uFields )
+				tOutput.Add ( tRows.GetRowID(i), uFields, 0.0f );
+		}
+	}
+
+	if ( m_pStats )
+		m_pStats->m_iFetchedHits += iHits;
+}
+
+
+template <bool USE_BM25,bool TEST_FIELDS>
+template<bool PROXIMITY>
+int ExtMultiAnd_T<USE_BM25,TEST_FIELDS>::MatchDocs ( const ExtDoc_t * pDocs, ExtDoc_t * pMatches, int iMaxGap )
+{
+	assert ( m_bCollectHits && m_bQPosReverse );
+	PrefetchMatchedHits ( pDocs, m_dStoredHits.Begin() );
+
+	const bool bCheckInlineHits = m_pProducer->HasTaggedHitRefs();
+	int iDocs = 0;
+	DWORD uReads = 0;
+	int64_t iHits = 0;
+	const StoredMultiHit_t * pStored = m_dStoredHits.Begin();
+	for ( ; HasDocs(pDocs) && !m_pExecution->IsStopped(); ++pDocs, ++pStored )
+	{
+		assert ( pStored!=m_dStoredHits.End() && pStored->m_tRowID==pDocs->m_tRowID );
+
+		const DWORD uFields = MatchDocPositions<PROXIMITY> ( pStored->m_dHitlistOffsets.Begin(), bCheckInlineHits, iMaxGap, uReads, iHits );
+		if ( uFields )
+		{
+			pMatches[iDocs] = *pDocs;
+			pMatches[iDocs++].m_uDocFields = uFields;
+		}
+	}
+
+	if ( m_pStats )
+		m_pStats->m_iFetchedHits += iHits;
+
+	m_dStoredHits.Resize(0);
+	return iDocs;
+}
+
+
 //////////////////////////////////////////////////////////////////////////
 
-FSMproximity_c::FSMproximity_c ( const CSphVector<ExtNode_i *> & dQwords, const XQNode_t & tNode, const ISphQwordSetup & tSetup )
+FSMproximity_c::FSMproximity_c ( const VecTraits_T<int> & dAtomPos, const XQNode_t & tNode, const ISphQwordSetup & tSetup )
 	: m_iMaxDistance ( tNode.m_iOpArg )
-	, m_uWordsExpected ( dQwords.GetLength() )
+	, m_uWordsExpected ( dAtomPos.GetLength() )
 {
 	assert ( m_iMaxDistance>0 );
-	m_uMinQpos = dQwords[0]->GetAtomPos();
-	m_uQLen = dQwords.Last()->GetAtomPos() - m_uMinQpos;
+	m_uMinQpos = dAtomPos[0];
+	m_uQLen = dAtomPos.Last() - m_uMinQpos;
 	m_dProx.Resize ( m_uQLen+1 );
 	m_dDeltas.Resize ( m_uQLen+1 );
 
 	if ( tSetup.m_bSetQposMask )
-		m_uQposMask = GetQposMask ( dQwords );
+		m_uQposMask = GetQposMask ( dAtomPos );
 }
 
 
@@ -5181,6 +7111,10 @@ inline bool FSMproximity_c::HitFSM ( const ExtHit_t * pHit, CSphVector<ExtHit_t>
 	// all words were found within given distance?
 	if ( m_uWords!=m_uWordsExpected )
 		return false;
+
+	// A membership check ends at the first qualifying window in this document.
+	if ( !m_bCollectHits )
+		return true;
 
 	// compute phrase weight
 	//
@@ -5246,9 +7180,9 @@ inline void FSMproximity_c::ResetFSM()
 
 //////////////////////////////////////////////////////////////////////////
 
-FSMmultinear_c::FSMmultinear_c ( const CSphVector<ExtNode_i *> & dNodes, const XQNode_t & tNode, const ISphQwordSetup & tSetup )
+FSMmultinear_c::FSMmultinear_c ( const VecTraits_T<int> & dAtomPos, const XQNode_t & tNode, const ISphQwordSetup & tSetup )
 	: m_iNear ( tNode.m_iOpArg )
-	, m_uWordsExpected ( dNodes.GetLength() )
+	, m_uWordsExpected ( dAtomPos.GetLength() )
 	, m_bQposMask ( tSetup.m_bSetQposMask )
 {
 	if ( m_uWordsExpected==2 )
@@ -5261,6 +7195,7 @@ FSMmultinear_c::FSMmultinear_c ( const CSphVector<ExtNode_i *> & dNodes, const X
 	}
 	assert ( m_iNear>0 );
 }
+
 
 inline bool FSMmultinear_c::HitFSM ( const ExtHit_t * pHit, CSphVector<ExtHit_t> & dHits )
 {
@@ -5517,7 +7452,6 @@ ExtQuorum_c::ExtQuorum_c ( CSphVector<ExtNode_i*> & dQwords, const XQNode_t & tN
 
 	m_iThresh = GetThreshold ( tNode, dQwords.GetLength() );
 	m_iThresh = Max ( m_iThresh, 1 );
-	m_bHasDupes = false;
 
 	assert ( dQwords.GetLength()>1 ); // use TERM instead
 	assert ( dQwords.GetLength()<=256 ); // internal masks are upto 256 bits
@@ -5564,15 +7498,13 @@ ExtQuorum_c::ExtQuorum_c ( CSphVector<ExtNode_i*> & dQwords, const XQNode_t & tN
 		m_dInitialChildren.Sort ( QuorumNodeAtomPos_fn() );
 	}
 
-	ARRAY_FOREACH ( i, m_dInitialChildren )
-	{
-		m_dInitialChildren[i].m_pCurDoc = NULL;
-		m_dInitialChildren[i].m_pCurHit = NULL;
-		m_dInitialChildren[i].m_pTerm->SetCollectHits();
-	}
+	// Repeated terms need distinct occurrences to count towards the quorum.
+	if ( m_bHasDupes )
+		SetCollectHits();
 
 	m_dChildren = m_dInitialChildren;
 }
+
 
 ExtQuorum_c::~ExtQuorum_c ()
 {
@@ -5580,7 +7512,7 @@ ExtQuorum_c::~ExtQuorum_c ()
 		SafeDelete ( m_dInitialChildren[i].m_pTerm );
 }
 
-void ExtQuorum_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtQuorum_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	BufferedNode_c::Reset();
 
@@ -5653,6 +7585,30 @@ void ExtQuorum_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries )
 }
 
 
+void ExtQuorum_c::SetCollectHits()
+{
+	if ( m_bCollectHits )
+		return;
+
+	m_bCollectHits = true;
+	for ( auto & tChild : m_dInitialChildren )
+		tChild.m_pTerm->SetCollectHits();
+}
+
+
+bool ExtQuorum_c::FetchChildDocs ( TermTuple_t & tChild )
+{
+	tChild.m_pCurDoc = tChild.m_pTerm->GetDocsChunk();
+	if ( !tChild.m_pCurDoc )
+		return false;
+
+	if ( m_bCollectHits )
+		tChild.m_pCurHit = tChild.m_pTerm->GetHits ( tChild.m_pCurDoc );
+
+	return true;
+}
+
+
 const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 {
 	// warmup
@@ -5662,10 +7618,7 @@ const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 		if ( HasDocs(tElem.m_pCurDoc) )
 			continue;
 
-		tElem.m_pCurDoc = tElem.m_pTerm->GetDocsChunk();
-		if ( tElem.m_pCurDoc )
-			tElem.m_pCurHit = tElem.m_pTerm->GetHits ( tElem.m_pCurDoc );
-		else
+		if ( !FetchChildDocs(tElem) )
 		{
 			m_dChildren.RemoveFast(i);
 			i--;
@@ -5701,7 +7654,7 @@ const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 			}
 		}
 
-		if ( iQuorum>=m_iThresh && CollectMatchingHits ( tCand.m_tRowID, m_iThresh ) )
+		if ( iQuorum>=m_iThresh && ( !m_bCollectHits || CollectMatchingHits ( tCand.m_tRowID, m_iThresh ) ) )
 			m_dDocs[iDoc++] = tCand;
 
 		// advance children
@@ -5716,10 +7669,7 @@ const ExtDoc_t * ExtQuorum_c::GetDocsChunk()
 			if ( HasDocs(tElem.m_pCurDoc) )
 				continue;
 
-			tElem.m_pCurDoc = tElem.m_pTerm->GetDocsChunk();
-			if ( tElem.m_pCurDoc )
-				tElem.m_pCurHit = tElem.m_pTerm->GetHits ( tElem.m_pCurDoc );
-			else
+			if ( !FetchChildDocs(tElem) )
 			{
 				m_dChildren.RemoveFast ( i );
 				i--;
@@ -5874,7 +7824,7 @@ ExtOrder_c::ExtOrder_c ( const CSphVector<ExtNode_i *> & dChildren, const ISphQw
 }
 
 
-void ExtOrder_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtOrder_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	m_bDone = false;
 	m_dMyHits.Resize(0);
@@ -6203,9 +8153,9 @@ ExtUnit_T<ROWID_LIMITS>::ExtUnit_T ( ExtNode_i * pFirst, ExtNode_i * pSecond, co
 	tDot.m_sWord = szUnit;
 
 	if ( tSetup.m_pStats )
-		m_pDot = new ExtTerm_T<false,ROWID_LIMITS,true> ( CreateQueryWord ( tDot, tSetup ), uFields, tSetup, true );
+		m_pDot = new ExtTerm_T<false,true> ( CreateQueryWord ( tDot, tSetup ), uFields, tSetup, true );
 	else
-		m_pDot = new ExtTerm_T<false,ROWID_LIMITS,false> ( CreateQueryWord ( tDot, tSetup ), uFields, tSetup, true );
+		m_pDot = new ExtTerm_T<false,false> ( CreateQueryWord ( tDot, tSetup ), uFields, tSetup, true );
 
 	m_pArg1->SetCollectHits();
 	m_pArg2->SetCollectHits();
@@ -6221,7 +8171,7 @@ ExtUnit_T<ROWID_LIMITS>::~ExtUnit_T ()
 }
 
 template<bool ROWID_LIMITS>
-void ExtUnit_T<ROWID_LIMITS>::Reset ( const ISphQwordSetup & tSetup )
+void ExtUnit_T<ROWID_LIMITS>::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	m_pArg1->Reset ( tSetup );
 	m_pArg2->Reset ( tSetup );
@@ -6574,9 +8524,9 @@ ExtNotNear_c::ExtNotNear_c ( ExtNode_i * pMust, ExtNode_i * pNot, int iDist )
 }
 
 
-void ExtNotNear_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtNotNear_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
-	ExtTwofer_c::Reset ( tSetup );
+	ExtTwofer_c::ResetNode ( tSetup );
 	BufferedNode_c::Reset();
 	m_pHitL = nullptr;
 	m_pHitR = nullptr;
@@ -6803,7 +8753,7 @@ class ExtNodeCached_c : public ExtNode_c
 public:
 						~ExtNodeCached_c() override;
 
-	void				Reset ( const ISphQwordSetup & tSetup ) override;
+	void				ResetNode ( const ISphQwordSetup & tSetup ) override;
 	void				HintRowID ( RowID_t tRowID ) override {}
 	const ExtDoc_t *	GetDocsChunk() override;
 	void				CollectHits ( const ExtDoc_t * pMatched ) override;
@@ -6819,7 +8769,7 @@ public:
 private:
 	NodeCacheContainer_c * m_pNode;
 	const ExtDoc_t *	m_pHitDoc;			///< points to entry in m_dDocs which GetHitsChunk() currently emits hits for
-	CSphString *		m_pWarning;
+	QueryExecution_c *	m_pExecution = nullptr;
 	int					m_iHitIndex;		///< store the current position in m_Hits for GetHitsChunk()
 	int					m_iDocIndex;		///< store the current position in m_Docs for GetDocsChunk()
 	ExtNode_i *			m_pChild;			///< pointer to donor for the sake of AtomPos procession
@@ -6827,7 +8777,7 @@ private:
 
 
 						// creation possible ONLY via NodeCacheContainer_c
-						ExtNodeCached_c ( NodeCacheContainer_c * pNode, ExtNode_i * pChild );
+						ExtNodeCached_c ( NodeCacheContainer_c * pNode, ExtNode_i * pChild, const ISphQwordSetup & tSetup );
 
 	void				StepForwardToHitsFor ( RowID_t tRowID );
 	bool				RewindDocs ( const ExtDoc_t * & pDoc, const ExtDoc_t * & pMatched );
@@ -6853,7 +8803,7 @@ ExtNode_i * NodeCacheContainer_c::CreateCachedWrapper ( ExtNode_i * pChild, cons
 		m_iRefCount = pRawChild->GetCount();
 		m_pSetup = &tSetup;
 	}
-	return new ExtNodeCached_c ( this, pChild );
+	return new ExtNodeCached_c ( this, pChild, tSetup );
 }
 
 
@@ -6861,6 +8811,9 @@ bool NodeCacheContainer_c::WarmupCache ( ExtNode_i * pChild, int iQwords )
 {
 	assert ( pChild );
 	assert ( m_pSetup );
+
+	// Cached subtrees may also serve consumers that need every occurrence.
+	pChild->SetCollectHits();
 
 	m_iAtomPos = pChild->GetAtomPos();
 	const ExtDoc_t * pChunk = pChild->GetDocsChunk();
@@ -6925,7 +8878,7 @@ ExtNodeCached_c::~ExtNodeCached_c ()
 }
 
 
-void ExtNodeCached_c::Reset ( const ISphQwordSetup & tSetup )
+void ExtNodeCached_c::ResetNode ( const ISphQwordSetup & tSetup )
 {
 	if ( m_pChild )
 		m_pChild->Reset ( tSetup );
@@ -6934,7 +8887,7 @@ void ExtNodeCached_c::Reset ( const ISphQwordSetup & tSetup )
 	m_iDocIndex = 0;
 	m_pHitDoc = NULL;
 	SetMaxTimeout ( tSetup.m_iMaxTimer );
-	m_pWarning = tSetup.m_pWarning;
+	m_pExecution = &tSetup.m_tExecution;
 }
 
 
@@ -7001,11 +8954,11 @@ void ExtNodeCached_c::SetRowidBoundaries ( const RowIdBoundaries_t & tBoundaries
 }
 
 
-ExtNodeCached_c::ExtNodeCached_c ( NodeCacheContainer_c * pNode, ExtNode_i * pChild )
-	: ExtNode_c (0)
+ExtNodeCached_c::ExtNodeCached_c ( NodeCacheContainer_c * pNode, ExtNode_i * pChild, const ISphQwordSetup & tSetup )
+	: ExtNode_c ( tSetup.m_iMaxTimer )
 	, m_pNode ( pNode )
 	, m_pHitDoc ( NULL )
-	, m_pWarning ( NULL )
+	, m_pExecution ( &tSetup.m_tExecution )
 	, m_iHitIndex ( 0 )
 	, m_iDocIndex ( 0 )
 	, m_pChild ( pChild )
@@ -7041,23 +8994,8 @@ const ExtDoc_t * ExtNodeCached_c::GetDocsChunk()
 	if ( !m_pNode->m_bStateOk )
 		return m_pChild->GetDocsChunk();
 
-	if ( TimeExceeded() )
-	{
-		if ( m_pWarning )
-			*m_pWarning = "query time exceeded max_query_time";
+	if ( !m_pExecution->CheckContinue() )
 		return nullptr;
-	}
-
-	if ( sph::TimeExceeded ( m_iCheckTimePoint ) )
-	{
-		if ( session::GetKilled() )
-		{
-			if ( m_pWarning )
-				*m_pWarning = "query was killed";
-			return nullptr;
-		}
-		Threads::Coro::RescheduleAndKeepCrashQuery();
-	}
 
 	int iDoc = Min ( m_iDocIndex+MAX_BLOCK_DOCS-1, m_pNode->m_dDocs.GetLength()-1 ) - m_iDocIndex;
 	memcpy ( &m_dDocs[0], &m_pNode->m_dDocs[m_iDocIndex], sizeof(ExtDoc_t)*iDoc );

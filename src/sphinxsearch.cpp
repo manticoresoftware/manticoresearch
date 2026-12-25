@@ -12,6 +12,7 @@
 
 #include "sphinxsearch.h"
 #include "searchnode.h"
+#include "windowtraversal.h"
 #include "querycontext.h"
 #include "sphinxplugin.h"
 #include "sphinxqcache.h"
@@ -154,8 +155,21 @@ struct RankerSettings_t
 	bool	m_bSkipQCache = false;
 	bool	m_bCollectHits = true;
 	RowIdBoundaries_t m_tBoundaries;
-	bool m_bOrWindows = false;
-	bool m_bAndWindows = false;
+
+	bool	m_bOrWindows = false;
+	bool	m_bAndWindows = false;
+	bool	m_bQuorumWindows = false;
+	bool	m_bTermWindows = false;
+	bool	m_bMixedOrWindows = false;
+	bool	m_bMixedAndWindows = false;
+	bool	m_bCountOnly = false;
+
+	RankerSettings_t WithoutHits() const
+	{
+		auto tSettings = *this;
+		tSettings.m_bCollectHits = false;
+		return tSettings;
+	}
 };
 
 /// ranker interface
@@ -177,6 +191,15 @@ public:
 	// skip caching when SI iterators used as qcache will see the full-text without SI filters as SI modify filters
 	void						DisableCaching() { SafeReleaseAndZero ( m_pQcacheEntry ); }
 
+	bool						SetCandidateFilter ( PostingCandidateFilter_c * pFilter ) override
+	{
+		if ( !m_pRoot || !m_pRoot->SetCandidateFilter(pFilter) )
+			return false;
+
+		DisableCaching();
+		return true;
+	}
+
 	NodeEstimate_t				Estimate ( int64_t iTotalDocs ) const override;
 
 public:
@@ -193,6 +216,8 @@ public:
 
 protected:
 	std::unique_ptr<QueryNode_i>	m_pRoot;
+	std::unique_ptr<CountWindowIterator_i> m_pFilteredWindows;
+	bool						m_bCountOnly = false;
 	ExtNode_i *					m_pOriginalRoot = nullptr;	// owned by the SI wrapper until Reset
 	WindowDocsAdapter_i *		m_pWindowAdapter = nullptr;	// optional adapter below the SI wrapper
 	ExtNode_i *					m_pDocsRoot = nullptr;		// current document capability, not owned
@@ -231,8 +256,20 @@ protected:
 		switch ( eType )
 		{
 		case EXTRA_SET_ITERATOR:
-			assert ( !m_pOriginalRoot );
-			if ( m_pRoot->GetCountWindows() )
+		{
+			assert ( !m_pOriginalRoot && !m_pFilteredWindows );
+			DisableCaching();
+
+			auto * pIterator = static_cast<RowidIterator_i *>(*ppResult);
+			auto * pWindows = m_pRoot->GetCountWindows();
+			if ( m_bCountOnly && pWindows )
+			{
+				m_pFilteredWindows = CreateFilteredWindows ( *m_pRoot, *pIterator );
+				if ( m_pFilteredWindows )
+					return true;
+			}
+
+			if ( !m_pRoot->GetDocsNode() && pWindows )
 			{
 				auto pAdapter = CreateWindowDocsAdapter ( std::move(m_pRoot) );
 				m_pWindowAdapter = pAdapter.get();
@@ -242,11 +279,10 @@ protected:
 			m_pOriginalRoot = m_pRoot->GetDocsNode();
 			assert ( m_pOriginalRoot );
 			m_pRoot.release();
-			m_pRoot = CreatePseudoFTNode ( m_pOriginalRoot, (RowidIterator_i*)*ppResult );
+			m_pRoot = CreatePseudoFTNode ( m_pOriginalRoot, pIterator );
 			m_pDocsRoot = m_pRoot->GetDocsNode();
-			// if SI iterator created - disable caching; only qcache or SI could work at the time
-			DisableCaching();
 			return true;
+		}
 
 		case EXTRA_SET_BOUNDARIES:
 			m_pRoot->SetRowidBoundaries ( *(const RowIdBoundaries_t*)ppResult );
@@ -314,7 +350,7 @@ class ExtRanker_None_c : public ExtRanker_T<false>
 
 public:
 	ExtRanker_None_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup, const RankerSettings_t & tSettings )
-		: ExtRanker_T<false> ( tXQ, tSetup, { tSettings.m_bRowidLimits, tSettings.m_bSkipQCache, false, tSettings.m_tBoundaries, tSettings.m_bOrWindows, tSettings.m_bAndWindows } )
+		: ExtRanker_T<false> ( tXQ, tSetup, tSettings.WithoutHits() )
 	{}
 
 	int		GetMatches () override;
@@ -683,6 +719,7 @@ void QueryProfile_c::BuildResult ( XQNode_t * pRoot, const CSphSchema & tSchema,
 }
 
 ExtRanker_c::ExtRanker_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup, const RankerSettings_t & tSettings, bool bUseBM25 )
+	: m_bCountOnly ( tSettings.m_bCountOnly )
 {
 	assert ( tSetup.m_pCtx );
 
@@ -697,10 +734,18 @@ ExtRanker_c::ExtRanker_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup,
 	tSetup.m_pZoneChecker = this;
 	assert ( !m_pRoot );
 	const auto * pBounds = tSettings.m_bRowidLimits ? &tSettings.m_tBoundaries : nullptr;
-	if ( tSettings.m_bOrWindows )
+	if ( tSettings.m_bTermWindows )
+		m_pRoot.reset ( CreateWindowTermCountNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+	if ( !m_pRoot && tSettings.m_bOrWindows )
 		m_pRoot.reset ( CreateWindowOrCountNode ( tXQ.m_pRoot, tSetup, pBounds ) );
 	if ( !m_pRoot && tSettings.m_bAndWindows )
 		m_pRoot.reset ( CreateWindowAndCountNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+	if ( !m_pRoot && tSettings.m_bQuorumWindows )
+		m_pRoot.reset ( CreateWindowQuorumCountNode ( tXQ.m_pRoot, tSetup, pBounds ) );
+	if ( !m_pRoot && tSettings.m_bMixedOrWindows )
+		m_pRoot.reset ( CreateMixedOrNode ( tXQ.m_pRoot, tSetup, pBounds, tSettings.m_bCountOnly ) );
+	if ( !m_pRoot && tSettings.m_bMixedAndWindows )
+		m_pRoot.reset ( CreateMixedAndNode ( tXQ.m_pRoot, tSetup, pBounds ) );
 	if ( !m_pRoot )
 		m_pRoot.reset ( ExtNode_i::Create ( tXQ.m_pRoot, tSetup, bUseBM25, pBounds ) );
 	m_pDocsRoot = m_pRoot ? m_pRoot->GetDocsNode() : nullptr;
@@ -745,14 +790,14 @@ ExtRanker_c::ExtRanker_c ( const XQQuery_t & tXQ, const ISphQwordSetup & tSetup,
 
 		tDot.m_sWord.SetSprintf ( "%c%s", MAGIC_CODE_ZONE, m_dZones[i].cstr() );
 		auto& pStartTerm = m_dZoneStartTerm.Add();
-		pStartTerm.reset ( ExtNode_i::Create ( tDot, tSetup, pZonesDict, false, tSettings.m_bRowidLimits ) );
+		pStartTerm.reset ( ExtNode_i::Create ( tDot, tSetup, pZonesDict, false ) );
 		assert ( pStartTerm );
 		pStartTerm->SetCollectHits();
 		m_dZoneStart[i] = nullptr;
 
 		tDot.m_sWord.SetSprintf ( "%c/%s", MAGIC_CODE_ZONE, m_dZones[i].cstr() );
 		auto& pEndTerm = m_dZoneEndTerm.Add();
-		pEndTerm.reset ( ExtNode_i::Create ( tDot, tSetup, pZonesDict, false, tSettings.m_bRowidLimits ) );
+		pEndTerm.reset ( ExtNode_i::Create ( tDot, tSetup, pZonesDict, false ) );
 		assert ( pEndTerm );
 		pEndTerm->SetCollectHits();
 		m_dZoneEnd[i] = nullptr;
@@ -783,6 +828,11 @@ ExtRanker_c::~ExtRanker_c ()
 
 void ExtRanker_c::Reset ( const ISphQwordSetup & tSetup )
 {
+	// A consumer can stop partway through the last filtered batch.
+	m_pDoclist = nullptr;
+	m_pHitlist = nullptr;
+	m_pFilteredWindows.reset();
+
 	if ( m_pRoot )
 		m_pRoot->Reset(tSetup);
 
@@ -1298,9 +1348,8 @@ int64_t ExtRanker_T<USE_BM25>::CountDocs ( const DeadRowMap_Disk_c * pDeadRows )
 	// the node tree decides the match; only attribute filters need a row, and nothing needs a CSphMatch
 	const bool bFilter = m_pCtx->m_pFilter || !m_pCtx->m_dCalcFilter.IsEmpty();
 
-	// Inspect the current root, not m_pOriginalRoot: an SI wrapper owns filters
-	// which may already have been removed from the query context.
-	auto * pWindows = m_pRoot->GetCountWindows();
+	// The SI predicate has already been removed from the residual filters.
+	auto * pWindows = m_pFilteredWindows ? m_pFilteredWindows.get() : m_pRoot->GetCountWindows();
 	if ( pWindows )
 		return CountDocsWindowed ( *pWindows, pDeadRows, bFilter );
 
@@ -4802,7 +4851,7 @@ static bool HasQwordDupes ( XQNode_t * pNode )
 }
 
 
-std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, CSphQueryResultMeta & tMeta, const ISphQwordSetup & tTermSetup, const CSphQueryContext & tCtx, const ISphSchema & tSorterSchema, bool bDiskQwords )
+std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, CSphQueryResultMeta & tMeta, const ISphQwordSetup & tTermSetup, const CSphQueryContext & tCtx, const ISphSchema & tSorterSchema, const RankerWindowSettings_t & tWindows )
 {
 	// shortcut
 	const CSphIndex * pIndex = tTermSetup.m_pIndex;
@@ -4819,9 +4868,14 @@ std::unique_ptr<ISphRanker> sphCreateRanker ( const XQQuery_t & tXQ, const CSphQ
 	// Enabled by default; retain an opt-out for Linux comparisons and admission tuning.
 	// Cached once per process; applies to eligible unranked disk queries.
 	static const bool bWindowOr = env_bool ( "MANTICORE_WINDOW_OR" ).value_or(true);
-	const bool bWindows = bDiskQwords && tQuerySettings.m_eRanker==SPH_RANK_NONE && tXQ.m_dZones.IsEmpty() && !tXQ.m_bNeedSZlist;
+	const bool bWindows = tWindows.m_bWindows && tQuerySettings.m_eRanker==SPH_RANK_NONE && tXQ.m_dZones.IsEmpty() && !tXQ.m_bNeedSZlist;
+	tRankerSettings.m_bCountOnly = tWindows.m_bCountOnly;
 	tRankerSettings.m_bOrWindows = bWindows && bWindowOr;
+	tRankerSettings.m_bMixedOrWindows = tRankerSettings.m_bOrWindows && tWindows.m_bMixedOr;
 	tRankerSettings.m_bAndWindows = bWindows;
+	tRankerSettings.m_bMixedAndWindows = bWindows && tWindows.m_bMixedAnd;
+	tRankerSettings.m_bQuorumWindows = bWindows;
+	tRankerSettings.m_bTermWindows = bWindows;
 
 	// can we serve this from cache?
 	QcacheEntryRefPtr_t pCached;

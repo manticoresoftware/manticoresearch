@@ -15,6 +15,8 @@
 #include "sphinxquery/sphinxquery.h"
 #include "postingwindow.h"
 
+#include <optional>
+
 
 enum
 {
@@ -61,14 +63,14 @@ struct ExtHit_t;
 struct ExtDoc_t;
 struct RowIdBoundaries_t;
 
-// A transient, aligned rowid window. Only count-only roots expose this capability.
+// An aligned row ID window for counting or producing unranked document chunks.
 // A single contributing clause may return sorted, unique row batches instead of
 // constructing a bitmap. Several batches may share a base; a base never mixes
 // row batches and bitmaps. Storage is owned by the producer until NextWindow or
 // Reset; hints, bounds changes and CheckContinue must preserve returned storage.
 struct CountWindow_t
 {
-	static constexpr int ROWS = PostingWindow_t::ROWS;
+	static constexpr int ROWS = MatchWindow_t::ROWS;
 	static constexpr int WORDS = ROWS/32;
 
 	RowID_t			m_tBase = 0;
@@ -90,15 +92,32 @@ public:
 
 class ExtNode_i;
 
+// Native positional operations available on a conjunction for the current segment.
+struct PositionalMatcher_t
+{
+	using Next_fn = int (*) ( ExtNode_i * pNode, ExtDoc_t * pMatches, int iMaxGap );
+	using FillOr_fn = MatchWindowResult_t (*) ( ExtNode_i * pNode, const MatchWindow_t & tWindow, DWORD * pBits, ExtDoc_t * pNext, const PostingWindowContext_c & tContext );
+	using Probe_fn = std::optional<MatchProbeResult_t> (*) ( ExtNode_i * pNode, RowID_t tRow );
+
+	Next_fn		m_fnNext = nullptr;		// Produce a batch of verified phrase or proximity matches.
+	Probe_fn	m_fnProbe = nullptr;	// Verify an exact phrase at one candidate row.
+	FillOr_fn	m_fnFillOr = nullptr;	// Set verified phrase bits and retain the next batch of matches.
+};
+
+
 // Lifecycle and metadata shared by document and window producers.
 class QueryNode_i
 {
 public:
 	virtual						~QueryNode_i() = default;
 
+	// A node may expose both documents and windows. Use one traversal until Reset.
 	// Capabilities describe this node, never an unfiltered descendant.
+	// Attach a borrowed candidate prefilter before iteration starts.
+	virtual bool				SetCandidateFilter ( PostingCandidateFilter_c * ) { return false; }
 	virtual ExtNode_i *			GetDocsNode() { return nullptr; }
 	virtual CountWindowIterator_i * GetCountWindows() { return nullptr; }
+
 	virtual void				Reset ( const ISphQwordSetup & tSetup ) = 0;
 	virtual void				HintRowID ( RowID_t tRowID ) = 0;
 
@@ -119,20 +138,53 @@ public:
 	virtual int64_t				GetMaxTimeout() const = 0;
 };
 
-// Existing document/hit producers retain their document interface.
-class ExtNode_i : public QueryNode_i
+// Operations a node can perform directly, without adapting its own document batches.
+struct MatchCapabilities_t
+{
+	bool	m_bNativeFill = false;	// populate a membership bitmap
+	bool	m_bNativeProbe = false;	// test an individual row
+	bool	m_bNativeRows = false;	// read a batch of matching row IDs
+};
+
+// Search nodes supply documents and hits or answer membership requests from their parent.
+class ExtNode_i : public QueryNode_i, public MatchWindow_c
 {
 public:
 	static ExtNode_i *			Create ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, const RowIdBoundaries_t * pBoundaries );
-	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits );
-	static ExtNode_i *			Create ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25, bool bRowidLimits );
-	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const ISphQwordSetup & tSetup, DictRefPtr_c pZonesDict, bool bUseBM25, bool bRowidLimits );
+	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25 );
+	static ExtNode_i *			Create ( ISphQword * pQword, const XQNode_t * pNode, const ISphQwordSetup & tSetup, bool bUseBM25 );
+	static ExtNode_i *			Create ( const XQKeyword_t & tWord, const ISphQwordSetup & tSetup, DictRefPtr_c pZonesDict, bool bUseBM25 );
 
 	ExtNode_i *					GetDocsNode() final { return this; }
 
+	void						Reset ( const ISphQwordSetup & tSetup ) final;
+
+	// Inspect the intended traversal before binding, without opening a cursor or reading postings.
+	virtual MatchCapabilities_t	GetMatchCapabilities ( const PostingWindowContext_c & ) const { return {}; }
+
+	// Bind once before using the membership operations below. Reset before switching to documents.
+	// If a child declines, discard or reset the whole plan before trying another traversal.
+	bool						BindWindow ( const PostingWindowContext_c & tContext );
+	MatchWindowResult_t			AdvanceTo ( RowID_t tMin ) final { return m_pMembership->AdvanceTo(tMin); }
+	MatchProbeResult_t			Probe ( RowID_t tRow ) final { return m_pMembership->Probe(tRow); }
+	MatchWindowResult_t			FillOr ( const MatchWindow_t & tWindow, DWORD * pBits ) final { return m_pMembership->FillOr ( tWindow, pBits ); }
+	MatchWindowResult_t			FillAnd ( const MatchWindow_t & tWindow, DWORD * pBits ) final { return m_pMembership->FillAnd ( tWindow, pBits ); }
+	MatchWindowResult_t			FillAndNot ( const MatchWindow_t & tWindow, DWORD * pBits ) final { return m_pMembership->FillAndNot ( tWindow, pBits ); }
+	MatchWindowResult_t			ReadRows ( const MatchWindow_t & tWindow, RowID_t * pRows, int iCapacity ) final { return m_pMembership->ReadRows ( tWindow, pRows, iCapacity ); }
+
 	virtual const ExtDoc_t *	GetDocsChunk() = 0;
+	virtual bool				WasStopped() const { return false; }	// document production stopped before EOF
 	virtual const ExtHit_t *	GetHits ( const ExtDoc_t * pDocs ) = 0;
 	virtual void				SetCollectHits() {}
+	virtual PositionalMatcher_t	GetPositionalMatcher ( bool bProximity ) const { return {}; }
+
+protected:
+	void						ReleaseWindow() { m_pMembership.reset(); }
+	virtual void				ResetNode ( const ISphQwordSetup & tSetup ) = 0;
+	virtual std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & tContext );
+
+private:
+	std::unique_ptr<MatchWindow_c> m_pMembership;
 };
 
 // Count/membership-only producer; no document or hit iteration interface.
@@ -148,11 +200,18 @@ public:
 	// Recover the source after Reset and detaching the adapter from its consumer.
 	// Does not rewind a partially consumed window; invalidates adapter buffers.
 	virtual std::unique_ptr<QueryNode_i> ReleaseSource() = 0;
+
+private:
+	std::unique_ptr<MatchWindow_c> CreateMembershipCursor ( const PostingWindowContext_c & ) final { return nullptr; }
 };
 
 // Caller must guarantee disk qwords and a membership-only consumer (ranker=none).
+WindowNode_i * CreateWindowTermCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 WindowNode_i * CreateWindowOrCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
+ExtNode_i * CreateMixedOrNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds, bool bCountOnly );
+WindowNode_i * CreateMixedAndNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 WindowNode_i * CreateWindowAndCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
+WindowNode_i * CreateWindowQuorumCountNode ( const XQNode_t * pNode, const ISphQwordSetup & tSetup, const RowIdBoundaries_t * pBounds );
 
 // Takes exclusive ownership of a window-only source; exposes no window capability.
 std::unique_ptr<WindowDocsAdapter_i> CreateWindowDocsAdapter ( std::unique_ptr<QueryNode_i> pSource );

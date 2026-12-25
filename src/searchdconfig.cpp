@@ -1488,8 +1488,9 @@ bool CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex
 
 		sDest.SetSprintf ( "%s.%s", sNewIndexPath.cstr(), sExt );
 		dWipe.Add(sDest);
-		// the headers are rewritten below, through a link this would change the source
-		if ( bLink && !StrEq ( sExt, "meta" ) && !StrEq ( sExt, "sph" ) && LinkFile ( i, sDest ) )
+		// the headers are rewritten below, those of the disk chunks too: through a link this would change the source
+		const bool bHeader = i.Ends ( ".meta" ) || i.Ends ( ".sph" );
+		if ( bLink && !bHeader && LinkFile ( i, sDest ) )
 			continue;
 
 		if ( !CopyFile ( i, sDest, sError ) )

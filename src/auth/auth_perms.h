@@ -50,6 +50,8 @@ bool IsChatModelTable ( const CSphString & sTarget );
 bool CheckChatModelPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTable, CSphString & sError );
 
 bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError );
+/// permission to set a user variable. Its name is checked as it is: it is not a list of tables, and '@' stays
+bool CheckUserVarPerms ( const CSphString & sUser, const CSphString & sVar, CSphString & sError );
 bool CheckPermsOrBackup ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError, AuthAction_e eBackupAlsoRequires=AuthAction_e::UNKNOWN );
 
 /// table lists skip tables which the user of the session can not read, as SHOW TABLES does

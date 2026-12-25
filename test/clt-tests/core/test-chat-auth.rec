@@ -226,6 +226,11 @@ curl -s -u carl:carlpass1 localhost:9308/search -d '{"table":"*","query":{"equal
 ––– output –––
 0
 "total":0
+––– input –––
+curl -s -o /tmp/all.json -w '%{http_code}\n' -u carl:carlpass1 -H 'Content-Type: application/json' 'localhost:9308/*/_search' -d '{"size":1000}'; grep -c 'secret-key' /tmp/all.json; rm /tmp/all.json
+––– output –––
+200
+0
 ––– comment –––
 Over the API, which with authorization on is spoken between daemons: an agent asks with the permissions of the user. A second query and a join
 ––– input –––

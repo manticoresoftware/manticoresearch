@@ -92,9 +92,11 @@ static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSp
 		return false;
 
 	// the client may name several tables, in any letter case. Take the names the same way as the statement does,
-	// so that it can not reach a table which was not checked. User and system variables are single names
+	// so that it can not reach a table which was not checked
 	StrVec_t dTables;
-	if ( ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE ) && !sTarget.Begins ( "@" ) )
+	// @@system is read by its whole name. A list of tables reads it as the table 'system', so not when there is one
+	const bool bSystemVars = eAction==AuthAction_e::READ && sTarget.EqN ( "@@system" ) && !GetServed ( "system" ) && !GetDistr ( "system" );
+	if ( ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE ) && !bSystemVars )
 	{
 		// a search in all tables
 		if ( sTarget=="*" )
@@ -139,6 +141,16 @@ bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphStri
 	assert ( IsAuthEnabled() );
 
 	return HasPerms ( sUser, eAction, sTarget, bAllowEmpty ) || Deny ( sUser, eAction, sTarget, sError );
+}
+
+
+bool CheckUserVarPerms ( const CSphString & sUser, const CSphString & sVar, CSphString & sError )
+{
+	assert ( IsAuthEnabled() );
+
+	AuthUsersPtr_t pUsers = GetAuth();
+	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
+	return ( pPerms && ProcessPerms ( pPerms, AuthAction_e::WRITE, sVar, false ) ) || Deny ( sUser, AuthAction_e::WRITE, sVar, sError );
 }
 
 

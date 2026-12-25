@@ -110,3 +110,53 @@ Permission denied for user 'reader'
 Permission denied for user 'denied'
 Permission denied for user 'denied'
 ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+––– comment –––
+A name is checked as the statement reads it, which skips '@' and ','
+––– input –––
+for t in '@secret' '@,secret' '@@,secret' '@,system.auth_users'; do HD search "{\"table\":\"$t\"}"; done; HA search '{"table":"@,system.auth_users"}'
+––– output –––
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'admin'
+––– input –––
+D 'SELECT id FROM `@secret`'; D 'SELECT id FROM `@system`.hidden'
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+––– input –––
+for t in '@secret' '@,secret' '@@,secret'; do HD update "{\"table\":\"$t\",\"id\":3,\"doc\":{\"a\":1}}"; done; D 'UPDATE `@secret` SET a=44 WHERE id>0'; A "SELECT id, a FROM secret"
+––– output –––
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+3	42
+––– comment –––
+System variables, system tables and user variables still work with a deny rule elsewhere
+––– input –––
+D "SELECT @@version_comment" | grep -c ERROR; D "SELECT * FROM @@system.tables" | grep -o 'ok_1\|ok_2\|secret' | sort
+––– output –––
+0
+ok_1
+ok_2
+––– input –––
+D "SET GLOBAL @x=(42,43)"; D "SELECT id FROM ok_1 WHERE a IN @x ORDER BY id ASC"
+––– output –––
+1
+2
+––– comment –––
+An agent gets a user variable over the API, which writes it by its name
+––– input –––
+A "CREATE TABLE ok_remote type='distributed' agent='127.0.0.1:9312:ok_1'"; D "SET INDEX ok_remote GLOBAL @y=(43)"; D "SELECT id FROM ok_1 WHERE a IN @y ORDER BY id ASC"
+––– output –––
+1
+2
+––– comment –––
+The name of a variable is not a table name, even when a table of that name is denied
+––– input –––
+D "SET INDEX ok_remote GLOBAL @secret=(43)"; D "SELECT id FROM ok_1 WHERE a IN @secret ORDER BY id ASC"
+––– output –––
+1
+2

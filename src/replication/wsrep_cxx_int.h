@@ -275,14 +275,15 @@ protected:
 		Wsrep::ClusterRefPtr_c pCluster { (Wsrep::Cluster_i*)pAppCtx };
 		pCluster->AddRef();
 
-		// the address of the joiner, then a 0 byte and the id of its join. An older daemon sends the address alone
+		// the address of the joiner, then a 0 byte and the id of its join
 		const char * szRequest = (const char*)sMsg;
 		CSphString sNode;
 		sNode.SetBinary ( szRequest, (int)strnlen ( szRequest, uMsgLen ) );
 		uint64_t uJoinId = 0;
 		const uint64_t uIdAt = sNode.Length() + 1;
-		if ( uMsgLen==uIdAt + sizeof ( uJoinId ) )
-			memcpy ( &uJoinId, szRequest + uIdAt, sizeof ( uJoinId ) );
+		if ( uMsgLen!=uIdAt + sizeof ( uJoinId ) )
+			return Bool2Cb ( false );
+		memcpy ( &uJoinId, szRequest + uIdAt, sizeof ( uJoinId ) );
 
 		return Bool2Cb ( pCluster->DonateSST ( std::move ( sNode ), uJoinId, pStateID, bBypass ) );
 	}

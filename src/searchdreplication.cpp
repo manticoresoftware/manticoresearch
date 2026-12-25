@@ -713,7 +713,7 @@ void ReplicationCluster_t::ChangeView ( const Wsrep::ViewInfo_t* pView, const ch
 	m_uJoinId = uJoinId;
 	m_bAwaitsState = true;
 
-	// the address, a 0 byte and the id: a donor which does not know the id reads the address alone, as a C string
+	// the address, a 0 byte and the id
 	const char * szAddr = szIncomingProto();
 	const size_t uAddrLen = strlen ( szAddr ) + 1;
 	const size_t uRequestLen = uAddrLen + sizeof ( uJoinId );
@@ -737,8 +737,8 @@ void ReplicationCluster_t::SetSynced()
 	// data, or while it was applying what was written meanwhile
 	m_iRejoinAttempts.store ( 0, std::memory_order_release );
 	m_bGaleraStateErased.store ( false, std::memory_order_release );
-	// the transfers it waited for are over, so what they hold of the tables is released. Galera calls this outside of a
-	// coroutine, which the release needs
+	// the transfers it waited for are over, so what they hold of the tables is released. In a job of its own: the release
+	// waits for a write which is still in flight, and Galera's callback must not be held by it
 	if ( m_bAwaitsState.exchange ( false ) )
 		Threads::StartJob ( [sCluster=m_sName] { RecvState::FreeJoinStates ( sCluster ); } );
 	if ( IsPrimary() )

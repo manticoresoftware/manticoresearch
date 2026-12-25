@@ -7934,7 +7934,7 @@ void HandleCommandUserVar ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & 
 		return;
 	}
 
-	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::WRITE, sUserVar, tOut ) )
+	if ( !ApiCheckUserVarPerms ( session::GetUser(), sUserVar, tOut ) )
 		return;
 
 	SphAttr_t iLast = 0;

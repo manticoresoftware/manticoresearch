@@ -236,7 +236,7 @@ static bool AddReceivedIndex ( const ClusterIndexAddLocalRequest_t& tAddCmd, Clu
 	// whatever is staged and not taken into use is removed
 	AT_SCOPE_EXIT ( [&pMerge] { RemoveStagedFiles ( *pMerge ); } );
 
-	// a donor of an earlier join, one which does not say which join it serves, may still write into the same files
+	// a donor of an earlier join may still write into the same files
 	const int iUnverified = pState->FindUnverified();
 	if ( tAddCmd.m_bSendFilesSuccess && iUnverified!=-1 )
 		return TlsMsg::Err ( "file '%s' of table '%s' was written after its check, or did not come", pMerge->m_dFilesNew[iUnverified].cstr(), tAddCmd.m_sIndex.cstr() );

@@ -151,16 +151,10 @@ void operator>> ( InputBuffer_c & tIn, ClusterNodesStatesReply_t & tReq )
 	tState.m_eState = (ClusterState_e)tIn.GetByte();
 	tState.m_sNode = tIn.GetString();
 	tState.m_sHash = tIn.GetString();
-	// a node of an earlier version sends no position
-	if ( tIn.HasBytes()>0 )
-	{
-		tIn.GetBytes ( tState.m_tPosition.m_tUuid.data(), (int)tState.m_tPosition.m_tUuid.size() );
-		tState.m_tPosition.m_iSeqNo = tIn.GetUint64();
-	}
-	if ( tIn.HasBytes()>0 )
-		tState.m_iConfID = (int64_t)tIn.GetUint64();
-	if ( tIn.HasBytes()>0 )
-		tState.m_bAwaitsState = !!tIn.GetByte();
+	tIn.GetBytes ( tState.m_tPosition.m_tUuid.data(), (int)tState.m_tPosition.m_tUuid.size() );
+	tState.m_tPosition.m_iSeqNo = tIn.GetUint64();
+	tState.m_iConfID = (int64_t)tIn.GetUint64();
+	tState.m_bAwaitsState = !!tIn.GetByte();
 }
 
 static bool SendClusterNodesStates ( const CSphString & sCluster, const CSphString & sUser, const VecTraits_T<CSphString> & dNodes, ClusterNodesStatesVec_t & dStates )

@@ -77,6 +77,19 @@ bool ApiCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphS
 	return false;
 }
 
+bool ApiCheckUserVarPerms ( const CSphString & sUser, const CSphString & sVar, ISphOutputBuffer & tOut )
+{
+	if ( !IsAuthEnabled() )
+		return true;
+
+	CSphString sError;
+	if ( CheckUserVarPerms ( sUser, sVar, sError ) )
+		return true;
+
+	SendErrorReply ( tOut, "%s", sError.cstr() );
+	return false;
+}
+
 bool ApiCheckClusterPerms ( const CSphString & sUser, ISphOutputBuffer & tOut )
 {
 	if ( !IsAuthEnabled() )

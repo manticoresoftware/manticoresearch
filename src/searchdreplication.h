@@ -22,7 +22,7 @@
 bool CanReplaceIndex ( const CSphString & sCluster, const CSphString & sIndex );
 
 // false with a TlsMsg error for a request of a transfer which another join of this node asked for: of a process or a
-// join before the present one, whose donor still sends. 0 comes with ALTER CLUSTER ADD and from an older donor
+// join before the present one, whose donor still sends. 0 comes with ALTER CLUSTER ADD
 bool CheckJoinId ( const CSphString & sCluster, uint64_t uJoinId );
 // the join whose state the cluster waits for now; 0 when it waits for none
 uint64_t AwaitedJoinId ( const CSphString & sCluster );

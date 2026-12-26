@@ -280,10 +280,8 @@ TEST ( Wildcards, false_positives )
 	// wildcard false positives
 	ASSERT_FALSE ( sphWildcardMatch ( "a", "??" ) );
 	ASSERT_TRUE ( sphWildcardMatch ( "ab", "?*?" ) );
-	// due to loop just right after case '*'
-	// skip all the extra stars and question marks
-	// this case has opposite result
-	ASSERT_FALSE ( sphWildcardMatch ( "ab", "*?*?*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "ab", "*?*?*" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "a", "*?*?*" ) );
 	ASSERT_TRUE ( sphWildcardMatch ( "abc", "?**?*?" ) );
 	ASSERT_FALSE ( sphWildcardMatch ( "abc", "?**?*&?" ) );
 	ASSERT_TRUE ( sphWildcardMatch ( "abcd", "?b*??" ) );
@@ -291,6 +289,39 @@ TEST ( Wildcards, false_positives )
 	ASSERT_TRUE ( sphWildcardMatch ( "abcd", "?**?c?" ) );
 	ASSERT_FALSE ( sphWildcardMatch ( "abcd", "?**?d?" ) );
 	ASSERT_TRUE ( sphWildcardMatch ( "abcde", "?*b*?*d*?" ) );
+}
+
+TEST ( Wildcards, after_star_and_hash )
+{
+	// '?' after a star takes the last char, and only stars and hashes follow (LIKE '%_%' is "*?*")
+	ASSERT_TRUE ( sphWildcardMatch ( "a", "*?*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "test1", "test*?*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "a", "*?%" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "a", "*??*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "\xD0\xB6", "*?*" ) ); // one utf-8 char
+
+	// hash right after a star
+	ASSERT_TRUE ( sphWildcardMatch ( "ab", "a*%b" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "axyb", "a*%b" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "abc", "ab*%" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "axyc", "a*%b" ) );
+
+	// escaped char right after a star or a hash (LIKE '%*' is "*\*")
+	ASSERT_TRUE ( sphWildcardMatch ( "ab*", "*\\*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "what?", "*\\?" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "what", "*\\?" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "ab*c", "*\\*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "\xD0\xB6*", "*\\*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "a*", "a%\\*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "ab*", "a%\\*" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "abc*", "a%\\*" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "abc", "a%\\*" ) );
+
+	// several trailing hashes match an empty rest too
+	ASSERT_TRUE ( sphWildcardMatch ( "ab", "ab%%" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "ab", "ab%*" ) );
+	ASSERT_TRUE ( sphWildcardMatch ( "ab", "ab*%%" ) );
+	ASSERT_FALSE ( sphWildcardMatch ( "abcde", "ab%%" ) );
 }
 
 TEST ( Wildcards, single_char_match )

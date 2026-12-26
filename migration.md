@@ -1,6 +1,6 @@
 # Moving Buddy into the daemon
 
-Status: phases 0 to 9 are done and committed; Buddy is removed. The test workflow of CI passes on `560525d0f`: all builds, all functional tests and all 483 integration tests. What is left for later is in section 12. Branch: `feature/buddy-to-daemon`, based on `fe9927dee` of `origin/main`; most checks before 2026-12-24 ran on `d6b1f607f`.
+Status: phases 0 to 9 are done and committed; Buddy is removed. The test workflow of CI passes on `f1875491d`: all builds, all functional tests and all integration tests. What is left for later is in section 12. Branch: `feature/buddy-to-daemon`, based on `fe9927dee` of `origin/main`; most checks before 2026-12-24 ran on `d6b1f607f`.
 Sources: `src/` of this repo, `../manticoresearch-buddy` at `9b0103ca` (version 4.4.16 and the commits after it), and test runs on a shared Linux server (called dev2 here) against `manticoresearch/manticore:dev` 32.2.27.
 
 Buddy is a PHP process that `searchd` starts next to itself. When a query fails in the daemon, the daemon sends the query and the error text to Buddy, and Buddy tries to answer instead. This document describes how to give the daemon the same abilities itself, so that the PHP process and the bridge between them can be removed. The PHP runtime (`manticore-executor`) stays a package for now, because `manticore-backup` and `manticore-load` run on it (section 12).
@@ -50,7 +50,7 @@ I ran the same statements against two containers of the same image, one with Bud
 | `SELECT @@unknown` | error `unknown sysvar` | returns `<empty>` |
 | `CREATE TABLE LIKE ... WITH DATA`, `ALTER TABLE RENAME`, auto-schema, `REPLACE ... SET`, fuzzy, autocomplete, `SHOW QUERIES/VERSION/SCHEMAS`, `TRUNCATE`/`FLUSH RAMCHUNK` on a distributed table | works | fails |
 
-So the `Drop` and `AlterColumn` plugins no longer do anything for the forms tried: the daemon's error text changed and they stopped matching. The intent, accepting `manticore.t` in every statement, is still valid and becomes one fix in the DDL grammar.
+So the `Drop` and `AlterColumn` plugins no longer do anything for the forms tried: the daemon's error text changed and they stopped matching. The intent, accepting `manticore.t` as a table name, is still valid. It is a rule in the DDL grammar, in the one of the administrative statements (`TRUNCATE`, `FLUSH`, `FREEZE`, `BACKUP` and others) and for the table of a `JOIN`. `LOCK TABLES`, the table named in `MATCH()` and names inside strings, as in `CALL SUGGEST`, stay without the prefix.
 
 **Buddy needs up to 3 seconds to start or it is disabled.** On the busy dev2 host it missed that limit. Every comparison run must set `MANTICORE_BUDDY_TIMEOUT=60` and check for `[BUDDY] started`.
 
@@ -91,12 +91,20 @@ A new cache needs a measurement that shows the cost, a size limit and a defined 
 
 | Work | How it is split |
 |---|---|
-| Fuzzy and autocomplete | one task per word, keyboard layout and local table; agents in parallel |
-| `TRUNCATE`, `FLUSH RAMCHUNK`, `OPTIMIZE` on many tables | one task per target; every replica, not only the first |
-| `REPLACE ... SELECT` | reading and writing run as a pipeline with a bounded queue |
+| Fuzzy search | one task per keyboard layout and table; agents in parallel |
+| Autocomplete | one task per variant of the last word and per completion that is checked; agents in parallel. The layouts go one after another, because the next one is tried only while there are too few completions |
+| `FLUSH RAMCHUNK`, `OPTIMIZE` of a distributed or sharded table | up to 8 local tables at a time; every replica, not only the first |
 | Backup | parallel file copy and compression |
-| `/metrics`, `information_schema` | tables collected in parallel from one snapshot |
 | Kafka | one consumer per partition group |
+
+Planned as parallel and left as they are, after measuring on dev2:
+
+| Work | Why |
+|---|---|
+| `TRUNCATE` of a distributed or sharded table | the local tables go one after another, as they share the accumulator of the session; 32 shards take 3.9 seconds. The nodes work at the same time |
+| `REPLACE ... SELECT` | writing takes most of the time, so reading the next page meanwhile would gain little. 300,000 rows take about 10 seconds; with Buddy it was 92 |
+| `/metrics`, `information_schema` | 1,000 tables take 0.4 and 0.1 seconds |
+| Shard tables of a new table | 100 shards take 1.2 seconds, 8 shards 0.7 |
 
 **Safety checks for each parallel feature:** bounded concurrency; no lock held while waiting for the network; stable result order; first error reported and the rest cancelled; run under ThreadSanitizer; compared with a single-threaded run.
 
@@ -152,7 +160,7 @@ Plugins are moved **one at a time**. The next one starts when the current one is
 6. **Audit** the change (section 6.3), fix what is confirmed, and commit.
 7. **Close.** Every item from step 1 is covered by a passing test on the image without Buddy, or listed as an open decision. Only then is the plugin marked done or skipped.
 
-Steps 1 to 4 are recorded in this file under the plugin's phase before any code is written.
+The large pieces have a written design in section 6.4. For the others the entry of the phase and the commit message hold what was decided.
 
 Order, from small and independent to large. Later plugins use what earlier ones build:
 
@@ -228,21 +236,21 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 
 ### Phase 3. Writing and KNN
 
-- [x] **Partial replace.** `REPLACE INTO t SET a=1 WHERE id=1` in `sphinxql.y:1990` and `/_update/`. Read the stored row and write it under one lock, because Buddy's version can lose a concurrent update. Keep the error for text fields that are not stored.
+- [x] **Partial replace.** `REPLACE INTO t SET a=1 WHERE id=1` in `sphinxql.y:1990` and `/_update/`. The stored row is read and written under one lock per document, so two partial replaces at once keep both changes; Buddy's version lost one. The lock is among partial replaces of one node only: an `UPDATE`, a full `REPLACE` or a `DELETE` of the same document between the read and the write is overwritten, and so is a write on another node of a cluster. The manual says so. The error for text fields that are not stored is kept.
 - [x] **Auto-schema.** Code: `src/daemon/autoschema.cpp`. SQL, `/insert`, `/replace` and `/_bulk` create a missing table when `auto_schema` is on (the default) and the user has the schema permission. `/_bulk` looks at all documents of the request before it creates the table. A `/_bulk` body may end without a newline when `auto_schema` works, as with Buddy; in plain mode and with `auto_schema=0` it is an error. The unit tests of Buddy became `src/gtests/gtests_autoschema.cpp`. Test: `test_565`.
-- [x] **REPLACE INTO ... SELECT.** Code: `src/daemon/replace_select.cpp`. Pages of 1000 rows are read with the scroll feature, ordered by `id`, and each page is written as one `REPLACE`. Buddy paged with `LIMIT/OFFSET`, which can skip or repeat rows during writes and slows down with size. Warnings and failures of the source stop the copy with an error; a partial copy is never reported as a success. Tests: `test_566`, `data-manipulation/test-replace-into.rec`, `buddy/test-replace-select-no-fallback.rec`.
+- [x] **REPLACE INTO ... SELECT.** Code: `src/daemon/replace_select.cpp`. Pages of 1000 rows are read with the scroll feature, ordered by `id`, and each page is written as one `REPLACE`. Buddy paged with `LIMIT/OFFSET`, which can skip or repeat rows during writes and slows down with size. A table or agent of the source which gives no result stops the copy with an error. `max_query_time` is refused, as a page which ran out of time looks like the last one. Tests: `test_566`, `core/test-replace-select-pages.rec`, `data-manipulation/test-replace-into.rec`, `buddy/test-replace-select-no-fallback.rec`.
 - [x] **KNN by document id.** Grammar at `sphinxql.y:793`, `doc_id` in the JSON parser. Resolve the vector before the search; for distributed tables the coordinator fetches it first. Keep `ef`, oversampling and rescore, which Buddy loses over HTTP.
 
 ### Phase 4. HTTP output
 
 - [x] `/cli` table output: borders, multi-line cells, wide characters, `N rows in set` and error lines, as in `TableFormatter.php`.
 - [x] `/metrics` with the same metric names, types and labels as `metric_definitions.json`, built from `BuildStatus` (`src/searchd.cpp:2801`).
-- [x] Telemetry: same opt-out settings, same fields, sent by a scheduled task through the existing curl code.
+- [x] Telemetry: same opt-out settings, same fields, sent by a scheduled task through the existing curl code. The counters `plugin_*`, one for each use of a Buddy plugin, are gone with the plugins.
 
 ### Phase 5. Suggestions and fuzzy search
 
 - [x] Split `CALL SUGGEST` and `CALL KEYWORDS` into functions that C++ code can call, without going through a result set.
-- [x] Check and fix suspected problems in distributed suggestions, found by reading only: words from plain tables may be merged because their hash is 0 (`src/sphinx.cpp:13906`), and failures of agents may be ignored.
+- [x] Check and fix suspected problems in distributed suggestions, found by reading only: words from plain tables may be merged because their hash is 0 (`src/sphinx.cpp:13906`), and failures of agents may be ignored. Both were true, and the first is fixed. For the second nothing changes: `CALL SUGGEST` and autocomplete use what the other nodes give and say nothing about an agent which did not answer. `core/test-distributed-agent-timeouts-fanout.rec`, a test from before the migration, records that. A fuzzy search reports the agent through the search itself.
 - [x] Embed the keyboard layout data (17 layouts, 35 KB).
 - [x] **Autocomplete** as a module, with `CALL AUTOCOMPLETE` and `/autocomplete` as thin front ends. Count characters, not bytes: Buddy's lengths are wrong for Cyrillic.
 - [x] **Fuzzy search**: options `fuzzy`, `distance`, `preserve`, `layouts`, `force_bigrams` and `quorum`. Replace each word of the query text with its variants before the search is distributed. SQL and JSON use the same code.
@@ -253,8 +261,8 @@ The audit is done by a separate reviewer who did not write the code. The reviewe
 - [x] **Backup.** Code: `src/daemon/backup.cpp`. Each table is frozen, copied, checked and unfrozen by itself. The manifest is written last, so a directory without it is an incomplete backup. A missing config file is an error. While a table is frozen by a backup and was written to, a second `BACKUP` of it is refused: the old tool lost those rows without a message, and waiting could block two backups on each other. Tests: `test_580`, `core/test-backup-statement.rec`, `replication/test-join-frozen-written-table.rec`.
 - [x] **Mappings and templates**, including `knn_vector`. Code: `src/daemon/es_meta.cpp`.
 - [x] **Saved objects and aliases.** One storage, the tables `system.kibana_*`, which keep what Buddy has written to them. Code: `src/daemon/es_entities.cpp`. Tests: `http-interface/test-es-kibana-upgrade.rec`, `test-es-kibana-import-and-tables.rec`.
-- [x] **_field_caps**, **_cat**, **_resolve**, **_mget** from live table data, without the `FLUSH RAMCHUNK` that Buddy runs on a read. Test: `http-interface/test-es-buddy-routes.rec`.
-- [x] **Fixed replies** (licence, nodes, cluster settings, plugins): stored as data in `src/http/es_replies.h`.
+- [x] **_field_caps**, **_cat**, **_resolve**, **_mget** from live table data, without the `FLUSH RAMCHUNK` that Buddy runs on a read. `_field_caps` lists the members of a JSON column which the first 100 documents have, and, when the column has a secondary index, up to 100 further ones from that index and from the rows which are still in memory. Test: `http-interface/test-es-buddy-routes.rec`.
+- [x] **Fixed replies**: those for cluster settings and plugins are data in `src/http/es_replies.h`; licence and nodes are built in `src/daemon/es_meta.cpp`, as the second one has the version and the address.
 - [x] **Nested aggregations**, for every JSON search and not only for Kibana. Code: `src/sphinxjsonquery.cpp`, `src/daemon/search_handler.cpp`. Tests: `http-interface/test-es-nested-aggs-*.rec`.
 
 ### Phase 7. Sharding
@@ -274,7 +282,7 @@ Known errors that are not copied: `CREATE` can report success after a failed ste
 
 ### Phase 8. Kafka and chat
 
-- [x] **Kafka sources and materialized views.** The Kafka offset is committed only after the destination table has the rows. Buddy cleared the buffer even when the insert had failed (`Workers/Kafka/View.php:123`) and forgot a failed batch (`Batch.php:65`), so messages could be lost. Code: `src/daemon/kafka_source.cpp`, `kafka_consumer.cpp`. Tests: `integrations/kafka`, `core/test-kafka-*.rec`.
+- [x] **Kafka sources and materialized views.** The Kafka offset is committed only after the destination table has the rows. Buddy cleared the buffer even when the insert had failed (`Workers/Kafka/View.php:123`) and forgot a failed batch (`Batch.php:65`), so messages could be lost. Code: `src/daemon/kafka_source.cpp`, `kafka_consumer.cpp`. Tests: `integrations/kafka` (the missing destination is in `test-integration-kafka-branches.rec`), `core/test-kafka-*.rec`.
 - [x] **Chat**: chat models, history, routing, retrieval through the daemon's own KNN and hybrid search, and the request to the language model. Code: `src/daemon/chat*.cpp`, `llm_client.cpp`. Tests: `test_598`, `core/test-chat-*.rec` with a local model server.
 - [x] Permission targets for chat models, sources and views. `CheckAuthTargetForBuddy` is gone.
 
@@ -286,7 +294,7 @@ Starts only when the whole work list passes without Buddy.
 - [x] `buddy_path` is a removed setting: the daemon starts, and a warning says that the key does nothing any more.
 - [x] Packaging: `deps.txt`, `CommonRpm.cmake`, `CommonDeb.cmake`, `dist/`, the installer, the Windows installer (no more Docker) and the CI workflows. An upgrade removes an installed `manticore-buddy` package. `manticore-executor` stays: `manticore-backup` and `manticore-load` need it (section 12).
 - [x] Documentation: the English pages. The Chinese and Russian ones are translated from them later.
-- [x] Before anything is removed: go through every branch of every Buddy plugin (`hasMatch`, `matchError`, the handlers) and compare the reply with that of the daemon. List each branch with its test, or with the reason why it is dropped. Done in seven comparisons with about 800 rows; those with a difference were checked again after the last merges. What stays different is in section 9.
+- [x] Before anything is removed: go through every branch of every Buddy plugin (`hasMatch`, `matchError`, the handlers) and compare the reply with that of the daemon. List each branch with its test, or with the reason why it is dropped. Done in seven comparisons with about 800 rows, which were working notes and are not in the repository; those with a difference were checked again after the last merges. What stays different is in section 9.
 - [x] `system.sharding_table` and `system.sharding_state` on a node with tables of Buddy from before the upgrade. Until the tables are taken over, a query reads them, as in the released version: only they have the layout then. The take-over removes them, and from then on the views of the daemon answer. Checked with data written by the original daemon and Buddy: on one node the views answer right after the start, on a node of a cluster whose other node is missing the old tables stay.
 - [x] The builds of CI: Windows x64, Linux debug, Linux release (x86_64 and aarch64) and FreeBSD with all their programs, on the test server with the containers and settings of CI. The unit tests and the functional suite also pass on the debug build, with asserts on; the four functional tests which fail (241, 309, 310, 311) fail with the original daemon too.
 - [x] The first full run in CI, on 26 December 2026: 478 of 483 integration tests pass, among them the ten tests `mcl/auto-embeddings-*.rec` and `buddy-plugins/test-conversational-advanced.rec`, which need the keys of the test accounts.
@@ -312,7 +320,7 @@ What the user gets: `BACKUP [TABLE|TABLES a, b] TO path [OPTION async=1, compres
 - **Storage.** The tables `system.kibana_entities`, `system.kibana_aliases` and `system.kibana_templates` stay, with the same columns and document ids, so existing installations keep their objects. Values are written through the insert path as values, never as SQL text.
 - **Permissions.** Checked for the index named in the request before a `system.` table is touched. Lists show only tables the user can read.
 - **Replies.** Where a test in the CI list expects a reply, that reply is the contract, including `PUT /_template/<name>` with `mappings`. Fixed replies are data files in `src/http`, as `log_management.h` is.
-- **Nested aggregations.** `JsonAggr_t` gets children. For every level one grouped query runs over the grouping columns of that level and the levels above it, in one batch, as facets do today. The reply is assembled from parent to child. Bucket kinds that exist on one level (terms, histogram, date histogram, ranges) work on every level. The number of buckets per level and the depth are limited.
+- **Nested aggregations.** `JsonAggr_t` gets children. For every level one grouped query runs over the grouping columns of that level and the levels above it, in one batch, as facets do today. The reply is assembled from parent to child. Bucket kinds that exist on one level (terms, histogram, date histogram, ranges) work on every level, except `terms` over a multi-value attribute: the daemon can not group by several keys when one of them is such an attribute. With Buddy it was an error too, except for one level with a metric in it: that reply had the values of a document as one key and wrong sums. The manual names the limit. The number of buckets per level and the depth are limited.
 
 #### sharding
 
@@ -322,8 +330,8 @@ Buddy keeps the layout in three tables, a queue of SQL text, a heartbeat every s
 
 - **The layout belongs to the table.** `ShardIndex_c` and its meta file (`SaveShardMeta`) get the layout: nodes, shards, replica count, a version number, and during a change the target layout. There is no second copy of this state.
 - **The table is a member of the user's cluster,** as a distributed table can be today. A joining node receives it on the normal way (`SendClusterIndexes`), which is extended to this type. Sent are the schema, the settings with their files, the current and the target layout, not the agent list: each node derives its own local and remote parts. A table that is prepared but not active yet has an empty current layout and is sent too. Statements on such a table work with and without the cluster prefix, as today.
-- **A change has two ordered commands and an ID.** *Prepare* stores the target layout under a new change ID. It is refused while the table has a target, or if the layout it was computed from is no longer the current one. *Activate* switches the definition to the target; *cancel* removes the target. Both name the change ID and do nothing for any other. Galera does not report a refusal to the sender, so the sender reads the stored ID after the command and stops with an error if it is not its own. Reads and writes use the old definition until the switch.
-- **Doing the work.** The replicated command only stores state and starts a job; it takes no cluster lock and waits for nothing. The job brings the node to the target: create a shard table, or join the shard's cluster. Each step compares wanted and present state, so it can be repeated after a restart. Plain shard tables are prepared in parallel with a fixed bound; shard clusters one after another, because cluster operations of a node exclude each other.
+- **A change has two ordered commands and an ID.** *Prepare* stores the target layout under a new change ID. It is refused if the layout it was computed from is no longer the current one, or while the table has a target, unless the command names the change it replaces: a rebalance which no longer fits, because another node was lost, gets a new target this way. *Activate* switches the definition to the target; *cancel* removes a table which was never activated. The target of a rebalance is never cancelled, only replaced or reached. Both name the change ID and do nothing for any other. Galera does not report a refusal to the sender, so the sender reads the stored ID after the command and stops with an error if it is not its own. Reads and writes use the old definition until the switch.
+- **Doing the work.** The replicated command only stores state and starts a job; it takes no cluster lock and waits for nothing. The job brings the node to the target: create a shard table, or join the shard's cluster. Each step compares wanted and present state, so it can be repeated after a restart. A node makes its shard tables and joins the shard clusters one after another: cluster operations of a node exclude each other, and a plain table takes about 5 milliseconds. The nodes work at the same time.
 - **Dropping old shards.** Only after every living node has confirmed that it uses the new definition and that its writes with the old one are finished. A shard cluster is deleted by one node, one cluster at a time. If a command fails on one node only, that node rejoins the user's cluster with a full state transfer, as for `BULK_IMPORT_ATTACH`.
 - **Waiting.** The node that leads the change asks each living node with one cluster API request, answered when that node is done or has failed. No polling, and no lock is held while waiting.
 - **CREATE** is prepare, wait, activate. On an error or timeout it is cancel, and nothing is left behind. **DROP** is one ordered command; nodes then remove their shards and shard clusters nobody uses. It is refused, as today, unless the cluster is primary, synced and all its members are reachable.
@@ -335,7 +343,7 @@ Buddy keeps the layout in three tables, a queue of SQL text, a heartbeat every s
 - **What replaces the three tables.** `SHOW SHARDING STATUS` is built from the layout and the answers of the nodes. For scripts that read them, `system.sharding_table` and `system.sharding_state` (rows `node:*` and `master`) are read-only views computed on request, like `information_schema`. `system.sharding_queue` disappears.
 - **Upgrade.** Layouts of tables created by Buddy are read once from its tables into the table's own meta. Buddy's tables are removed only after every node of the cluster has stored its layouts. Nodes of the released version and of this one form no cluster, so an upgrade is a stop of all nodes and a start with the new version.
 - **Log lines** that the tests look for keep their text.
-- **Failure cases to test.** Node lost before, during and after a change; the leading node lost between prepare and activate; two CREATEs of one table at once; a late activate or cancel of an older change; a node that returns with old shards of the same name; one replica stopped, writes to the other, that one lost, the first returns; a full cluster restart; a cluster without a majority; `rf=1` with a dead node; CREATE that fails on one node leaves nothing; DROP with a stopped node is refused.
+- **Failure cases to test.** Node lost before, during and after a change; the leading node lost between prepare and activate; two CREATEs of one table at once; a late activate or cancel of an older change; a node that returns with old shards of the same name; one replica stopped, writes to the other, that one lost, the first returns; a full cluster restart; a cluster without a majority; `rf=1` with a dead node; CREATE that fails on one node leaves nothing; DROP with a stopped node is refused. All have a test but one: a late activate or cancel can not be made to happen on purpose from outside, as the commands have one order in the cluster. The check of the change ID covers it (`GetPreparedTable()`).
 
 #### Kafka
 
@@ -392,6 +400,13 @@ These cannot pass without Buddy, whatever the daemon does. Start blocks are repl
 
 Phase 0 completes this list.
 
+### 7.4 Checks beside the test suites
+
+- **Statements people really sent.** 800 sessions: the examples of the manual, the scripts of other projects on dev2 and old query logs. They ran against the original daemon with Buddy and against this one, first from one client and then three times from 8 clients at once. No crash. The replies which differ are other error texts, or statements at which the original daemon closed the connection and this one answers.
+- **Many statements at once on the same few tables.** 12 mixes of inserts, deletes, updates, `ALTER`, `ATTACH`, `TRUNCATE`, `FREEZE`, `FLUSH RAMCHUNK`, `OPTIMIZE`, `DROP` and searches, about 2 million statements for each build, and a part of them with AddressSanitizer. This found hangs and crashes between writes and `ALTER`, `ATTACH`, `FREEZE` and `DROP`. Most of them are in the original daemon too. All are fixed here, with `core/test-concurrent-table-changes.rec` as their test.
+- **Random requests** in SQL and JSON with AddressSanitizer. This found the faults which `http-interface/test-es-bad-requests.rec` now covers.
+- **The integration tests with one worker thread, and with the query cache off.** With one thread, 13 tests fail on the original daemon too, because they block the only thread or print the setting. The run also found that nodes hang when as many clusters write as there are worker threads: a write waits inside Galera on a worker, and the earlier write of another node needs a worker to finish. A sharded table has a cluster for each set of nodes, so the original daemon hangs for good with 3 nodes of 2 threads and 4 clients which update such a table. Here a write waits on a thread of its cluster, and the speed of replicated writes is the same. Test: `sharding/regression/test-cluster-sharded-one-worker.rec`.
+
 ## 8. Working on dev2
 
 Everything lives in `~/buddy-native` on the server; other directories and containers there are not touched.
@@ -423,7 +438,7 @@ Nothing is open.
 - **Own design.** This work follows its own design, from scratch. Pull request #5177 and the documents attached to it are used as experience, not as binding rules.
 - **Logic, not mechanism (was D7).** A plugin that is useless as code is not moved as it is. What it achieves is preserved, and the existing tests pass.
 - **Following from that:** fixed replies for MySQL statements stay (D5), and telemetry stays with the same data and opt-out (D6). MySQL type names in DDL are left out, because they do not work today (D4).
-- **Place and design (was D8 and D9).** The place is chosen per plugin in step 3 of section 6.2. Design decisions are delegated to whoever does this work, including Kafka, sharding, the Elasticsearch API, backup, metrics and `/cli`. Each of these gets a written design in this file before code: place, existing parts reused, locks and threads, failure cases, tests. It is checked against [rules.md](rules.md) by a separate reviewer.
+- **Place and design (was D8 and D9).** The place is chosen per plugin in step 3 of section 6.2. Design decisions are delegated to whoever does this work, including Kafka, sharding, the Elasticsearch API, backup, metrics and `/cli`. Each large one gets a written design in this file before code: place, existing parts reused, locks and threads, failure cases, tests. `/metrics` and `/cli` turned out small enough to do without. It is checked against [rules.md](rules.md) by a separate reviewer.
 - **Kafka (was D1).** Consumers live inside `searchd`. `librdkafka` is loaded only when a source exists, the way curl is loaded today.
 - **Chat (was D2).** It is part of the behaviour to preserve, so it moves too, last. Requests to language models go through the curl code the daemon already has, outside search threads.
 - **Tests of Buddy itself (was D3).** They are removed together with Buddy, in phase 9, in a separate commit.
@@ -460,7 +475,7 @@ Nothing is open.
   - `hash`, `join` and `cluster` as the name of a Kafka source or view need backticks, as they do for tables.
   - `GET /metrics` needs the `SCHEMA` permission, as `SHOW STATUS` does. Buddy gave a user with `read` only a part of the metrics.
   - `DELETE /_template/x` replies with status 501. Buddy sent the same error text with status 200, although nothing was deleted.
-- **The baseline of the CLT tests.** The original daemon with Buddy passes 359 of 375 files on the test server. `bugs/4345-json-si-fallbacks` and `sharding/functional/functional-sharding-positive` (3000 shards with 3 replicas) also fail when they run alone. 13 files take longer than the time limit there (12 of `mysqldump/maria`, `test-mysql-connector-j-8`). Every other failure is a regression. The list has no result for 59 files, most of which need an outside service, an API key or the installation of packages. If one of these fails, it is run with the original daemon and Buddy before it is judged.
+- **The baseline of the CLT tests.** The original daemon with Buddy passes 359 of 375 files on the test server. `bugs/4345-json-si-fallbacks` and `sharding/functional/functional-sharding-positive` (3000 shards with 3 replicas) also fail when they run alone. 13 files take longer than the time limit there (12 of `mysqldump/maria`, `test-mysql-connector-j-8`). `es-like-search/percentile-mad-aggregations` fails on both daemons too: it expects 50 for the 90th percentile of 10, 20, 30, 40, 50, the code answers 47.5, and no CI workflow runs this test. Every other failure is a regression. The list has no result for 59 files, most of which need an outside service, an API key or the installation of packages. If one of these fails, it is run with the original daemon and Buddy before it is judged.
 - **A stray character in `sharding/functional/functional-sharding-positive.rec`.** One statement had a `?` after its closing quote (`... rf='3'"?`). Buddy ignored it; the grammar refuses it, rightly. The `?` is removed and the expected reply stays. The test also needs more than 8 GB of memory when the data of its nodes is kept in memory: with 8 GB a node is stopped during the statement with 3000 shards.
 - **FREEZE and running saves.** `FREEZE` and `BACKUP` wait for a disk chunk that is being saved. The first native version stopped all writes to the table during that time, 32 seconds in a test with 50,000 vectors. Now writes go on, and the longest `INSERT` took 0.5 to 0.8 seconds. Only after three rounds in which a new save has started in between, the writes are stopped.
 - **The key of a chat model.** With authorization on, only an administrator reaches a table `system.chat_model_*` directly: reading, writing, creating, renaming or dropping it. `CREATE`, `DESCRIBE` and `DROP CHAT MODEL` need the usual permissions on that name. Searches in `*` leave these tables out. A user with the `BACKUP` permission can copy all data, these keys included, as before.
@@ -502,7 +517,7 @@ Nothing is open.
   - `CREATE TABLE` places shards on the living nodes only. Buddy also used nodes that were down, and the statement ended with `Waiting timeout exceeded.`
   - A node that joins gets shards at once, also while another node is lost and its shards have already moved. Buddy waited until the lost node was back.
   - The leading node is always the first living one in sorted order. With Buddy a node stayed the leader until it was lost.
-  - `DROP TABLE` waits up to 120 seconds by default instead of 30, takes `timeout=`, and refuses any other option, which Buddy ignored.
+  - `DROP TABLE` of a sharded table of a cluster waits up to 120 seconds by default instead of 30 and takes `timeout=`; for a local one the option has no effect. It refuses any other option, which Buddy ignored.
   - A local sharded table can be created on a node of a cluster as soon as the cluster has no sharded table any more. Buddy refused it for ever, since its helper tables stayed in the cluster.
   - `replication_cluster` in `SHOW SHARDING STATUS` is empty for a local table, because no such cluster exists.
   - A listener at `0.0.0.0` gives the node name `127.0.0.1`, as everywhere in the daemon, unless `node_address` is set.
@@ -566,6 +581,7 @@ Work that is not part of this plan and comes next:
 - [ ] **A stop during a join can take minutes.** The node asks for the tables of the cluster while the only donor still sends them to another node that no longer answers. Galera then repeats the request once per second and holds a lock (`sst_mutex_`) that the stop needs (`send_state_request()` in `replicator_str.cpp`). The loop should end when the transfer was cancelled (`SST_CANCELED`); the fix belongs in the Galera fork, whose commit is set in `cmake/GetGALERA.cmake`. In a forced case the daemon from before the migration needed 143 seconds to stop, the present one 31.
 - [ ] **Run the integration tests with asserts on.** The debug job of CI runs the functional suite with `assert()` checked, but the integration tests use release packages, which define `NDEBUG`. A build with `-O1 -g1` instead of `-O2 -g -DNDEBUG` is fast enough for them. Four asserts of the code from before the migration fail there: `indexer` with `id` declared as an attribute of a `tsvpipe` source (`source_svpipe.cpp`), an `UPDATE` in a cluster which gives a warning (`ValidateUpdate()`, marked `FIXME`), the reply `100 Continue`, which has no body (`HttpBuildReply()`), and the `UPDATE` of the next item. Release builds answer correctly in the first three cases.
 - [ ] **`UPDATE` of a string attribute with a number does nothing.** `UPDATE t SET s=123` reports success and leaves the row as it was; `s='123'` works. It should convert the number or return an error. The daemon did this before the migration too, and no other row or column is changed by it.
+- [ ] **A KNN search with a `JOIN` and a huge `LIMIT` can take all memory.** `SELECT ... FROM a JOIN b ON ... WHERE knn(...) LIMIT 4294967295` allocates places for that many rows, as one row of `a` can give any number of rows. Without the `JOIN` the number of rows of the table is the bound. The daemon did this before the migration too.
 - [ ] **A user cluster can get stuck while a node joins.** Galera 3 then reports views with no majority many times a second (measured with shard clusters: up to 600 a second, 40,054 in one log, for up to 33 s, at up to 75% of a core) and can refuse `SET CLUSTER c GLOBAL 'pc.bootstrap' = 1` with "error in node state, must reinit". A shard cluster is then closed and started again by the daemon, and a member leaves by itself after 30 s without a majority. A user cluster has neither: the statement returns the error, and the administrator restarts the node. Each start of a node gives its clusters new replication ports, so the addresses Galera remembers no longer hold; whether that feeds the storm is not verified.
 - [ ] **`--new-cluster-force` on a node which is behind loses writes, in two ways.** As before the migration, for user clusters. (1) A node with later writes stops again and again with `Reversing history`: with the original daemon, 3 nodes, the node with 3 rows forced and the others at 5, one run had 5 and 4 aborts on the two others, which were still joining after 30 s; in two runs one node aborted 5 and 4 times, and all nodes came up with 3 rows. (2) Once the forced node has written past them, nothing aborts and the copies differ silently: 2 nodes, the forced one 5 writes behind, 21 writes there, the other returns with an incremental transfer of 16 writesets; both report synced and 23 rows, one lacks rows 2-6, the other 10-14. Galera compares only the number of the last write within one history.
 - [ ] **A distributed table written by hand over replicas can read a copy which is behind.** It picks a mirror without asking whether that node is synced, and a node which joins answers reads. Sharded tables prefer copies with every write; hand-made tables have no such check.

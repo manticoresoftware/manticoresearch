@@ -70,7 +70,7 @@ searchd {
   - [Autocomplete field types](https://docs.opensearch.org/3.4/mappings/supported-field-types/autocomplete/) and [advanced string field types](https://docs.opensearch.org/3.4/mappings/supported-field-types/string/) ([`completion`](https://docs.opensearch.org/3.4/mappings/supported-field-types/completion/), [`search_as_you_type`](https://docs.opensearch.org/3.4/mappings/supported-field-types/search-as-you-type/), [`match_only_text`](https://docs.opensearch.org/3.4/mappings/supported-field-types/match-only-text/), and similar types; plain `text` and `keyword` are supported)
   - [Relational field types](https://docs.opensearch.org/3.4/mappings/supported-field-types/index/#object-field-types) ([`nested`](https://docs.opensearch.org/3.4/mappings/supported-field-types/nested/), [`join`](https://docs.opensearch.org/3.4/mappings/supported-field-types/join/))
 - Metric aggregation functions are limited to [those supported by Manticore](../Searching/Grouping.md#Aggregation-functions).
-- Nested aggregations (`aggs` inside `aggs`) are not supported.
+- [Nested aggregations](../Searching/Faceted_search.md#Nested-aggregations) (`aggs` inside `aggs`) have limits, for example on the depth and on the kinds of aggregations.
 - Advanced [Dashboards Query Language (DQL)](https://docs.opensearch.org/3.4/dashboards/dql/) features (nested field search, regular expressions, fuzzy search, proximity search, term boosting, and similar) may not work against Manticore.
 - The following OpenSearch Dashboards tools and plugins are not supported:
   - [Geospatial](https://docs.opensearch.org/3.4/install-and-configure/plugins/) (map visualizations that depend on geographic field types)

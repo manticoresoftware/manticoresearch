@@ -772,6 +772,7 @@ In HTTP JSON requests an aggregation can contain other aggregations in its own `
 * The outer aggregation and any nested one that has its own `aggs` must be `terms`, `histogram`, `date_histogram`, `range`, `date_range`, `filter` or `filters`.
 * `filter` takes a query and counts the documents which match it: `"filter": { "range": { "price": { "lt": 30 } } }`. `filters` takes named queries and returns a bucket for each: `"filters": { "filters": { "cheap": { ... }, "red": { ... } } }`.
 * The innermost ones can also be `min`, `max`, `sum` or `avg`.
+* A `terms` aggregation over a [multi-value attribute](../Creating_a_table/Data_types.md#Multi-value-integer-%28MVA%29) can neither be nested nor contain others.
 * Up to 5 levels are allowed.
 * One aggregation can return up to 65536 buckets counted over all of its parents. A request that needs more gets an error instead of partial results.
 * A `terms` aggregation with nested ones returns 10 buckets unless `size` says otherwise, ordered by the number of documents and then by key. Nested `terms` follow the same rules.

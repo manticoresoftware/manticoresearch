@@ -1,9 +1,9 @@
 ––– comment –––
 CREATE, SHOW, DESCRIBE, DROP CHAT MODEL and CALL CHAT in the daemon. A local server plays the language model.
 ––– comment –––
-Debug messages log the queries, so they are on to see that no key gets there
+Debug messages log the queries, so they are on to see that no key gets there. A key from outside would go to the real provider
 ––– input –––
-export SEARCHD_ARGS=--logdebugv MANTICORE_LOG_HTTP=1
+export SEARCHD_ARGS=--logdebugv MANTICORE_LOG_HTTP=1; unset OPENAI_API_KEY
 ––– output –––
 ––– block: ../base/start-searchd –––
 ––– input –––

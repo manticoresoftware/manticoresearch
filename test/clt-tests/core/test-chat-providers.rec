@@ -37,6 +37,7 @@ class Model(BaseHTTPRequestHandler):
             key = self.headers.get('x-api-key') or self.headers.get('Authorization')
             f.write('%s %s %s "%s" %s\n' % (self.path, kind, request['model'], question, key))
         settings = {k: request[k] for k in ('temperature', 'top_p', 'tool_choice', 'max_tokens', 'max_output_tokens', 'system', 'frequency_penalty') if k in request}
+        settings.update({k: tool[k] for tool in request.get('tools', []) for k in tool if k == 'strict'})
         with open('/tmp/llm.settings', 'a') as f:
             f.write('%s %s %s %s\n' % (request['model'], kind, self.headers.get('anthropic-version', '-'), json.dumps(settings, sort_keys=True)))
         with open('/tmp/llm.%s' % kind, 'w') as f:
@@ -117,22 +118,22 @@ ask one m_openai_gpt_4o; ask two m_openai_gpt_5_mini; ask three m_openai_o3; ask
 answer to one
 /env/responses route gpt-4o "one" Bearer openai-env-key
 /env/responses answer gpt-4o "one" Bearer openai-env-key
-gpt-4o route - {"max_output_tokens": 1024, "temperature": 0.10000000149011612}
+gpt-4o route - {"max_output_tokens": 1024, "strict": false, "temperature": 0.10000000149011612}
 gpt-4o answer - {"max_output_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
 answer to two
 /env/responses route gpt-5-mini "two" Bearer openai-env-key
 /env/responses answer gpt-5-mini "two" Bearer openai-env-key
-gpt-5-mini route - {"max_output_tokens": 1024}
+gpt-5-mini route - {"max_output_tokens": 1024, "strict": false}
 gpt-5-mini answer - {"max_output_tokens": 4096}
 answer to three
 /env/responses route o3 "three" Bearer openai-env-key
 /env/responses answer o3 "three" Bearer openai-env-key
-o3 route - {"max_output_tokens": 1024}
+o3 route - {"max_output_tokens": 1024, "strict": false}
 o3 answer - {"max_output_tokens": 4096}
 answer to four
 /env/responses route gpt-4o "four" Bearer openai-env-key
 /env/responses answer gpt-4o "four" Bearer openai-env-key
-gpt-4o route - {"max_output_tokens": 1024, "temperature": 0.10000000149011612}
+gpt-4o route - {"max_output_tokens": 1024, "strict": false, "temperature": 0.10000000149011612}
 gpt-4o answer - {"max_output_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
 ––– comment –––
 Chat Completions and the Anthropic Messages format, with the tool call which routes the question
@@ -160,7 +161,7 @@ m answer 2023-06-01 {"max_tokens": 4096, "system": "You are a helpful assistant.
 answer to xai
 /xai/responses route grok "xai" Bearer xai-env-key
 /xai/responses answer grok "xai" Bearer xai-env-key
-grok route - {"max_output_tokens": 1024}
+grok route - {"max_output_tokens": 1024, "strict": false}
 grok answer - {"max_output_tokens": 4096}
 ––– comment –––
 ollama and local need no key

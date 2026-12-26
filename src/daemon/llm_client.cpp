@@ -114,6 +114,8 @@ static CSphString MakeResponsesBody ( const CSphString & sModel, const LlmReques
 	{
 		JsonObj_c tTool = MakeFunction ( *tRequest.m_pTool, "parameters" );
 		tTool.AddStr ( "type", "function" );
+		// unlike the other forms, this one tries the strict mode when the field is missing
+		tTool.AddBool ( "strict", false );
 		AddTools ( tBody, tTool );
 	}
 	return tBody.AsString();

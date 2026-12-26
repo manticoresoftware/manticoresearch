@@ -42,6 +42,10 @@ class Model(BaseHTTPRequestHandler):
             f.write('%s %s %s %s\n' % (request['model'], kind, self.headers.get('anthropic-version', '-'), json.dumps(settings, sort_keys=True)))
         with open('/tmp/llm.%s' % kind, 'w') as f:
             f.write(prompt)
+        for tool in request.get('tools', []):
+            schema = tool.get('parameters') or tool.get('input_schema') or tool['function']['parameters']
+            with open('/tmp/llm.fields', 'w') as f:
+                f.write(' '.join(schema['properties']) + '\n')
 
         if 'busy' in question:
             busy[kind] = busy.get(kind, 0) + 1
@@ -163,6 +167,15 @@ answer to xai
 /xai/responses answer grok "xai" Bearer xai-env-key
 grok route - {"max_output_tokens": 1024, "strict": false}
 grok answer - {"max_output_tokens": 4096}
+––– comment –––
+A model fills the fields of the routing function in their order, so it gives the reason before it chooses the route
+––– input –––
+for m in m_openai_gpt_4o m_groq_llama m_anthropic_claude; do $M -e "CALL CHAT('order', 'docs', '$m')" > /dev/null; cat /tmp/llm.fields; done; $M -e "CALL CHAT('order', 'docs', 'm_openai_gpt_4o', '', '', 'hybrid')" > /dev/null; cat /tmp/llm.fields
+––– output –––
+exclude_query reason route standalone_question
+exclude_query reason route standalone_question
+exclude_query reason route standalone_question
+exclude_query lexical_terms reason route standalone_question
 ––– comment –––
 ollama and local need no key
 ––– input –––
@@ -380,5 +393,5 @@ curl -s localhost:9308/upd/_update/1 -d '{"doc":{"title":"new words"}}'; echo; $
 {"_index":"upd","updated":1}
 1	new words	1
 ––– input –––
-pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.settings /tmp/llm.route /tmp/llm.answer /tmp/llm.out /tmp/kill.out
+pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.fields /tmp/llm.settings /tmp/llm.route /tmp/llm.answer /tmp/llm.out /tmp/kill.out
 ––– output –––

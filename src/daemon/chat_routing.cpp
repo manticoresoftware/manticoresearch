@@ -78,18 +78,19 @@ static const char * g_szTermsRules =
 
 static LlmTool_t MakeRouteTool ( bool bHybrid, bool bSearchOnly )
 {
+	// a model fills the fields in the order of the schema, so the reason comes before the route: it explains first, then chooses
 	StringBuilder_c sSchema;
-	sSchema << R"({"type":"object","properties":{"route":{"type":"string","enum":)"
-		<< ( bSearchOnly ? R"(["SEARCH"])" : R"(["SEARCH","CHAT"])" )
-		<< R"(,"description":"SEARCH for indexed information; CHAT when no retrieval is requested."},)"
-		<< R"("standalone_question":{"type":"string","description":"Standalone search question. Required for SEARCH, empty otherwise."},)"
-		<< R"("exclude_query":{"type":"string","description":"Explicit item or topic to exclude from SEARCH results, empty otherwise."},)"
-		<< R"("reason":{"type":"string","description":"Short routing explanation for logs."})";
+	sSchema << R"({"type":"object","properties":{)"
+		<< R"("exclude_query":{"type":"string","description":"Explicit item or topic to exclude from SEARCH results, empty otherwise."},)";
 	if ( bHybrid )
-		sSchema << R"(,"lexical_terms":{"type":"array","items":{"type":"string"},"maxItems":4,)"
+		sSchema << R"("lexical_terms":{"type":"array","items":{"type":"string"},"maxItems":4,)"
 			<< ( bSearchOnly ? R"("minItems":1,)" : "" )
-			<< R"("description":"SEARCH requires 1 to 4 non-empty strings: primary anchor followed by up to 3 stated identity or constraint terms; CHAT requires []."})";
-	sSchema << R"(},"required":["route","standalone_question","exclude_query","reason")" << ( bHybrid ? R"(,"lexical_terms"]})" : "]}" );
+			<< R"("description":"SEARCH requires 1 to 4 non-empty strings: primary anchor followed by up to 3 stated identity or constraint terms; CHAT requires []."},)";
+	sSchema << R"("reason":{"type":"string","description":"Short routing explanation for logs."},)"
+		<< R"("route":{"type":"string","enum":)" << ( bSearchOnly ? R"(["SEARCH"])" : R"(["SEARCH","CHAT"])" )
+		<< R"(,"description":"SEARCH for indexed information; CHAT when no retrieval is requested."},)"
+		<< R"("standalone_question":{"type":"string","description":"Standalone search question. Required for SEARCH, empty otherwise."})"
+		<< R"(},"required":["route","standalone_question","exclude_query","reason")" << ( bHybrid ? R"(,"lexical_terms"]})" : "]}" );
 
 	LlmTool_t tTool;
 	tTool.m_sName = "route_conversation";

@@ -934,6 +934,10 @@ bool sphJsonParse ( CSphVector<BYTE> & dData, char * sData, bool bAutoconv, bool
 
 bool sphJsonParse ( CSphVector<BYTE> &dData, char * sData, bool bAutoconv, bool bToLowercase, bool bCheckSize, StringBuilder_c &sMsg )
 {
+	char dEmpty[] = { 0, 0 };
+	if ( !*sData )
+		sData = dEmpty; // an empty CSphString is one zero only
+
 	auto iLen = (int) strlen ( sData );
 	if ( sData[iLen+1]!=0 )
 	{

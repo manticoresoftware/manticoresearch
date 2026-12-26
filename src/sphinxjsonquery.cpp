@@ -1070,6 +1070,12 @@ static bool ParseDocId ( const JsonObj_c & tRoot, bool bArrayIds, DocID_t & tDoc
 			}
 		} else
 		{
+			if ( !tId.Size() )
+			{
+				sError = "Document ids should not be an empty array";
+				return false;
+			}
+
 			bool bGotString = false;
 			bool bGotNumeric = false;
 			for ( const auto & tItem : tId )

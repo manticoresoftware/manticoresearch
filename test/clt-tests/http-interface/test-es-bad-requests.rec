@@ -42,6 +42,28 @@ curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localh
 curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/wrong_types' -d '{"mappings":{"properties":{"a":{"type":[null]}}}}'
 ––– output –––
 {"error":{"type":"parse_exception","reason":"[json.exception.type_error.302] type must be string, but is array"},"status":400} 400
+––– comment –––
+A mapping without "properties", no ids to delete, and numbers of chunks which do not exist
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/no_properties' -d '{"mappings":{}}'; curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/null_mappings' -d '{"mappings":null}'
+––– output –––
+{"acknowledged":true,"index":"no_properties","shards_acknowledged":true} 200
+{"acknowledged":true,"index":"null_mappings","shards_acknowledged":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/delete' -d '{"table":"sales","id":[]}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"Document ids should not be an empty array","table":"sales"},"status":400} 400
+––– input –––
+for n in 0 1 2147483648 4294967296 9223372036854775807; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM sales.$n" 2>&1 | tr '\n' ' '; echo "chunk $n"; done
+––– output –––
+1 2 chunk 0
+chunk 1
+chunk 2147483648
+chunk 4294967296
+chunk 9223372036854775807
+––– input –––
+mysql -h0 -P9306 -e "DROP TABLE no_properties; DROP TABLE null_mappings"
+––– output –––
 ––– input –––
 diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
 ––– output –––

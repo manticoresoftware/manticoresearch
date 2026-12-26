@@ -9261,28 +9261,18 @@ ConstRtData FilterReaderChunks ( ConstRtData tOrigin, const VecTraits_T<int64_t>
 	if ( dChunks.IsEmpty() )
 		return tOrigin;
 
-	CSphVector<int> dOrderedChunks;
-	dChunks.for_each ( [&dOrderedChunks] ( int64_t iVal ) { dOrderedChunks.Add ( (int) iVal ); } );
-	dOrderedChunks.Uniq(); // implies also Sort()
-
 	auto iDiskBound = tOrigin.m_pChunks->GetLength();
 	auto iAllBound = iDiskBound + tOrigin.m_pSegs->GetLength();
-	int iDiskSelected = 0;
-	int iRamSelected = 0;
-	dOrderedChunks.any_of ( [&] ( int iVal )
-	{
-		if ( iVal<iDiskBound )
-		{
-			++iDiskSelected;
-			return false;
-		}
-		if ( iVal<iAllBound )
-		{
-			++iRamSelected;
-			return false;
-		}
-		return true;
-	});
+
+	// the numbers come from the statement, so they may be of any size
+	CSphVector<int> dOrderedChunks;
+	for ( int64_t iVal : dChunks )
+		if ( iVal>=0 && iVal<iAllBound )
+			dOrderedChunks.Add ( (int) iVal );
+	dOrderedChunks.Uniq(); // implies also Sort()
+
+	const int iDiskSelected = dOrderedChunks.count_of ( [iDiskBound] ( int iVal ) { return iVal<iDiskBound; } );
+	const int iRamSelected = dOrderedChunks.GetLength() - iDiskSelected;
 
 	auto pChunks = new DiskChunkVec_c;
 	pChunks->Resize ( iDiskSelected );

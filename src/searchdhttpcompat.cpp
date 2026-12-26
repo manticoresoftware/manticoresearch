@@ -233,11 +233,12 @@ static void CreateKbnTable ( CreateTableSettings_t & tOpts, const nljson & tTbl,
 	tVersion.m_tAttr.m_sName = 	"_version";
 	tVersion.m_tAttr.m_eAttrType = SPH_ATTR_INTEGER;
 
-	const nljson & tProps = tTbl["mappings"]["properties"];
-	if ( tProps.is_object() )
+	const nljson & tMappings = tTbl["mappings"];
+	const auto tProps = tMappings.find ( "properties" );
+	if ( tProps!=tMappings.end() && tProps->is_object() )
 	{
 		CSphString sName;
-		CreateKbnTable ( sName, true, tProps, tOpts );
+		CreateKbnTable ( sName, true, *tProps, tOpts );
 	}
 
 	for ( const CSphColumnInfo & tField : tOpts.m_dFields )

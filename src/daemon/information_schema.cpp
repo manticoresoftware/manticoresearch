@@ -29,7 +29,7 @@ struct SchemaTable_t
 	std::vector<const char *>		m_dStar = {};		// columns of 'SELECT *', all columns if empty
 };
 
-static const char * DEFAULT_CHARSET = "utf8mb4";
+static const char * DEFAULT_TABLE_CHARSET = "utf8mb4";
 static const char * DEFAULT_TABLE_COLLATION = "utf8mb4_general_ci";
 
 
@@ -113,7 +113,7 @@ static void ColumnsRows ( RowBuffer_i & tOut, const VecTraits_T<VisibleTable_t> 
 			tOut.PutString ( "" ); // column_key
 			tOut.PutString ( "" ); // extra
 			tOut.PutString ( "" ); // generation_expression
-			tOut.PutString ( DEFAULT_CHARSET );
+			tOut.PutString ( DEFAULT_TABLE_CHARSET );
 			tOut.PutString ( DEFAULT_TABLE_COLLATION );
 			tOut.PutString ( "" ); // column_comment
 			// the standard columns about which Manticore has nothing to say, spelled as column_default is
@@ -132,7 +132,7 @@ static void SchemataRows ( RowBuffer_i & tOut, const VecTraits_T<VisibleTable_t>
 	{
 		tOut.PutString ( "def" );
 		tOut.PutString ( szSchema );
-		tOut.PutString ( DEFAULT_CHARSET );
+		tOut.PutString ( DEFAULT_TABLE_CHARSET );
 		tOut.PutString ( DEFAULT_TABLE_COLLATION );
 		if ( !tOut.Commit() )
 			break;

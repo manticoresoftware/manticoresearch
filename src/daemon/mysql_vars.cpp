@@ -10,6 +10,8 @@
 
 #include "mysql_vars.h"
 
+#include "std/ints.h"
+
 #include <algorithm>
 #include <cstring>
 #include <iterator>

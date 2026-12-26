@@ -223,6 +223,61 @@ for t in deepmap .kibana_deep; do curl -s -w ' %{http_code}\n' -X PUT -H 'conten
 sleep 2; mysql -h0 -P9306 -e "SHOW TABLES LIKE '%deep%'"
 ––– output –––
 ––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' localhost:9308/search -d '{"table":"sales","knn":{"doc_id":1,"k":5}}'
+––– output –––
+{"error":"\"doc_id\" requires \"field\""} 400
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE vec (v float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2'); INSERT INTO vec VALUES (1,(1,2)),(2,(2,3)),(3,(3,4)); CREATE TABLE remote_vec type='distributed' agent='127.0.0.1:9312:vec'; CREATE TABLE vec2 LIKE vec; INSERT INTO vec2 VALUES (4,(9,9)); CREATE TABLE both_vec type='distributed' local='vec2' agent='127.0.0.1:9312:vec'"
+––– output –––
+––– input –––
+for t in vec remote_vec both_vec; do for l in 2147483647 4294967295 18446744073709551615 0 2; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM $t WHERE knn(v,(1,1)) LIMIT $l" 2>&1 | tr '\n' ' '; echo "$t limit $l"; done; done; mysql -h0 -P9306 -e "FLUSH RAMCHUNK vec"; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM vec WHERE knn(v,(1,1)) LIMIT 1 OFFSET 1; SELECT id FROM vec WHERE knn(v,(1,1)) LIMIT 4294967295 OFFSET 1" 2>&1
+––– output –––
+1 2 3 vec limit 2147483647
+1 2 3 vec limit 4294967295
+1 2 3 vec limit 18446744073709551615
+vec limit 0
+1 2 vec limit 2
+1 2 3 remote_vec limit 2147483647
+1 2 3 remote_vec limit 4294967295
+1 2 3 remote_vec limit 18446744073709551615
+remote_vec limit 0
+1 2 remote_vec limit 2
+1 2 3 4 both_vec limit 2147483647
+1 2 3 4 both_vec limit 4294967295
+1 2 3 4 both_vec limit 18446744073709551615
+both_vec limit 0
+1 2 both_vec limit 2
+2
+2
+3
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE qvec (v float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2' quantization='8bit'); INSERT INTO qvec VALUES (1,(1,2)),(2,(2,3)),(3,(3,4)); FLUSH RAMCHUNK qvec; CREATE TABLE many (g int)"; mysql -h0 -P9306 -e "INSERT INTO many (id,g) VALUES $(seq -s, -f '(%.0f,1)' 1500)"; for l in 1431655765 1431655766 1431655767 2; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM qvec WHERE knn(v,(1,1)) LIMIT $l" 2>&1 | wc -l; done; for l in 1000 1001 1500 1501; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT many.id FROM vec JOIN many ON vec.id=many.g WHERE knn(v,(1,1)) LIMIT $l" 2>&1 | wc -l; done
+––– output –––
+3
+3
+3
+2
+1000
+1001
+1500
+1500
+––– input –––
+for t in @ remote_vec nosuch; do mysql -h0 -P9306 -e "SELECT * FROM $t.a" 2>&1; done
+––– output –––
+ERROR 1064 (42000) at line 1: no enabled tables to search
+ERROR 1064 (42000) at line 1: no enabled tables to search
+ERROR 1064 (42000) at line 1: No such table nosuch.a
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' localhost:9308/x:y:sales/_update/1 -d '{"doc":{"price":1}}'
+––– output –––
+{"error":"table 'y:sales' absent"} 400
+––– input –––
+for m in POST PUT; do curl -s -o /dev/null -w '%{http_code}\n' -X $m -H 'content-type: application/json' localhost:9308/created/_create/ -d '{"title":"no id"}'; done; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*) FROM created"
+––– output –––
+200
+200
+2
+––– input –––
 diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
 ––– output –––
 same processes

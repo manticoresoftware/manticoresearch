@@ -1420,6 +1420,12 @@ static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN
 			return false;
 		}
 
+		if ( tKNN.m_sAttr.IsEmpty() )
+		{
+			sError = R"("doc_id" requires "field")";
+			return false;
+		}
+
 		tKNN.m_tDocId = iDocId;
 	}
 	else if ( tQueryVec )

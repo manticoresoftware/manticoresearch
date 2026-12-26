@@ -884,6 +884,8 @@ static bool PrepareMergeAllMatches ( AggrResult_t & tRes, const CSphQuery & tQue
 
 	tQueueSettings.m_iMaxMatches = Max ( tQueueSettings.m_iMaxMatches, 1 );
 	tQueueSettings.m_bGrouped = true;
+	if ( tQueryCopy.HasKnn() )
+		tQueueSettings.m_fnGetCount = [iMatches=tRes.GetLength()] { return iMatches; };
 
 	SphQueueRes_t tQueueRes;
 	tPrepared.m_pSorter.reset ( sphCreateQueue ( tQueueSettings, tQueryCopy, tRes.m_sError, tQueueRes ) );

@@ -4175,7 +4175,7 @@ void HttpHandlerEsBulk_c::CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, 
 			continue;
 
 		if ( !hCreated ( sTable ) )
-			hCreated.Add ( AutoSchema_c ( true ), sTable );
+			hCreated.Add ( AutoSchema_c ( AutoSchemaSource_e::ELASTIC ), sTable );
 
 		if ( !hCreated[sTable].AddDocument ( JsonObj_c ( tDoc.m_tDocLine.first ), sError ) )
 			hCreateErrors.Add ( sError, sTable );

@@ -1963,7 +1963,7 @@ void HttpCompatHandler_c::ProcessEmptyHead ()
 	BuildReplyHead ( FromStd ( sRes ), EHTTP_STATUS::_200 );
 }
 
-// POST and PUT of <table>/_doc[/<id>] and <table>/_create/<id>; names with '.' or '_' belong to Kibana and the ES API
+// POST and PUT of <table>/_doc[/<id>] and <table>/_create[/<id>]; names with '.' or '_' belong to Kibana and the ES API
 static bool IsInsertDocRequest ( int iReqType, const StrVec_t & dUrlParts )
 {
 	if ( ( iReqType!=HTTP_POST && iReqType!=HTTP_PUT ) || dUrlParts.GetLength()<2 || dUrlParts.GetLength()>3 )
@@ -1972,7 +1972,7 @@ static bool IsInsertDocRequest ( int iReqType, const StrVec_t & dUrlParts )
 	if ( dUrlParts[0].Begins ( "." ) || dUrlParts[0].Begins ( "_" ) )
 		return false;
 
-	return dUrlParts[1]=="_doc" || ( dUrlParts[1]=="_create" && dUrlParts.GetLength()==3 );
+	return dUrlParts[1]=="_doc" || dUrlParts[1]=="_create";
 }
 
 // POST or PUT of <table>/_update/<id>, with the same rule for names
@@ -2116,10 +2116,8 @@ bool HttpCompatHandler_c::ProcessDeleteDoc()
 bool HttpCompatHandler_c::ProcessPartialReplace()
 {
 	SqlStmt_t tStmt;
-	const StrVec_t dName = sphSplit ( GetUrlParts()[0].cstr(), ":" );
-	if ( dName.GetLength()==2 )
-		tStmt.m_sCluster = dName[0];
-	tStmt.m_sIndex = dName.Last();
+	tStmt.m_sIndex = GetUrlParts()[0];
+	SqlParser_SplitClusterIndex ( tStmt.m_sIndex, &tStmt.m_sCluster );
 	CanonicalizeIndexName ( tStmt.m_sIndex );
 
 	if ( !CheckIndexPerms ( AuthAction_e::READ, tStmt.m_sIndex ) || !CheckIndexPerms ( AuthAction_e::WRITE, tStmt.m_sIndex ) )

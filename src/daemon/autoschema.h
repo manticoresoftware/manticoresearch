@@ -31,12 +31,21 @@ enum class AutoType_e : BYTE
 	INDEXED_JSON
 };
 
+/// the kind of request whose insert creates the table
+enum class AutoSchemaSource_e : BYTE
+{
+	SQL,
+	JSON,
+	ELASTIC
+};
+
 /// detects the columns of a missing table from the values of its first insert
 class AutoSchema_c
 {
 public:
-	/// Elasticsearch-like requests get indexed strings and JSON, and infix search
-	explicit AutoSchema_c ( bool bElasticLike=false ) : m_bElasticLike ( bElasticLike ) {}
+	/// Elasticsearch-like requests get indexed strings and JSON. They and SQL statements get infix search,
+	/// which CALL AUTOCOMPLETE and OPTION fuzzy=1 need
+	explicit AutoSchema_c ( AutoSchemaSource_e eSource = AutoSchemaSource_e::SQL ) : m_eSource ( eSource ) {}
 
 	/// add the rows of an SQL INSERT
 	bool	AddRows ( const SqlStmt_t & tStmt, CSphString & sError );
@@ -57,7 +66,7 @@ private:
 	};
 
 	CSphVector<Column_t>	m_dColumns;
-	bool					m_bElasticLike;
+	AutoSchemaSource_e		m_eSource;
 
 	void	AddValue ( const CSphString & sName, AutoType_e eType, StringBuilder_c & sIncompatible );
 };

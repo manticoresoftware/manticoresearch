@@ -565,7 +565,7 @@ A negative integer creates a `bigint` column, and a list with a negative integer
 
 Tables are not created automatically in [plain mode](../../Creating_a_table/Local_tables/Plain_table.md), or for writes to a cluster.
 
-The `/bulk` HTTP endpoint does not support automatic table creation (auto schema). The SQL interface, `/insert`, `/replace`, and the Elasticsearch-like `/_bulk`, `/<table>/_doc` and `/<table>/_create/<id>` endpoints support it. Tables created through the Elasticsearch-like endpoints get `min_infix_len='2'`.
+The `/bulk` HTTP endpoint does not support automatic table creation (auto schema). The SQL interface, `/insert`, `/replace`, and the Elasticsearch-like `/_bulk`, `/<table>/_doc` and `/<table>/_create/` endpoints support it. Tables created by an SQL statement or through the Elasticsearch-like endpoints get `min_infix_len='2'`, so autocomplete and fuzzy search work on them.
 
 <!-- intro -->
 ##### SQL:

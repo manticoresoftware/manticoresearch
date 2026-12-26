@@ -24,7 +24,7 @@ static CSphString ColumnTypes ( const CreateTableSettings_t & tCreateTable )
 
 static CSphString DetectJson ( std::initializer_list<const char *> dDocs, bool bElasticLike=false )
 {
-	AutoSchema_c tSchema ( bElasticLike );
+	AutoSchema_c tSchema ( bElasticLike ? AutoSchemaSource_e::ELASTIC : AutoSchemaSource_e::JSON );
 	CSphString sError;
 	for ( const char * szDoc : dDocs )
 		if ( !tSchema.AddDocument ( JsonObj_c ( szDoc ), sError ) )

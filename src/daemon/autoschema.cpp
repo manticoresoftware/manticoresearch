@@ -279,9 +279,9 @@ void AutoSchema_c::AddValue ( const CSphString & sName, AutoType_e eType, String
 		eType = AutoType_e::BIGINT;
 	else if ( sName=="@timestamp" )
 		eType = AutoType_e::TIMESTAMP;
-	else if ( m_bElasticLike && ( eType==AutoType_e::TEXT || eType==AutoType_e::STRING ) )
+	else if ( m_eSource==AutoSchemaSource_e::ELASTIC && ( eType==AutoType_e::TEXT || eType==AutoType_e::STRING ) )
 		eType = AutoType_e::INDEXED_STRING;
-	else if ( m_bElasticLike && eType==AutoType_e::JSON )
+	else if ( m_eSource==AutoSchemaSource_e::ELASTIC && eType==AutoType_e::JSON )
 		eType = AutoType_e::INDEXED_JSON;
 
 	int iColumn = m_dColumns.GetFirst ( [&sName] ( const Column_t & tColumn ) { return tColumn.m_sName==sName; } );
@@ -393,7 +393,7 @@ bool AutoSchema_c::MakeCreateTable ( CreateTableSettings_t & tCreateTable, CSphS
 
 	tCreateTable.m_bIfNotExists = true;
 	tCreateTable.m_bNameQuoted = true;
-	if ( m_bElasticLike )
+	if ( m_eSource!=AutoSchemaSource_e::JSON )
 		tCreateTable.m_dOpts.Add ( { "min_infix_len", "2" } );
 
 	for ( const Column_t & tColumn : m_dColumns )
@@ -487,7 +487,7 @@ bool AutoCreateTableForDocument ( SqlStmt_t & tStmt, Str_t sRequest, bool bElast
 		return true;
 
 	JsonObj_c tRequest ( sRequest );
-	AutoSchema_c tSchema ( bElasticLike );
+	AutoSchema_c tSchema ( bElasticLike ? AutoSchemaSource_e::ELASTIC : AutoSchemaSource_e::JSON );
 	if ( !tSchema.AddDocument ( tRequest.GetItem ( "doc" ), sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) || !CreateAutoSchemaTable ( tStmt.m_sIndex, tSchema, sError ) )
 		return false;
 
@@ -501,7 +501,11 @@ bool AutoCreateTableForSql ( SqlStmt_t & tStmt, StmtErrorReporter_i & tOut )
 	if ( session::GetClientSession()->m_tIndexerRtBulk.IsEnabled() || !NeedsAutoSchema ( tStmt.m_sIndex ) )
 		return true;
 
-	AutoSchema_c tSchema ( false );
+	// 'db.first' and 'db.second' would both create the table 'db' and mix their rows in it
+	if ( !tStmt.m_dStringSubkeys.IsEmpty() || !tStmt.m_tQuery.m_dStringSubkeys.IsEmpty() )
+		return true;
+
+	AutoSchema_c tSchema ( AutoSchemaSource_e::SQL );
 	CSphString sError;
 	if ( tSchema.AddRows ( tStmt, sError ) )
 	{

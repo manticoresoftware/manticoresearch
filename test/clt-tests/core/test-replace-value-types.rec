@@ -354,3 +354,23 @@ fv [0.1,4294967295]: {"_index":"v","updated":1}
 0.100000,4294967296.000000
 fv [1,1e39]: {"error":"value of column 'fv' can't be converted to the type of the column"}
 0.100000,4294967296.000000
+––– comment –––
+a table which an SQL insert creates has infixes, so autocomplete and fuzzy search work on it; a table of /insert has none
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "INSERT INTO bysql (id,title) VALUES (1,'hello world'); CALL AUTOCOMPLETE('hel','bysql'); SELECT id FROM bysql WHERE MATCH('wrold') OPTION fuzzy=1; SHOW CREATE TABLE bysql" 2>&1
+––– output –––
+hello
+1
+bysql	CREATE TABLE bysql (\nid bigint,\ntitle text\n) min_infix_len='2'
+––– input –––
+curl -s -w '\n' localhost:9308/insert -d '{"table":"byjson","id":1,"doc":{"title":"hello world"}}'; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE byjson" 2>&1
+––– output –––
+{"table":"byjson","id":1,"created":true,"result":"created","status":201}
+byjson	CREATE TABLE byjson (\nid bigint,\ntitle text\n)
+––– input –––
+for t in shop.first shop.second; do mysql --no-defaults -h0 -P9306 -N -B -e "INSERT INTO $t (id,title) VALUES (1,'a')" 2>&1; done; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW TABLES LIKE 'shop'; INSERT INTO manticore.shop (id,title) VALUES (1,'a'); SHOW TABLES LIKE 'shop'" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: table 'shop' absent
+ERROR 1064 (42000) at line 1: table 'shop' absent
+shop	rt

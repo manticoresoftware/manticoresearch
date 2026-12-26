@@ -396,6 +396,15 @@ void SqlParserTraits_c::SetIndex ( const CSphString& sIndex ) const
 	m_pStmt->m_sIndex.Unquote();
 }
 
+// one more name of a comma-separated list
+void SqlParserTraits_c::AddIndex ( const SqlNode_t& tNode ) const
+{
+	StringBuilder_c sIndexes ( "," );
+	if ( !m_pStmt->m_sIndex.IsEmpty() )
+		sIndexes << m_pStmt->m_sIndex;
+	sIndexes << GetString ( tNode );
+	sIndexes.MoveTo ( m_pStmt->m_sIndex );
+}
 
 // where the table list is in the query, to forward the statement to agents with their table names
 void SqlParserTraits_c::SetListPosition ( const SqlNode_t& tNode ) const

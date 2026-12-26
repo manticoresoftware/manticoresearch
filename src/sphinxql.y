@@ -904,7 +904,7 @@ join_tok:
 	;
 
 join_clause:
-	join_type join_tok single_tablename TOK_ON on_clause
+	join_type join_tok single_manticore_tablename TOK_ON on_clause
 		{
 			pParser->SetJoinParse(false);
 			if ( !pParser->SetJoin($3) )

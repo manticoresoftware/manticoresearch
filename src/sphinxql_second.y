@@ -89,6 +89,7 @@
 %token  TOK_SONAME
 %token  TOK_TRUNCATE
 %token	TOK_SYSTEM_DOT "system."
+%token	TOK_MANTICORE_DOT "manticore."
 
 
 %{
@@ -184,8 +185,13 @@ indexes_or_tables:
 	| TOK_TABLES
 	;
 
-index_id:
+user_table_name:
 	ident_all
+	| TOK_MANTICORE_DOT ident_all	{ $$ = $2; }
+	;
+
+index_id:
+	user_table_name
 	| TOK_SYSTEM_DOT ident_all
 		{
 			TRACK_BOUNDS ( $$, $1, $2 );
@@ -212,23 +218,21 @@ only_one_index:
 list_of_indexes:
 	one_index ',' one_index
 		{
-    		TRACK_BOUNDS ( $$, $1, $3 );
-    	}
+			pParser->AddIndex ( $1 );
+			pParser->AddIndex ( $3 );
+		}
 	| list_of_indexes ',' one_index
 		{
-			TRACK_BOUNDS ( $$, $1, $3 );
+			pParser->AddIndex ( $3 );
 		}
 	;
 
 one_or_more_indexes:
 	one_index
 		{
-			pParser->ToString (pParser->m_pStmt->m_sIndex, $1);
+			pParser->AddIndex ( $1 );
 		}
 	| list_of_indexes
-		{
-			pParser->ToString (pParser->m_pStmt->m_sIndex, $1);
-        }
 	;
 
 
@@ -395,7 +399,7 @@ opt_with_reconfigure:
 ////////////////////////////////////////////////////////////
 
 attach_index:
-	TOK_ATTACH index_or_table ident_all TOK_TO rtindex index_id opt_with_truncate
+	TOK_ATTACH index_or_table user_table_name TOK_TO rtindex index_id opt_with_truncate
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_ATTACH_INDEX;
@@ -506,6 +510,7 @@ unquoted_path_token:
 	| TOK_BACKTICKED_SUBKEY
 	| TOK_BAD_NUMERIC
 	| TOK_SYSTEM_DOT
+	| TOK_MANTICORE_DOT
 	| '='
 	| ','
 	| '/'
@@ -571,7 +576,7 @@ opt_reload_index_from:
 	;
 
 reload_index:
-	TOK_RELOAD index_or_table ident_all
+	TOK_RELOAD index_or_table user_table_name
 		{
 			pParser->m_pStmt->m_eStmt = STMT_RELOAD_INDEX;
 			pParser->ToString ( pParser->m_pStmt->m_sIndex, $3);

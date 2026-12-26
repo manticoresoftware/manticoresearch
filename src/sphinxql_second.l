@@ -196,6 +196,8 @@ CHAT_BARE			[^'" \t\r\n,()/;]([^,()]|"("[^()]*")"|"["[^\[\]]*"]"|"{"[^{}]*"}")*
 "WRITE"             { STORE_BOUNDS; return TOK_WRITE; }
 
 "SYSTEM."           { STORE_BOUNDS; return TOK_SYSTEM_DOT; }
+"MANTICORE."        |
+"`MANTICORE`."      { STORE_BOUNDS; return TOK_MANTICORE_DOT; }
 
 
 {FLOAT_CONSTANT}	{ STORE_BOUNDS; lvalp->m_fValue = (float)strtod ( yytext, NULL ); return TOK_CONST_FLOAT; }

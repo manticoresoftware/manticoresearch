@@ -500,6 +500,7 @@ public:
 	void			DefaultOk ( std::initializer_list<const char*> sList = {} );
 	void			SetIndex ( const SqlNode_t& tNode ) const;
 	void			SetIndex ( const CSphString& sIndex ) const;
+	void			AddIndex ( const SqlNode_t& tNode ) const;
 	void			SetListPosition ( const SqlNode_t& tNode ) const;
 	int				AddMvaVec () noexcept;
 	AttrValueVec_t&	GetMvaVec (int iIdx) const noexcept;

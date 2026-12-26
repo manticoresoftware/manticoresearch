@@ -356,9 +356,10 @@ static bool AddEsMembers ( const CSphString & sTable, const StrVec_t & dJson, co
 	return true;
 }
 
-// the members of JSON attributes in the secondary indexes, as j['a']['b']
+// the members of JSON attributes in the secondary indexes, or on the way there with the next flush, as j['a']['b']
 static StrVec_t GetEsIndexedMembers ( const cServedIndexRefPtr_c & pServed, const StrVec_t & dJson )
 {
+	sph::StringSet hUnflushed;
 	std::vector<SI::IndexAttrInfo_t> dInfo;
 	auto fnCollect = [&dInfo] ( const CSphIndex * pIndex )
 	{
@@ -370,6 +371,7 @@ static StrVec_t GetEsIndexedMembers ( const cServedIndexRefPtr_c & pServed, cons
 	if ( pServed->m_eType==IndexType_e::RT )
 	{
 		RIdx_T<const RtIndex_i *> pRt ( pServed );
+		pRt->CollectRamJsonMembers ( hUnflushed );
 		bool bMore = true;
 		for ( int iChunk = 0; bMore; ++iChunk )
 			pRt->ProcessDiskChunk ( iChunk, [&bMore,&fnCollect] ( const CSphIndex * pChunk ) { bMore = fnCollect ( pChunk ); } );
@@ -377,12 +379,16 @@ static StrVec_t GetEsIndexedMembers ( const cServedIndexRefPtr_c & pServed, cons
 		fnCollect ( RIdx_c ( pServed ) );
 
 	StrVec_t dMembers;
-	for ( const SI::IndexAttrInfo_t & tInfo : dInfo )
+	auto fnAdd = [&dMembers,&dJson] ( const std::string & sName )
 	{
-		const size_t iAttrLen = tInfo.m_sName.find ( "['" );
-		if ( iAttrLen!=std::string::npos && dJson.Contains ( CSphString ( tInfo.m_sName.substr ( 0, iAttrLen ).c_str() ) ) )
-			dMembers.Add ( tInfo.m_sName.c_str() );
-	}
+		const size_t iAttrLen = sName.find ( "['" );
+		if ( iAttrLen!=std::string::npos && dJson.Contains ( CSphString ( sName.substr ( 0, iAttrLen ).c_str() ) ) )
+			dMembers.Add ( sName.c_str() );
+	};
+	for ( const SI::IndexAttrInfo_t & tInfo : dInfo )
+		fnAdd ( tInfo.m_sName );
+	for ( const auto & tMember : hUnflushed )
+		fnAdd ( tMember.first.cstr() );
 
 	dMembers.Uniq();
 	return dMembers;

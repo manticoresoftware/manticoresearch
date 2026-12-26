@@ -23,5 +23,9 @@ public:
 
 
 std::unique_ptr<JsonSIBuilder_i> CreateJsonSIBuilder ( const ISphSchema & tSchema, const CSphString & sSPB, const CSphString & sSIFile, CSphString & sError );
+
+/// add the names of all members of a stored JSON value, as sAttr['a']['b']
+void CollectJsonMembers ( const CSphString & sAttr, const BYTE * pJson, sph::StringSet & hMembers );
+
 CSphString UnifyJsonFieldName ( const CSphString & sName );
 CSphString GetFixedJsonSIAttrName();

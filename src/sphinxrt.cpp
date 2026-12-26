@@ -1713,6 +1713,7 @@ public:
 	bool				SkipOrDrop ( int iChunk, const CSphIndex& dChunk, bool bCheckAlive, int* pAffected = nullptr );
 	void				ProcessDiskChunk ( int iChunk, VisitChunk_fn&& fnVisitor ) const final;
 	void				ProcessDiskChunkEx ( int iChunk, VisitChunkEx_fn&& fnVisitor ) const final;
+	void				CollectRamJsonMembers ( sph::StringSet & hMembers ) const final;
 	template <typename VISITOR>
 	void				ProcessDiskChunkByID ( int iChunkID, VISITOR&& fnVisitor ) const;
 	template <typename VISITOR>
@@ -2346,6 +2347,32 @@ bool RtIndex_c::ResolvePrimaryIdForAdd ( InsertDocData_c & tDoc, bool & bReplace
 	}
 
 	return true;
+}
+
+
+void RtIndex_c::CollectRamJsonMembers ( sph::StringSet & hMembers ) const
+{
+	for ( int iAttr = 0; iAttr<m_tSchema.GetAttrsCount(); ++iAttr )
+	{
+		const CSphColumnInfo & tAttr = m_tSchema.GetAttr ( iAttr );
+		if ( tAttr.m_eAttrType!=SPH_ATTR_JSON || !tAttr.IsIndexedSI() )
+			continue;
+
+		const auto pSegments = m_tRtChunks.RamSegs();
+		for ( const auto & pSegment : *pSegments )
+		{
+			SccRL_t rLock ( pSegment->m_tLock );
+			for ( RowID_t tRowID = 0; tRowID<pSegment->m_uRows; ++tRowID )
+			{
+				if ( pSegment->m_tDeadRowMap.IsSet ( tRowID ) )
+					continue;
+
+				const ByteBlob_t dJson = sphGetBlobAttr ( pSegment->GetDocinfoByRowID ( tRowID ), tAttr.m_tLocator, pSegment->m_dBlobs.Begin() );
+				if ( dJson.second )
+					CollectJsonMembers ( tAttr.m_sName, dJson.first, hMembers );
+			}
+		}
+	}
 }
 
 

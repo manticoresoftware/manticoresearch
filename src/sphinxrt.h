@@ -266,6 +266,9 @@ public:
 	virtual void ProcessDiskChunk ( int iChunk, VisitChunk_fn&& fnVisitor ) const {};
 	virtual void ProcessDiskChunkEx ( int iChunk, VisitChunkEx_fn&& fnVisitor ) const {};
 
+	/// members of JSON attributes in the RAM chunk which a flush will add to the secondary index, as j['a']['b']
+	virtual void CollectRamJsonMembers ( sph::StringSet & hMembers ) const {}
+
 	/// bind indexing accumulator
 	/// returns false if another index already uses it in an open txn
 	virtual bool BindAccum ( RtAccum_t * pAccExt, CSphString * pError ) = 0;

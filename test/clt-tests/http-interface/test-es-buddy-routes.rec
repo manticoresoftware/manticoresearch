@@ -140,6 +140,18 @@ curl -s -X GET -H 'content-type: application/json' 'localhost:9308/jt/_field_cap
 "j.late.n":{"float"
 "j.late.ok":{"boolean"
 ––– comment –––
+A member is found also while its only document is in memory
+––– input –––
+mysql -h0 -P9306 -e "INSERT INTO jt (id,j) VALUES (300,'{\"unsaved\":{\"x\":5}}')"; curl -s -X GET -H 'content-type: application/json' 'localhost:9308/jt/_field_caps?fields=*' | grep -o '"j[a-z.]*":{"[a-z]*"'
+––– output –––
+"j":{"object"
+"j.a":{"integer"
+"j.late":{"object"
+"j.late.n":{"float"
+"j.late.ok":{"boolean"
+"j.unsaved":{"object"
+"j.unsaved.x":{"integer"
+––– comment –––
 PUT works like POST for an alias and for a partial replace
 ––– input –––
 curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"actions":[{"add":{"index":"logs","alias":"logs_alias"}}]}' 'localhost:9308/_aliases'

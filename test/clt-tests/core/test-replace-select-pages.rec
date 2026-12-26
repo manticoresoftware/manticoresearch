@@ -1,0 +1,53 @@
+REPLACE INTO ... SELECT and scrolling read a table page by page. Every row must come exactly once, also from a table
+which has rows both on disk and in memory.
+––– block: ../base/start-searchd –––
+––– comment –––
+8000 rows, 5000 of them on disk; the prices are from -2000 to 1999.5
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE src (title text, price float, n int)"; rows() { seq $1 $2 | awk -v q="'" '{printf "%s(%d,%srow %d%s,%.1f,%d)", (NR%1000==1?"INSERT INTO src VALUES ":","), $1, q, $1, q, ($1-4001)/2, $1%10; if (NR%1000==0) print ";"}'; }; rows 1 5000 | mysql -h0 -P9306; mysql -h0 -P9306 -e "FLUSH RAMCHUNK src"; rows 5001 8000 | mysql -h0 -P9306; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*), MIN(price), MAX(price) FROM src"
+––– output –––
+8000	-2000.000000	1999.500000
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE dst (title text, price float, n int)"; copy() { mysql -h0 -P9306 -e "TRUNCATE TABLE dst"; echo "$1: $(mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO dst SELECT * FROM src $1" | cut -f1,2 | tr '\t' ' ') -> $(mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*), MIN(id), MAX(id), SUM(n) FROM dst" | tr '\t' ' ')"; }; copy; copy "WHERE n<5"; copy "ORDER BY id DESC LIMIT 7500"; copy "ORDER BY price ASC LIMIT 7500"; copy "ORDER BY price DESC LIMIT 7500"; copy "ORDER BY n ASC LIMIT 7500"; copy "OPTION threads=1"
+––– output –––
+: 8000 8 -> 8000 1 8000 36000
+WHERE n<5: 4000 4 -> 4000 1 8000 8000
+ORDER BY id DESC LIMIT 7500: 7500 8 -> 7500 501 8000 33750
+ORDER BY price ASC LIMIT 7500: 7500 8 -> 7500 1 7500 33750
+ORDER BY price DESC LIMIT 7500: 7500 8 -> 7500 501 8000 33750
+ORDER BY n ASC LIMIT 7500: 7500 8 -> 7500 1 8000 31500
+OPTION threads=1: 8000 8 -> 8000 1 8000 36000
+––– comment –––
+The same by scrolling over HTTP
+––– input –––
+cat > /tmp/scroll.py <<'PY'
+import json, sys, urllib.request
+
+def page(sort, token):
+    body = {"table": "src", "limit": 1000, "sort": sort, "options": {"scroll": token or True}}
+    request = urllib.request.Request("http://localhost:9308/search", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    return json.load(urllib.request.urlopen(request))
+
+for sort in (["id"], [{"id": "desc"}], [{"price": "asc"}, {"id": "asc"}], [{"price": "desc"}, {"id": "asc"}], [{"n": "asc"}, {"id": "asc"}]):
+    ids, token = [], None
+    while True:
+        reply = page(sort, token)
+        ids += [hit["_id"] for hit in reply["hits"]["hits"]]
+        token = reply.get("scroll")
+        if len(reply["hits"]["hits"]) < 1000 or not token:
+            break
+    print(json.dumps(sort), "rows", len(ids), "different", len(set(ids)))
+PY
+python3 /tmp/scroll.py
+––– output –––
+["id"] rows 8000 different 8000
+[{"id": "desc"}] rows 8000 different 8000
+[{"price": "asc"}, {"id": "asc"}] rows 8000 different 8000
+[{"price": "desc"}, {"id": "asc"}] rows 8000 different 8000
+[{"n": "asc"}, {"id": "asc"}] rows 8000 different 8000
+––– comment –––
+A page which runs out of time looks like the last one
+––– input –––
+mysql -h0 -P9306 -e "REPLACE INTO dst SELECT * FROM src OPTION max_query_time=100"
+––– output –––
+ERROR 1064 (42000) at line 1: max_query_time is not supported in REPLACE SELECT

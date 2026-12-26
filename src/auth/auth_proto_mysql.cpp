@@ -11,12 +11,18 @@
 #include "sphinxutils.h"
 
 #include "searchdsql.h"
+#include "indexsettings.h"
+#include "searchdaemon.h"
+#include "searchdha.h"
 #include "client_session.h"
 #include "searchdssl.h"
 #include "auth_common.h"
 #include "auth_proto_mysql.h"
 #include "auth_log.h"
 #include "auth.h"
+#include "daemon/information_schema.h"
+#include "daemon/mysql_vars.h"
+#include "daemon/chat.h"
 
 static void Crypt ( BYTE * pBuf, const BYTE * pS1, const BYTE * pS2, int iLen )
 {
@@ -124,8 +130,28 @@ static CSphString GetCallPermTarget ( const SqlStmt_t & tStmt )
 }
 
 
+// CALL CHAT reads the table and the model, and writes the history of the conversation
+static bool CheckChatPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	if ( tStmt.m_dInsertValues.GetLength()<3 )
+		return true; // the statement fails without touching anything
+
+	CSphString sTable = tStmt.m_dInsertValues[1].m_sVal; // as PrepareChatStmt() left it
+	SqlParser_SplitClusterIndex ( sTable, nullptr );
+	const CSphString & sModel = tStmt.m_dInsertValues[2].m_sVal;
+	return CheckPerms ( sUser, AuthAction_e::READ, sTable, false, sError )
+		&& CheckChatModelPerms ( sUser, AuthAction_e::READ, ChatModelTable ( sModel ), sError )
+		&& CheckPerms ( sUser, AuthAction_e::WRITE, ChatHistoryTable ( sModel ), false, sError );
+}
+
+
 static bool IsMysqlCompatSelectColumn ( const CSphString & sExpr )
 {
+	// MySQL has these values fixed, nothing to protect in them
+	const char * szSysvar = GetSysvarName ( sExpr.cstr() );
+	if ( szSysvar && FindMysqlVariable ( szSysvar ) )
+		return true;
+
 	// Keep this list narrow. Unknown sysvars and expressions must still require read permission.
 	const char * dSafeSysvars[] =
 	{
@@ -158,6 +184,21 @@ static bool IsMysqlCompatSelect ( const SqlStmt_t & tStmt )
 }
 
 
+// the search skips what can not be in a name, so it reads the system table also for `@system`.name
+static CSphString GetSearchTarget ( const CSphString & sIndexes, const StrVec_t & dSubkeys )
+{
+	if ( dSubkeys.IsEmpty() || sIndexes.Begins ( "@@" ) )
+		return sIndexes;
+
+	StrVec_t dNames;
+	ParseIndexList ( sIndexes, dNames );
+	if ( dNames.GetLength()!=1 || !dNames[0].EqN ( "system" ) )
+		return sIndexes;
+
+	return SphSprintf ( "system%s", dSubkeys[0].cstr() );
+}
+
+
 static bool DenyInternalAuthStorageTarget ( const CSphString & sUser, const CSphString & sTarget, CSphString & sError )
 {
 	if ( !strstr ( sTarget.cstr(), GetPrefixAuth().cstr() ) )
@@ -181,6 +222,28 @@ static bool IsSessionOnlySetExtra ( const SqlStmt_t & tStmt )
 			return false;
 
 	return true;
+}
+
+
+// the key from the environment belongs to the server, so only an admin may choose where else it is sent
+static bool CheckChatKeyTarget ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	// a repeated option keeps the last value
+	bool bOwnUrl = false;
+	bool bOwnKey = false;
+	ARRAY_FOREACH ( i, tStmt.m_dCallOptNames )
+	{
+		if ( tStmt.m_dCallOptNames[i]=="base_url" )
+			bOwnUrl = !tStmt.m_dCallStrings[i].IsEmpty();
+		else if ( tStmt.m_dCallOptNames[i]=="api_key" )
+			bOwnKey = !tStmt.m_dCallStrings[i].IsEmpty();
+	}
+
+	if ( !bOwnUrl || bOwnKey || CheckPerms ( sUser, AuthAction_e::ADMIN, "", true, sError ) )
+		return true;
+
+	sError.SetSprintf ( "Permission denied for user '%s': a model with its own base_url needs its own api_key", sUser.cstr() );
+	return false;
 }
 
 
@@ -214,8 +277,38 @@ static bool CheckBackupStmtPerms ( const CSphString & sUser, const SqlStmt_t & t
 }
 
 
+// the kill-list removes documents from its targets
+static bool CheckKillListTargetPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	KillListTargets_c tTargets;
+	CSphString sParseError;
+	if ( !tTargets.Parse ( tStmt.m_sAlterOption, tStmt.m_sIndex.cstr(), sParseError ) )
+		return true; // the statement fails without touching anything
+
+	return tTargets.m_dTargets.all_of ( [&] ( const KillListTarget_t & tTarget ) { return CheckPerms ( sUser, AuthAction_e::WRITE, tTarget.m_sIndex, false, sError ); } );
+}
+
+
+// a table made of a chat model table, or renamed from it, gives its rows under another name, so this takes the right to read them
+static bool CheckChatModelCopies ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	StrVec_t dSources;
+	dSources.Add ( tStmt.m_tCreateTable.m_sLike );
+	if ( tStmt.m_eStmt==STMT_RENAME_TABLE )
+		dSources.Add ( tStmt.m_sIndex );
+	for ( const NameValueStr_t & tOption : tStmt.m_tCreateTable.m_dOpts )
+		if ( tOption.m_sName.EqN ( "local" ) )
+			dSources.Add ( tOption.m_sValue );
+
+	return dSources.all_of ( [&] ( const CSphString & sSource ) { return !IsChatModelTable ( sSource ) || CheckPerms ( sUser, AuthAction_e::READ, sSource, false, sError ); } );
+}
+
+
 static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
 {
+	if ( !CheckChatModelCopies ( sUser, tStmt, sError ) )
+		return false;
+
 	// handle SQL query
 	switch ( tStmt.m_eStmt )
 	{
@@ -233,22 +326,45 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_EXPLAIN:
 	case STMT_SHOW_TABLE_INDEXES:
 	{
-		const CSphString & sTarget = tStmt.m_sIndex.IsEmpty() ? tStmt.m_tQuery.m_sIndexes : tStmt.m_sIndex;
+		const auto & dSubkeys = tStmt.m_tQuery.m_dStringSubkeys;
+		const CSphString sTarget = GetSearchTarget ( tStmt.m_sIndex.IsEmpty() ? tStmt.m_tQuery.m_sIndexes : tStmt.m_sIndex, dSubkeys );
 		if ( DenyInternalAuthStorageTarget ( sUser, sTarget, sError ) )
 			return false;
 
 		// Use the same name matching as ParseSysVarsAndTables and ParseSystem.
-		const auto & dSubkeys = tStmt.m_tQuery.m_dStringSubkeys;
 		if ( StrEqN ( FROMS ( "@@system" ), sTarget.cstr() ) && !dSubkeys.IsEmpty()
 			&& ( StrEqN ( FROMS ( ".sessions" ), dSubkeys.First().cstr() )
 				|| StrEqN ( FROMS ( ".threads" ), dSubkeys.First().cstr() ) ) )
 			return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
-		return CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError );
+		// information_schema lists only the tables which the user can read
+		const CSphString & sJoined = tStmt.m_tQuery.m_sJoinIdx;
+		return ( IsMysqlSchema ( sTarget, dSubkeys ) || CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError ) )
+			&& ( sJoined.IsEmpty() || CheckPerms ( sUser, AuthAction_e::READ, sJoined, false, sError ) );
 	}
+
+	case STMT_SHOW_CHAT_MODELS:
+		return true; // only the models which the user may read are listed
+
+	case STMT_DESCRIBE_CHAT_MODEL:
+		return CheckChatModelPerms ( sUser, AuthAction_e::READ, ChatModelTable ( tStmt.m_sStringParam ), sError );
+
+	case STMT_CREATE_CHAT_MODEL:
+		return CheckChatKeyTarget ( sUser, tStmt, sError )
+			&& CheckChatModelPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), sError )
+			&& CheckChatModelPerms ( sUser, AuthAction_e::WRITE, ChatModelTable ( tStmt.m_sStringParam ), sError )
+			&& CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatHistoryTable ( tStmt.m_sStringParam ), false, sError );
+
+	case STMT_DROP_CHAT_MODEL:
+		return CheckChatModelPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), sError )
+			&& CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatHistoryTable ( tStmt.m_sStringParam ), false, sError );
 
 	case STMT_CALL:
 	{
+		CSphString sProc = tStmt.m_sCallProc;
+		if ( sProc.ToUpper()=="CHAT" )
+			return CheckChatPerms ( sUser, tStmt, sError );
+
 		auto sTarget = GetCallPermTarget ( tStmt );
 		return CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError );
 	}
@@ -262,6 +378,9 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
 
 	case STMT_SHOW_TABLES:
+	case STMT_SHOW_FULL_TABLES:
+	case STMT_SHOW_OPEN_TABLES:
+	case STMT_SHOW_TABLE_STATUS:
 		return CheckPermsOrBackup ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
 
 	case STMT_SELECT_COLUMNS:
@@ -269,20 +388,60 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 			return true;
 		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
 
+	case STMT_REPLACE_SET:
+		// the rest of the document is read to be written back
+		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
+			return false;
+
+		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
+
+	case STMT_REPLACE_SELECT:
+	{
+		const CSphString sSource = GetSearchTarget ( tStmt.m_tQuery.m_sIndexes, tStmt.m_tQuery.m_dStringSubkeys );
+		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) || DenyInternalAuthStorageTarget ( sUser, sSource, sError ) )
+			return false;
+
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::READ, sSource, false, sError )
+			&& ( tStmt.m_tQuery.m_sJoinIdx.IsEmpty() || CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_tQuery.m_sJoinIdx, false, sError ) );
+	}
+
 	case STMT_INSERT:
 	case STMT_REPLACE:
+	{
+		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) || !CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError ) )
+			return false;
+
+		// an insert into a missing table creates it
+		CSphString sTable = tStmt.m_sIndex;
+		return !tStmt.m_sCluster.IsEmpty() || !NeedsAutoSchema ( sTable ) || CheckPerms ( sUser, AuthAction_e::SCHEMA, sTable, false, sError );
+	}
+
 	case STMT_DELETE:
 	case STMT_UPDATE:
-	case STMT_ATTACH_INDEX:
 	case STMT_FLUSH_RTINDEX:
 	case STMT_FLUSH_RAMCHUNK:
 	case STMT_TRUNCATE_RTINDEX:
 	case STMT_OPTIMIZE_INDEX:
-	case STMT_ALTER_KLIST_TARGET:
 		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
 			return false;
 
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
+
+	case STMT_ATTACH_INDEX:
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sStringParam, false, sError );
+
+	case STMT_ALTER_KLIST_TARGET:
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError )
+			&& CheckKillListTargetPerms ( sUser, tStmt, sError );
+
+	case STMT_RENAME_TABLE:
+		for ( const CSphString & sTable : { tStmt.m_sIndex, tStmt.m_sStringParam } )
+			if ( DenyInternalAuthStorageTarget ( sUser, sTable, sError ) || !CheckPerms ( sUser, AuthAction_e::SCHEMA, sTable, false, sError ) )
+				return false;
+		return true;
 
 	case STMT_FLUSH_INDEX:
 		return CheckPermsOrBackup ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );
@@ -323,9 +482,29 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_FLUSH_LOGS:
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );
 
-	case STMT_CREATE_TABLE:
 	case STMT_CREATE_TABLE_LIKE:
+		// WITH DATA also reads the source table
+		if ( tStmt.m_tCreateTable.m_bWithData )
+		{
+			const CSphString & sSource = tStmt.m_tCreateTable.m_sLike;
+			if ( DenyInternalAuthStorageTarget ( sUser, sSource, sError ) || !CheckPerms ( sUser, AuthAction_e::READ, sSource, false, sError ) )
+				return false;
+		}
+		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError );
+
+	case STMT_CREATE_TABLE:
 	case STMT_DROP_TABLE:
+		// with a cluster prefix the refusal also names the permission
+		if ( !tStmt.m_sCluster.IsEmpty() )
+		{
+			if ( CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError ) )
+				return true;
+
+			sError.SetSprintf ( "%s: requires schema permission on table '%s'", CSphString ( sError ).cstr(), tStmt.m_sIndex.cstr() );
+			return false;
+		}
+		[[fallthrough]];
+
 	case STMT_CREATE_FUNCTION:
 	case STMT_DROP_FUNCTION:
 	case STMT_ALTER_ADD:
@@ -338,10 +517,31 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_RELOAD_INDEX:
 	case STMT_RELOAD_INDEXES:
 	case STMT_ALTER_INDEX_SETTINGS:
-	case STMT_IMPORT_TABLE:
 	case STMT_ALTER_REBUILD_SI:
 	case STMT_PURGE:
+	case STMT_CREATE_SOURCE:
+	case STMT_DROP_SOURCE:
+	case STMT_DROP_VIEW:
 		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError );
+
+	case STMT_IMPORT_TABLE:
+		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError )
+			&& GetTablesOfFiles ( tStmt.m_sStringParam ).all_of ( [&] ( const CSphString & sTable ) { return !DenyInternalAuthStorageTarget ( sUser, sTable, sError ) && CheckPerms ( sUser, AuthAction_e::READ, sTable, false, sError ); } );
+
+	case STMT_CREATE_VIEW: // m_sStringParam is the destination table
+		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sStringParam, false, sError );
+
+	case STMT_SHOW_SOURCES:
+	case STMT_SHOW_VIEWS:
+		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
+
+	case STMT_SHOW_SOURCE:
+	case STMT_SHOW_VIEW:
+		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, false, sError );
+
+	case STMT_ALTER_VIEW:
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 
 	case STMT_JOIN_CLUSTER:
 	case STMT_CLUSTER_CREATE:
@@ -360,6 +560,11 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_SHOW_VARIABLES:
 	case STMT_SHOW_COLLATION:
 	case STMT_SHOW_CHARACTER_SET:
+	case STMT_SHOW_SHARDING_STATUS: // lists only the tables that the user can read
+	case STMT_SHOW_SHARDING_MASTER:
+	case STMT_SHOW_VERSION:
+	case STMT_SHOW_ENGINES:
+	case STMT_SHOW_CHARSET:
 		return true;
 
 	case STMT_SHOW_STATUS:
@@ -372,6 +577,7 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, true, sError );
 
 	case STMT_SHOW_THREADS:
+	case STMT_SHOW_QUERIES:
 		return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
 	case STMT_RELOAD_AUTH:
@@ -420,7 +626,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		break;
 	}
 
-	// FIXME!!! skip buddy for that failed query
 	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
 	return false;
 }
@@ -436,36 +641,6 @@ bool SqlCheckPerms ( const CSphString & sUser, const CSphVector<SqlStmt_t> & dSt
 			return false;
 
 	return true;
-}
-
-bool SqlSkipBuddy()
-{
-	auto pSession = session::Info().GetClientSession();
-	if ( !pSession )
-		return false;
-
-	if ( pSession->m_bAuthAllowBuddy )
-		return false;
-
-	if ( pSession->m_bAuthErrorSkipBuddy )
-		return true;
-
-	switch ( pSession->m_eLastStmt )
-	{
-	case STMT_SHOW_USERS:
-	case STMT_SHOW_USAGE:
-	case STMT_SHOW_PERMISSIONS:
-	case STMT_SHOW_TOKEN:
-	case STMT_SET_PASSWORD:
-	case STMT_TOKEN:
-	case STMT_CREATE_USER:
-	case STMT_DROP_USER:
-	case STMT_GRANT:
-	case STMT_REVOKE:
-		return true;
-	default:
-		return false;
-	}
 }
 
 static bool HasAdminPerm ( const CSphString & sUser )

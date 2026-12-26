@@ -1,0 +1,66 @@
+––– comment –––
+Telemetry, checked with a local TLS listener in place of the real endpoint.
+Any opt-out wins: TELEMETRY=0 switches it off although the config says telemetry = 1.
+––– comment –––
+––– input –––
+echo '127.0.0.1 telemetry.manticoresearch.com' >> /etc/hosts; cd /tmp; openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout key.pem -out cert.pem -subj /CN=telemetry.manticoresearch.com -addext subjectAltName=DNS:telemetry.manticoresearch.com 2>/dev/null; cp cert.pem /usr/local/share/ca-certificates/telemetry.crt; update-ca-certificates > /dev/null 2>&1; cd - > /dev/null; sed -i '/^searchd/a\    telemetry = 1' /etc/manticoresearch/manticore.conf; echo ready
+––– output –––
+ready
+––– input –––
+listen() { pkill -f s_server; : > /tmp/request; (sleep 120 | openssl s_server -accept 443 -cert /tmp/cert.pem -key /tmp/key.pem -quiet > /tmp/request 2>/dev/null &); }; listen; echo listening
+––– output –––
+listening
+––– input –––
+export TELEMETRY=0; echo $TELEMETRY
+––– output –––
+0
+––– block: ../base/start-searchd –––
+––– input –––
+sleep 15; wc -c < /tmp/request
+––– output –––
+0
+––– comment –––
+With no opt-out the first data arrives about 10 seconds after the start
+––– comment –––
+––– input –––
+searchd --stopwait > /dev/null; unset TELEMETRY; listen; searchd $SEARCHD_FLAGS > /dev/null; mysql -h0 -P9306 -e "create table secret_table_name(secret_field_name text)"; sleep 15; searchd --stopwait > /dev/null; echo sent
+––– output –––
+sent
+––– input –––
+head -n 1 /tmp/request | tr -d '\r'; sed '1,/^\r$/d' /tmp/request | gunzip > /tmp/body; echo $?
+––– output –––
+POST /api/v1/import/prometheus HTTP/1.1
+0
+––– input –––
+grep -E -o '^(invocation|table_rt_count|rt_field_text_count)_total' /tmp/body; grep '^invocation_total' /tmp/body | grep -c 'collector="buddy"'; grep -c secret /tmp/body
+––– output –––
+invocation_total
+table_rt_count_total
+rt_field_text_count_total
+1
+0
+––– input –––
+grep '^invocation_total' /tmp/body | sed 's/^[^{]*{//; s/}[^}]*$//' | grep -oE '(^|, )[a-z_]+="' | sed 's/^, //; s/="$//' | sort
+––– output –––
+collector
+columnar_version
+dockerized
+embeddings_version
+knn_version
+machine_id
+machine_type
+manticore_accurate_aggregation_enabled
+manticore_auto_optimize_enabled
+manticore_binlog_enabled
+manticore_distinct_precision_threshold
+manticore_max_allowed_packet
+manticore_mode
+manticore_pseudo_sharding_enabled
+manticore_query_log_format
+manticore_secondary_indexes_enabled
+manticore_version
+official_docker
+os_name
+os_release_name
+os_release_version
+secondary_version

@@ -132,6 +132,13 @@ static void WriteQuery ( const StringBuilder_c & tBuf )
 	sphWrite ( g_iQueryLogFile, tBuf.cstr(), tBuf.GetLength() );
 }
 
+// an expanded query is logged as the client wrote it
+static const CSphString & ClientText ( const CSphString & sQuery, const CSphString & sClientQuery )
+{
+	return sClientQuery.IsEmpty() ? sQuery : sClientQuery;
+}
+
+
 static void LogQueryPlain ( const CSphQuery & tQuery, const CSphQueryResultMeta & tMeta )
 {
 	assert ( g_eLogFormat==LOG_FORMAT::_PLAIN );
@@ -206,9 +213,9 @@ static void LogQueryPlain ( const CSphQuery & tQuery, const CSphQueryResultMeta 
 
 	// query
 	// (m_sRawQuery is empty when using MySQL handler)
-	const CSphString & sQuery = tQuery.m_sRawQuery.IsEmpty()
+	const CSphString & sQuery = ClientText ( tQuery.m_sRawQuery.IsEmpty()
 			? tQuery.m_sQuery
-			: tQuery.m_sRawQuery;
+			: tQuery.m_sRawQuery, tQuery.m_tFuzzy.m_sClientQuery );
 
 	if ( !sQuery.IsEmpty() )
 	{
@@ -303,6 +310,29 @@ static void FormatOrderBy ( StringBuilder_c * pBuf, const char * sPrefix, ESphSo
 
 static const CSphQuery g_tDefaultQuery {};
 
+// the options which turned the client's words into the query which ran
+static void FormatFuzzyOptions ( const FuzzySettings_t & tFuzzy, StringBuilder_c & tBuf )
+{
+	const FuzzySettings_t tDefault;
+	tBuf << "fuzzy=1";
+	if ( tFuzzy.m_iDistance!=tDefault.m_iDistance )
+		tBuf.Appendf ( "distance=%d", tFuzzy.m_iDistance );
+	if ( tFuzzy.m_bPreserve )
+		tBuf << "preserve=1";
+	if ( tFuzzy.m_bForceBigrams )
+		tBuf << "force_bigrams=1";
+	if ( tFuzzy.m_fQuorum>0.0f )
+		tBuf.Appendf ( "quorum=%g", tFuzzy.m_fQuorum );
+	if ( !tFuzzy.m_dLayouts.IsEmpty() )
+	{
+		StringBuilder_c sLayouts ( "," );
+		for ( const auto & sLayout : tFuzzy.m_dLayouts )
+			sLayouts << sLayout;
+		tBuf.Appendf ( "layouts='%s'", sLayouts.cstr() );
+	}
+}
+
+
 static void FormatOption ( const CSphQuery & tQuery, StringBuilder_c & tBuf, const char * szOption )
 {
 	ScopedComma_c tOptionComma ( tBuf, ", ", szOption );
@@ -394,6 +424,9 @@ static void FormatOption ( const CSphQuery & tQuery, StringBuilder_c & tBuf, con
 		tBuf.Appendf ( "morphology=none" );
 	if ( tQuery.m_iExpansionLimit != DEFAULT_QUERY_EXPANSION_LIMIT )
 		tBuf.Appendf ( "expansion_limit=%d", tQuery.m_iExpansionLimit );
+
+	if ( tQuery.m_tFuzzy.m_bEnabled )
+		FormatFuzzyOptions ( tQuery.m_tFuzzy, tBuf );
 }
 
 
@@ -579,8 +612,9 @@ void FormatSphinxql ( const CSphQuery & q, const CSphQuery & tJoinOptions, int i
 
 	// WHERE clause
 	// (m_sRawQuery is empty when using MySQL handler)
-	const CSphString & sQuery = q.m_sQuery;
-	if ( !sQuery.IsEmpty() || !q.m_sJoinQuery.IsEmpty() || q.m_dFilters.GetLength() )
+	const CSphString & sQuery = ClientText ( q.m_sQuery, q.m_tFuzzy.m_sClientQuery );
+	const CSphString & sJoinQuery = ClientText ( q.m_sJoinQuery, q.m_tFuzzy.m_sClientJoinQuery );
+	if ( !sQuery.IsEmpty() || !sJoinQuery.IsEmpty() || q.m_dFilters.GetLength() )
 	{
 		ScopedComma_c sWHERE ( tBuf, " AND ", " WHERE " );
 
@@ -590,12 +624,12 @@ void FormatSphinxql ( const CSphQuery & q, const CSphQuery & tJoinOptions, int i
 			tBuf.FixupSpacedAndAppendEscaped ( sQuery.cstr() );
 		}
 
-		if ( !q.m_sJoinQuery.IsEmpty() )
+		if ( !sJoinQuery.IsEmpty() )
 		{
 			CSphString sEnd;
 			sEnd.SetSprintf ( ",%s)", q.m_sJoinIdx.cstr() );
 			ScopedComma_c sMatch ( tBuf, nullptr, "MATCH(", sEnd.cstr() );
-			tBuf.FixupSpacedAndAppendEscaped ( q.m_sJoinQuery.cstr() );
+			tBuf.FixupSpacedAndAppendEscaped ( sJoinQuery.cstr() );
 		}
 
 		FormatFiltersQL ( q.m_dFilters, q.m_dFilterTree, tBuf, iCompactIN );
@@ -683,7 +717,12 @@ static void LogQuerySphinxql ( const CSphQuery & q, const CSphQuery & tJoinOptio
 
 	if ( q.m_eQueryType == QUERY_JSON )
 		LogQueryJson ( q, tBuf );
-	else
+	else if ( q.m_tFuzzy.m_bEnabled && !IsEmpty ( q.m_tFuzzy.m_sStatement ) )
+	{
+		// as the client wrote it; the query which ran can not give that back
+		tBuf.AppendEscaped ( q.m_tFuzzy.m_sStatement.first, EscBld::eFixupSpace, q.m_tFuzzy.m_sStatement.second );
+		tBuf << ';';
+	} else
 		FormatSphinxql ( q, tJoinOptions, iCompactIN, tBuf );
 
 	///////////////
@@ -743,7 +782,7 @@ void LogQuery ( const CSphQuery & q, const CSphQuery & tJoinOptions, const CSphQ
 {
 	if ( g_iQueryLogMinMs > 0 && tMeta.GetQueryTimeMs() < g_iQueryLogMinMs )
 		return;
-	// should not log query from buddy in the info but only in debug and more verbose
+	// queries the daemon sends on its own behalf show up only in debug and more verbose levels
 	bool bNoLogQuery = ((q.m_uDebugFlags & QUERY_DEBUG_NO_LOG) == QUERY_DEBUG_NO_LOG);
 	if ( bNoLogQuery && g_eLogLevel == SPH_LOG_INFO )
 		return;
@@ -775,45 +814,13 @@ void LogSphinxqlError ( const Str_t & sStmt, const Str_t & sError )
 
 	QuotationEscapedBuilder tBuf;
 
+	CSphString sBuffer;
+	const Str_t sShown = HideApiKeys ( sStmt, sBuffer );
 	tBuf << "/* ";
 	FormatTimeConnClient ( tBuf );
 	tBuf << " */ ";
-	tBuf.AppendEscaped ( sStmt.first, EscBld::eFixupSpace, sStmt.second );
+	tBuf.AppendEscaped ( sShown.first, EscBld::eFixupSpace, sShown.second );
 	tBuf << " # error=" << sError << '\n';
-
-	WriteQuery ( tBuf );
-}
-
-
-void LogBuddyQuery ( Str_t sQuery, BuddyQuery_e tType )
-{
-	if ( g_eLogFormat != LOG_FORMAT::SPHINXQL || g_iQueryLogFile < 0 || IsEmpty ( sQuery ) )
-		return;
-
-	const auto & tMeta = session::GetClientSession()->m_tLastMeta;
-
-	QuotationEscapedBuilder tBuf;
-
-	// real = elapsed wall-clock; wall = internal query wall-time metric used by query logging.
-	// In distributed/multi-source queries, wall and real may differ.
-	int iQueryTime = tMeta.GetQueryTimeMs();
-	int iRealTime = tMeta.GetRealQueryTimeMs();
-
-	tBuf << "/* ";
-	FormatTimeConnClient ( tBuf );
-	tBuf << " real " << FixedFrac ( iRealTime ) << " wall " << FixedFrac ( iQueryTime );
-
-	if ( tMeta.m_iMultiplier > 1 )
-		tBuf << " x" << tMeta.m_iMultiplier;
-	tBuf << " found " << tMeta.m_iTotalMatches << " */ ";
-
-	if ( tType == BuddyQuery_e::HTTP )
-		tBuf << "/* ";
-	tBuf.AppendEscaped ( sQuery.first, EscBld::eFixupSpace, sQuery.second );
-	if ( tType == BuddyQuery_e::HTTP )
-		tBuf << " */";
-
-	tBuf << ";\n";
 
 	WriteQuery ( tBuf );
 }
@@ -902,9 +909,6 @@ void LogSphinxqlClause ( Str_t sQuery, int iRealTime )
 {
 	if ( g_iQueryLogFile < 0 || g_eLogFormat != LOG_FORMAT::SPHINXQL || !IsFilled ( sQuery ) )
 		return;
-	if ( session::IsQueryLogDisabled() && g_eLogLevel == SPH_LOG_INFO )
-		return;
-
 	StringBuilder_c tBuf;
 	tBuf << "/* ";
 	FormatTimeConnClient ( tBuf );

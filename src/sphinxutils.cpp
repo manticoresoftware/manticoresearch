@@ -1206,7 +1206,7 @@ static KeyDesc_t g_dKeysSearchd[] =
 	{ "accurate_aggregation",	0, nullptr },
 	{ "distinct_precision_threshold", 0, nullptr },
 	{ "preopen_tables",			0, nullptr },
-	{ "buddy_path",				0, nullptr },
+	{ "buddy_path",				KEY_REMOVED, nullptr },
 	{ "telemetry",				0, nullptr },
 	{ "auto_schema",			0, nullptr },
 	{ "engine",					0, nullptr },
@@ -4112,7 +4112,13 @@ std::pair<DateUnit_e, int> ParseDateInterval ( const CSphString & sExpr, bool bF
 	} else
 	{
 		char * sNumEnd = nullptr;
-		iMulti = (int64_t)strtoull ( sCur, &sNumEnd, 10 );
+		const uint64_t uMulti = strtoull ( sCur, &sNumEnd, 10 );
+		if ( uMulti>INT_MAX )
+		{
+			sError.SetSprintf ( "interval [%s] is out of range", sExpr.cstr() );
+			return { DateUnit_e::total_units, 0 };
+		}
+		iMulti = (int)uMulti;
 		sCur = sNumEnd;
 	}
 

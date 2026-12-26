@@ -52,7 +52,7 @@ public:
 	// add from globally served
 	bool AddUniqIndex ( const CSphString& sName );
 
-	// add custom
+	// add custom; replaces the one of an earlier query, as rows of a dynamic table can be read only once
 	void AddIndex ( const CSphString& sName, cServedIndexRefPtr_c pIdx );
 
 	// use idx
@@ -90,6 +90,7 @@ public:
 	void							RunCollect ( const CSphQuery & tQuery, const CSphString & sIndex, CSphString * pErrors, CSphVector<BYTE> * pCollectedDocs );
 	void							SetQuery ( int iQuery, const CSphQuery & tQuery, std::unique_ptr<ISphTableFunc> pTableFunc );
 	void							SetJoinQueryOptions ( int iQuery, const CSphQuery & tJoinQueryOptions ) const { m_dJoinQueryOptions[iQuery] = tJoinQueryOptions; }
+	void							SetStmt ( int iQuery, SqlStmt_t & tStmt ) { m_dStmts[iQuery] = &tStmt; }
 	void							SetProfile ( QueryProfile_c * pProfile );
 	void							SetFederatedUser () { m_bFederatedUser = true; }
 
@@ -102,11 +103,11 @@ public:
 	CSphFixedVector<CSphVector<int64_t>>	m_dAgentTimes;					///< per-agent time stats
 	KeepCollection_c				m_dAcquired;					/// locked indexes
 	CSphFixedVector<std::unique_ptr<ISphTableFunc>>	m_dTables;
-	SqlStmt_t *						m_pStmt = nullptr;				///< original (one) statement to take extra options
 
 private:
 									explicit SearchHandler_c ( int iQueries ) noexcept;
 	void							RunSubset ( int iStart, int iEnd );	///< run queries against index(es) from first query in the subset
+	void							SetEmptyResults();
 	void							RunLocalSearches();
 	bool							AllowsMulti() const;
 	void							SetupLocalDF();
@@ -135,6 +136,9 @@ private:
 	bool							m_bMaster;
 	bool							m_bFederatedUser = false;
 	bool							m_bQueryLog = true;
+
+	CSphFixedVector<SqlStmt_t *>	m_dStmts;				///< original statements, null for queries which do not come from SQL
+	SqlStmt_t *						m_pStmt = nullptr;		///< statement of the first query in the current subset, to take extra options
 
 	void							OnRunFinished ();
 

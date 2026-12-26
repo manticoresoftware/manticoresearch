@@ -1,0 +1,27 @@
+––– comment –––
+ALTER CLUSTER ADD and RENAME of one table at the same time: one of them succeeds and the table has one name.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE CLUSTER c" 2>&1
+––– output –––
+––– input –––
+cat > /tmp/test.sh <<'EOF'
+q() { timeout 60 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+bad=0
+for i in $(seq 1 40); do
+  q "CREATE TABLE a$i(f text); INSERT INTO a$i VALUES (1,'a'),(2,'b')" >/dev/null
+  ( sleep 0.0$((RANDOM % 6))$((RANDOM % 10)); q "ALTER TABLE a$i RENAME r$i" >/tmp/one.out; echo $? >/tmp/one.rc ) &
+  ( sleep 0.0$((RANDOM % 6))$((RANDOM % 10)); q "ALTER CLUSTER c ADD a$i" >/tmp/two.out; echo $? >/tmp/two.rc ) &
+  wait; one=$(cat /tmp/one.rc); two=$(cat /tmp/two.rc)
+  names=$(q "SHOW TABLES" | cut -f1 | grep -x "[ar]$i" | tr '\n' ' ')
+  want="a$i "; [ $one = 0 ] && want="r$i "
+  { [ $one != $two ] && [ $one != 124 ] && [ $two != 124 ] && [ "$names" = "$want" ]; } || { bad=$((bad+1)); echo "round $i: rc $one $two names $names $(cat /tmp/one.out /tmp/two.out)"; }
+  if [ $two = 0 ]; then q "ALTER CLUSTER c DROP a$i" >/dev/null; fi
+  q "DROP TABLE IF EXISTS a$i" >/dev/null; q "DROP TABLE IF EXISTS r$i" >/dev/null
+done
+echo "bad=$bad"
+EOF
+bash /tmp/test.sh
+––– output –––
+bad=0

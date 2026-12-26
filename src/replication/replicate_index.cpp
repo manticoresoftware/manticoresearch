@@ -24,6 +24,8 @@
 #include "cluster_sst_progress.h"
 #include "recv_state.h"
 #include "searchdreplication.h"
+#include "daemon/backup.h"
+#include "daemon/sharding_cluster.h"
 
 // for send dist indexes
 #include "nodes.h"
@@ -52,7 +54,17 @@ private:
 	cServedIndexRefPtr_c m_pServedIndex;
 };
 
-static bool ActivateIndexOnRemotes ( const CSphString& sCluster, const CSphString& sIndex, const CSphString & sUser, IndexType_e eType, bool bSendOk, const VecTraits_T<const AgentDesc_t*>& dActivateIndexes, SstProgress_i & tProgress )
+// the joiner has asked for its state again while this donation was under way, so nothing of it is of use any more
+template<typename COMMAND>
+static bool CheckUpToDate ( const VecTraits_T<AgentConn_t*> & dNodes )
+{
+	for ( const AgentConn_t * pAgent : dNodes )
+		if ( COMMAND::GetRes ( *pAgent ).m_bOutOfDate )
+			return TlsMsg::Err ( "'%s:%d' refused the state transfer: it belongs to an earlier join", pAgent->m_tDesc.m_sAddr.cstr(), pAgent->m_tDesc.m_iPort );
+	return true;
+}
+
+static bool ActivateIndexOnRemotes ( const CSphString& sCluster, const CSphString& sIndex, const CSphString & sUser, IndexType_e eType, int64_t iShardLayoutVersion, uint64_t uJoinId, bool bSendOk, const VecTraits_T<const AgentDesc_t*>& dActivateIndexes, SstProgress_i & tProgress )
 {
 	// send a command to activate transferred index
 	ClusterIndexAddLocalRequest_t tAddLocal;
@@ -60,6 +72,8 @@ static bool ActivateIndexOnRemotes ( const CSphString& sCluster, const CSphStrin
 	tAddLocal.m_sIndex = sIndex;
 	tAddLocal.m_eIndex = eType;
 	tAddLocal.m_bSendFilesSuccess = bSendOk;
+	tAddLocal.m_iShardLayoutVersion = iShardLayoutVersion;
+	tAddLocal.m_uJoinId = uJoinId;
 
 	VecRefPtrs_t<AgentConn_t*> dNodes;
 	dNodes.Resize ( dActivateIndexes.GetLength() );
@@ -76,7 +90,7 @@ static bool ActivateIndexOnRemotes ( const CSphString& sCluster, const CSphStrin
 	auto fnOnSuccess = [&tProgress]( const AgentConn_t * ) { tProgress.AddComplete ( 1 ); };
 
 	ClusterIndexAddLocal_c tReq;
-	if ( !PerformRemoteTasksWrap ( dNodes, tReq, tReq, true, fnOnSuccess ) )
+	if ( !PerformRemoteTasksWrap ( dNodes, tReq, tReq, true, fnOnSuccess ) || !CheckUpToDate<ClusterIndexAddLocal_c> ( dNodes ) )
 		return false;
 
 	sphLogDebugRpl ( "remote table '%s' %s", sIndex.cstr(), ( bSendOk ? "added" : "rolled-back" ) );
@@ -139,15 +153,48 @@ bool SyncSrc_t::CalculateFilesSignatures ( SstProgress_i & tProgress )
 	return true;
 }
 
+// how often a transfer looks whether a backup has released the table
+static constexpr int BACKUP_POLL_MS = 100;
+
+// locks the table files for the transfer. The joiner never gets rows which they miss, so such a lock is refused
+static bool LockAllRows ( const CSphString & sIndex, const cServedIndexRefPtr_c & pServedIndex, StrVec_t & dIndexFiles )
+{
+	// no table lock while waiting: the backup takes it to finish
+	auto * pRt = static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pServedIndex ) );
+	while ( true )
+	{
+		const bool bWasInBackup = IsTableInBackup ( sIndex );
+		const FileLock_t tLock = pRt->LockFileState ( dIndexFiles );
+		// nothing was locked: EnableSave() here would release the freeze of RENAME
+		if ( !tLock.m_bLocked )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
+		if ( tLock.m_bFilesCurrent )
+			return true;
+
+		pRt->EnableSave();
+		// the files of a table locked by a backup become current again; a lock of the user stays until UNFREEZE
+		if ( !bWasInBackup && !IsTableInBackup ( sIndex ) )
+			return TlsMsg::Err ( "table '%s' is frozen and was written to since, its files miss the latest rows: run UNFREEZE %s", sIndex.cstr(), sIndex.cstr() );
+
+		if ( sphInterrupted() )
+			return TlsMsg::Err ( "daemon shutdown" );
+
+		dIndexFiles.Reset();
+		Threads::Coro::SleepMsec ( BACKUP_POLL_MS );
+	}
+}
+
 // send local index to remote nodes via API
-bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sIndex, const CSphString & sUser, const VecTraits_T<AgentDesc_t>& dDesc, const cServedIndexRefPtr_c& pServedIndex, SstProgress_i & tProgress )
+bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sIndex, const CSphString & sUser, const VecTraits_T<AgentDesc_t>& dDesc, const cServedIndexRefPtr_c& pServedIndex, uint64_t uJoinId, SstProgress_i & tProgress )
 {
 	assert ( !dDesc.IsEmpty ());
 
 	StrVec_t dIndexFiles;
+	if ( !LockAllRows ( sIndex, pServedIndex, dIndexFiles ) )
+		return false;
+
 	IndexSaveGuard_c tIndexSaveGuard ( pServedIndex );
 	RIdx_T<RtIndex_i*> pIndex { pServedIndex };
-	pIndex->LockFileState ( dIndexFiles );
 
 	CSphString sIndexPath = pServedIndex->m_sIndexPath;
 	IndexType_e eType = pServedIndex->m_eType;
@@ -171,6 +218,7 @@ bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sInde
 	tRequest.m_sIndex = sIndex;
 	tRequest.m_pChunks = &tSigSrc;
 	tRequest.m_sIndexFileName = GetBaseName ( sIndexPath );
+	tRequest.m_uJoinId = uJoinId;
 	tProgress.SetDonor4Joiner ( tSigSrc.m_dIndexFiles.GetLength(), tRequest.m_tProgressCtx );
 
 	// on shutdown a request to the agents never completes
@@ -182,7 +230,7 @@ bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sInde
 	auto bOk = SendClusterFileReserve ( dNodes );
 
 	sphLogDebugRpl ( "reserved table '%s' - %s", sIndex.cstr(), ( bOk ? "ok" : "failed" ) );
-	if ( !bOk )
+	if ( !bOk || !CheckUpToDate<ClusterFileReserve_c> ( dNodes ) )
 		return false;
 
 	PrepareSendStage( tSigSrc, dNodes, tProgress );
@@ -240,7 +288,7 @@ bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sInde
 
 	bool bSendOk = true;
 	if ( !dSendStates.IsEmpty() )
-		bSendOk = RemoteClusterFileSend ( tSigSrc, dSendStates, sCluster, sIndex, DoubleStringKey ( sCluster, sIndex ), sUser, tProgress );
+		bSendOk = RemoteClusterFileSend ( tSigSrc, dSendStates, sCluster, sIndex, WriterKey ( sCluster, sIndex, uJoinId ), sUser, tProgress );
 
 	// allow index local write operations passed without replicator
 	tIndexSaveGuard.EnableSave ();
@@ -251,6 +299,7 @@ bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sInde
 		RecvStateCleanupRequest_t tCleanup;
 		tCleanup.m_sCluster = sCluster;
 		tCleanup.m_sIndex = sIndex;
+		tCleanup.m_uJoinId = uJoinId;
 
 		VecAgentDesc_t dCleanupDesc;
 		dCleanupDesc.Reserve ( dActivateIndexes.GetLength() );
@@ -266,7 +315,7 @@ bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sInde
 		return bCleanupOk;
 	}
 
-	bool bActivateOk = ActivateIndexOnRemotes ( sCluster, sIndex, sUser, eType, bSendOk, dActivateIndexes, tProgress ) && bSendOk;
+	bool bActivateOk = ActivateIndexOnRemotes ( sCluster, sIndex, sUser, eType, pServedIndex->m_iShardLayoutVersion, uJoinId, bSendOk, dActivateIndexes, tProgress ) && bSendOk;
 	return bActivateOk && bSendOk;
 }
 
@@ -314,6 +363,9 @@ bool ReplicateDistIndexToNodes ( const CSphString & sCluster, const CSphString &
 		TlsMsg::Err() << "unknown or wrong type of table '" << sIndex << "'";
 		return false;
 	}
+
+	if ( const ShardIndex_c * pShard = AsShard ( pDist.Ptr() ) )
+		return SendShardedTable ( sCluster, sIndex, *pShard, sUser, dDesc );
 
 	ClusterSendDistIndex_c tReq;
 	DistIndexSendRequest_t tSend ( *pDist, sCluster, sIndex );

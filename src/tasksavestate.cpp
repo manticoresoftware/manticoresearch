@@ -86,6 +86,11 @@ void ServeUserVars ()
 /////////////////////////////////////////////////////////////////////////////
 static CSphString g_sSphinxqlState;
 
+const CSphString & GetSphinxqlStatePath()
+{
+	return g_sSphinxqlState;
+}
+
 /// process a single line from sphinxql state/startup script
 static bool SphinxqlStateLine ( CSphVector<char>& dLine, CSphString* sError )
 {

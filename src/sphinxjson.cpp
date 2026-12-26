@@ -13,6 +13,7 @@
 #include "sphinxjson.h"
 #include "sphinxint.h"
 #include "conversion.h"
+#include <cmath>
 #include "json/cJSON.h"
 
 #if _WIN32
@@ -933,6 +934,10 @@ bool sphJsonParse ( CSphVector<BYTE> & dData, char * sData, bool bAutoconv, bool
 
 bool sphJsonParse ( CSphVector<BYTE> &dData, char * sData, bool bAutoconv, bool bToLowercase, bool bCheckSize, StringBuilder_c &sMsg )
 {
+	char dEmpty[] = { 0, 0 };
+	if ( !*sData )
+		sData = dEmpty; // an empty CSphString is one zero only
+
 	auto iLen = (int) strlen ( sData );
 	if ( sData[iLen+1]!=0 )
 	{
@@ -1237,7 +1242,7 @@ static const BYTE * JsonFormatStr ( JsonEscapedBuilder &sOut, const BYTE * p, bo
 	return p+iLen;
 }
 
-void sphJsonFormat ( JsonEscapedBuilder & sOut, const BYTE * pData )
+void sphJsonFormat ( JsonEscapedBuilder & sOut, const BYTE * pData, bool bExactDoubles )
 {
 	if ( !pData )
 		return;
@@ -1247,7 +1252,33 @@ void sphJsonFormat ( JsonEscapedBuilder & sOut, const BYTE * pData )
 	if ( eType==JSON_EOF )
 		sOut << "{}";
 	else
-		sphJsonFieldFormat ( sOut, pData, eType );
+		sphJsonFieldFormat ( sOut, pData, eType, true, bExactDoubles );
+}
+
+int sphPrintShortest ( char * sBuf, int iBufSize, double fVal, bool bFloat )
+{
+	// no more digits tell any two values apart
+	const int iMaxDigits = bFloat ? 9 : 17;
+	int iDigits = 1;
+	int iLen = snprintf ( sBuf, iBufSize, "%.*g", iDigits, fVal );
+	while ( iDigits<iMaxDigits && ( bFloat ? strtof ( sBuf, nullptr )!=(float)fVal : strtod ( sBuf, nullptr )!=fVal ) )
+		iLen = snprintf ( sBuf, iBufSize, "%.*g", ++iDigits, fVal );
+
+	const double fAbs = std::fabs ( fVal );
+	if ( !strchr ( sBuf, 'e' ) || fAbs<1e-7 || fAbs>=1e21 )
+		return iLen;
+
+	const int iDecimals = Max ( 0, iDigits-1-(int)std::floor ( std::log10 ( fAbs ) ) );
+	return snprintf ( sBuf, iBufSize, "%.*f", iDecimals, fVal );
+}
+
+// a number with all of its digits stays a double when read again
+static int PrintExactDouble ( char * sBuf, int iBufSize, double fVal )
+{
+	int iLen = sphPrintShortest ( sBuf, iBufSize, fVal, false );
+	if ( !strpbrk ( sBuf, ".en" ) && iLen+2<iBufSize )
+		iLen += snprintf ( sBuf+iLen, iBufSize-iLen, ".0" );
+	return iLen;
 }
 
 static int PrintDouble ( char * sBuf, int iBufSize, double fVal )
@@ -1259,7 +1290,7 @@ static int PrintDouble ( char * sBuf, int iBufSize, double fVal )
 	return iLen;
 }
 
-const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData, ESphJsonType eType, bool bQuoteString )
+const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData, ESphJsonType eType, bool bQuoteString, bool bExactDoubles )
 {
 	const BYTE iLenDouble = 32;
 	char sDouble[iLenDouble];
@@ -1279,7 +1310,7 @@ const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData,
 		case JSON_DOUBLE:
 		{
 			double fVal = sphQW2D ( sphJsonLoadBigint ( &p ) );
-			auto iLen = PrintDouble ( sDouble, iLenDouble, fVal );
+			auto iLen = ( bExactDoubles ? PrintExactDouble : PrintDouble ) ( sDouble, iLenDouble, fVal );
 			sOut.AppendChunk ( {sDouble, iLen} );
 			break;
 		}
@@ -1316,7 +1347,7 @@ const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData,
 				for ( int i = sphJsonUnpackInt ( &p ); i>0; --i )
 				{
 					double fVal = sphQW2D ( sphJsonLoadBigint ( &p ) );
-					auto iLen = PrintDouble ( sDouble, iLenDouble, fVal );
+					auto iLen = ( bExactDoubles ? PrintExactDouble : PrintDouble ) ( sDouble, iLenDouble, fVal );
 					sOut.AppendChunk ( {sDouble, iLen} );
 				}
 				break;
@@ -1328,7 +1359,7 @@ const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData,
 				for ( int i = sphJsonUnpackInt ( &p ); i>0; --i )
 				{
 					auto eNode = ( ESphJsonType ) *p++;
-					p = sphJsonFieldFormat ( sOut, p, eNode, true );
+					p = sphJsonFieldFormat ( sOut, p, eNode, true, bExactDoubles );
 				}
 				break;
 			}
@@ -1347,7 +1378,7 @@ const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData,
 						break;
 					p = JsonFormatStr ( sOut, p );
 					sOut.RawC (':');
-					p = sphJsonFieldFormat ( sOut, p, eNode, true );
+					p = sphJsonFieldFormat ( sOut, p, eNode, true, bExactDoubles );
 				}
 				sOut.FinishBlock (false);
 				break;

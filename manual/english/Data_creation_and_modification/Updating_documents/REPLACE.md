@@ -26,9 +26,11 @@ REPLACE INTO table
     SET field1=value1[, ..., fieldN=valueN]
     WHERE id = <id>
 ```
-Note, you can filter only by id in this mode.
+Note, you can filter only by id in this mode. All full-text fields of the table must be `stored`, because the values of the other columns are read from the document and written back. If there is no document with this id, it is created with the listed columns. A value of another type is converted to the type of its column: a number to a string, a string such as `'12'` to a number. A value which can't be converted, such as `'abc'` for a number, is an error, and so is a number which does not fit a whole-number column. A fraction is cut in a whole-number column, as by `INSERT`. A float column takes any number as the nearest float, unless it is too large for a float. A bool takes any number (zero is false, all others are true), `true` or `false`. Two partial replaces of one document run one after another on one node; this does not cover writes on other cluster nodes, or a full `REPLACE`, an `UPDATE` or a `DELETE` at the same time: such a change can be overwritten.
 
-> NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+A partial replace is not part of a transaction: after `BEGIN` or with `autocommit = 0` it still takes effect at once, and `COMMIT` and `ROLLBACK` do not change it. It does not see the changes which wait for their `COMMIT`.
+
+If the statement sets a column that an [auto-embedding](Searching/KNN.md#Auto-Embeddings-%28Recommended%29) is computed from and does not set the embedding itself, the embedding is computed again. Otherwise the stored vector is kept and the model is not called.
 
 **To replace from a SELECT:**
 ```sql
@@ -39,7 +41,7 @@ REPLACE INTO table
 REPLACE INTO table (column1, column2, column3)
     SELECT ... FROM source
 ```
-> NOTE: This syntax requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+The selected rows are copied in batches of 1000. Without `LIMIT` all matching rows are copied, not only the first 20. The columns of the result are written in the order of the column list, or in the order of the target table. A bare `SELECT *` without a column list matches the columns by name. With `SELECT *` a column can't change its type, except that an integer can widen. With listed columns, values are converted to the types of the target columns, including values from inside a JSON column (`j.name`). A float column takes the nearest float, which is not an error. A conversion which would lose data is an error: a fraction into an integer, a number which does not fit, or a string which is not a number. An empty string becomes 0. The source and the target must be different tables: a distributed or sharded table and its local members count as the same table. A source which reaches the target only through a remote agent cannot be detected and is not supported. The option `max_query_time` is not supported, as it would copy only a part of the rows. Also, the statement cannot be used inside a transaction. With `autocommit = 0` it works as long as no other change waits for its `COMMIT`. Each batch is committed on its own, so rows of earlier batches stay if a later one fails (for example, when an agent of a distributed source does not answer), and writes to the source during the copy may or may not be included.
 
 Read more about `UPDATE` vs. partial `REPLACE` [here](../../Data_creation_and_modification/Updating_documents/REPLACE_vs_UPDATE.md#UPDATE-vs-partial-REPLACE).
 
@@ -71,19 +73,19 @@ See the examples for more details.
     "<fieldN>": <valueN>
   }
   ```
-  > NOTE: Elasticsearch-like replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+  This URL only adds a document: it returns an error if the id already exists.
 * Partial replace:
   ```
   POST /<{table | cluster:table}>/_update/<id>
   {
-    "<field1>": <value1>,
-    ...
-    "<fieldN>": <valueN>
+    "doc": {
+      "<field1>": <value1>,
+      ...
+      "<fieldN>": <valueN>
+    }
   }
   ```
   The `<table name>` can either be just the table name or in the format `cluster:table`. This allows for updates across a specific cluster if needed.
-
-  > NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
 
 See the examples for more details.
 
@@ -143,7 +145,11 @@ REPLACE INTO products_c (id, title, category_id)
 <!-- response REPLACE ... SELECT -->
 
 ```sql
-Query OK, 3 rows affected (0.00 sec)
++-------+---------+------------+------------------+--------------------+
+| total | batches | batch_size | duration_seconds | records_per_second |
++-------+---------+------------+------------------+--------------------+
+|     3 |       1 |       1000 | 0.004            | 750.00             |
++-------+---------+------------+------------------+--------------------+
 ```
 
 <!-- intro -->
@@ -183,8 +189,6 @@ POST /replace
 ##### Elasticsearch-like
 
 <!-- request Elasticsearch-like -->
-
-> NOTE: Elasticsearch-like replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
 
 ```json
 PUT /products/_doc/2
@@ -238,8 +242,6 @@ POST /products/_doc/3
 
 <!-- request Elasticsearch-like partial -->
 
-> NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 ```json
 POST /products/_update/55
 {
@@ -253,7 +255,7 @@ POST /products/_update/55
 <!-- response Elasticsearch-like partial -->
 ```json
 {
-"table":"products",
+"_index":"products",
 "updated":1
 }
 ```
@@ -276,7 +278,7 @@ POST /cluster_name:products/_update/55
 <!-- response Elasticsearch-like partial in cluster -->
 ```json
 {
-"table":"products",
+"_index":"products",
 "updated":1
 }
 ```

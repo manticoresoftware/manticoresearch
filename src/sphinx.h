@@ -368,6 +368,7 @@ struct CommonFilterSettings_t
 	bool				m_bOpenRight = false;
 	bool				m_bExclude = false;		///< whether this is "include" or "exclude" filter (default is "include")
 	EStrCmpDir			m_eStrCmpDir = EStrCmpDir::EQ;		///< string comparison direction
+	bool				m_bNumberStrings = true;	///< whether strings compare with numeric attributes as numbers; not for JSON requests
 };
 
 
@@ -562,6 +563,7 @@ struct KnnSearchSettings_t
 	float			m_fOversampling = 3.0f;	///< KNN oversampling
 	knn::HNSWTerminationPolicy_e m_eTerminationPolicy = knn::HNSWTerminationPolicy_e::QUANTILE;  ///< HNSW termination policy
 	CSphVector<float> m_dVec;				///< KNN anchor vector
+	std::optional<DocID_t>	m_tDocId;	///< take the anchor vector from this document; resolved by the coordinator
 	std::optional<CSphString> m_sEmbStr;	///< string to generate embeddings from
 	CSphString		m_sAlias;				///< user-assigned alias for fusion_weights referencing
 
@@ -581,6 +583,22 @@ struct HybridSearchSettings_t
 	int			m_iWindowSize = 0;				///< how many results each sub-query retrieves before fusion (0 = auto)
 	CSphString	m_sMatchAlias;					///< alias for MATCH() in fusion_weights (SQL: MATCH(...) AS alias)
 	CSphVector<NamedWeight_t> m_dNamedWeights;	///< alias to weight from fusion_weights option
+};
+
+/// OPTION fuzzy and the options which refine it; the coordinator expands the query, agents never see them
+struct FuzzySettings_t
+{
+	bool			m_bRequested = false;		///< the fuzzy option was given, with any value
+	bool			m_bEnabled = false;
+	int				m_iDistance = 2;
+	bool			m_bPreserve = false;		///< keep words which the dictionary does not know
+	bool			m_bForceBigrams = false;
+	float			m_fQuorum = 0.0f;
+	StrVec_t		m_dLayouts;					///< keyboard layouts to try
+	CSphString		m_sDependentOption;			///< a refining option as given, which is unknown without fuzzy
+	Str_t			m_sStatement {};			///< the client's SQL statement, for the query log; points into the request, valid while it runs
+	CSphString		m_sClientQuery;				///< the full-text query before expansion, for the query log
+	CSphString		m_sClientJoinQuery;			///< the same for the joined table
 };
 
 /// search query
@@ -605,6 +623,7 @@ struct CSphQuery
 	int64_t			m_iRandSeed = -1;	///< random seed for ORDER BY RAND(), -1 means do not set
 	int				m_iMaxMatches = DEFAULT_MAX_MATCHES;	///< max matches to retrieve, default is 1000. more matches use more memory and CPU time to hold and sort them
 	bool			m_bExplicitMaxMatches = false; ///< did we specify the max_matches explicitly?
+	bool			m_bExplicitLimit = false;	///< did the SQL query have LIMIT?
 
 	CSphVector<KnnSearchSettings_t> m_dKnnSettings;
 	HybridSearchSettings_t m_tHybridSettings;
@@ -628,6 +647,7 @@ struct CSphQuery
 	QueryOption_e	m_eExpandKeywords = QUERY_OPT_DEFAULT;	///< control automatic query-time keyword expansion
 	int				m_iExpansionLimit = DEFAULT_QUERY_EXPANSION_LIMIT;	///< whether to limit wildcard expansion, default use index settings
 	CSphString		m_sExpandBlended;			///< control blend_chars expansion during search tokenization
+	FuzzySettings_t	m_tFuzzy;
 
 	bool			m_bAccurateAggregation = false;			///< setting via options
 	bool			m_bExplicitAccurateAggregation = false; ///< whether anything was set via options
@@ -704,11 +724,13 @@ struct CSphQuery
 	bool						m_bAgent = false;	///< agent mode (may need extra cols on output)
 
 	CSphString		m_sQueryTokenFilterLib;		///< token filter library name
+	CSphString		m_sContainsField;			///< full-text field of WHERE CONTAINS(), checked even when there is nothing to search
 	CSphString		m_sQueryTokenFilterName;	///< token filter name
 	CSphString		m_sQueryTokenFilterOpts;	///< token filter options
 
 	bool			m_bFacet = false;			///< whether this a facet query
 	bool			m_bFacetHead = false;
+	bool			m_bExactGroups = false;	///< nested aggregations need every group of every part
 	QueryRole_e		m_eQueryRole = QueryRole_e::NONE;	///< serialized physical-query role
 	FacetFilterTrait_t m_tFacetFilter;
 	int				m_iFacetResultOffset = -1;	///< internal deferred facet paging: restore requested offset after zero-bucket merge/order
@@ -823,7 +845,6 @@ public:
 	void					AddRealQueryTimeUs ( int64_t tmUs ) noexcept { SetRealQueryTimeUs ( GetRealQueryTimeUs() + ClampTimeUs ( tmUs ) ); }
 
 	void					SetQueryTimeMs ( int iMs ) noexcept { SetQueryTimeUs ( ToUs ( iMs ) ); }
-	void					SetRealQueryTimeMs ( int iMs ) noexcept { SetRealQueryTimeUs ( ToUs ( iMs ) ); }
 	void					AddQueryTimeMs ( int iMs ) noexcept { AddQueryTimeUs ( ToUs ( iMs ) ); }
 	void					AddRealQueryTimeMs ( int iMs ) noexcept { AddRealQueryTimeUs ( ToUs ( iMs ) ); }
 
@@ -901,6 +922,7 @@ struct CSphAttrUpdate
 	bool							m_bStrict = false;				///< whether to check for incompatible types first, or just ignore them
 	bool							m_bReusable = true;				///< whether update is standalone and never rewritten, or need deep-copy
 	bool							m_bRebuildEmbeddings = false;	///< internal: allow updating KNN-indexed float_vector during rebuild/backfill
+	bool							m_bGivenUp = false;				///< set when the daemon stops before the update ends: it failed here only, not on every node
 
 	inline int GetRowOffset (int i) const
 	{

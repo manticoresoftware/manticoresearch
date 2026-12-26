@@ -113,7 +113,8 @@ void ApiReplyStream_c::Run ( SharedPtr_t<State_t> pState )
 			sphLogDebugv ( "remote reply heartbeat sent, version=%u, interval=%u ms", (unsigned)pState->m_uReplyVersion, (unsigned)pState->m_uIntervalMs );
 		}
 
-		if ( fnStopRequested () )
+		// after SIGTERM a sleep returns at once, and the loop would send without a pause
+		if ( fnStopRequested () || sphInterrupted () )
 			break;
 		Threads::Coro::SleepMsec ( int ( pState->m_uIntervalMs ) );
 	}

@@ -121,6 +121,12 @@ static bool RunEmbeddingPopulateLoop ( const CSphRefcountedPtr<const ServedIndex
 	// init state \ save RAM segments into diskc chunk \ reserve spb files at all disk chunks
 	{
 		WIdx_c pRt { pServed };
+		if ( !IsStillServed ( pRt->GetName(), pServed ) )
+		{
+			sError = "unknown local table in ALTER request";
+			return false;
+		}
+
 		if ( !pRt->InitUpdateEmbeddingState ( sAttr, eMode, tState, sError ) )
 			return false;
 
@@ -192,19 +198,25 @@ bool HandleAlterAddColumn ( const SqlStmt_t & tStmt, const CSphRefcountedPtr<con
 		return false;
 	}
 
-	if ( IsModelBackedEmbedding ( tStmt ) )
 	{
-		AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sError, false );
-		if ( !sError.IsEmpty() )
+		WIdx_c pRt { pServed };
+		if ( !IsStillServed ( pRt->GetName(), pServed ) )
+		{
+			sError = "unknown local table in ALTER request";
 			return false;
-
-		CSphString sAttrLower = tStmt.m_sAlterAttr;
-		sAttrLower.ToLower();
-		return RunEmbeddingPopulateLoop ( pServed, sAttrLower, EmbeddingPopulate_e::Empty, sWarning, sError );
+		}
+		AddAttrToIndex ( tStmt, pRt, sError, false );
 	}
 
-	AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sError, false );
-	return sError.IsEmpty();
+	if ( !sError.IsEmpty() )
+		return false;
+
+	if ( !IsModelBackedEmbedding ( tStmt ) )
+		return true;
+
+	CSphString sAttrLower = tStmt.m_sAlterAttr;
+	sAttrLower.ToLower();
+	return RunEmbeddingPopulateLoop ( pServed, sAttrLower, EmbeddingPopulate_e::Empty, sWarning, sError );
 }
 
 bool HandleAlterRebuildEmbeddings ( const CSphString & sAttr, const CSphRefcountedPtr<const ServedIndex_c> & pServed, CSphString & sWarning, CSphString & sError )

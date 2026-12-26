@@ -21,6 +21,7 @@
 %token	TOK_IDENT "identifier"
 %token	TOK_OFF
 %token	TOK_ON
+%token	TOK_OPTIONS
 %token	TOK_QUOTED_STRING "string"
 %token	TOK_DOT_NUMBER ".number"
 
@@ -31,16 +32,24 @@
 %token	TOK_BACKTICKED_SUBKEY
 %token	TOK_BAD_NUMERIC
 %token	TOK_CACHE
+%token	TOK_CALL
+%token	TOK_CHAT
+%token	TOK_CHAT_BARE "value"
 %token	TOK_CLUSTER
 %token	TOK_COMMITTED
 %token	TOK_COMPRESS
+%token	TOK_CREATE
 %token	TOK_DELETE
+%token	TOK_DESC
+%token	TOK_DESCRIBE
 %token	TOK_DROP
+%token	TOK_EXISTS
 %token	TOK_EXIT
 %token	TOK_FLUSH
 %token	TOK_FREEZE
 %token	TOK_GLOBAL
 %token	TOK_HOSTNAMES
+%token	TOK_IF
 %token	TOK_INDEX "index"
 %token	TOK_INDEXES "indexes"
 %token	TOK_ISOLATION
@@ -48,6 +57,9 @@
 %token	TOK_LEVEL
 %token	TOK_LIKE
 %token	TOK_LOGS
+%token	TOK_MODEL
+%token	TOK_MODELS
+%token	TOK_ONLY
 %token	TOK_OPTION
 %token	TOK_QUERY
 %token	TOK_RAMCHUNK
@@ -58,6 +70,7 @@
 %token	TOK_SERIALIZABLE
 %token	TOK_SESSION
 %token	TOK_SET
+%token	TOK_SHOW
 %token	TOK_SYSVAR "@@sysvar"
 %token	TOK_TABLE "table"
 %token	TOK_TABLES "tables"
@@ -68,6 +81,7 @@
 %token	TOK_USERVAR "@uservar"
 %token	TOK_WAIT
 %token	TOK_WITH
+%token	TOK_WRITE
 %token  TOK_FROM
 %token  TOK_PLUGINS
 %token  TOK_PURGE
@@ -75,6 +89,7 @@
 %token  TOK_SONAME
 %token  TOK_TRUNCATE
 %token	TOK_SYSTEM_DOT "system."
+%token	TOK_MANTICORE_DOT "manticore."
 
 
 %{
@@ -113,22 +128,29 @@ statement:
   	| kill_connid
 	| reload_auth
 	| purge
+	| create_chat_model opt_chat_semicolon
+	| show_chat_models opt_chat_semicolon
+	| describe_chat_model opt_chat_semicolon
+	| drop_chat_model opt_chat_semicolon
+	| call_chat opt_chat_semicolon
 	;
 
 //////////////////////////////////////////////////////////////////////////
 
 ident_no_option:
-	TOK_ATTACH | TOK_ATTRIBUTES | TOK_BACKUP | TOK_CLUSTER | TOK_COMMITTED | TOK_COMPRESS | TOK_FLUSH | TOK_FREEZE | TOK_GLOBAL
+	TOK_ATTACH | TOK_ATTRIBUTES | TOK_BACKUP | TOK_CALL | TOK_CLUSTER | TOK_COMMITTED | TOK_COMPRESS | TOK_FLUSH | TOK_FREEZE | TOK_GLOBAL
 	| TOK_HOSTNAMES | TOK_INDEX | TOK_INDEXES | TOK_ISOLATION | TOK_KILL | TOK_LEVEL | TOK_LIKE | TOK_LOGS | TOK_OFF
 	| TOK_ON | TOK_QUERY | TOK_RAMCHUNK | TOK_READ | TOK_RECONFIGURE | TOK_REPEATABLE | TOK_DELETE | TOK_EXIT
 	| TOK_RTINDEX | TOK_SERIALIZABLE | TOK_SESSION | TOK_SET | TOK_TABLE | TOK_TABLES | TOK_TO
 	| TOK_UNCOMMITTED | TOK_UNFREEZE | TOK_WAIT | TOK_WITH | TOK_FROM | TOK_PLUGINS | TOK_RELOAD | TOK_SONAME
-	| TOK_TRUNCATE | TOK_PURGE | TOK_IDENT
+	| TOK_TRUNCATE | TOK_PURGE | TOK_ONLY | TOK_WRITE | TOK_IDENT
+	| TOK_CHAT | TOK_CREATE | TOK_DESC | TOK_DESCRIBE | TOK_EXISTS | TOK_IF | TOK_MODEL | TOK_MODELS | TOK_SHOW
 	;
 
 ident:
 	ident_no_option
 	| TOK_OPTION
+	| TOK_OPTIONS
 	;
 
 ident_all:
@@ -163,8 +185,13 @@ indexes_or_tables:
 	| TOK_TABLES
 	;
 
-index_id:
+user_table_name:
 	ident_all
+	| TOK_MANTICORE_DOT ident_all	{ $$ = $2; }
+	;
+
+index_id:
+	user_table_name
 	| TOK_SYSTEM_DOT ident_all
 		{
 			TRACK_BOUNDS ( $$, $1, $2 );
@@ -191,23 +218,21 @@ only_one_index:
 list_of_indexes:
 	one_index ',' one_index
 		{
-    		TRACK_BOUNDS ( $$, $1, $3 );
-    	}
+			pParser->AddIndex ( $1 );
+			pParser->AddIndex ( $3 );
+		}
 	| list_of_indexes ',' one_index
 		{
-			TRACK_BOUNDS ( $$, $1, $3 );
+			pParser->AddIndex ( $3 );
 		}
 	;
 
 one_or_more_indexes:
 	one_index
 		{
-			pParser->ToString (pParser->m_pStmt->m_sIndex, $1);
+			pParser->AddIndex ( $1 );
 		}
 	| list_of_indexes
-		{
-			pParser->ToString (pParser->m_pStmt->m_sIndex, $1);
-        }
 	;
 
 
@@ -308,10 +333,21 @@ global_or_session:
 	;
 
 set_transaction:
-	TOK_SET global_or_session TOK_TRANSACTION TOK_ISOLATION TOK_LEVEL isolation_level
+	TOK_SET global_or_session TOK_TRANSACTION transaction_modes
 		{
 			pParser->m_pStmt->m_eStmt = STMT_DUMMY;
 		}
+	;
+
+transaction_modes:
+	transaction_mode
+	| transaction_modes ',' transaction_mode
+	;
+
+transaction_mode:
+	TOK_ISOLATION TOK_LEVEL isolation_level
+	| TOK_READ TOK_ONLY
+	| TOK_READ TOK_WRITE
 	;
 
 isolation_level:
@@ -328,6 +364,7 @@ truncate:
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_TRUNCATE_RTINDEX;
+			pParser->SetListPosition ( $3 );
 		}
 	;
 
@@ -362,7 +399,7 @@ opt_with_reconfigure:
 ////////////////////////////////////////////////////////////
 
 attach_index:
-	TOK_ATTACH index_or_table ident_all TOK_TO rtindex index_id opt_with_truncate
+	TOK_ATTACH index_or_table user_table_name TOK_TO rtindex index_id opt_with_truncate
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_ATTACH_INDEX;
@@ -395,6 +432,7 @@ flush_ramchunk:
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_FLUSH_RAMCHUNK;
 			pParser->ToString ( tStmt.m_sIndex, $3 );
+			pParser->SetListPosition ( $3 );
 		}
 	;
 
@@ -431,39 +469,39 @@ drop_cache:
 	;
 
 backup:
-	TOK_BACKUP
+	TOK_BACKUP TOK_TO backup_target
+	| TOK_BACKUP index_or_table one_or_more_indexes TOK_TO backup_target
+	| TOK_BACKUP indexes_or_tables one_or_more_indexes TOK_TO backup_target
+	;
+
+backup_target:
+	backup_path opt_backup_options
 		{
 			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
-		}
-	| TOK_BACKUP TOK_TO backup_tail_opt
-		{
-			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
-		}
-	| TOK_BACKUP index_or_table one_or_more_indexes TOK_TO backup_tail_opt
-		{
-			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
-		}
-	| TOK_BACKUP indexes_or_tables one_or_more_indexes TOK_TO backup_tail_opt
-		{
-			pParser->m_pStmt->m_eStmt = STMT_BACKUP;
+			pParser->ToString ( pParser->m_pStmt->m_sStringParam, $1 );
 		}
 	;
 
-backup_tail_opt:
-	// empty
-	| backup_tail
+backup_path:
+	TOK_QUOTED_STRING
+	| unquoted_path
 	;
 
-backup_tail:
-	backup_tail_token
-	| backup_tail backup_tail_token
+unquoted_path:
+	unquoted_path_token
+	| unquoted_path unquoted_path_token
+		{
+			TRACK_BOUNDS ( $$, $1, $2 );
+		}
 	;
 
-backup_tail_token:
-	ident_all
+// OPTION and OPTIONS are not here: they end the path
+unquoted_path_token:
+	ident_no_option
+	| TOK_TRANSACTION
 	| TOK_AUTH
 	| TOK_CACHE
-	| TOK_QUOTED_STRING
+	| TOK_DROP
 	| TOK_CONST_INT
 	| TOK_CONST_FLOAT
 	| TOK_DOT_NUMBER
@@ -472,6 +510,7 @@ backup_tail_token:
 	| TOK_BACKTICKED_SUBKEY
 	| TOK_BAD_NUMERIC
 	| TOK_SYSTEM_DOT
+	| TOK_MANTICORE_DOT
 	| '='
 	| ','
 	| '/'
@@ -481,6 +520,38 @@ backup_tail_token:
 	| '-'
 	| '+'
 	| '*'
+	;
+
+opt_backup_options:
+	// empty
+	| backup_options_keyword backup_option_list
+	;
+
+backup_options_keyword:
+	TOK_OPTION
+	| TOK_OPTIONS
+	;
+
+backup_option_list:
+	backup_option
+	| backup_option_list ',' backup_option
+	;
+
+backup_option_value:
+	ident
+	| TOK_CONST_INT
+	;
+
+backup_option:
+	ident_no_option '=' backup_option_value
+		{
+			CSphString sError;
+			if ( !pParser->SetBackupOption ( $1, $3, sError ) )
+			{
+				yyerror ( pParser, sError.cstr() );
+				YYERROR;
+			}
+		}
 	;
 
 //////////////////////////////////////////////////////////////////////////
@@ -505,7 +576,7 @@ opt_reload_index_from:
 	;
 
 reload_index:
-	TOK_RELOAD index_or_table ident_all
+	TOK_RELOAD index_or_table user_table_name
 		{
 			pParser->m_pStmt->m_eStmt = STMT_RELOAD_INDEX;
 			pParser->ToString ( pParser->m_pStmt->m_sIndex, $3);
@@ -593,6 +664,127 @@ option_item:
 		{
 			if ( !pParser->AddOption ( $1, $3 ) )
 				YYERROR;
+		}
+	;
+
+//////////////////////////////////////////////////////////////////////////
+
+create_chat_model:
+	TOK_CREATE chat_model_keywords chat_model_name '(' chat_options ')'
+		{
+			pParser->m_pStmt->m_eStmt = STMT_CREATE_CHAT_MODEL;
+		}
+	;
+
+show_chat_models:
+	TOK_SHOW TOK_CHAT TOK_MODELS
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_CHAT_MODELS;
+		}
+	;
+
+describe_chat_model:
+	describe_tok chat_model_keywords chat_model_name
+		{
+			pParser->m_pStmt->m_eStmt = STMT_DESCRIBE_CHAT_MODEL;
+		}
+	;
+
+drop_chat_model:
+	TOK_DROP chat_model_keywords chat_model_name
+		{
+			pParser->m_pStmt->m_eStmt = STMT_DROP_CHAT_MODEL;
+		}
+	// not an optional rule: 'if' is also a possible name
+	| TOK_DROP chat_model_keywords TOK_IF TOK_EXISTS chat_model_name
+		{
+			pParser->m_pStmt->m_eStmt = STMT_DROP_CHAT_MODEL;
+			pParser->m_pStmt->m_bIfExists = true;
+		}
+	;
+
+// reduced before the next token is read, so the lexer already knows that a chat statement follows
+chat_model_keywords:
+	TOK_CHAT TOK_MODEL		{ pParser->m_eChatValues = ChatValues_e::OPTIONS; }
+	;
+
+chat_call_keyword:
+	TOK_CHAT				{ pParser->StartChatCall(); }
+	;
+
+opt_chat_semicolon:
+	// empty
+	| ';'
+	;
+
+// the daemon's main parser takes CALL CHAT with plain strings, this one takes the other forms
+call_chat:
+	TOK_CALL chat_call_keyword '(' chat_arguments ')'
+		{
+			pParser->FinishChatCall();
+		}
+	;
+
+chat_arguments:
+	chat_argument
+	| chat_arguments ',' chat_argument
+	;
+
+chat_argument:
+	// empty
+		{
+			pParser->AddChatArgument ( nullptr );
+		}
+	| chat_value
+		{
+			pParser->AddChatArgument ( &$1 );
+		}
+	;
+
+chat_value:
+	TOK_QUOTED_STRING
+	| TOK_CHAT_BARE
+	;
+
+describe_tok:
+	TOK_DESCRIBE
+	| TOK_DESC
+	;
+
+// keywords which 'ident' doesn't list are names too
+chat_model_keyword_name:
+	ident_all
+	| TOK_AUTH
+	| TOK_CACHE
+	| TOK_DROP
+	;
+
+chat_model_name:
+	chat_model_keyword_name
+		{
+			pParser->ToString ( pParser->m_pStmt->m_sStringParam, $1 );
+		}
+	| TOK_QUOTED_STRING
+		{
+			pParser->m_pStmt->m_sStringParam = pParser->ToStringUnescape ( $1 );
+		}
+	;
+
+chat_options:
+	chat_option
+	| chat_options ',' chat_option
+	;
+
+// empty items make a trailing comma and '()' valid
+chat_option:
+	// empty
+	| ident_all '=' chat_value
+		{
+			pParser->AddChatOption ( $1, &$3 );
+		}
+	| ident_all '='
+		{
+			pParser->AddChatOption ( $1, nullptr );
 		}
 	;
 

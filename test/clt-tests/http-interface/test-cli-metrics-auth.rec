@@ -1,0 +1,42 @@
+––– comment –––
+Permissions of the native /metrics and /cli: /metrics needs what SHOW STATUS needs and lists only
+tables the user may read; a denied /cli statement returns 403.
+––– input –––
+export TELEMETRY=0; echo $TELEMETRY
+––– output –––
+0
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+export MYSQL_PWD=adminpass; mysql -uadmin -h0 -P9306 -e "create table a1(title text); create table a2(title text); create user 'sch' identified by 'schpass12'; create user 'rd' identified by 'rdpass123'; grant schema on * to 'sch'; grant read on 'a1' to 'sch'; grant read on * to 'rd'" > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' localhost:9308/metrics
+––– output –––
+401
+––– input –––
+curl -s -u admin:adminpass localhost:9308/metrics | grep -E '^manticore_(tables_count|table_files_count)'
+––– output –––
+manticore_tables_count 2
+manticore_table_files_count{table="a1"} #!/[0-9]+/!#
+manticore_table_files_count{table="a2"} #!/[0-9]+/!#
+––– input –––
+curl -s -u sch:schpass12 localhost:9308/metrics | grep -E '^manticore_(tables_count|table_files_count)'
+––– output –––
+manticore_tables_count 1
+manticore_table_files_count{table="a1"} #!/[0-9]+/!#
+––– input –––
+curl -s -w '\n%{http_code}\n' -u rd:rdpass123 localhost:9308/metrics
+––– output –––
+{"error":"Permission denied for user 'rd'"}
+403
+––– input –––
+curl -s -w '%{http_code}\n' -u sch:schpass12 localhost:9308/cli -d "select * from a2"
+––– output –––
+ERROR: Permission denied for user 'sch'
+403
+––– input –––
+curl -s -w '%{http_code}\n' -u rd:rdpass123 localhost:9308/cli -d "insert into a1 values(1,'x')"
+––– output –––
+ERROR: Permission denied for user 'rd'
+403

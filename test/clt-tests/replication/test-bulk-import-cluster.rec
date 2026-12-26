@@ -20,7 +20,7 @@ ok
 ––– comment –––
 A cluster of one node: nothing to deliver, the attach command runs on this node only
 ––– input –––
-export INSTANCE=1; mkdir -p /var/{run,lib,log}/manticore-1; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-1/searchd.log) && echo started
+export INSTANCE=1; mkdir -p /var/{run,lib,log}/manticore-1; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-1/searchd.log) && echo started
 ––– output –––
 started
 ––– input –––
@@ -36,7 +36,7 @@ count=3 last_committed=2 files_seqno=2 repl=0
 ––– comment –––
 Nodes 2 and 3 join by SST and get the table with the attached chunk and its files seqno
 ––– input –––
-for i in 2 3; do export INSTANCE=$i; mkdir -p /var/{run,lib,log}/manticore-$i; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; done; for i in 2 3; do timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-$i/searchd.log) && echo "node $i started"; done
+for i in 2 3; do export INSTANCE=$i; mkdir -p /var/{run,lib,log}/manticore-$i; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; done; for i in 2 3; do timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-$i/searchd.log) && echo "node $i started"; done
 ––– output –––
 node 2 started
 node 3 started

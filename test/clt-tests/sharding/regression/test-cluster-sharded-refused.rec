@@ -1,0 +1,127 @@
+––– comment –––
+A CREATE of a sharded table which one node refuses leaves nothing on the other nodes and touches nothing on the
+node which refused: its own table with the name of a shard or of the sharded table stays. The same CREATE works
+once the obstacle is gone
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+left() { for p in 1 2 3; do echo "node $p: $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables' | grep -c shard) sharded, shards: $(mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -o '[a-z_.0-9]*_s[0-9]*' | tr '\n' ' ')"; done; }
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P2306 -e "create table system.t_s1(id bigint); insert into system.t_s1(id) values (7),(8)"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='4' rf='2'" 2>&1 | grep -o "table 'system.t_s1' already exists" | head -1
+––– output –––
+table 'system.t_s1' already exists
+––– input –––
+left
+––– output –––
+node 1: 0 sharded, shards:
+node 2: 0 sharded, shards: system.t_s1
+node 3: 0 sharded, shards:
+––– input –––
+mysql --no-defaults -h0 -P2306 -N -B -e "select * from system.t_s1"; echo $?
+––– output –––
+7
+8
+0
+––– input –––
+mysql --no-defaults -h0 -P2306 -e "drop table system.t_s1 option force=1"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='4' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "drop table c:t"; echo $?; left
+––– output –––
+0
+node 1: 0 sharded, shards:
+node 2: 0 sharded, shards:
+node 3: 0 sharded, shards:
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table t(id bigint); insert into t(id) values (7)"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='4' rf='2'" 2>&1 | grep -o "table 't' already exists" | head -1
+––– output –––
+table 't' already exists
+––– input –––
+left
+––– output –––
+node 1: 0 sharded, shards:
+node 2: 0 sharded, shards:
+node 3: 0 sharded, shards:
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "select * from t; drop table t"; echo $?
+––– output –––
+7
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='4' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "drop table c:t"; echo $?; left
+––– output –––
+0
+node 1: 0 sharded, shards:
+node 2: 0 sharded, shards:
+node 3: 0 sharded, shards:
+––– input –––
+mysql --no-defaults -h0 -P2306 -e "create table t(id bigint); insert into t(id) values (7)"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='4' rf='3' timeout='120'" 2>&1 | grep -o "table 't' already exists" | head -1
+––– output –––
+table 't' already exists
+––– input –––
+left
+––– output –––
+node 1: 0 sharded, shards:
+node 2: 0 sharded, shards:
+node 3: 0 sharded, shards:
+––– input –––
+mysql --no-defaults -h0 -P2306 -N -B -e "select * from t; drop table t"; echo $?
+––– output –––
+7
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='4' rf='3' timeout='120'"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "drop table c:t"; echo $?; left
+––– output –––
+0
+node 1: 0 sharded, shards:
+node 2: 0 sharded, shards:
+node 3: 0 sharded, shards:
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "drop table if exists c:missing timeout='60'"; echo $?
+––– output –––
+0
+––– input –––
+grep -h "CRASH DUMP" /var/log/manticore-[123]/searchd.log | head -3
+––– output –––

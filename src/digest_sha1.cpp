@@ -17,6 +17,8 @@
 #include "fileutils.h"
 #include "indexsettings.h"
 
+#include <cmath>
+
 
 #if WITH_SSL
 #define USE_SHA1_FROM_OPENSSL
@@ -212,6 +214,63 @@ CSphString BinToHex ( const VecTraits_T<BYTE> & dHash )
 CSphString BinToHex ( const std::array<BYTE, HASH20_SIZE>& dHash )
 {
 	return BinToHex ( dHash.data(), HASH20_SIZE );
+}
+
+//////////////////////////////////////////////////////////////////////////
+// MD5 digests
+//////////////////////////////////////////////////////////////////////////
+
+static constexpr int MD5_SIZE = 16;
+
+static DWORD RotateLeft ( DWORD uValue, int iBits )
+{
+	return ( uValue<<iBits ) | ( uValue>>( 32-iBits ) );
+}
+
+
+// RFC 1321
+CSphString CalcMD5 ( const void * pData, int iLen )
+{
+	static const int dShifts[16] = { 7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21 };
+	DWORD dState[4] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 };
+
+	CSphVector<BYTE> dData;
+	dData.Append ( (const BYTE *)pData, iLen );
+	dData.Add ( 0x80 );
+	while ( dData.GetLength()%64!=56 )
+		dData.Add ( 0 );
+	for ( int i=0; i<8; ++i )
+		dData.Add ( (BYTE)( ( (uint64_t)iLen*8 )>>( i*8 ) ) );
+
+	for ( int iBlock=0; iBlock<dData.GetLength(); iBlock+=64 )
+	{
+		DWORD a = dState[0], b = dState[1], c = dState[2], d = dState[3];
+		for ( int i=0; i<64; ++i )
+		{
+			int iRound = i/16;
+			DWORD uMix = iRound==0 ? ( b&c ) | ( ~b&d ) : iRound==1 ? ( d&b ) | ( ~d&c ) : iRound==2 ? b^c^d : c^( b|~d );
+			int iWord = iRound==0 ? i : iRound==1 ? ( 5*i+1 )%16 : iRound==2 ? ( 3*i+5 )%16 : ( 7*i )%16;
+			const BYTE * pWord = dData.Begin() + iBlock + iWord*4;
+			DWORD uWord = pWord[0] | ( pWord[1]<<8 ) | ( pWord[2]<<16 ) | ( (DWORD)pWord[3]<<24 );
+			DWORD uConst = (DWORD)( fabs ( sin ( i+1.0 ) ) * 4294967296.0 );
+			DWORD uNext = b + RotateLeft ( a+uMix+uConst+uWord, dShifts[iRound*4 + i%4] );
+			a = d;
+			d = c;
+			c = b;
+			b = uNext;
+		}
+		dState[0] += a;
+		dState[1] += b;
+		dState[2] += c;
+		dState[3] += d;
+	}
+
+	// the words of the digest go from the low byte to the high one
+	BYTE dDigest[MD5_SIZE];
+	for ( int i=0; i<MD5_SIZE; ++i )
+		dDigest[i] = (BYTE)( dState[i/4]>>( i%4*8 ) );
+
+	return BinToHex ( dDigest, MD5_SIZE );
 }
 
 CSphString CalcSHA1 ( const void * pData, int iLen )

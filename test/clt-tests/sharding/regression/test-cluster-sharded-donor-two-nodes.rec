@@ -1,0 +1,94 @@
+––– comment –––
+A cluster of two nodes: the donor of a JOIN CLUSTER goes away while it sends the tables, and nobody else is there. The
+statement ends with an error, cluster statements of the node work again, and after the donor is started and an
+administrator makes it primary the node can join
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+synced() { q $1 "show status like 'cluster_c_node_state'" | grep -qw synced; }
+start() { export INSTANCE=$1; mkdir -p /var/{run,lib,log}/manticore-$1; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q $1 'select 1'"; }
+same() { for p in 1 2; do q $p "select count(*) from p; select id from p order by id asc limit 100000 option max_matches=100000" | md5sum; done | uniq | wc -l; q 2 "select count(*) from p"; }
+––– output –––
+––– input –––
+break_join() { local from line tid dpid since; from=$(wc -l < /var/log/manticore-2/searchd.log); ( q 2 "join cluster c at '127.0.0.1:1312'" > /tmp/join.log; echo "rc $?" >> /tmp/join.log ) & joining=$!; line=$(timeout 60 grep -m1 'requested state transfer.*Selected' <(tail -n +$((from+1)) -f /var/log/manticore-2/searchd.log)); tid=${line##*Selected }; tid=${tid#* (}; tid=${tid%%)*}; tid=${tid##*_}; kill -STOP $tid; dpid=$(cat /var/log/manticore-1/searchd.pid); if [ $1 = kill ]; then kill -9 $dpid; else kill -TERM $dpid; kill -CONT $dpid; fi; timeout 60 tail --pid=$dpid -f /dev/null; since=$SECONDS; wait $joining; cat /tmp/join.log; [ $((SECONDS-since)) -lt 45 ] && echo "the statement ended in time"; }
+––– output –––
+––– input –––
+start 1; q 1 "create cluster c"; echo $?
+––– output –––
+0
+––– input –––
+start 2; echo started 2
+––– output –––
+started 2
+––– comment –––
+The table is large, so that the transfer is still under way when the donor is stopped
+––– input –––
+q 1 "create table p(id bigint, s string)"; echo $?
+––– output –––
+0
+––– input –––
+s=$(head -c 75000 /dev/urandom | base64 -w0); for i in $(seq 2000); do echo "insert into p(id,s) values ($i,'$s');"; done | timeout 60 mysql --no-defaults -h0 -P1306; echo $?
+––– output –––
+0
+––– input –––
+q 1 "alter cluster c add p"; echo $?
+––– output –––
+0
+––– comment –––
+The donor is killed: the node which joins has no majority, and only the statement does not wait for the donor to return
+––– input –––
+break_join kill
+––– output –––
+ERROR 1064 (42000) at line 1: the cluster lost its majority during the state transfer
+rc 1
+the statement ended in time
+––– input –––
+timeout 10 mysql --no-defaults -h0 -P2306 -e "create cluster e; delete cluster e"; echo $?
+––– output –––
+0
+––– input –––
+start 1; q 1 "set cluster c global 'pc.bootstrap' = 1"; echo $?; wait_for 'synced 1'; echo $?
+––– output –––
+0
+0
+––– input –––
+q 2 "join cluster c at '127.0.0.1:1312'"; echo $?; wait_for 'synced 2'; echo $?
+––– output –––
+0
+0
+––– input –––
+same
+––– output –––
+1
+2000
+––– comment –––
+The donor is stopped in order: the node which joins is alone in the cluster
+––– input –––
+export INSTANCE=2; searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait > /dev/null 2>&1; rm -rf /var/log/manticore-2/*; start 2; echo $?
+––– output –––
+0
+––– input –––
+break_join stop
+––– output –––
+ERROR 1064 (42000) at line 1: the donor went away during the state transfer
+rc 1
+the statement ended in time
+––– input –––
+timeout 10 mysql --no-defaults -h0 -P2306 -e "create cluster e; delete cluster e"; echo $?
+––– output –––
+0
+––– input –––
+start 1; q 1 "set cluster c global 'pc.bootstrap' = 1"; echo $?; wait_for 'synced 1'; echo $?
+––– output –––
+0
+0
+––– input –––
+q 2 "join cluster c at '127.0.0.1:1312'"; echo $?; wait_for 'synced 2'; echo $?
+––– output –––
+0
+0
+––– input –––
+same
+––– output –––
+1
+2000

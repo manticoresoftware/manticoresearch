@@ -26,7 +26,6 @@ should_skip() {
 real_name() {
   case "$1" in
     backup) echo manticore-backup ;;
-    buddy) echo manticore-buddy ;;
     load) echo manticore-load ;;
     mcl) echo manticore-columnar-lib ;;
     tzdata) echo manticore-tzdata ;;
@@ -38,7 +37,7 @@ real_name() {
 
 package_arch_class() {
   case "$1" in
-    manticore-backup|manticore-buddy|manticore-load|manticore-tzdata) echo all ;;
+    manticore-backup|manticore-load|manticore-tzdata) echo all ;;
     *) echo native ;;
   esac
 }
@@ -129,7 +128,7 @@ trim_spaces() {
 
 is_internal_dep() {
   local dep="$1"
-  [[ "$dep" =~ ^(manticore-backup|manticore-buddy|manticore-load|manticore-executor|manticore-galera|manticore-columnar-lib|manticore-tzdata)([[:space:]]|:|\(|$) ]]
+  [[ "$dep" =~ ^(manticore-backup|manticore-load|manticore-executor|manticore-galera|manticore-columnar-lib|manticore-tzdata)([[:space:]]|:|\(|$) ]]
 }
 
 declare -a META_ENTRIES=()
@@ -267,11 +266,6 @@ extract_one() {
         fi
 
         case "$pkg_name" in
-          manticore-buddy)
-            mkdir -p "$tmp/share/manticore/modules/manticore-buddy/bin"
-            [[ -f "$tmp/bin/manticore-buddy" ]] && mv "$tmp/bin/manticore-buddy" "$tmp/share/manticore/modules/manticore-buddy/bin/"
-            rmdir "$tmp/bin" 2>/dev/null || true
-            ;;
           manticore-executor)
             mkdir -p "$tmp/bin" "$tmp/share/doc/manticore/manticore-executor"
             [[ -f "$tmp/manticore-executor" ]] && mv "$tmp/manticore-executor" "$tmp/bin/"

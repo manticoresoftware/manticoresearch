@@ -1,0 +1,169 @@
+# Branches of Kafka sources and materialized views which need a broker: values of odd messages, refused rows,
+# grouping views, statement errors and a destination table in a replication cluster.
+
+––– block: ../../base/dind/init –––
+––– comment –––
+Set Kafka version
+––– input –––
+KAFKA_VERSION="4.1.0"
+echo "Using Kafka version: $KAFKA_VERSION"
+––– output –––
+Using Kafka version: 4.1.0
+––– block: ../../base/basic-initialization-manticore-kafka –––
+––– block: ../../base/start-kafka-kraft –––
+––– input –––
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --create --topic t1 --partitions 1 --bootstrap-server localhost:9092 2>&1 | grep -o 'Created topic t1\.' | head -n 1
+––– output –––
+Created topic t1.
+––– input –––
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --create --topic t2 --partitions 1 --bootstrap-server localhost:9092 2>&1 | grep -o 'Created topic t2\.' | head -n 1
+––– output –––
+Created topic t2.
+––– input –––
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --create --topic t3 --partitions 1 --bootstrap-server localhost:9092 2>&1 | grep -o 'Created topic t3\.' | head -n 1
+––– output –––
+Created topic t3.
+––– input –––
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --create --topic t4 --partitions 1 --bootstrap-server localhost:9092 2>&1 | grep -o 'Created topic t4\.' | head -n 1
+––– output –––
+Created topic t4.
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e 'CREATE SOURCE src (id bigint, n int, b bool, f float, s text, tags multi, vec float_vector, dot "a.b" text) type="kafka", broker_list="kafka:9092", topic_list="t1,t2"'; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT attrs FROM system.source_src" | tr '\t' '|'
+––– output –––
+{"broker":"kafka:9092","topic":"t1,t2","group":"manticore","partitions":[],"batch":100}
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE TABLE dst (id bigint, n int, b bool, f float, s text, tags multi, vec float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2', dot text)"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE MV v TO dst AS SELECT id, n, b, f, s, tags, vec, dot FROM src"; echo $?
+––– output –––
+0
+––– input –––
+printf '%s\n' '{"id":1,"n":"7","b":false,"f":"2.5","s":5,"tags":[3,1],"vec":[1,2],"a.b":"x"}' '{"id":2}' '{"id":3,"n":null,"b":null,"f":null,"s":null,"tags":null,"vec":null,"a.b":null}' 'not json' '[1,2]' | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t1 --bootstrap-server localhost:9092; echo $?
+––– output –––
+0
+––– input –––
+printf '%s\n' '{"id":4,"n":3.9,"b":"true","f":2,"tags":"5,6","vec":"3,4"}' '{"id":-1,"s":"negative id"}' '{"id":5,"vec":[1]}' '{"id":6,"s":"after the bad ones"}' | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t2 --bootstrap-server localhost:9092; echo $?
+––– output –––
+0
+––– input –––
+for i in $(seq 90); do [ "$(docker exec manticore mysql --skip-table --batch --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dst")" = 7 ] && break; sleep 2; done; echo done
+––– output –––
+done
+––– input –––
+docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT id, n, b, f, s, tags, vec, dot FROM dst WHERE id<100 ORDER BY id ASC" | tr '\t' '|'
+––– output –––
+1|7|0|2.500000|5|1,3|1.000000,2.000000|x
+2|0|0|0.000000||||
+3|0|0|0.000000||||
+4|3|1|2.000000||5,6|3.000000,4.000000|
+6|0|0|0.000000|after the bad ones|||
+––– input –––
+docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dst WHERE id>100" | tr '\t' '|'
+––– output –––
+2
+––– input –––
+docker exec manticore grep -oE "kafka source 'src': (topic|row) .*" /var/log/manticore/searchd.log | sed -E 's/row [0-9]+ of/row N of/' | sort
+––– output –––
+kafka source 'src': topic 't2', partition 0, offset 1: Negative document ids are not allowed; the message is skipped
+kafka source 'src': topic 't2', partition 0, offset 2: KNN error: data has 1 values, index 'vec' needs 2 values; the message is skipped
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE MV v TO dst AS SELECT id FROM src"; echo $?
+––– output –––
+ERROR 1064 (42000) at line 1: View v already exist
+1
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE MV j TO dst AS SELECT id FROM src JOIN dst ON src.id=dst.id"; echo $?
+––– output –––
+ERROR 1064 (42000) at line 1: a materialized view expects a single SELECT from a source
+1
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE SOURCE g (id bigint, cat bigint) type='kafka' broker_list='kafka:9092' topic_list='t3'"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE TABLE dg (id bigint, c int)"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE MV vg TO dg AS SELECT cat AS id, COUNT(*) AS c FROM g GROUP BY cat"; echo $?
+––– output –––
+0
+––– input –––
+printf '%s\n' '{"id":1,"cat":1}' '{"id":2,"cat":1}' '{"id":3,"cat":2}' '{"id":4,"cat":-1}' | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t3 --bootstrap-server localhost:9092; echo $?
+––– output –––
+0
+––– input –––
+for i in $(seq 90); do [ "$(docker exec manticore mysql --skip-table --batch --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dg")" = 2 ] && break; sleep 2; done; echo done
+––– output –––
+done
+––– input –––
+docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT id, c FROM dg ORDER BY id ASC" | tr '\t' '|'
+––– output –––
+1|2
+2|1
+––– input –––
+docker exec manticore grep -oE "kafka source 'g': (topic|row) .*" /var/log/manticore/searchd.log | sed -E 's/row [0-9]+ of/row N of/' | sort
+––– output –––
+kafka source 'g': row N of the batch which starts at topic 't3', partition 0, offset 0: Negative document ids are not allowed; the row is skipped
+––– comment –––
+While the destination can not be written, the messages wait: the batch is stored once the table is there again
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "DROP TABLE dg"; echo $?
+––– output –––
+0
+––– input –––
+printf '%s\n' '{"id":5,"cat":7}' '{"id":6,"cat":7}' | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t3 --bootstrap-server localhost:9092; for i in $(seq 90); do docker exec manticore grep -q "kafka source 'g': .*; the batch will be retried" /var/log/manticore/searchd.log && break; sleep 2; done; docker exec manticore grep -q "kafka source 'g': .*; the batch will be retried" /var/log/manticore/searchd.log && echo 'retried'
+––– output –––
+retried
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE TABLE dg (id bigint, c int)"; for i in $(seq 90); do [ "$(docker exec manticore mysql --skip-table --batch --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dg")" = 1 ] && break; sleep 2; done; docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT id, c FROM dg" | tr '\t' '|'
+––– output –––
+7|2
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE CLUSTER bn"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE TABLE dc (id bigint, s text)"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "ALTER CLUSTER bn ADD dc"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE SOURCE cs (id bigint, s text) type='kafka' broker_list='kafka:9092' topic_list='t4'"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE MV vc TO dc AS SELECT id, s FROM cs"; echo $?
+––– output –––
+0
+––– input –––
+printf '%s\n' '{"id":1,"s":"in a cluster"}' '{"id":2,"s":"too"}' | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t4 --bootstrap-server localhost:9092; echo $?
+––– output –––
+0
+––– input –––
+for i in $(seq 90); do [ "$(docker exec manticore mysql --skip-table --batch --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dc")" = 2 ] && break; sleep 2; done; echo done
+––– output –––
+done
+––– input –––
+docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT id, s FROM dc ORDER BY id ASC" | tr '\t' '|'
+––– output –––
+1|in a cluster
+2|too
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "DROP SOURCE src"; echo $?
+––– output –––
+0
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "ALTER MATERIALIZED VIEW v suspended=0"; echo $?
+––– output –––
+ERROR 1064 (42000) at line 1: Can't ALTER view without referred source. Create source (src_0) first
+1

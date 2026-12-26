@@ -20,6 +20,7 @@
 #include "searchdddl.h"
 #include "replication/wsrep_cxx.h"
 #include "replication/cluster_binlog.h"
+#include "daemon/kafka_source.h"
 
 
 TEST ( functions, RemoveDictSpecialsEmptyWord )
@@ -1098,4 +1099,34 @@ TEST ( PersistentConnectionsPool, functionality )
 	EXPECT_EQ ( iSock, -2 );
 	iSock = dPool.RentConnection();
 	EXPECT_EQ ( iSock, -2 );
+}
+
+
+TEST ( functions, KafkaDocids )
+{
+	for ( const char * szId : { "0", "5", "9223372036854775807", "9223372036854775808", "18446744073709551615" } )
+	{
+		SqlInsert_t tValue;
+		SetKafkaText ( tValue, szId, SPH_ATTR_UINT64 );
+		ASSERT_FALSE ( tValue.IsNegativeInt() ) << szId;
+		EXPECT_EQ ( tValue.GetValueUint(), strtoull ( szId, nullptr, 10 ) );
+
+		ConvertKafkaValue ( tValue, SPH_ATTR_STRING );
+		EXPECT_STREQ ( szId, tValue.m_sVal.cstr() );
+	}
+
+	SqlInsert_t tNegative;
+	SetKafkaText ( tNegative, "-5", SPH_ATTR_UINT64 );
+	EXPECT_TRUE ( tNegative.IsNegativeInt() );
+
+	SqlInsert_t tExponent;
+	SetKafkaText ( tExponent, "1e3", SPH_ATTR_UINT64 );
+	EXPECT_EQ ( tExponent.GetValueUint(), 1000u );
+	SetKafkaText ( tExponent, "1e19", SPH_ATTR_UINT64 );
+	EXPECT_NE ( tExponent.GetValueInt(), 1 );
+
+	// other columns are signed
+	SqlInsert_t tBigint;
+	SetKafkaText ( tBigint, "9223372036854775808", SPH_ATTR_BIGINT );
+	EXPECT_EQ ( tBigint.GetValueInt(), INT64_MAX );
 }

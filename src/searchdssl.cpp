@@ -394,7 +394,7 @@ static bool SetupSslCtx ( CSphString & sError )
 	if ( !g_bSslForced )
 		return false;
 
-	// no keys in config but SSL is required (for auth and Buddy communication)
+	// no keys in config but SSL is required: authentication is on, and clients get TLS from this certificate
 	if ( !CreateSslCtx ( sError ) )
 		return false;
 
@@ -409,7 +409,7 @@ static bool SetupSslCtx ( CSphString & sError )
 }
 
 // decided once: the first call (CheckSSL at startup) sets up the context, the static init serializes
-// concurrent first calls, later calls (handshakes, Buddy) only read the result
+// concurrent first calls, later calls (handshakes) only read the result
 bool CheckWeCanUseSSL ( CSphString * pError )
 {
 	static CSphString sError;
@@ -1000,16 +1000,6 @@ bool MakeRandBuf ( Str_t & sRes, CSphString & sError )
 }
 
 #endif
-
-const CSphString & GetSslCert()
-{
-	return g_sSslCert;
-}
-
-const CSphString & GetSslKey()
-{
-	return g_sSslKey;
-}
 
 bool SecretEqual ( const VecTraits_T<BYTE> & dA, const VecTraits_T<BYTE> & dB )
 {

@@ -1,0 +1,62 @@
+––– comment –––
+DROP TABLE while shards move to a node which has just joined: it stops the move, and neither the table nor its shards
+nor their clusters are left on any node
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+left() { q $1 "show tables; show tables from system" | cut -f1; ls /var/log/manticore-$1/*.shard_change 2>/dev/null; }
+clusters() { q $1 "show status like 'cluster_%_node_state'" | cut -f1 | paste -sd' ' -; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='6' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+q 1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' 1 60)"; echo $?
+––– output –––
+0
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+q 3 "join cluster c at '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– input –––
+timeout 60 grep -qm1 'Rebalancing due to' <(tail -n 1000 -f /var/log/manticore-1/searchd.log); q 2 "drop table c:t"; echo $?
+––– output –––
+0
+––– input –––
+grep -c 'Rebalancing completed for table t' /var/log/manticore-1/searchd.log
+––– output –––
+0
+––– input –––
+wait_for '[ -z "$(left 1; left 2; left 3)" ]'; for p in 1 2 3; do echo "node $p: $(clusters $p)"; done
+––– output –––
+node 1: cluster_c_node_state
+node 2: cluster_c_node_state
+node 3: cluster_c_node_state
+––– comment –––
+Nothing is in the way of a new table of the name
+––– input –––
+q 1 "create table c:t(id bigint) shards='6' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+q 3 "select count(*) from t"
+––– output –––
+0

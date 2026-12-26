@@ -130,6 +130,36 @@ bool JsonRowIteratorFile_c::Next()
 
 //////////////////////////////////////////////////////////////////////
 
+// calls tAction for a node and all nodes in it, with their names as a['b']['c']
+template <typename ACTION>
+static void ProcessJsonObj ( const CSphString & sAttrPrefix, const bson::NodeHandle_t & tNode, ACTION && tAction )
+{
+	if ( tNode.second==JSON_EOF )
+		return;
+
+	if ( tNode.second!=JSON_ROOT )
+		tAction ( sAttrPrefix, tNode );
+
+	if ( tNode.second!=JSON_ROOT && tNode.second!=JSON_OBJECT )
+		return;
+
+	bson::Bson_c tBson(tNode);
+	tBson.ForEach ( [&sAttrPrefix,&tAction]( CSphString && sName, const bson::NodeHandle_t & tNode )
+		{
+			CSphString sAttrName;
+			sAttrName.SetSprintf ( "%s['%s']", sAttrPrefix.cstr(), sName.cstr() );
+			ProcessJsonObj ( sAttrName, tNode, tAction );
+		} );
+}
+
+
+void CollectJsonMembers ( const CSphString & sAttr, const BYTE * pJson, sph::StringSet & hMembers )
+{
+	bson::Bson_c tBson ( { (BYTE*)pJson, 1 } );
+	ProcessJsonObj ( sAttr, tBson, [&hMembers] ( const CSphString & sMember, const bson::NodeHandle_t & ) { hMembers.Add ( sMember ); } );
+}
+
+
 class JsonTypeDeductor_c
 {
 public:
@@ -208,27 +238,6 @@ private:
 	std::unique_ptr<AttrHash_c>	m_pTypes { std::make_unique<AttrHash_c>() };
 	common::Schema_t			m_tSchema;
 	SI::Builder_i *				m_pBuilder = nullptr;
-
-	template <typename ACTION>
-	void ProcessJsonObj ( const CSphString & sAttrPrefix, const bson::NodeHandle_t & tNode, ACTION && tAction )
-	{
-		if ( tNode.second==JSON_EOF )
-			return;
-
-		if ( tNode.second!=JSON_ROOT )
-			tAction ( sAttrPrefix, tNode );
-
-		if ( tNode.second!=JSON_ROOT && tNode.second!=JSON_OBJECT )
-			return;
-
-		bson::Bson_c tBson(tNode);
-		tBson.ForEach ( [this,sAttrPrefix,tAction]( CSphString && sName, const bson::NodeHandle_t & tNode )
-			{
-				CSphString sAttrName;
-				sAttrName.SetSprintf ( "%s['%s']", sAttrPrefix.cstr(), sName.cstr() );
-				ProcessJsonObj ( sAttrName, tNode, tAction );
-			} );
-	}
 
 	void ConvertAndStore ( int64_t iValue, ESphJsonType eType, int iAttr )
 	{

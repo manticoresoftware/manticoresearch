@@ -154,6 +154,12 @@ Important:
 - run it only on the side that must survive
 - after bootstrapping, the node can accept writes again and the other nodes can later rejoin from it
 
+The statement also brings up a cluster which did not start on the node, for example after all nodes crashed, without a restart of the daemon. Manticore refuses it when another node which answers has the cluster running or starting, has later writes of it than this node, or cannot tell which writes it has; the error names that node. Nodes which do not answer can not be compared. The cluster then starts with a new history, and the log names them: when such a node returns, it takes a full copy of the data, and writes which only it had are dropped. To keep them, start the cluster from that node instead.
+
+A node can also be waiting for the data of the cluster: it has not received all of it yet. There the statement is refused while another node which answers has the data. When no node which answers has it, the statement starts the cluster from what this node has, which may lack writes or be incomplete. Nodes which did not answer then take a full copy when they return, and their writes which no other node has are dropped.
+
+The small clusters of [sharded tables](../../Creating_a_table/Creating_a_sharded_table/Creating_a_sharded_table.md) are started by the daemon itself, and `--new-cluster` and `--new-cluster-force` do not apply to them. Choose the node as described in [All nodes crashed](../../Creating_a_cluster/Setting_up_replication/Cluster_recovery.md#All-nodes-crashed).
+
 ### All nodes crashed
 
 If the entire cluster stopped unexpectedly, **do not bootstrap an arbitrary node**: it may lose recent transactions. If a `primary` / `synced` node is still running, follow [single-node recovery](../../Creating_a_cluster/Setting_up_replication/Cluster_recovery.md#One-node-crashed-or-became-unreachable) instead.
@@ -169,7 +175,7 @@ If the entire cluster stopped unexpectedly, **do not bootstrap an arbitrary node
 3. Compare `uuid` and `seqno` across nodes from the same cluster history. After a crash, `seqno: -1` and `safe_to_bootstrap: 0` may appear; these **do not identify the newest data**. If you cannot determine which node has the latest state, check the logs and data or get assistance **before** forcing a restart.
 4. Once the newest node is identified, bootstrap **only that node** with `manticore_new_cluster --force` (systemd) or `searchd --new-cluster-force` (direct startup). Start the others normally. Confirm `primary` / `synced` and the expected cluster size before resuming writes.
 
-`--new-cluster-force` bypasses the normal safety check. For a clean full shutdown, follow [Restarting a cluster](../../Creating_a_cluster/Setting_up_replication/Restarting_a_cluster.md) instead.
+`--new-cluster-force` bypasses the normal safety check. If it is used on a node which is behind, the later writes of the other nodes are lost, and a node which has them can stop again and again when it joins, with `Reversing history` in its log. To recover, stop the node where the cluster was started, start the cluster from the node with the later writes, then start the other nodes. For a clean full shutdown, follow [Restarting a cluster](../../Creating_a_cluster/Setting_up_replication/Restarting_a_cluster.md) instead.
 
 ### An even-sized cluster lost quorum, for example after a split
 

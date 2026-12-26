@@ -1,0 +1,103 @@
+––– comment –––
+Both members of a shard cluster are stopped and started one after the other, which is what a rolling restart does. The
+shard cluster comes back without a person, from the member which has every write
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+up() { INSTANCE=$1 timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; wait_for "q $1 'select 1'"; }
+down() { INSTANCE=$1 timeout 60 searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null 2>&1; }
+kill9() { local p=$(cat /var/log/manticore-$1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; }
+put() { q $1 "replace into c:t(id) values $(seq -s, -f '(%.0f)' $2 $3)"; }
+# every node in the user cluster, two copies of the table on each and no other left, and no node which joins or sends a cluster
+settled() { wait_for '[ "$(q 1 "show status like '\''cluster_c_size'\''" | cut -f2)" = 3 ]' && wait_for '[ "$(q 1 "show sharding status" | grep -w active | cut -f3 | sort | uniq -c | awk "{ print \$1 }" | paste -sd,)" = 2,2,2 ]' && wait_for '[ "$(for p in 1 2 3; do q $p "show tables from system"; done | grep -c t_s)" = 6 ]' && wait_for '[ "$(for p in 1 2 3; do q $p "show status like '\''cluster_%_node_state'\''" | cut -f2; done | sort | uniq -c | awk "{ print \$1, \$2 }")" = "9 synced" ]'; }
+rows() { for p in 1 2 3; do echo "node $p: $(q $p 'select count(*) from t')"; done; }
+copies() { for s in 0 1 2; do echo "shard $s: $(for p in 1 2 3; do o=$(q $p "select id from system.t_s$s order by id asc limit 1000") && echo "$o" | md5sum; done | uniq -c | awk '{ print $1 }' | paste -sd,)"; done; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='3' rf='2' timeout='120'"; echo $?
+––– output –––
+0
+––– input –––
+put 1 1 10; echo $?
+––– output –––
+0
+––– comment –––
+node 3 stops, then node 1. Node 1 stopped last in the shard cluster of the two, so its shard takes writes before node 3 is back
+––– input –––
+down 3; wait_for "put 2 11 20"; echo $?; down 1; up 1; wait_for "put 1 21 30"; echo $?
+––– output –––
+0
+0
+––– input –––
+up 3; settled; echo $?
+––– output –––
+0
+––– input –––
+rows; copies
+––– output –––
+node 1: 30
+node 2: 30
+node 3: 30
+shard 0: 2
+shard 1: 2
+shard 2: 2
+––– comment –––
+node 1 stops, then node 3, and node 1 starts first: rows written while it was away are on node 3 only, so it waits for that
+––– input –––
+down 1; wait_for "put 2 31 40"; echo $?; down 3; : > /var/log/manticore-1/searchd.log; up 1; sleep 20; grep -c "starting it from this node" /var/log/manticore-1/searchd.log
+––– output –––
+0
+0
+––– input –––
+up 3; settled; echo $?
+––– output –––
+0
+––– input –––
+rows; copies
+––– output –––
+node 1: 40
+node 2: 40
+node 3: 40
+shard 0: 2
+shard 1: 2
+shard 2: 2
+––– comment –––
+the same with both killed: nobody is marked as the last one, so the copies with the most writes are compared
+––– input –––
+kill9 3; wait_for "put 1 41 50"; echo $?; kill9 1; up 1; up 3; settled; echo $?
+––– output –––
+0
+0
+––– input –––
+rows; copies
+––– output –––
+node 1: 50
+node 2: 50
+node 3: 50
+shard 0: 2
+shard 1: 2
+shard 2: 2
+––– comment –––
+no stop ended in a crash
+––– input –––
+grep -h "killed dirtily" /var/log/manticore-[123]/searchd.log | wc -l
+––– output –––
+0

@@ -1,0 +1,164 @@
+Elasticsearch-compatible requests which tools send around their real work, "_bulk" with the table in
+the path, and requests in plain mode.
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE logs (msg string indexed attribute, host string)"
+––– output –––
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"index_patterns":["a*"],"settings":{}}' 'localhost:9308/_template/x'
+––– output –––
+{"acknowledged":"true","index":"x","shards_acknowledged":"true"} 200
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -I localhost:9308/_template/x
+––– output –––
+404
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/_cat/templates'
+––– output –––
+[{"name":"x","order":0,"index_patterns":["a*"],"settings":{}}] 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X DELETE -H 'content-type: application/json' 'localhost:9308/_template/x'
+––– output –––
+{"error":"/_template/x - unsupported endpoint"} 501
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/_cat/nothing'
+––– output –––
+{"error":{"type":"index_not_found_exception","reason":"no such index [_cat]","table":"_cat"},"status":404} 404
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"persistent":{"a":1}}' 'localhost:9308/_cluster/settings' | tail -c 5
+––– output –––
+ 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana_task_manager/_count'
+––– output –––
+{"_shards":{"failed":0,"skipped":0,"successful":1,"total":1},"count":0} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' -d '{"docs":[{"_index":".kibana","_id":"dashboard:none"}]}' 'localhost:9308/_mget'
+––– output –––
+{"docs":[]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"properties":{"s":{"type":"search_as_you_type","fields":{"keyword":{"type":"keyword"}}},"t":{"type":"text","fields":{"keyword":{"type":"keyword"}}}}}' 'localhost:9308/typed/_mapping'
+––– output –––
+[{"total":0,"error":"","warning":""}] 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/typed/_field_caps?fields=s,t'
+––– output –––
+{"fields":{"_feature":{"_feature":{"aggregatable":false,"searchable":false,"type":"_feature"}},"_field_names":{"_field_names":{"aggregatable":false,"searchable":true,"type":"_field_names"}},"_id":{"_id":{"aggregatable":true,"searchable":true,"type":"_id"}},"_ignored":{"_ignored":{"aggregatable":false,"searchable":false,"type":"_ignored"}},"_index":{"_index":{"aggregatable":true,"searchable":true,"type":"_index"}},"_seq_no":{"_seq_no":{"aggregatable":false,"searchable":false,"type":"_seq_no"}},"_source":{"_source":{"aggregatable":false,"searchable":false,"type":"_source"}},"_type":{"_type":{"aggregatable":true,"searchable":true,"type":"_type"}},"_version":{"_version":{"aggregatable":false,"searchable":false,"type":"_version"}},"id":{"long":{"aggregatable":true,"searchable":true,"type":"long"}},"s":{"keyword":{"aggregatable":true,"searchable":true,"type":"keyword"}},"t":{"keyword":{"aggregatable":true,"searchable":true,"type":"keyword"}}},"indices":["typed"]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/logs/_field_caps?fields=msg'
+––– output –––
+{"fields":{"_feature":{"_feature":{"aggregatable":false,"searchable":false,"type":"_feature"}},"_field_names":{"_field_names":{"aggregatable":false,"searchable":true,"type":"_field_names"}},"_id":{"_id":{"aggregatable":true,"searchable":true,"type":"_id"}},"_ignored":{"_ignored":{"aggregatable":false,"searchable":false,"type":"_ignored"}},"_index":{"_index":{"aggregatable":true,"searchable":true,"type":"_index"}},"_seq_no":{"_seq_no":{"aggregatable":false,"searchable":false,"type":"_seq_no"}},"_source":{"_source":{"aggregatable":false,"searchable":false,"type":"_source"}},"_type":{"_type":{"aggregatable":true,"searchable":true,"type":"_type"}},"_version":{"_version":{"aggregatable":false,"searchable":false,"type":"_version"}},"id":{"long":{"aggregatable":true,"searchable":true,"type":"long"}},"msg":{"keyword":{"aggregatable":true,"searchable":true,"type":"keyword"}},"host":{"keyword":{"aggregatable":true,"searchable":true,"type":"keyword"}}},"indices":["logs"]} 200
+––– input –––
+mysql -h0 -P9306 -e "DESC typed"
+––– output –––
++-------+--------+-------------------+
+| Field | Type   | Properties        |
++-------+--------+-------------------+
+| id    | bigint |                   |
+| s     | string | indexed attribute |
+| t     | string | indexed attribute |
++-------+--------+-------------------+
+––– input –––
+printf '%s\n' '{"index":{"_id":"1"}}' '{"s":"x","t":"y"}' '{"create":{"_index":"typed","_id":"2"}}' '{"s":"z","t":"w"}' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/typed/_bulk'
+––– output –––
+{"items":[{"index":{"_index":"typed","_type":"doc","_id":"1","_version":1,"result":"created","_shards":{"total":1,"successful":1,"failed":0},"_seq_no":0,"_primary_term":1,"status":201}},{"create":{"_index":"typed","_type":"doc","_id":"2","_version":1,"result":"created","_shards":{"total":1,"successful":1,"failed":0},"_seq_no":0,"_primary_term":1,"status":201}}],"errors":false,"took":1} 200
+––– input –––
+mysql -h0 -P9306 -e "SELECT s,t FROM typed ORDER BY s ASC"
+––– output –––
++------+------+
+| s    | t    |
++------+------+
+| x    | y    |
+| z    | w    |
++------+------+
+––– input –––
+printf '%s\n' '{"index":{"_id":"e1"}}' '{"type":"dashboard","id":"d9","attributes":{"title":"from path"},"references":[]}' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/.kibana/_bulk'
+––– output –––
+{"errors":false,"items":[{"index":{"_index":"kibana","_primary_term":1,"_seq_no":0,"_shards":{"failed":0,"successful":1,"total":1},"_type":"doc","_version":1,"result":"created","status":201}}]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/dashboard%3Ad9'
+––– output –––
+{"_id":"dashboard:d9","_index":".kibana","_primary_term":1,"_seq_no":0,"_source":{"type":"dashboard","id":"d9","references":[],"dashboard":{"title":"from path"}},"_type":"_doc","_version":1,"found":true} 200
+––– input –––
+printf '%s\n' '{"index":{"_id":"1"}}' '{"s":"x"}' | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- 'localhost:9308/_bulk'
+––– output –––
+{"error":{"type":"action_request_validation_exception","reason":"\"_index\" property missing"},"status":400} 400
+––– input –––
+mkdir -p /tmp/plain && cat > /tmp/plain/s.conf <<'CONF'
+searchd {
+    listen = 127.0.0.1:19306:mysql
+    listen = 127.0.0.1:19308:http
+    log = /tmp/plain/searchd.log
+    pid_file = /tmp/plain/searchd.pid
+    binlog_path =
+}
+table items {
+    type = rt
+    path = /tmp/plain/items
+    rt_field = title
+    rt_attr_string = color
+}
+CONF
+––– output –––
+––– input –––
+searchd -c /tmp/plain/s.conf > /dev/null; sleep 2; mysql -h0 -P19306 -e "INSERT INTO items (id,title,color) VALUES (1,'a','red')"
+––– output –––
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' -d '{"size":0,"aggs":{"f":{"filters":{"filters":{"red":{"match_phrase":{"color":"red"}}}}}}}' 'localhost:19308/items/_search' | grep -o '"hits".*'
+––– output –––
+"hits":{"total":1,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"f":{"buckets":{"red":{"doc_count":1}}}},"status": 200} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"mappings":{"properties":{"a":{"type":"keyword"}}}}' 'localhost:19308/newtable'
+––– output –––
+{"error":{"type":"illegal_argument_exception","reason":"CREATE TABLE requires data_dir to be set in the config file"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"type":"dashboard","dashboard":{"title":"x"}}' 'localhost:19308/.kibana/_doc/dashboard%3Ad1'
+––– output –––
+{"error":"Elasticsearch-compatible storage requires RT mode"} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:19308/.kibana/_doc/dashboard%3Ad1'
+––– output –––
+{"_id":"dashboard:d1","_index":".kibana","_type":"_doc","found":false} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X GET -H 'content-type: application/json' 'localhost:19308/_cat/templates'
+––– output –––
+[] 200
+––– input –––
+searchd -c /tmp/plain/s.conf --stopwait > /dev/null
+––– output –––
+––– comment –––
+The members of a JSON column come from its documents. One which only a later document has is found through the secondary index
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE jt (j json secondary_index='1'); INSERT INTO jt (id,j) VALUES $(seq -s, -f "(%.0f,'{\"a\":1}')" 1 150),(200,'{\"late\":{\"ok\":true,\"n\":1.5},\"it\'s\":1}'); FLUSH RAMCHUNK jt"
+––– output –––
+––– input –––
+curl -s -X GET -H 'content-type: application/json' 'localhost:9308/jt/_field_caps?fields=*' | grep -o '"j[a-z.]*":{"[a-z]*"'
+––– output –––
+"j":{"object"
+"j.a":{"integer"
+"j.late":{"object"
+"j.late.n":{"float"
+"j.late.ok":{"boolean"
+––– comment –––
+A member is found also while its only document is in memory
+––– input –––
+mysql -h0 -P9306 -e "INSERT INTO jt (id,j) VALUES (300,'{\"unsaved\":{\"x\":5}}')"; curl -s -X GET -H 'content-type: application/json' 'localhost:9308/jt/_field_caps?fields=*' | grep -o '"j[a-z.]*":{"[a-z]*"'
+––– output –––
+"j":{"object"
+"j.a":{"integer"
+"j.late":{"object"
+"j.late.n":{"float"
+"j.late.ok":{"boolean"
+"j.unsaved":{"object"
+"j.unsaved.x":{"integer"
+––– comment –––
+PUT works like POST for an alias and for a partial replace
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"actions":[{"add":{"index":"logs","alias":"logs_alias"}}]}' 'localhost:9308/_aliases'
+––– output –––
+{"acknowledged":"true"} 200
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE part (title text, n int); INSERT INTO part (id,title,n) VALUES (1,'one',1)"; curl -s -o /dev/null -w '%{http_code}\n' -X PUT -H 'content-type: application/json' -d '{"doc":{"n":2}}' 'localhost:9308/part/_update/1'; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id, title, n FROM part"
+––– output –––
+200
+1	one	2

@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>Elasticsearch-compatible requests of Kibana and OpenSearch Dashboards</name>
+
+<requires>
+	<force-rt/>
+	<http/>
+</requires>
+
+<skip_indexer/>
+<skip_db/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path path="data0"/>
+}
+</config>
+
+<queries>
+<sphinxql>
+	CREATE TABLE docs ( title text, tag string, price int, ratio float, flag bool, meta json );
+	INSERT INTO docs ( id, title, tag, price, ratio, flag, meta ) VALUES ( 1, 'one', 'a', 10, 0.5, 1, '{"size":5,"day":"2025-01-02","name":"x","in":{"ok":true}}' );
+	CREATE TABLE logs1 ( title text, tag bigint );
+</sphinxql>
+<query endpoint=".kibana" method="get"></query>
+<query endpoint=".kibana/_doc/space%3Adefault" method="get"></query>
+<query endpoint="_aliases" method="post">{"actions":[{"add":{"index":"absent","alias":".kibana"}}]}</query>
+<query endpoint="_aliases" method="post">{"actions":[]}</query>
+<query endpoint="_aliases" method="post">not json</query>
+<query endpoint="_aliases" method="post">{"actions":[{"add":{"index":"docs","alias":"other"}}]}</query>
+<query endpoint="_alias/other" method="get"></query>
+<query endpoint=".kibana/_create/space%3Adefault" method="post">{"space":{"name":"Default","color":"#00bfb3"},"type":"space","references":[]}</query>
+<query endpoint=".kibana/_create/space%3Adefault" method="post">{"type":"space"}</query>
+<query endpoint=".kibana/_doc/space%3Adefault" method="get"></query>
+<query endpoint=".kibana/_doc/space%3Adefault" method="put">{"space":{"name":"Changed","note":"it's \"quoted\""},"type":"space"}</query>
+<query endpoint=".kibana/_doc/space%3Adefault" method="get"></query>
+<query endpoint=".kibana/_update/space%3Adefault" method="post">{"doc":{"space":{"color":"red"},"updated_at":"2025-01-01T00:00:00Z"}}</query>
+<query endpoint=".kibana/_doc/space%3Adefault" method="get"></query>
+<query endpoint=".kibana/_update/config%3A1" method="post">{"doc":{"config":{"buildNum":1}}}</query>
+<query endpoint=".kibana/_doc/config%3A1" method="post">not json</query>
+<query endpoint=".kibana/_search" method="post">{"query":{"bool":{"filter":{"term":{"type":"space"}}}}}</query>
+<query endpoint=".kibana/_search" method="post">{"query":{"bool":{"filter":[{"term":{"type":"space"}},{"simple_query_string":{"query":"\"Changed\"","fields":["space.name"]}}]}}}</query>
+<query endpoint=".kibana/_search" method="post">{"query":{"simple_query_string":{"query":"nothing","fields":["space.name"]}}}</query>
+<query endpoint=".kibana/_search" method="post">{"aggs":{"types":{"terms":{"field":"type"}}}}</query>
+<query endpoint=".kibana/_count" method="post">{}</query>
+<query endpoint="_mget" method="post">{"docs":[{"_id":"space:default","_index":".kibana"},{"_id":"absent","_index":".kibana"}]}</query>
+<query endpoint="_mget" method="post">{"docs":[{"_id":"space:default"}]}</query>
+<sphinxql>
+	CREATE TABLE kbn1 ( title text );
+</sphinxql>
+<query endpoint="_aliases" method="post">{"actions":[{"add":{"index":"docs","alias":".kibana_task_manager"}}]}</query>
+<query endpoint="_aliases" method="post">{"actions":[{"add":{"index":"kbn1","alias":".kibana"}}]}</query>
+<query endpoint="_aliases" method="post">{"actions":[{"add":{"index":"kbn1","alias":".kibana"}}]}</query>
+<query endpoint="_alias/.kibana" method="get"></query>
+<query endpoint=".kibana/_doc/space%3Adefault" method="get"></query>
+<sphinxql>
+	SELECT index, alias FROM system.kibana_aliases ORDER BY index ASC;
+	SELECT _id, _index, _index_alias, _type FROM system.kibana_entities ORDER BY _id ASC;
+</sphinxql>
+<query endpoint="_template/first" method="put">{"index_patterns":["logs-*"],"version":2,"settings":{"a":1}}</query>
+<query endpoint="_template/first" method="put">{"index_patterns":["logs-*","b"],"version":3}</query>
+<query endpoint="_index_template/second" method="put">{"index_patterns":"x","priority":1}</query>
+<query endpoint="_template/bad" method="put">{"version":1}</query>
+<query endpoint="_template/first" method="get"></query>
+<query endpoint="_cat/templates/fir*" method="get">format=json</query>
+<query endpoint="_cat/templates" method="get">format=json</query>
+<query endpoint="_cat/indices" method="get">format=json</query>
+<query endpoint="_cat/indices/logs*" method="get">format=json</query>
+<query endpoint="_resolve/index/*" method="get"></query>
+<query endpoint="_resolve/index/logs*" method="get"></query>
+<query endpoint="_resolve/index/*%3A*" method="get"></query>
+<query endpoint="docs/_field_caps" method="post">{"fields":"*"}</query>
+<query endpoint="_field_caps" method="post">{"fields":["tag","title"]}</query>
+<query endpoint="logs*/_field_caps" method="get"></query>
+<query endpoint="docs/_field_caps" method="post">{"index_filter":{}}</query>
+<query endpoint="_license" method="get"></query>
+<query endpoint="_xpack" method="get"></query>
+<query endpoint="_data_stream/x" method="get"></query>
+<query endpoint="_plugins/_security/api/account" method="get"></query>
+<query endpoint=".kibana_task_manager/_update_by_query" method="post">{}</query>
+<query endpoint="mapped/_mapping" method="put">{"properties":{"body":{"type":"text"},"name":{"type":"text","fields":{"keyword":{"type":"keyword"}}},"code":{"type":"keyword"},"when":{"type":"date"},"n":{"type":"long"},"small":{"type":"short"},"on":{"type":"boolean"},"score":{"type":"half_float"},"nested_obj":{"properties":{"a":{"type":"keyword"}}},"vec":{"type":"knn_vector","dimension":4,"method":{"name":"hnsw","space_type":"cosinesimil","parameters":{"m":8}}}}}</query>
+<sphinxql>
+	DESC mapped;
+	SHOW CREATE TABLE mapped;
+</sphinxql>
+<query endpoint="mapped/_mapping" method="put">{"properties":{"other":{"type":"text"}}}</query>
+<query endpoint="bad/_mapping" method="put">{"properties":{"x":{"type":"nested"}}}</query>
+<query endpoint="bad/_mapping" method="put">{"properties":{"x":{}}}</query>
+<query endpoint="bad/_mapping" method="put">{"properties":{"x":{"type":"knn_vector"}}}</query>
+<query endpoint="bad/_mapping" method="put">{}</query>
+<query endpoint="docs/_search" method="post">{"_source":false,"query":{"match_all":{}},"script_fields":{}}</query>
+<query endpoint="docs/_search" method="post">{"_source":true,"query":{"ids":{"values":["1"]}}}</query>
+<sphinxql>
+	CREATE TABLE sales ( brand string, color string, price int, ts timestamp, meta json );
+</sphinxql>
+<sphinxql>
+	INSERT INTO sales ( id, brand, color, price, ts, meta ) VALUES ( 1, 'a', 'red', 10, 1735689600, '{"size":"s"}' ), ( 2, 'a', 'red', 20, 1735776000, '{"size":"m"}' ), ( 3, 'a', 'blue', 30, 1735776000, '{"size":"s"}' ), ( 4, 'b', 'red', 140, 1738368000, '{"size":"s"}' ), ( 5, 'b', 'green', 250, 1738368000, '{"size":"m"}' );
+</sphinxql>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":5},"aggs":{"colors":{"terms":{"field":"color","size":1},"aggs":{"total":{"sum":{"field":"price"}}}},"avg_price":{"avg":{"field":"price"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"prices":{"histogram":{"field":"price","interval":100},"aggs":{"brands":{"terms":{"field":"brand","size":5},"aggs":{"top":{"max":{"field":"price"}}}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"months":{"date_histogram":{"field":"ts","calendar_interval":"month"},"aggs":{"low":{"min":{"field":"price"}},"ranges":{"range":{"field":"price","ranges":[{"to":100},{"from":100}]}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"query":{"range":{"price":{"lt":100}}},"size":1,"aggs":{"colors":{"terms":{"field":"color"},"aggs":{"brands":{"terms":{"field":"brand"}}}}}}</query>
+<query endpoint="search" verb="post">{"table":"sales","limit":0,"aggs":{"brands":{"terms":{"field":"brand","size":10},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"same":{"terms":{"field":"brand"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"bad":{"terms":{"field":"absent"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"s":{"sum":{"field":"price"},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"p":{"percentiles":{"field":"price"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"x":{"terms":{"field":"brand"},"aggs":{"x":{"terms":{"field":"color"},"aggs":{"x":{"terms":{"field":"price"},"aggs":{"x":{"terms":{"field":"color"},"aggs":{"x":{"terms":{"field":"ts"},"aggs":{"x":{"terms":{"field":"brand"}}}}}}}}}}}}}}</query>
+<sphinxql>
+	CREATE TABLE sales2 LIKE sales;
+</sphinxql>
+<sphinxql>
+	INSERT INTO sales2 ( id, brand, color, price ) VALUES ( 6, 'a', 'green', 60 ), ( 7, 'c', 'red', 70 );
+</sphinxql>
+<sphinxql>
+	CREATE TABLE sales_all type='distributed' local='sales' local='sales2';
+</sphinxql>
+<query endpoint="sales_all/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":5},"aggs":{"colors":{"terms":{"field":"color","size":2},"aggs":{"total":{"sum":{"field":"price"}}}}}}}}</query>
+<query endpoint="_resolve/index/sales*" verb="get"></query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","order":{"_count":"desc"}},"aggs":{"colors":{"terms":{"field":"color","order":{"_count":"asc"}}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"colors":{"terms":{"field":"color","size":5,"order":{"_key":"asc"}}}}}</query>
+<query endpoint="search" verb="post">{"table":"sales","limit":0,"aggs":{"colors":{"terms":{"field":"color","size":5,"order":{"_key":"desc"}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":5,"order":{"_key":"desc"}},"aggs":{"colors":{"terms":{"field":"color","order":{"_key":"desc"}}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"colors":{"terms":{"field":"color","size":5,"order":{"total":"desc"}},"aggs":{"total":{"sum":{"field":"price"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":1,"order":{"avg_price":"asc"}},"aggs":{"avg_price":{"avg":{"field":"price"}},"colors":{"terms":{"field":"color","order":{"m":"asc"}},"aggs":{"m":{"max":{"field":"price"}}}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"prices":{"histogram":{"field":"price","interval":100,"order":{"_key":"desc"}},"aggs":{"brands":{"terms":{"field":"brand"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"sizes":{"terms":{"field":"meta.size","size":5,"order":{"_key":"asc"}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","size":5,"order":{"absent":"asc"}}}}}</query>
+<query endpoint=".kibana/telemetry" method="get"></query>
+<query endpoint="_license" method="get"></query>
+<query endpoint="_cluster/stats" method="get"></query>
+<query endpoint="_data_stream" method="get"></query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","order":{" ,x":"asc"}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","order":{"":"asc"}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"size":0,"aggs":{"brands":{"terms":{"field":"brand","order":{" ,x":"asc"}},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+<query endpoint="sales/_search" verb="post">{"_source":5,"query":{"ids":{"values":[null]}}}</query>
+<query endpoint="sales/_search" verb="post">{"_source":5,"query":{"ids":{"values":[{}]}}}</query>
+<query endpoint="sales/_search" verb="post">{"_source":5,"query":{"ids":{"values":[[]]}}}</query>
+<sphinxql>
+	CREATE TABLE fruit ( name string, color string );
+</sphinxql>
+<sphinxql>
+	CREATE TABLE fruit2 LIKE fruit;
+</sphinxql>
+<sphinxql>
+	INSERT INTO fruit ( id, name, color ) VALUES ( 1, 'Apple', 'red' ), ( 2, 'apple', 'blue' ), ( 3, 'Pear', 'green' );
+</sphinxql>
+<sphinxql>
+	INSERT INTO fruit2 ( id, name, color ) VALUES ( 4, 'APPLE', 'yellow' ), ( 5, 'pear', 'Green' );
+</sphinxql>
+<sphinxql>
+	CREATE TABLE fruit_all type='distributed' local='fruit' local='fruit2';
+</sphinxql>
+<query endpoint="fruit/_search" verb="post">{"size":0,"aggs":{"names":{"terms":{"field":"name"},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+<query endpoint="fruit_all/_search" verb="post">{"size":0,"aggs":{"names":{"terms":{"field":"name"},"aggs":{"colors":{"terms":{"field":"color"}}}}}}</query>
+</queries>
+
+</test>

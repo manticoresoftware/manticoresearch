@@ -1349,6 +1349,27 @@ bool ServedIndexWriteReservation_c::TryAcquire ( const cServedIndexRefPtr_c& pSe
 	return true;
 }
 
+bool ServedIndexWriteReservation_c::AcquireAfterWrites ( const cServedIndexRefPtr_c& pServed, int64_t tmTimeoutUs )
+{
+	assert ( !m_pTableLock );
+	if ( !pServed || !pServed->m_pTableLock->TryBlockWrites() )
+		return false;
+
+	m_pTableLock = pServed->m_pTableLock;
+	const int64_t tmDeadline = sphMicroTimer() + tmTimeoutUs;
+	const int POLL_MSEC = 1;
+	while ( m_pTableLock->HasWrites() )
+	{
+		if ( sphMicroTimer()>tmDeadline )
+		{
+			Reset();
+			return false;
+		}
+		Threads::Coro::SleepMsec ( POLL_MSEC );
+	}
+	return true;
+}
+
 void ServedIndexWriteReservation_c::Reset() noexcept
 {
 	if ( !m_pTableLock )

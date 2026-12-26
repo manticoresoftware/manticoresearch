@@ -20,7 +20,11 @@ bool IsZstdCompressionAvailable();
 // Mysql proto will be wrapped into compressed.
 void MakeZstdMysqlCompressedLayer ( std::unique_ptr<AsyncNetBuffer_c>& pSource, int iLevel );
 
+// write sSource as a single zstd frame into sDest
+bool ZstdCompressFile ( const CSphString & sSource, const CSphString & sDest, CSphString & sError );
+
 #else
 inline bool IsZstdCompressionAvailable() { return false; }
 inline void MakeZstdMysqlCompressedLayer ( std::unique_ptr<AsyncNetBuffer_c>& pSource, int iLevel ) { };
+inline bool ZstdCompressFile ( const CSphString &, const CSphString &, CSphString & ) { return false; }
 #endif

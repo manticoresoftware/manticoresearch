@@ -1,0 +1,89 @@
+––– comment –––
+What a node has of its own, or has left of a change which ended without it, under the name of a sharded table of the cluster
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+q() { local p=$1; shift; timeout 90 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+ids() { for p in "${@:2}"; do echo "node $p: $(q $p "select id from $1 order by id asc limit 1000" | paste -sd, -)"; done; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='2' rf='2' timeout='120'"; q 1 "insert into c:t(id) values (1),(2),(3),(4),(5)"; echo $?
+––– output –––
+0
+––– comment –––
+A node with a sharded table of its own under that name does not join, and the table keeps its rows. It joins once the table is dropped
+
+––– input –––
+q 3 "create table t(id bigint) shards='2' rf='1'"; q 3 "insert into t(id) values (101),(102)"; echo $?
+––– output –––
+0
+––– input –––
+q 3 "join cluster c at '127.0.0.1:1312'" | grep -oE "('127.0.0.1:3312': )?sharded table 't' of this node is not a part of cluster 'c', drop it before the join"
+––– output –––
+'127.0.0.1:3312': sharded table 't' of this node is not a part of cluster 'c', drop it before the join
+––– input –––
+ids t 3
+––– output –––
+node 3: 101,102
+––– input –––
+q 3 "drop table t"; wait_for 'q 3 "join cluster c at '"'"'127.0.0.1:1312'"'"'"'; echo $?
+––– output –––
+0
+––– input –––
+ids t 3
+––– output –––
+node 3: 1,2,3,4,5
+––– comment –––
+A node which was killed while a table was being made and is sent the tables whole has the unfinished table left over: the name is free for the next CREATE TABLE
+
+––– input –––
+q 1 "create table c:w(id bigint) shards='300' rf='3' timeout='30'" > /tmp/create-w.log 2>&1 & create=$!; wait_for 'q 3 "show tables" | grep -qw w'; p3=$(cat /var/log/manticore-3/searchd.pid); kill -9 $p3; timeout 30 tail --pid=$p3 -f /dev/null; wait $create; echo "create ended with $?"
+––– output –––
+create ended with 1
+––– input –––
+wait_for '[ "$(q 1 "show tables" | grep -cw w)" = 0 ]'; echo $?
+––– output –––
+0
+––– input –––
+rm /var/log/manticore-3/grastate.dat; export INSTANCE=3; timeout 60 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q 3 'select 1'"; echo started 3
+––– output –––
+started 3
+––– input –––
+wait_for 'q 3 "show status like '"'"'cluster_c_node_state'"'"'" | grep -q synced'; echo $?
+––– output –––
+0
+––– input –––
+q 1 "create table c:w(id bigint) shards='3' rf='3' timeout='120'"; echo $?
+––– output –––
+0
+––– input –––
+grep -qm1 'removing what a CREATE TABLE which ended without this node left' /var/log/manticore-3/searchd.log; echo $?
+––– output –––
+0
+––– input –––
+q 1 "insert into c:w(id) values (7),(8),(9)"; ids w 1 2 3
+––– output –––
+node 1: 7,8,9
+node 2: 7,8,9
+node 3: 7,8,9
+––– input –––
+q 3 "show tables from system" | grep -c '^system\.w_s'
+––– output –––
+3

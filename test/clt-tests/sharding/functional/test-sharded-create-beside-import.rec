@@ -1,0 +1,72 @@
+––– comment –––
+helpers: run a statement, start, stop and kill -9 the daemon
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+D=/var/log/manticore-1; q() { mysql --no-defaults -h0 -P1306 -N -B -e "$1" 2>&1; }
+––– output –––
+––– input –––
+up() { stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; for i in $(seq 300); do q 'select 1' >/dev/null && return; sleep 0.1; done; echo START FAILED; }
+––– output –––
+––– input –––
+down() { kill $(cat $D/searchd.pid); timeout 60 sh -c "while [ -e $D/searchd.pid ]; do sleep 0.1; done" || echo STOP FAILED; }
+––– output –––
+––– input –––
+dirs() { ls $D | grep -cE "^$1$|$(printf 'system.%s_s' "$1" | od -An -tx1 | tr -d ' \n')"; }
+––– output –––
+––– input –––
+marks() { ls $D | grep -c shard_change$; }
+––– output –––
+––– comment –––
+3. sharded CREATE and DROP of t beside IMPORT TABLE t of another client: no table of either may vanish
+––– input –––
+q "create table src(a text); insert into src(id,a) values(5,'imported'); flush ramchunk src"; mkdir -p /tmp/imp; cp $D/src/src.* /tmp/imp/; q "drop table src"
+––– output –––
+––– input –––
+(ok=0; bad=0; for i in $(seq 200); do if q "create table t(a text) shards='4' rf='1'" >/dev/null; then ok=$((ok+1)); q "insert into t(id,a) values(1,'x')" >/dev/null; [ "$(q 'select id from t')" = 1 ] || bad=$((bad+1)); q "drop table t" >/dev/null || bad=$((bad+1)); fi; done; echo "$ok $bad" > /tmp/a) & (ok=0; bad=0; for i in $(seq 200); do if q "import table t from '/tmp/imp/src'" >/dev/null; then ok=$((ok+1)); [ "$(q 'select id from t')" = 5 ] || bad=$((bad+1)); q "drop table t" >/dev/null || bad=$((bad+1)); fi; done; echo "$ok $bad" > /tmp/b) & wait
+––– output –––
+––– input –––
+echo "sharded made, lost: $(cat /tmp/a)"; echo "imported, lost: $(cat /tmp/b)"
+––– output –––
+sharded made, lost: #!/[1-9][0-9]*/!# 0
+imported, lost: #!/[1-9][0-9]*/!# 0
+––– input –––
+q "show tables; show tables from system" | wc -l; marks
+––– output –––
+0
+0
+––– comment –––
+a long IMPORT stops no statement about another table. One data file of the source is a pipe, so the import lasts until it is written
+––– input –––
+mv /tmp/imp/src.0.spd /tmp/spd && mkfifo /tmp/imp/src.0.spd; (q "import table t from '/tmp/imp/src'"; echo "rc:$?") > /tmp/i.out & I=$!; sleep 1
+––– output –––
+––– input –––
+q "create table other(a text); create table so(a text) shards='2' rf='1'; drop table so; drop table other"; kill -0 $I && echo "import still runs"
+––– output –––
+import still runs
+––– comment –––
+the name of the imported table is taken: CREATE and IMPORT answer as for a directory with files
+––– input –––
+q "create table t(a text)"
+––– output –––
+ERROR 1064 (42000) at line 1: error adding table 't': directory is not empty: /var/log/manticore-1/t
+––– input –––
+q "create table t(a text) shards='2' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: error adding table 't': directory is not empty: /var/log/manticore-1/t
+––– input –––
+q "import table t from '/tmp/imp/src'"
+––– output –––
+ERROR 1064 (42000) at line 1: unable to import table 't': directory is not empty: /var/log/manticore-1/t
+––– input –––
+q "drop table t" | grep -c ERROR; kill -0 $I && echo "import still runs"
+––– output –––
+1
+import still runs
+––– input –––
+timeout 20 sh -c 'cat /tmp/spd > /tmp/imp/src.0.spd'; wait $I; cat /tmp/i.out; q "select id from t"; q "drop table t"
+––– output –––
+rc:0
+5

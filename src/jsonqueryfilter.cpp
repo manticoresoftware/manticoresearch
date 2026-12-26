@@ -1127,5 +1127,9 @@ bool ParseJsonQueryFilters ( const JsonObj_c & tJson, CSphQuery & tQuery, CSphSt
 	if ( tJson && !ConstructFilters ( tJson, tQuery, sError, sWarning ) )
 		return false;
 
+	// JSON requests are typed, so a string there is not taken for a number
+	for ( auto & tFilter : tQuery.m_dFilters )
+		tFilter.m_bNumberStrings = false;
+
 	return true;
 }

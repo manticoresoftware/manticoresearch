@@ -845,6 +845,17 @@ bool QueueCreator_c::Err ( const char * sFmt, ... ) const
 }
 
 
+// LIKE is the filter regex(column,'pattern'), so the column must be ready before the filter as for any comparison
+static bool IsLikeOf ( const CSphFilterSettings & tFilter, const CSphString & sColumn )
+{
+	if ( tFilter.m_eType!=SPH_FILTER_EXPRESSION )
+		return false;
+
+	const Str_t tColumn = GetLikeColumn ( tFilter.m_sAttrName );
+	return tColumn.first && tColumn.second==sColumn.Length() && strncasecmp ( tColumn.first, sColumn.cstr(), sColumn.Length() )==0;
+}
+
+
 void QueueCreator_c::SelectStageForColumnarExpr ( CSphColumnInfo & tExprCol )
 {
 	if ( !tExprCol.IsColumnarExpr() )
@@ -1122,7 +1133,7 @@ void QueueCreator_c::SelectExprEvalStage ( CSphColumnInfo & tExprCol )
 		return;
 
 	ARRAY_FOREACH ( i, m_tQuery.m_dFilters )
-		if ( m_tQuery.m_dFilters[i].m_sAttrName==tExprCol.m_sName )
+		if ( m_tQuery.m_dFilters[i].m_sAttrName==tExprCol.m_sName || IsLikeOf ( m_tQuery.m_dFilters[i], tExprCol.m_sName ) )
 		{
 			// is this a hack?
 			// m_bWeight is computed after EarlyReject() get called
@@ -2996,6 +3007,11 @@ ISphMatchSorter * QueueCreator_c::SpawnQueue()
 
 bool QueueCreator_c::SetupComputeQueue ()
 {
+	// the full-text query checks its fields only when there are documents to search
+	const char * szContains = m_tQuery.m_sContainsField.cstr();
+	if ( szContains && m_tSettings.m_tSchema.GetFieldIndex ( szContains )<0 )
+		return Err ( "no field '%s' found in schema", szContains );
+
 	return AddJoinAttrs()
 		&& AddJoinFilterAttrs()
 		&& MaybeAddGeodistColumn ()
@@ -3011,10 +3027,12 @@ bool QueueCreator_c::SetupComputeQueue ()
 
 bool QueueCreator_c::SetupGroupQueue ()
 {
+	// facets do not scroll
 	return AddGroupbyStuff ()
 		&& SetupMatchesSortingFunc ()
 		&& SetGroupSorting ()
-		&& SetupGroupConcatHelperStorage();
+		&& SetupGroupConcatHelperStorage()
+		&& ( m_tQuery.m_bFacet || CheckScroll ( m_bMulti, *m_pSorterSchema, m_tQuery.m_tScrollSettings, m_sError ) );
 }
 
 bool QueueCreator_c::ConvertColumnarToDocstore()

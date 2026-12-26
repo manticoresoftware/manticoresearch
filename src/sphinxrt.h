@@ -160,6 +160,15 @@ enum class DiskAttachRes_e
 	META_FAILED
 };
 
+/// what LockFileState() found, read at the moment the lock was taken
+struct FileLock_t
+{
+	bool	m_bFilesCurrent = true;	// the files hold every committed change
+	int		m_iFullUnlocks = 0;		// see GetFullUnlocks()
+	int		m_iRefusedSaves = 0;	// see GetRefusedSaves()
+	bool	m_bLocked = true;		// false, and nothing is locked, when RENAME is taking the table away
+};
+
 class RtIndex_i : public CSphIndexStub
 {
 public:
@@ -257,6 +266,9 @@ public:
 	virtual void ProcessDiskChunk ( int iChunk, VisitChunk_fn&& fnVisitor ) const {};
 	virtual void ProcessDiskChunkEx ( int iChunk, VisitChunkEx_fn&& fnVisitor ) const {};
 
+	/// members of JSON attributes in the RAM chunk which a flush will add to the secondary index, as j['a']['b']
+	virtual void CollectRamJsonMembers ( sph::StringSet & hMembers ) const {}
+
 	/// bind indexing accumulator
 	/// returns false if another index already uses it in an open txn
 	virtual bool BindAccum ( RtAccum_t * pAccExt, CSphString * pError ) = 0;
@@ -274,7 +286,17 @@ public:
 	virtual void ProhibitSave() = 0;
 	virtual void EnableSave() = 0;
 	virtual bool IsSaveEnabled() const { return true; }
-	virtual void LockFileState ( CSphVector<CSphString> & dFiles ) = 0;
+	virtual FileLock_t LockFileState ( CSphVector<CSphString> & dFiles ) = 0;
+	/// false when the files have another lock holder, or the caller's lock was released meanwhile. Else no new lock is
+	/// taken from now on, until UnsealFiles()
+	virtual bool SealFiles ( int iFullUnlocks ) { return false; }
+	virtual void UnsealFiles () {}
+	/// number of times the last lock of the files was released
+	virtual int GetFullUnlocks () const noexcept { return 0; }
+	/// number of changes which could not be saved as the files were locked; ALTER and ATTACH do not wait for the unlock
+	virtual int GetRefusedSaves () const noexcept { return 0; }
+	/// wakes commits which wait for the unlock, so that they see the shutdown
+	virtual void InterruptLockWait () noexcept {}
 
 	virtual void WaitLockEnabledState() noexcept {};
 	virtual void UnlockEnabledState () noexcept {};
@@ -296,6 +318,9 @@ class CSphConfigSection;
 void sphRTInit ( CSphString sBinlogPath, bool bCommonBinlog = false, const CSphConfigSection * pCommon = nullptr );
 bool sphRTSchemaConfigure ( const CSphConfigSection & hIndex, CSphSchema & tSchema, const CSphIndexSettings & tSettings, StrVec_t * pWarnings, CSphString & sError, bool bSkipValidation, bool bPQ );
 void sphRTSetTestMode ();
+
+/// the vector of a row must have the size of the index; iDims==0 stands for no vector
+bool CheckKnnDims ( const CSphColumnInfo & tAttr, int iDims, CSphString & sError );
 
 /// RT index factory
 std::unique_ptr<RtIndex_i> sphCreateIndexRT ( CSphString sIndexName, CSphString sPath, CSphSchema tSchema, int64_t iRamSize );

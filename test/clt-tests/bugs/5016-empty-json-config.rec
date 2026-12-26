@@ -12,7 +12,6 @@ searchd {
     log = $dir/searchd.log
     pid_file = $dir/searchd.pid
     data_dir = $dir
-    buddy_path =
 }
 CONF
 output=$(timeout 10 searchd --config "$dir/manticore.conf" --nodetach 2>&1)

@@ -12,9 +12,12 @@
 #include "searchd_shard_bulk.h"
 
 #include "api_reply_stream.h"
+#include "auth/auth.h"
+#include "auth/auth_proto_api.h"
 #include "client_session.h"
 #include "docs_collector.h"
 #include "searchdreplication.h"
+#include "daemon/sharding_cluster.h"
 
 #include <limits>
 #include <optional>
@@ -43,7 +46,7 @@ void ShardTxnState_t::Cleanup()
 	m_dTargets.Resize ( 0 );
 	m_dOrder.Resize ( 0 );
 	m_sShard = "";
-	m_pShardInstance = nullptr;
+	m_iShardInstance = 0;
 	m_eWriteStmt = STMT_DUMMY;
 }
 
@@ -106,6 +109,13 @@ DistributedIndex_t * ShardIndex_c::Clone() const
 	pShard->m_tDictSettings = m_tDictSettings;
 	pShard->m_tFieldFilterSettings = m_tFieldFilterSettings;
 	pShard->m_dRouteTargets = m_dRouteTargets;
+	pShard->m_dLayout = m_dLayout;
+	pShard->m_iLayoutVersion = m_iLayoutVersion;
+	pShard->m_iFirstVersion = m_iFirstVersion;
+	pShard->m_dShardVersions = m_dShardVersions;
+	pShard->m_sLeftCluster = m_sLeftCluster;
+	pShard->m_bExited = m_bExited;
+	pShard->m_tTarget = m_tTarget;
 	return pShard;
 }
 
@@ -123,9 +133,9 @@ static bool InvalidateChangedShardTxn ( ShardTxnState_t & tShardTxn, CSphString 
 	CSphString sShard = tShardTxn.m_sShard;
 	tShardTxn.Cleanup();
 	if ( bOnCommit )
-		sError.SetSprintf ( "can not finish transaction, table changed '%s'", sShard.cstr() );
+		sError.SetSprintf ( "can not finish transaction, table changed '%s', repeat the transaction", sShard.cstr() );
 	else
-		sError.SetSprintf ( "current txn is working with changed table '%s', restart session", sShard.cstr() );
+		sError.SetSprintf ( "current txn is working with changed table '%s', restart session and repeat the transaction", sShard.cstr() );
 	return false;
 }
 
@@ -147,9 +157,9 @@ static bool EnsureShardTxnScope ( ClientSession_c & tSession, const CSphString &
 		return false;
 	}
 
-	if ( !tSession.m_tShardTxn.m_pShardInstance )
-		tSession.m_tShardTxn.m_pShardInstance = pShard;
-	else if ( tSession.m_tShardTxn.m_pShardInstance!=pShard )
+	if ( !tSession.m_tShardTxn.m_iShardInstance )
+		tSession.m_tShardTxn.m_iShardInstance = pShard->m_iInstance;
+	else if ( tSession.m_tShardTxn.m_iShardInstance!=pShard->m_iInstance )
 		return InvalidateChangedShardTxn ( tSession.m_tShardTxn, sError, false );
 
 	// INSERT and REPLACE may be freely mixed within one shard txn: each row
@@ -427,6 +437,16 @@ static int JumpConsistentHash ( uint64_t uKey, int iBuckets )
 	return static_cast<int> ( iBucket );
 }
 
+bool CheckShardWritable ( const ShardIndex_c & tShard, const CSphString & sTable, CSphString & sError )
+{
+	if ( !tShard.m_dRouteTargets.IsEmpty() )
+		return true;
+
+	sError.SetSprintf ( "table '%s' is being created", sTable.cstr() );
+	return false;
+}
+
+
 int GetShardTargetOrdinal ( const ShardIndex_c & tShard, int64_t iDocID )
 {
 	int iTargets = tShard.m_dRouteTargets.GetLength();
@@ -488,7 +508,7 @@ static int FindOrAddShardTxnTarget ( ShardTxnState_t & tShardTxn, const CSphStri
 	if ( !tShardTxn.HasPendingData() )
 	{
 		tShardTxn.m_sShard = sShardName;
-		tShardTxn.m_pShardInstance = &tShard;
+		tShardTxn.m_iShardInstance = tShard.m_iInstance;
 	}
 
 	auto & tNewTarget = AddShardTxnTarget ( tShardTxn );
@@ -1222,6 +1242,7 @@ private:
 static bool ApplyLocalShardBatch ( const ShardIndex_c & tShard, const CSphString & sShardName, const CSphSchema & tSchema, ShardTargetBatch_t & tTarget, const ShardDocStorage_t & tStorage, const CSphVector<ShardDeletePredicate_t> & dDeletePredicates, int & iDeleted, CSphString & sWarning, CSphString & sError )
 {
 	iDeleted = 0;
+	ShardWrite_c tShardWrite ( tTarget.m_sIndex );
 	cServedIndexRefPtr_c pServed { GetServed ( tTarget.m_sIndex ) };
 	if ( !pServed )
 	{
@@ -1298,6 +1319,8 @@ static bool ApplyRemoteShardBatch ( const ShardIndex_c & tShard, const CSphStrin
 	pConn->m_iMyQueryTimeoutMs = iQueryTimeoutMs;
 	pConn->EnableRemoteReplyHeartbeats ();
 	dAgents.Add ( pConn );
+	// with authentication on the target takes the request only encrypted with the key of a user
+	SetSessionAuth ( dAgents );
 
 	ShardWriteRequestBuilder_c tReqBuilder ( tTarget.m_sIndex, std::move ( tBatchStorage ), std::move ( dDeleteDocids ), std::move ( dBatchDeletePredicates ), std::move ( dOps ), uHeartbeatIntervalMs );
 	ShardWriteReplyParser_c tReplyParser ( &iDeleted, &sWarning );
@@ -1316,39 +1339,45 @@ static bool ApplyRemoteShardBatch ( const ShardIndex_c & tShard, const CSphStrin
 	return true;
 }
 
-bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVector<int64_t> * pCommittedDocIDs, int * pDeletedCount )
+// a node which is not in the majority takes no writes: the others do not get them
+static bool CheckShardCluster ( const ShardIndex_c & tShard )
+{
+	return tShard.m_sCluster.IsEmpty() || CheckClusterIsHealthy ( tShard.m_sCluster );
+}
+
+
+bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVector<int64_t> * pCommittedDocIDs, int * pDeletedCount, const ShardIndex_c * pStatement )
 {
 	auto & tShardTxn = tSession.m_tShardTxn;
+	if ( pCommittedDocIDs )
+		pCommittedDocIDs->Resize ( 0 );
+	if ( pDeletedCount )
+		*pDeletedCount = 0;
+
 	if ( !tShardTxn.HasPendingData() )
-	{
-		if ( pCommittedDocIDs )
-			pCommittedDocIDs->Resize ( 0 );
-		if ( pDeletedCount )
-			*pDeletedCount = 0;
 		return true;
-	}
 
 	auto pDist = GetDistr ( tShardTxn.m_sShard );
-	const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
+	// a statement which commits by itself finishes with the definition it started with: its caller holds it, and a change
+	// of the table waits for that
+	const ShardIndex_c * pShard = pStatement ? pStatement : AsShard ( pDist.Ptr() );
 	if ( !pShard || HasActiveShardBulkLoad ( tShardTxn.m_sShard ) )
 	{
 		sError.SetSprintf ( pShard ? "table '%s' is locked" : "table '%s' absent", tShardTxn.m_sShard.cstr() );
 		tShardTxn.Cleanup();
-		if ( pCommittedDocIDs )
-			pCommittedDocIDs->Resize ( 0 );
-		if ( pDeletedCount )
-			*pDeletedCount = 0;
 		return false;
 	}
 
-	if ( tShardTxn.m_pShardInstance && tShardTxn.m_pShardInstance!=pShard )
+	// this node may have lost the majority of the cluster since the statements of the transaction
+	if ( !CheckShardCluster ( *pShard ) )
 	{
-		if ( pCommittedDocIDs )
-			pCommittedDocIDs->Resize ( 0 );
-		if ( pDeletedCount )
-			*pDeletedCount = 0;
-		return InvalidateChangedShardTxn ( tShardTxn, sError, true );
+		TlsMsg::MoveError ( sError );
+		tShardTxn.Cleanup();
+		return false;
 	}
+
+	if ( tShardTxn.m_iShardInstance && tShardTxn.m_iShardInstance!=pShard->m_iInstance )
+		return InvalidateChangedShardTxn ( tShardTxn, sError, true );
 
 	for ( auto & tTarget : tShardTxn.m_dTargets )
 		tTarget.m_bCommitted = false;
@@ -1379,13 +1408,17 @@ bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVecto
 			sProcessedDocIDs << iDocID;
 		});
 		if ( bGotValues )
-			sError.SetSprintf ( "%s; processed_ids=%s", sError.cstr(), sProcessedDocIDs.cstr() );
+		{
+			// SetSprintf would cut a long list
+			StringBuilder_c sMessage;
+			sMessage << sError << "; processed_ids=" << sProcessedDocIDs.cstr();
+			sMessage.MoveTo ( sError );
+		}
 	}
 
 	// Shard commits can partially succeed across targets; on failure expose only IDs that were actually committed.
 	if ( pCommittedDocIDs )
 	{	
-		pCommittedDocIDs->Resize ( 0 );
 		CollectShardTxnDocIds ( pShard->m_tSchema, tShardTxn, !bOk, false, [&] ( int64_t iDocID )
 		{
 			pCommittedDocIDs->Add ( iDocID );
@@ -1417,6 +1450,21 @@ void HandleCommandShardWrite ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuf
 	}
 
 	CSphString sTargetName = tReq.GetString();
+
+	// any user can send this command, so the target needs the same right as for a statement
+	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::WRITE, sTargetName, tOut ) )
+		return;
+
+	// a write to a shard which moves waits; the sender is told meanwhile that it is alive
+	std::optional<ApiReplyStream_c> tWaiting;
+	if ( bHeartbeat && IsShardMoving ( sTargetName ) )
+	{
+		tWaiting.emplace ( uHeartbeatIntervalMs, uVer, tOut );
+		tWaiting->Start ();
+	}
+	ShardWrite_c tShardWrite ( sTargetName );
+	if ( tWaiting && !tWaiting->StopAndHandoff () )
+		return;
 
 	cServedIndexRefPtr_c pServed { GetServed ( sTargetName ) };
 	if ( !pServed )
@@ -1539,6 +1587,12 @@ static void ExtractShardDeletePredicate ( const SqlStmt_t & tStmt, ShardDeletePr
 	CopyQueryToShardDeletePredicate ( tStmt.m_tQuery, tPredicate );
 }
 
+bool ValidateShardCluster ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard )
+{
+	return CheckShardCluster ( tShard ) && ( ( tStmt.m_sCluster.IsEmpty() && !tShard.m_dLayout.IsEmpty() )
+		|| ValidateClusterStatement ( tStmt.m_sIndex, tShard.m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) );
+}
+
 bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, StmtErrorReporter_i & tOut, int & iAffectedRows )
 {
 	auto * pSession = session::GetClientSession();
@@ -1548,7 +1602,7 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 	iAffectedRows = 0;
 
 	CSphString sError;
-	if ( !ValidateClusterStatement ( tStmt.m_sIndex, tShard.m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+	if ( !ValidateShardCluster ( tStmt, tShard ) )
 		TlsMsg::MoveError ( sError );
 
 	if ( !sError.IsEmpty() )
@@ -1560,6 +1614,13 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 	if ( !tStmt.m_sStringParam.IsEmpty() )
 	{
 		tOut.Error ( "table '%s': shard writes do not support token_filter_options", tStmt.m_sIndex.cstr() );
+		return false;
+	}
+
+	CSphString sNotReady;
+	if ( !CheckShardWritable ( tShard, tStmt.m_sIndex, sNotReady ) )
+	{
+		tOut.Error ( "%s", sNotReady.cstr() );
 		return false;
 	}
 
@@ -1612,6 +1673,7 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 	dStmtDocIDs.Reserve ( tStmt.m_iRowsAffected );
 
 	AttributeConverter_c tConverter ( tSchema, dFieldAttrs, sError, sWarning );
+	bool bValueRefused = false;
 
 	for ( int iRow = 0; iRow < tStmt.m_iRowsAffected; ++iRow )
 	{
@@ -1634,7 +1696,10 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 		}
 
 		if ( !bOk )
+		{
+			bValueRefused = true;
 			break;
+		}
 
 		for ( int i = 0; i < tSchema.GetFieldsCount() && bOk; ++i )
 		{
@@ -1646,7 +1711,10 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 		}
 
 		if ( !bOk )
+		{
+			bValueRefused = true;
 			break;
+		}
 
 		tConverter.Finalize();
 
@@ -1668,7 +1736,7 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 			if ( !tShardTxn.HasPendingData() )
 			{
 				tShardTxn.m_sShard = tStmt.m_sIndex;
-				tShardTxn.m_pShardInstance = &tShard;
+				tShardTxn.m_iShardInstance = tShard.m_iInstance;
 			}
 
 			auto & tNewTarget = AddShardTxnTarget ( tShardTxn );
@@ -1701,14 +1769,17 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 	if ( !sError.IsEmpty() )
 	{
 		RollbackShardTxn ( tShardTxn );
-		tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
+		if ( bValueRefused )
+			tOut.ValueError ( sError.cstr() );
+		else
+			tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
 		return false;
 	}
 
 	if ( pSession->m_bAutoCommit && !pSession->m_bInTransaction )
 	{
 		CSphVector<int64_t> dCommittedDocIDs;
-		if ( !CommitShardTxn ( *pSession, sError, &dCommittedDocIDs, nullptr ) )
+		if ( !CommitShardTxn ( *pSession, sError, &dCommittedDocIDs, nullptr, &tShard ) )
 		{
 			dLastIds.SwapData ( dCommittedDocIDs );
 			tOut.Error ( "%s", sError.cstr() );
@@ -1731,10 +1802,10 @@ bool DeleteDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard,
 	iAffectedRows = 0;
 
 	CSphString sError;
-	if ( !ValidateClusterStatement ( tStmt.m_sIndex, tShard.m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+	if ( !ValidateShardCluster ( tStmt, tShard ) )
 		TlsMsg::MoveError ( sError );
 
-	if ( !sError.IsEmpty() )
+	if ( !sError.IsEmpty() || !CheckShardWritable ( tShard, tStmt.m_sIndex, sError ) )
 	{
 		tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
 		return false;
@@ -1828,28 +1899,23 @@ bool DeleteDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard,
 		}
 	} else
 	{
-		if ( tShard.m_dRouteTargets.IsEmpty() )
-			sError.SetSprintf ( "table '%s': invalid shard routing target", tStmt.m_sIndex.cstr() );
-		else
+		int iPredicateIdx = tShardTxn.m_dDeletePredicates.GetLength();
+		tShardTxn.m_dDeletePredicates.Add ( tPredicate );
+		for ( const auto & tRouteTarget : tShard.m_dRouteTargets )
 		{
-			int iPredicateIdx = tShardTxn.m_dDeletePredicates.GetLength();
-			tShardTxn.m_dDeletePredicates.Add ( tPredicate );
-			for ( const auto & tRouteTarget : tShard.m_dRouteTargets )
-			{
-				int iTarget = FindOrAddShardTxnTarget ( tShardTxn, tStmt.m_sIndex, tShard, tRouteTarget );
+			int iTarget = FindOrAddShardTxnTarget ( tShardTxn, tStmt.m_sIndex, tShard, tRouteTarget );
 
-				auto & tTarget = tShardTxn.m_dTargets[iTarget];
-				auto & tOp = tTarget.m_dOps.Add();
-				tOp.m_eOp = ShardTxnOp_e::QUERY_DELETE;
-				tOp.m_iData = iPredicateIdx;
-				tOp.m_iCount = 1;
+			auto & tTarget = tShardTxn.m_dTargets[iTarget];
+			auto & tOp = tTarget.m_dOps.Add();
+			tOp.m_eOp = ShardTxnOp_e::QUERY_DELETE;
+			tOp.m_iData = iPredicateIdx;
+			tOp.m_iCount = 1;
 
-				auto & tOrder = tShardTxn.m_dOrder.Add();
-				tOrder.m_iTarget = iTarget;
-				tOrder.m_eOp = ShardTxnOp_e::QUERY_DELETE;
-				tOrder.m_iData = iPredicateIdx;
-				tOrder.m_iCount = 1;
-			}
+			auto & tOrder = tShardTxn.m_dOrder.Add();
+			tOrder.m_iTarget = iTarget;
+			tOrder.m_eOp = ShardTxnOp_e::QUERY_DELETE;
+			tOrder.m_iData = iPredicateIdx;
+			tOrder.m_iCount = 1;
 		}
 	}
 
@@ -1863,7 +1929,7 @@ bool DeleteDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard,
 	if ( pSession->m_bAutoCommit && !pSession->m_bInTransaction )
 	{
 		int iDeleted = 0;
-		if ( !CommitShardTxn ( *pSession, sError, nullptr, &iDeleted ) )
+		if ( !CommitShardTxn ( *pSession, sError, nullptr, &iDeleted, &tShard ) )
 		{
 			tOut.Error ( "%s", sError.cstr() );
 			return false;
@@ -1924,7 +1990,57 @@ static bool ConfigureShardMetadataFromConfig ( ShardIndex_c & tShard, const char
 	return true;
 }
 
-ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings )
+// whether the definition of a shard table names parts
+static bool HasShardPartLines ( const CSphConfigSection & hIndex )
+{
+	return hIndex("local") || hIndex("agent") || hIndex("agent_persistent") || hIndex("agent_blackhole");
+}
+
+
+bool SetShardParts ( ShardIndex_c & tShard, const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings, bool bStored )
+{
+	tShard.m_dLocal.Reset();
+	tShard.m_dAgents.Reset();
+	bool bOk = ConfigureDistributedIndex ( [&sError] ( const auto& sIdx ) {
+		auto pLocal = GetServed ( sIdx );
+		if ( !pLocal )
+		{
+			sError.SetSprintf ( "no such local table '%s'", sIdx.cstr() );
+			return false;
+		}
+
+		if ( pLocal->m_eType!=IndexType_e::RT )
+		{
+			sError.SetSprintf ( "local table '%s' must be real-time", sIdx.cstr() );
+			return false;
+		}
+
+		return true;
+	}, tShard, szIndexName, hIndex, sError, pWarnings );
+
+	// a prepared table has no parts until the change is activated. A table of a cluster which is taken over gets them with
+	// its layout: what was saved or sent without any loads and is sent on, and queries on it give an error
+	const bool bNotAdopted = bStored && tShard.m_dLayout.IsEmpty() && !HasShardPartLines ( hIndex );
+	if ( !bOk || ( tShard.IsEmpty() && !tShard.m_tTarget.m_iChangeId && !bNotAdopted ) )
+	{
+		if ( !bOk )
+			sError.SetSprintf ( "table '%s': %s", szIndexName, sError.cstr() );
+		else
+			sError.SetSprintf ( "table '%s': no valid local/remote tables in shard table", szIndexName );
+		return false;
+	}
+
+	return tShard.IsEmpty() || ( BuildShardRouteTargets ( szIndexName, tShard, sError ) && CaptureLocalShardTargetsGuards ( tShard, szIndexName, sError ) );
+}
+
+void SetShardLayout ( ShardIndex_c & tShard, const ShardLayout_t & dLayout )
+{
+	tShard.m_iLayoutVersion += LAYOUT_VERSION_STEP;
+	UpdateShardVersions ( tShard.m_dLayout, dLayout, tShard.m_iLayoutVersion, tShard.m_dShardVersions );
+	tShard.m_dLayout = dLayout;
+}
+
+ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings, const ShardLayouts_t * pLayouts )
 {
 	if ( !IsConfigless() )
 	{
@@ -1951,36 +2067,19 @@ ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSecti
 			return { ADD_ERROR, nullptr };
 	}
 
-	bool bOk = ConfigureDistributedIndex ( [&sError] ( const auto& sIdx ) {
-		auto pLocal = GetServed ( sIdx );
-		if ( !pLocal )
-		{
-			sError.SetSprintf ( "no such local table '%s'", sIdx.cstr() );
-			return false;
-		}
-
-		if ( pLocal->m_eType!=IndexType_e::RT )
-		{
-			sError.SetSprintf ( "local table '%s' must be real-time", sIdx.cstr() );
-			return false;
-		}
-
-		return true;
-	}, *pShard, szIndexName, hIndex, sError, pWarnings );
-
-	if ( !bOk || pIdx->IsEmpty() )
+	// set before anyone can see the table, so it never exists without its layout
+	if ( pLayouts )
 	{
-		if ( !bOk )
-			sError.SetSprintf ( "table '%s': %s", szIndexName, sError.cstr() );
-		else
-			sError.SetSprintf ( "table '%s': no valid local/remote tables in shard table", szIndexName );
-		return { ADD_ERROR, nullptr };
+		pShard->m_tTarget = pLayouts->m_tTarget;
+		pShard->m_iFirstVersion = pLayouts->m_iFirstVersion;
+		// the first layout of the table gets this version
+		pShard->m_iLayoutVersion = pLayouts->m_iFirstVersion - LAYOUT_VERSION_STEP;
+		if ( !pLayouts->m_dCurrent.IsEmpty() )
+			SetShardLayout ( *pShard, pLayouts->m_dCurrent );
 	}
 
-	if ( !BuildShardRouteTargets ( szIndexName, *pShard, sError ) )
-		return { ADD_ERROR, nullptr };
-
-	if ( !CaptureLocalShardTargetsGuards ( *pShard, szIndexName, sError ) )
+	// without bLoadMeta the table is being created
+	if ( !SetShardParts ( *pShard, szIndexName, hIndex, sError, pWarnings, bLoadMeta ) )
 		return { ADD_ERROR, nullptr };
 
 	if ( !g_pDistIndexes->Add ( pIdx, szIndexName ) )

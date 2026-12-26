@@ -54,6 +54,7 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "ADD"				{ YYSTOREBOUNDS; return TOK_ADD; }
 "ALTER"				{ YYSTOREBOUNDS; return TOK_ALTER; }
 "AS"				{ YYSTOREBOUNDS; return TOK_AS; }
+"AS"[ \t\n\r]+"SELECT"(.|\n)*	{ YYSTOREBOUNDS; return TOK_AS_SELECT; } // the SELECT is parsed later
 "AT"				{ YYSTOREBOUNDS; return TOK_AT; }
 "ATTRIBUTE"			{ YYSTOREBOUNDS; return TOK_ATTRIBUTE; }
 "API_KEY"			{ YYSTOREBOUNDS; return TOK_API_KEY; }
@@ -94,6 +95,9 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "KNN_DIMS"			{ YYSTOREBOUNDS; return TOK_KNN_DIMS; }
 "KNN_TYPE"			{ YYSTOREBOUNDS; return TOK_KNN_TYPE; }
 "LIKE"				{ YYSTOREBOUNDS; return TOK_LIKE; }
+"MATERIALIZED"		{ YYSTOREBOUNDS; return TOK_MATERIALIZED; }
+"MV"				{ YYSTOREBOUNDS; return TOK_MV; }
+"MVS"				{ YYSTOREBOUNDS; return TOK_MVS; }
 "MAX_CHUNKS"		{ YYSTOREBOUNDS; return TOK_MAX_CHUNKS; }
 "MAX_TOKENS"		{ YYSTOREBOUNDS; return TOK_MAX_TOKENS; }
 "MODEL_NAME"		{ YYSTOREBOUNDS; return TOK_MODEL_NAME; }
@@ -111,21 +115,45 @@ QUOTED_IDENT		[0-9]*[@a-zA-Z_\200-\377][a-zA-Z0-9_\200-\377]*
 "QUANTIZATION"		{ YYSTOREBOUNDS; return TOK_QUANTIZATION; }
 "REBUILD"			{ YYSTOREBOUNDS; return TOK_REBUILD; }
 "RECONFIGURE"		{ YYSTOREBOUNDS; return TOK_RECONFIGURE; }
+"RENAME"			{ YYSTOREBOUNDS; return TOK_RENAME; }
 "RETURNS"			{ YYSTOREBOUNDS; return TOK_RETURNS; }
 "RTINDEX"			{ YYSTOREBOUNDS; return TOK_RTINDEX; }
 "SECONDARY"			{ YYSTOREBOUNDS; return TOK_SECONDARY; }
 "SECONDARY_INDEX"	{ YYSTOREBOUNDS; return TOK_SECONDARY_INDEX; }
+"SHOW"				{ YYSTOREBOUNDS; return TOK_SHOW; }
+"SOURCE"			{ YYSTOREBOUNDS; pParser->m_bDoubleQuotes = true; return TOK_SOURCE; }
+"SOURCES"			{ YYSTOREBOUNDS; return TOK_SOURCES; }
 "SONAME"			{ YYSTOREBOUNDS; return TOK_SONAME; }
 "STORED"			{ YYSTOREBOUNDS; return TOK_STORED; }
 "STRING"			{ YYSTOREBOUNDS; return TOK_STRING; }
 "TABLE"				{ YYSTOREBOUNDS; return TOK_TABLE; }
 "TEXT"				{ YYSTOREBOUNDS; return TOK_TEXT; }
 "TIMESTAMP"			{ YYSTOREBOUNDS; return TOK_TIMESTAMP; }
+"TO"				{ YYSTOREBOUNDS; return TOK_TO; }
+"VIEW"				{ YYSTOREBOUNDS; return TOK_VIEW; }
+"VIEWS"				{ YYSTOREBOUNDS; return TOK_VIEWS; }
 "TYPE"				{ YYSTOREBOUNDS; return TOK_TYPE; }
 "USER"				{ YYSTOREBOUNDS; return TOK_USER; }
 "UINT"				{ YYSTOREBOUNDS; return TOK_UINT; }
 "UPDATE"			{ YYSTOREBOUNDS; return TOK_UPDATE; }
 "USE_GPU"			{ YYSTOREBOUNDS; return TOK_USE_GPU; }
+
+ /* WITH DATA is a clause only at the end of a statement; otherwise the longer match below gives WITH back as a name */
+"WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*				{ YYSTOREBOUNDS; return TOK_WITH_DATA; }
+"WITH"[ \t\n\r]+"DATA"[ \t\n\r;]*[^ \t\n\r;]	{ yyless ( 4 ); YYSTOREBOUNDS; return TOK_TABLEIDENT; }
+
+ /* a string in double quotes is one only in the definition of a Kafka source */
+\"([^"\\]|\\.|\\\\)*\" {
+						if ( !pParser->m_bDoubleQuotes )
+						{
+							yyless ( 1 );
+							YYSTOREBOUNDS;
+							return yytext[0];
+						}
+						YYSTOREBOUNDS;
+						lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) );
+						return TOK_DQUOTED_STRING;
+					}
 
 '([^'\\]|\\.|\\\\)*' { YYSTOREBOUNDS; pParser->m_pLastTokenStart = yytext; lvalp->SetValueInt ( ( (SphAttr_t)lvalp->m_iStart<<32 ) | ( lvalp->m_iEnd-lvalp->m_iStart ) ); return TOK_QUOTED_STRING; }
 

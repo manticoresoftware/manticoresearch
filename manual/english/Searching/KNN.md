@@ -807,7 +807,7 @@ POST /sql?mode=raw -d "create table test ( title text, image_vector float_vector
 
 ### Find similar docs by id
 
-> NOTE: Finding similar documents by id requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+The document itself is left out of the rows, facets and JSON `aggs`. A query with `GROUP BY`, or with an aggregation such as `count(*)` in its select list, counts it. If there is no document with this id, or it has no vector, the result is empty.
 
 Finding documents similar to a specific one based on its unique ID is a common task. For instance, when a user views a particular item, Manticore Search can efficiently identify and display a list of items that are most similar to it in the vector space. Here's how you can do it:
 

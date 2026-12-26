@@ -1,0 +1,172 @@
+––– comment –––
+A node which was away while a table was dropped comes back by a full state transfer: the shards which it has of that table go, and it serves the other table with every row
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+layout() { q $1 "show sharding status" | cut -f1-4 | sort; }
+counts() { q $1 "show sharding status" | awk -v t=$2 '$1==t && $4=="active" { c[$3]++ } END { for (n in c) print c[n] }' | sort | paste -sd' ' -; }
+ids() { for p in "$@"; do echo "node $p: $(q $p "select id from t order by id asc limit 1000" | paste -sd, -)"; done; }
+put() { q $1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' $2 $3)"; echo $?; }
+replicas() { local n=$1; shift; for s in $(seq 0 $((n-1))); do echo "shard $s: $(for p in "$@"; do q $p "select id from system.t_s$s order by id asc limit 1000" | md5sum; done | uniq | wc -l) content"; done; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='3' rf='2'"; q 1 "create table c:u(id bigint) shards='3' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+put 1 1 20
+––– output –––
+0
+––– input –––
+p3=$(cat /var/log/manticore-3/searchd.pid); kill -9 $p3; timeout 30 tail --pid=$p3 -f /dev/null; echo killed 3
+––– output –––
+killed 3
+––– input –––
+wait_for '[ "$(layout 1 | grep -cw active)" = 12 ] && [ "$(layout 1 | wc -l)" = 12 ] && ! layout 1 | grep -q 3312'; echo $?
+––– output –––
+0
+––– input –––
+q 1 "alter cluster c update nodes"; q 1 "drop table c:u"; echo $?
+––– output –––
+0
+––– input –––
+put 2 21 25
+––– output –––
+0
+––– comment –––
+Without its Galera state the node has to be sent the tables whole
+––– input –––
+rm /var/log/manticore-3/grastate.dat
+––– output –––
+––– input –––
+export INSTANCE=3; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q 3 'select 1'"; echo started 3
+––– output –––
+started 3
+––– input –––
+wait_for '[ "$(q 3 "show tables from system" | grep -c "u_s")" = 0 ] && [ "$(q 3 "show tables" | cut -f1)" = t ]'; q 3 "show tables"; q 3 "show tables from system" | grep -c 'u_s'; ls -d /var/log/manticore-3/system.u_s* /var/log/manticore-3/system/u_s* /var/log/manticore-3/u 2>/dev/null | wc -l
+––– output –––
+t	shard
+0
+0
+––– input –––
+wait_for 'layout 1 | grep -q 3312 && [ "$(layout 1 | grep -cw active)" = 6 ] && [ "$(layout 1 | wc -l)" = 6 ]'; echo $?
+––– output –––
+0
+––– input –––
+counts 1 t
+––– output –––
+2 2 2
+––– input –––
+ids 1 2 3
+––– output –––
+node 1: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
+node 2: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
+node 3: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
+––– comment –––
+A table dropped and made again under its name while the node was away: the node catches up, removes what it has of the old table and serves the new one
+
+––– input –––
+q 1 "create table c:u(id bigint) shards='3' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+wait_for 'layout 1 | grep -q 3312 && [ "$(layout 1 | grep -cw active)" = 12 ] && [ "$(layout 1 | wc -l)" = 12 ]'; echo $?
+––– output –––
+0
+––– input –––
+counts 1 t; counts 1 u
+––– output –––
+2 2 2
+2 2 2
+––– input –––
+export INSTANCE=3; searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait > /dev/null; echo stopped 3
+––– output –––
+stopped 3
+––– input –––
+wait_for '[ "$(layout 1 | grep -cw active)" = 12 ] && [ "$(layout 1 | wc -l)" = 12 ] && ! layout 1 | grep -q 3312'; echo $?
+––– output –––
+0
+––– input –––
+q 1 "alter cluster c update nodes"; q 1 "drop table c:u"; q 1 "create table c:u(id bigint) shards='3' rf='2'"; q 1 "insert into c:u(id) values (101),(102),(103)"; echo $?
+––– output –––
+0
+––– input –––
+export INSTANCE=3; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q 3 'select 1'"; echo started 3
+––– output –––
+started 3
+––– input –––
+wait_for 'layout 1 | grep -q 3312 && [ "$(layout 1 | grep -cw active)" = 12 ] && [ "$(layout 1 | wc -l)" = 12 ]'; echo $?
+––– output –––
+0
+––– input –––
+counts 1 t; counts 1 u
+––– output –––
+2 2 2
+2 2 2
+––– input –––
+for p in 1 2 3; do echo "node $p: $(q $p "select id from u order by id asc limit 10" | paste -sd, -)"; done
+––– output –––
+node 1: 101,102,103
+node 2: 101,102,103
+node 3: 101,102,103
+––– comment –––
+A node which held the only copy of a shard returns with an empty data directory: it joins, the shard is reported as missing and writes which need it fail
+
+––– input –––
+q 1 "create table c:v(id bigint) shards='3' rf='1'"; echo $?
+––– output –––
+0
+––– input –––
+held=$(layout 1 | awk '$1=="v" && $3 ~ /3312$/ {print $2}'); echo $held | grep -cx '[0-2]'
+––– output –––
+1
+––– input –––
+export INSTANCE=3; searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait > /dev/null; echo stopped 3
+––– output –––
+stopped 3
+––– input –––
+wait_for '[ "$(layout 1 | grep -c 3312)" = 1 ]'; echo $?
+––– output –––
+0
+––– input –––
+rm -rf /var/log/manticore-3/*; export INSTANCE=3; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q 3 'select 1'"; echo started 3
+––– output –––
+started 3
+––– input –––
+q 3 "join cluster c at '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– input –––
+wait_for '[ "$(layout 1 | grep -cw active)" = 14 ] && [ "$(layout 1 | wc -l)" = 15 ]'; layout 1 | grep -w missing | awk -v held="$held" '{print $1, ($2==held ? "same shard" : $2), $3, $4}'
+––– output –––
+v same shard 127.0.0.1:3312 missing
+––– input –––
+grep -qm1 "shard $held is missing on this node" /var/log/manticore-3/searchd.log; echo $?
+––– output –––
+0
+––– input –––
+q 1 "insert into c:v(id) values $(seq -s, -f '(%.0f)' 1 20)" > /dev/null; echo $?
+––– output –––
+1
+––– input –––
+ids 3
+––– output –––
+node 3: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25

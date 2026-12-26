@@ -1,0 +1,71 @@
+––– comment –––
+The requests of Kibana and OpenSearch Dashboards which the daemon answers itself
+must enforce the same table permissions as SQL.
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE kbn_open(body text, tag string); CREATE TABLE kbn_private(body text, tag string);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "INSERT INTO kbn_open(id,body,tag) VALUES(1,'public','a'); INSERT INTO kbn_private(id,body,tag) VALUES(2,'private','b');"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'esread' IDENTIFIED BY 'readerpass123';" >/dev/null
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON 'kbn_open' TO 'esread';"
+––– output –––
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X GET 'http://localhost:9308/_cat/indices?format=json'
+––– output –––
+[{"docs.count":"1","docs.deleted":"0","health":"green","index":"kbn_open","pri":"1","rep":"1","status":"open"}] 200
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X GET 'http://localhost:9308/_resolve/index/*'
+––– output –––
+{"indices":[{"name":"kbn_open","attributes":"open"}],"aliases":[],"data_streams":[]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"fields":"*"}' 'http://localhost:9308/kbn_open/_field_caps'
+––– output –––
+{"fields":{"_feature":{"_feature":{"aggregatable":false,"searchable":false,"type":"_feature"}},"_field_names":{"_field_names":{"aggregatable":false,"searchable":true,"type":"_field_names"}},"_id":{"_id":{"aggregatable":true,"searchable":true,"type":"_id"}},"_ignored":{"_ignored":{"aggregatable":false,"searchable":false,"type":"_ignored"}},"_index":{"_index":{"aggregatable":true,"searchable":true,"type":"_index"}},"_seq_no":{"_seq_no":{"aggregatable":false,"searchable":false,"type":"_seq_no"}},"_source":{"_source":{"aggregatable":false,"searchable":false,"type":"_source"}},"_type":{"_type":{"aggregatable":true,"searchable":true,"type":"_type"}},"_version":{"_version":{"aggregatable":false,"searchable":false,"type":"_version"}},"id":{"long":{"aggregatable":true,"searchable":true,"type":"long"}},"tag":{"keyword":{"aggregatable":true,"searchable":true,"type":"keyword"}},"body":{"text":{"aggregatable":false,"searchable":true,"type":"text"}}},"indices":["kbn_open"]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"fields":"*"}' 'http://localhost:9308/kbn_private/_field_caps'
+––– output –––
+{"fields":{"_feature":{"_feature":{"aggregatable":false,"searchable":false,"type":"_feature"}},"_field_names":{"_field_names":{"aggregatable":false,"searchable":true,"type":"_field_names"}},"_id":{"_id":{"aggregatable":true,"searchable":true,"type":"_id"}},"_ignored":{"_ignored":{"aggregatable":false,"searchable":false,"type":"_ignored"}},"_index":{"_index":{"aggregatable":true,"searchable":true,"type":"_index"}},"_seq_no":{"_seq_no":{"aggregatable":false,"searchable":false,"type":"_seq_no"}},"_source":{"_source":{"aggregatable":false,"searchable":false,"type":"_source"}},"_type":{"_type":{"aggregatable":true,"searchable":true,"type":"_type"}},"_version":{"_version":{"aggregatable":false,"searchable":false,"type":"_version"}}},"indices":[]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"fields":["tag"]}' 'http://localhost:9308/_field_caps'
+––– output –––
+{"fields":{"_feature":{"_feature":{"aggregatable":false,"searchable":false,"type":"_feature"}},"_field_names":{"_field_names":{"aggregatable":false,"searchable":true,"type":"_field_names"}},"_id":{"_id":{"aggregatable":true,"searchable":true,"type":"_id"}},"_ignored":{"_ignored":{"aggregatable":false,"searchable":false,"type":"_ignored"}},"_index":{"_index":{"aggregatable":true,"searchable":true,"type":"_index"}},"_seq_no":{"_seq_no":{"aggregatable":false,"searchable":false,"type":"_seq_no"}},"_source":{"_source":{"aggregatable":false,"searchable":false,"type":"_source"}},"_type":{"_type":{"aggregatable":true,"searchable":true,"type":"_type"}},"_version":{"_version":{"aggregatable":false,"searchable":false,"type":"_version"}},"tag":{"keyword":{"aggregatable":true,"searchable":true,"type":"keyword"}}},"indices":["kbn_open"]} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X PUT -H 'content-type: application/json' -d '{"properties":{"a":{"type":"text"}}}' 'http://localhost:9308/kbn_open/_mapping'
+––– output –––
+{"error":"Permission denied for user 'esread'"} 403
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X PUT -H 'content-type: application/json' -d '{"properties":{"a":{"type":"text"}}}' 'http://localhost:9308/new_table/_mapping'
+––– output –––
+{"error":"Permission denied for user 'esread'"} 403
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"actions":[{"add":{"index":"kbn_private","alias":"x"}}]}' 'http://localhost:9308/_aliases'
+––– output –––
+{"error":"Permission denied for user 'esread'"} 403
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X PUT -H 'content-type: application/json' -d '{"index_patterns":["a*"]}' 'http://localhost:9308/_template/t1'
+––– output –––
+{"error":"Permission denied for user 'esread'"} 403
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"docs":[{"_index":"kbn_private","_id":"2"}]}' 'http://localhost:9308/_mget'
+––– output –––
+{"error":"Permission denied for user 'esread'"} 403
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"type":"space"}' 'http://localhost:9308/.kibana/_create/space%3Ax'
+––– output –––
+{"error":"Permission denied for user 'esread'"} 403
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"aggs":{"t":{"terms":{"field":"tag"},"aggs":{"b":{"terms":{"field":"tag"}}}}}}' 'http://localhost:9308/kbn_private/_search'
+––– output –––
+{"error":"Permission denied for user 'esread'"} 403
+––– input –––
+curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"size":0,"aggs":{"t":{"terms":{"field":"tag"},"aggs":{"b":{"terms":{"field":"tag"}}}}}}' 'http://localhost:9308/kbn_open/_search'
+––– output –––
+{"took":0,"timed_out":false,"_shards":{ "total": 1, "successful": 1, "skipped": 0, "failed": 0 },"hits":{"total":1,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"t":{"buckets":[{"key":"a","key_as_string":"a","doc_count":1,"b":{"buckets":[{"key":"a","key_as_string":"a","doc_count":1}]}}]}},"status": 200} 200
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "SHOW TABLES LIKE 'new_table';"
+––– output –––

@@ -765,6 +765,42 @@ res, _, _ := apiClient.SearchAPI.Search(context.Background()).SearchRequest(*sea
 
 <!-- example Another_attribute -->
 
+### Nested aggregations
+
+In HTTP JSON requests an aggregation can contain other aggregations in its own `aggs` object. They are computed separately for every bucket of the outer one.
+
+* The outer aggregation and any nested one that has its own `aggs` must be `terms`, `histogram`, `date_histogram`, `range`, `date_range`, `filter` or `filters`.
+* `filter` takes a query and counts the documents which match it: `"filter": { "range": { "price": { "lt": 30 } } }`. `filters` takes named queries and returns a bucket for each: `"filters": { "filters": { "cheap": { ... }, "red": { ... } } }`.
+* The innermost ones can also be `min`, `max`, `sum` or `avg`.
+* Up to 5 levels are allowed.
+* One aggregation can return up to 65536 buckets counted over all of its parents. A request that needs more gets an error instead of partial results.
+* A `terms` aggregation with nested ones returns 10 buckets unless `size` says otherwise, ordered by the number of documents and then by key. Nested `terms` follow the same rules.
+* The facet options `filters` (a list), `exclude_filters`, `zeroes` and `mode` cannot be used in nested aggregations.
+* A nested `histogram` with `"min_doc_count": 0` returns the empty buckets between the first and the last one, or across `extended_bounds`. This applies when the interval is a whole number and there is no `terms` aggregation below it and no `order`.
+* One request can hold up to 1024 aggregations, counting the ones below `filters` once for every named query. A request that needs more gets an error.
+* `filter` and `filters` cannot be used together with `knn` or `hybrid`.
+* A nested `date_histogram` with `time_zone` returns `key` in milliseconds and `key_as_string` with the offset of the zone.
+* `order` of a `terms` aggregation can name `_count`, `_key` (the value of the bucket) or a nested `min`, `max`, `sum` or `avg` aggregation, for example `"order": { "total": "desc" }`. `_key` can be used without nested aggregations too.
+
+```json
+POST /search
+{
+  "table": "products",
+  "limit": 0,
+  "aggs": {
+    "brands": {
+      "terms": { "field": "brand", "size": 5 },
+      "aggs": {
+        "colors": {
+          "terms": { "field": "color", "size": 2 },
+          "aggs": { "total": { "sum": { "field": "price" } } }
+        }
+      }
+    }
+  }
+}
+```
+
 ### Faceting by aggregation over another attribute
 
 Data can be faceted by aggregating another attribute or expression. For example if the documents contain both the brand id and name, we can return in facet the brand names, but aggregate the brand ids. This can be done by using `FACET {expr1} BY {expr2}`
@@ -780,7 +816,7 @@ INSERT INTO facetdemo(price, brand_id, title, brand_name, property, j, categorie
 (400, 10, 'Product Three One', 'Brand Ten', 'Four_Three', '{"prop1":69,"prop2":19,"prop3":"One"}', (13,14)),
 (855, 1, 'Product Seven Two', 'Brand One', 'Eight_Seven', '{"prop1":63,"prop2":78,"prop3":"One"}', (10,11,12)),
 (31, 9, 'Product Four One', 'Brand Nine', 'Ten_Four', '{"prop1":79,"prop2":42,"prop3":"One"}', (12,13,14));
---> 
+-->
 
 <!-- intro -->
 ##### SQL:
@@ -1889,7 +1925,7 @@ In JSON queries, `date_histogram` also supports `time_zone` and `offset` with `c
 - `time_zone` changes the timezone used to round calendar buckets and to format `key_as_string`. It must be an IANA timezone name supported by the server, for example `Asia/Novosibirsk`. Numeric UTC offsets such as `+03:00` are not supported.
 - `offset` shifts calendar bucket boundaries by a fixed amount before rounding. It can be a fixed-interval string using the same units as `fixed_interval`, for example `3h`, or an integer number of seconds, for example `10800`. The value can be prefixed with `+` or `-`.
 
-`time_zone` and `offset` are not supported with `fixed_interval`.
+With `fixed_interval`, `time_zone` is accepted for `1d`, `1h` and `1m`, which then work as the calendar intervals do. Other fixed intervals with `time_zone`, and `offset` with any fixed interval, are not supported.
 
 <!-- request SQL -->
 

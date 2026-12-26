@@ -235,12 +235,16 @@ request:
 	statement					{ pParser->PushQuery(); }
 	| statement ';'				{ pParser->PushQuery(); }
 	| multi_stmt_list
-	| multi_stmt_list ';'
+	| multi_stmt_list ';'				{ pParser->EndStatementText ( $2 ); }
 	;
 
 multi_stmt_list:
-	multi_stmt							{ pParser->PushQuery(); }
-	| multi_stmt_list ';' multi_stmt	{ pParser->PushQuery(); }
+	multi_stmt							{ pParser->BeginStatementText ( 0 ); pParser->PushQuery(); }
+	| multi_stmt_list ';' multi_stmt
+		{
+			pParser->BeginStatementText ( pParser->EndStatementText ( $2 ) );
+			pParser->PushQuery();
+		}
 	| multi_stmt_list facet_stmt		{ pParser->PushQuery(); }
 	;
 
@@ -426,6 +430,11 @@ string_key:
 	TOK_SUBKEY
 		{
     		pParser->AddStringSubkey ($1);
+    	}
+	// db.`table`, as in mysql.`user`
+	| TOK_BACKTICKED_SUBKEY
+		{
+    		pParser->AddBacktickedStringSubkey ($1);
     	}
     ;
 
@@ -653,7 +662,12 @@ opt_outer_limit:
 	;
 
 select_from:
-	TOK_SELECT select_items_list
+	TOK_SELECT select_body
+	;
+
+// everything after SELECT, so that REPLACE ... SELECT can act between the two
+select_body:
+	select_items_list
 	TOK_FROM target_in_select_from opt_table_alias { pParser->m_pStmt->m_eStmt = STMT_SELECT; } // set stmt here to check the option below
 	opt_join_clause
 	opt_where_clause
@@ -685,6 +699,8 @@ select_item:
 	'*'									{ pParser->AddItem ( &$1 ); }
 	| table_alias_ident '.' '*'		{ TRACK_BOUNDS ( $$, $1, $3 ); pParser->AddItem ( &$$ ); }
 	| select_expr opt_alias
+	// only for information_schema, checked after the table is known
+	| TOK_DISTINCT { pParser->SetSelectDistinct ( $1 ); } select_expr opt_alias
 	;
 
 opt_table_alias:
@@ -699,7 +715,9 @@ opt_alias:
 
 distinct_joined_col:
 	TOK_SUBKEY
+	| TOK_BACKTICKED_SUBKEY
 	| distinct_joined_col TOK_SUBKEY	{ $$ = $1; $$.m_iEnd = $2.m_iEnd; }
+	| distinct_joined_col TOK_BACKTICKED_SUBKEY	{ $$ = $1; $$.m_iEnd = $2.m_iEnd; }
 	;
 
 distinct_ident:
@@ -709,6 +727,7 @@ distinct_ident:
 
 select_expr:
 	expr								{ pParser->AddItem ( &$1 ); }
+	| TOK_QUOTED_STRING					{ pParser->AddStringItem ( $1 ); }
 	| sysvar							{ pParser->AddItem ( &$1 ); }
 	| TOK_AVG '(' expr ')'				{ pParser->AddItem ( &$3, SPH_AGGR_AVG, &$1, &$4 ); }
 	| TOK_MAX '(' expr ')'				{ pParser->AddItem ( &$3, SPH_AGGR_MAX, &$1, &$4 ); }
@@ -728,6 +747,8 @@ select_expr:
 	| TOK_MEDIAN_ABSOLUTE_DEVIATION '(' expr ')' { if ( !pParser->AddExtendedAggrItem ( &$3, SPH_AGGR_MAD, &$1, &$4, nullptr ) ) YYERROR; }
 	| TOK_MEDIAN_ABSOLUTE_DEVIATION '(' expr ',' '{' named_const_list '}' ')' { if ( !pParser->AddExtendedAggrItem ( &$3, SPH_AGGR_MAD, &$1, &$8, &( pParser->GetNamedVec ( $6.GetValueInt() ) ) ) ) YYERROR; }
 	| TOK_COUNT '(' '*' ')'				{ if ( !pParser->AddItem ( "count(*)", &$1, &$4 ) ) YYERROR; }
+	// documents have no NULL columns, so this is the number of rows
+	| TOK_COUNT '(' ident ')'				{ if ( !pParser->AddItem ( "count(*)", &$1, &$4 ) ) YYERROR; }
 	| TOK_GROUPBY '(' ')'				{ if ( !pParser->AddItem ( "groupby()", &$1, &$3 ) ) YYERROR; }
 	| TOK_COUNT '(' TOK_DISTINCT distinct_ident ')' { if ( !pParser->AddDistinct ( &$4, &$1, &$5 ) ) YYERROR; }
 	;
@@ -761,7 +782,13 @@ where_item:
 	;
 
 where_item_core:
-	TOK_MATCH '(' TOK_QUOTED_STRING ')'
+	// CONTAINS(column, 'NEAR((a, b), N)'); the parser checks the name
+	TOK_IDENT '(' expr_ident ',' TOK_QUOTED_STRING ')'
+		{
+			if ( !pParser->SetContains ( $1, $3, $5 ) )
+				YYERROR;
+		}
+	| TOK_MATCH '(' TOK_QUOTED_STRING ')'
 		{
 			if ( !pParser->SetMatch($3) )
 				YYERROR;
@@ -794,6 +821,16 @@ knn_item:
 	| TOK_KNN '(' ident ',' '(' const_list ')' ')'
 		{
 			if ( !pParser->SetKNN ( $3, $6, nullptr, false ) )
+				YYERROR;
+		}
+	| TOK_KNN '(' ident ',' const_int ',' const_int ')'
+		{
+			if ( !pParser->SetKNNByDocId ( $3, $5, $7, nullptr ) )
+				YYERROR;
+		}
+	| TOK_KNN '(' ident ',' const_int ',' const_int ',' '{' named_const_list '}' ')'
+		{
+			if ( !pParser->SetKNNByDocId ( $3, $5, $7, &( pParser->GetNamedVec ( $10.GetValueInt() ) ) ) )
 				YYERROR;
 		}
 	| TOK_KNN '(' ident ',' const_int ',' TOK_QUOTED_STRING ')'
@@ -867,7 +904,7 @@ join_tok:
 	;
 
 join_clause:
-	join_type join_tok single_tablename TOK_ON on_clause
+	join_type join_tok single_manticore_tablename TOK_ON on_clause
 		{
 			pParser->SetJoinParse(false);
 			if ( !pParser->SetJoin($3) )
@@ -895,7 +932,18 @@ filter_expr:
 	;
 
 filter_item:
-	expr_ident '=' expr_ident
+	// COALESCE(attr,'') = '': the grammar has no keyword for it, the parser checks the name
+	TOK_IDENT '(' expr_ident ',' TOK_QUOTED_STRING ')' '=' TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddCoalesceFilter ( $1, $3, $5, $8, false ) )
+				YYERROR;
+		}
+	| TOK_IDENT '(' expr_ident ',' TOK_QUOTED_STRING ')' TOK_NE TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddCoalesceFilter ( $1, $3, $5, $8, true ) )
+				YYERROR;
+		}
+	| expr_ident '=' expr_ident
 		{
 			if ( !pParser->AddOnFilter ( $1, $3, -1 ) )
 				YYERROR;
@@ -915,9 +963,13 @@ filter_item:
 			CSphFilterSettings * pFilter = pParser->AddValuesFilter ( $1 );
 			if ( !pFilter )
 				YYERROR;
-			if ( pParser->NumIsSaturated ( $3.m_uValue, $3.m_bNegative ) )
+			// a partial replace takes document ids of the whole unsigned range, as a plain one does
+			const bool bPartialReplace = pParser->m_pStmt->m_eStmt==STMT_REPLACE;
+			if ( bPartialReplace )
+				pParser->m_pStmt->m_bNegativeDocId = $3.m_bNegative;
+			else if ( pParser->NumIsSaturated ( $3.m_uValue, $3.m_bNegative ) )
 				YYERROR;
-			pFilter->m_dValues.Add ( $3.GetValueInt() );
+			pFilter->m_dValues.Add ( bPartialReplace && !$3.m_bNegative ? (int64_t)$3.m_uValue : $3.GetValueInt() );
 		}
 	| expr_ident TOK_NE bool_or_integer_value
 		{
@@ -1002,6 +1054,26 @@ filter_item:
 	| expr_ident TOK_NOT TOK_BETWEEN const_int TOK_AND const_int
 		{
 			if ( !pParser->AddIntRangeFilter ( $1, $4.GetValueInt(), $6.GetValueInt(), true ) )
+				YYERROR;
+		}
+	| expr_ident TOK_LIKE TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddLikeFilter ( $1, $3, false ) )
+				YYERROR;
+		}
+	| expr_ident TOK_NOT TOK_LIKE TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddLikeFilter ( $1, $4, true ) )
+				YYERROR;
+		}
+	| expr_ident TOK_BETWEEN TOK_QUOTED_STRING TOK_AND TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddStringRangeFilter ( $1, $3, $5, false ) )
+				YYERROR;
+		}
+	| expr_ident TOK_NOT TOK_BETWEEN TOK_QUOTED_STRING TOK_AND TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddStringRangeFilter ( $1, $4, $6, true ) )
 				YYERROR;
 		}
 	| expr_ident '>' const_int
@@ -1335,7 +1407,8 @@ opt_having_clause:
 	// empty
 	| TOK_HAVING filter_item
 		{
-			pParser->AddHaving();
+			if ( !pParser->AddHaving() )
+				YYERROR;
 		}
 	;
 
@@ -1451,6 +1524,14 @@ option_clause:
 
 option_clause_item:
 	TOK_OPTION default_option_table_setup option_list
+		{
+			// fuzzy queries explain the most common typo: the next option follows without a comma
+			if ( pParser->m_pQuery->m_tFuzzy.m_bRequested && yychar==TOK_IDENT )
+			{
+				*pParser->m_pParseError = "Invalid options in query string, make sure they are separated by commas";
+				YYERROR;
+			}
+		}
 	| TOK_OPTION '(' single_manticore_tablename ')' option_table_setup option_list
 	;
 
@@ -1472,6 +1553,11 @@ option_list:
 	| option_list ',' option_item
 	;
 
+fraction:
+	TOK_CONST_FLOAT
+	| TOK_DOT_NUMBER
+	;
+
 option_item:
 	option_name '=' identcol
 		{
@@ -1480,6 +1566,17 @@ option_item:
 		}
 	| option_name '=' TOK_CONST_INT
 		{
+			if ( !pParser->AddOption ( $1, $3 ) )
+				YYERROR;
+		}
+	| option_name '=' fraction
+		{
+			// every other option rejects a fraction as a syntax error
+			if ( !pParser->TakesFraction ( $1 ) )
+			{
+				yyerror ( pParser, "syntax error, unexpected float" );
+				YYERROR;
+			}
 			if ( !pParser->AddOption ( $1, $3 ) )
 				YYERROR;
 		}
@@ -1841,8 +1938,17 @@ set_stmt:
 		{
 			pParser->SetLocalStatement ( $2 );
 		}
+	| TOK_SET ident_for_set_stmt '=' sysvar
+		{
+			if ( !pParser->SaveSysvarToUservar ( $2 ) )
+			{
+				yyerror ( pParser, "syntax error, unexpected @@sysvar" );
+				YYERROR;
+			}
+		}
 	| TOK_SET TOK_NAMES ident_or_string_or_num_or_nulls opt_collate { pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET sysvar '=' ident_or_string_or_num_or_nulls	{ pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
+	| TOK_SET sysvar '=' sysvar	{ pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET TOK_CHARACTER TOK_SET ident_or_string_or_num_or_nulls { pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET TOK_PASSWORD TOK_QUOTED_STRING
 		{
@@ -1919,6 +2025,24 @@ grant_target:
 		{
 			pParser->m_pStmt->m_sAuthTarget = pParser->ToStringUnescape ( $1 );
 		}
+	| ident '/' grant_resource_name
+		{
+			pParser->ToString ( pParser->m_pStmt->m_sStringParam, $1 );
+			pParser->ToString ( pParser->m_pStmt->m_sAuthTarget, $3 );
+		}
+	| ident TOK_IDENT '/' grant_resource_name	// TOK_IDENT, as ident also matches TO and FROM
+		{
+			CSphString sKind, sSuffix;
+			pParser->ToString ( sKind, $1 );
+			pParser->ToString ( sSuffix, $2 );
+			pParser->m_pStmt->m_sStringParam.SetSprintf ( "%s %s", sKind.cstr(), sSuffix.cstr() );
+			pParser->ToString ( pParser->m_pStmt->m_sAuthTarget, $4 );
+		}
+	;
+
+grant_resource_name:
+	ident
+	| '*'
 	;
 
 opt_grant_options:
@@ -1985,6 +2109,45 @@ start_transaction:
 
 insert_into:
 	insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_VALUES insert_rows_list opt_option_clause
+		{
+			if ( pParser->HasQuotedColumns() )
+			{
+				yyerror ( pParser, "quoted column names are supported in REPLACE ... SELECT only" );
+				YYERROR;
+			}
+		}
+	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET replace_set_list where_clause
+		{
+			if ( !pParser->SetPartialReplace ( $4 ) )
+				YYERROR;
+		}
+	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET error
+		{
+			pParser->RejectSet ( $4 );
+			YYABORT;
+		}
+	| insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_SELECT
+		{
+			if ( !pParser->StartReplaceSelect() )
+			{
+				yyerror ( pParser, "INSERT INTO ... SELECT is not supported, use REPLACE INTO" );
+				YYERROR;
+			}
+		}
+		select_body { pParser->FinishReplaceSelect(); }
+	;
+
+replace_set_list:
+	replace_set_item
+	| replace_set_list ',' replace_set_item
+	;
+
+replace_set_item:
+	column_ident '=' insert_val
+		{
+			pParser->AddSchemaItem ( &$1 );
+			pParser->AddInsval ( pParser->m_pStmt->m_dInsertValues, $3 );
+		}
 	;
 
 insert_or_replace:
@@ -2004,6 +2167,8 @@ column_ident:
 column_list:
 	column_ident					{ if ( !pParser->AddSchemaItem ( &$1 ) ) { yyerror ( pParser, "unknown field" ); YYERROR; } }
 	| column_list ',' column_ident	{ if ( !pParser->AddSchemaItem ( &$3 ) ) { yyerror ( pParser, "unknown field" ); YYERROR; } }
+	| TOK_QUOTED_STRING				{ pParser->AddQuotedSchemaItem ( $1 ); }
+	| column_list ',' TOK_QUOTED_STRING	{ pParser->AddQuotedSchemaItem ( $3 ); }
 	;
 
 insert_rows_list:
@@ -2180,7 +2345,7 @@ describe_tok:
 
 update:
 	TOK_UPDATE { pParser->m_pStmt->m_eStmt = STMT_UPDATE; }
-		target_in_update TOK_SET update_items_list where_clause opt_option_clause opt_hint_clause
+		target_in_update opt_table_alias TOK_SET update_items_list where_clause opt_option_clause opt_hint_clause
 			{
 				pParser->GenericStatement ( &$3 );
 			}
@@ -2287,16 +2452,21 @@ optimize_system_prefix:
 
 optimize_system_tablename:
 	optimize_system_prefix string_key
-	| optimize_system_prefix TOK_BACKTICKED_SUBKEY
-		{
-			pParser->AddBacktickedStringSubkey ( $2 );
-		}
 	;
 
 optimize_tablename:
-	single_manticore_tablename
+	single_tablename
 		{
 			pParser->SetIndex ( $1 );
+			pParser->SetListPosition ( $1 );
+		}
+	| TOK_MANTICORE_DOT single_tablename
+		{
+			// agents get their own table name instead of the prefix too: it can be system.t_s0, which takes no prefix
+			pParser->SetIndex ( $2 );
+			SqlNode_t tName = $2;
+			tName.m_iStart = $1.m_iStart;
+			pParser->SetListPosition ( tName );
 		}
 	| optimize_system_tablename
 	;

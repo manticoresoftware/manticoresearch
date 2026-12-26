@@ -129,6 +129,8 @@
 
 exprline:
 	expr							{ pParser->m_iParsed = $1; }
+	// a lone string is a column of its own; to_string gives it the type of a computed string
+	| strval						{ pParser->m_iParsed = pParser->AddNodeFunc ( FUNC_TO_STRING, $1 ); if ( pParser->m_iParsed<0 ) YYERROR; }
 	;
 
 attr:

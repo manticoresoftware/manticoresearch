@@ -12,6 +12,7 @@
 
 
 #include "sphinxql_second.h"
+#include "sphinxint.h"
 
 struct BlobLocator_t
 {
@@ -19,6 +20,9 @@ struct BlobLocator_t
 	int m_iLen;
 };
 
+
+// what the lexer reads as an unquoted value: nothing, or what follows '=' of an option, or '(' and ',' of CALL CHAT
+enum class ChatValues_e { NONE, OPTIONS, ARGUMENTS };
 
 class SqlSecondParser_c : public SqlParserTraits_c
 {
@@ -43,7 +47,82 @@ public:
 	void SetStatement ( const SqlNode_t & tName, SqlSet_e eSet );
 	void SetStatement ( const SqlNode_t & tName, SqlSet_e eSet, int iValuesIdx );
 	bool SetPurge ( const SqlNode_t & tTarget, const SqlNode_t & tTable, CSphString & sError );
+	bool SetBackupOption ( const SqlNode_t & tName, const SqlNode_t & tValue, CSphString & sError );
+	void AddChatOption ( const SqlNode_t & tName, const SqlNode_t * pValue );
+	void AddChatArgument ( const SqlNode_t * pValue );
+	void StartChatCall();
+	void FinishChatCall();
+
+	ChatValues_e m_eChatValues = ChatValues_e::NONE;
+
+private:
+	bool m_bEmptyChatArgument = false;
+
+	bool IsQuoted ( const SqlNode_t & tValue ) const { return m_pBuf[tValue.m_iStart]=='\'' || m_pBuf[tValue.m_iStart]=='"'; }
+	CSphString ToChatValue ( const SqlNode_t & tValue ) const;
 };
+
+CSphString SqlSecondParser_c::ToChatValue ( const SqlNode_t & tValue ) const
+{
+	CSphString sValue;
+	ToString ( sValue, tValue );
+	if ( !IsQuoted ( tValue ) )
+		return sValue;
+
+	// a doubled quote stands for one, the same as an escaped quote
+	char * szValue = const_cast<char *> ( sValue.cstr() );
+	const int iLen = tValue.m_iEnd - tValue.m_iStart;
+	for ( int i=1; i<iLen-1; ++i )
+	{
+		if ( szValue[i]==szValue[0] )
+			szValue[i] = '\\';
+		if ( szValue[i]=='\\' )
+			++i;
+	}
+	return SqlUnescape ( szValue, iLen );
+}
+
+void SqlSecondParser_c::AddChatOption ( const SqlNode_t & tName, const SqlNode_t * pValue )
+{
+	CSphString & sName = m_pStmt->m_dCallOptNames.Add();
+	ToString ( sName, tName );
+	sName.ToLower();
+	m_pStmt->m_dCallStrings.Add() = pValue ? ToChatValue ( *pValue ) : CSphString ( "" );
+
+	// the key is taken out of the query text, so that no log, thread list or crash dump gets it
+	if ( pValue && sName=="api_key" )
+	{
+		const int iQuote = IsQuoted ( *pValue ) ? 1 : 0;
+		memset ( const_cast<char *> ( m_pBuf ) + pValue->m_iStart + iQuote, '*', pValue->m_iEnd - pValue->m_iStart - 2*iQuote );
+	}
+}
+
+void SqlSecondParser_c::AddChatArgument ( const SqlNode_t * pValue )
+{
+	SqlInsert_t & tValue = m_pStmt->m_dInsertValues.Add();
+	tValue.m_iType = SqlInsert_t::QUOTED_STRING;
+	tValue.m_sVal = pValue ? ToChatValue ( *pValue ) : CSphString ( "" );
+	m_bEmptyChatArgument = !pValue;
+}
+
+// the main parser may have taken some arguments before it gave up, so they are read again from the first
+void SqlSecondParser_c::StartChatCall()
+{
+	m_eChatValues = ChatValues_e::ARGUMENTS;
+	m_pStmt->m_dInsertValues.Reset();
+	m_pStmt->m_dCallOptNames.Reset();
+	m_pStmt->m_dCallOptValues.Reset();
+}
+
+void SqlSecondParser_c::FinishChatCall()
+{
+	// nothing between the last comma and the bracket is not an argument
+	if ( m_bEmptyChatArgument )
+		m_pStmt->m_dInsertValues.Pop();
+
+	m_pStmt->m_eStmt = STMT_CALL;
+	m_pStmt->m_sCallProc = "CHAT";
+}
 
 void SqlSecondParser_c::SetStatement ( const SqlNode_t& tName, SqlSet_e eSet )
 {
@@ -82,6 +161,30 @@ bool SqlSecondParser_c::SetPurge ( const SqlNode_t & tTarget, const SqlNode_t & 
 	m_pStmt->m_iIntParam = 0;
 	SetIndex ( tTable );
 	SetDefaultTableForOptions();
+	return true;
+}
+
+bool SqlSecondParser_c::SetBackupOption ( const SqlNode_t & tName, const SqlNode_t & tValue, CSphString & sError )
+{
+	CSphString sName, sValue;
+	ToString ( sName, tName ).ToLower();
+	ToString ( sValue, tValue ).ToLower();
+
+	bool * pOption = nullptr;
+	if ( sName=="async" )
+		pOption = &m_pStmt->m_bBackupAsync;
+	else if ( sName=="compress" )
+		pOption = &m_pStmt->m_bBackupCompress;
+
+	const bool bOn = sValue=="1" || sValue=="true" || sValue=="yes" || sValue=="on";
+	const bool bOff = sValue=="0" || sValue=="false" || sValue=="no" || sValue=="off";
+	if ( !pOption || ( !bOn && !bOff ) )
+	{
+		sError.SetSprintf ( "unsupported BACKUP option '%s=%s'", sName.cstr(), sValue.cstr() );
+		return false;
+	}
+
+	*pOption = bOn;
 	return true;
 }
 

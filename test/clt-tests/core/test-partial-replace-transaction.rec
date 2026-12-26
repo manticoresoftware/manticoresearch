@@ -1,0 +1,26 @@
+––– comment –––
+A partial replace is not part of a transaction: it takes effect at once, and COMMIT and ROLLBACK do not change it.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE t(f text, a int, b string); INSERT INTO t(id,f) VALUES (1,'one'),(2,'two'),(3,'three')" 2>&1
+––– output –––
+––– comment –––
+two partial replaces of one document keep each other's columns, after COMMIT, after ROLLBACK and with autocommit=0
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "BEGIN; REPLACE INTO t SET a=1 WHERE id=1; REPLACE INTO t SET b='x' WHERE id=1; COMMIT" 2>&1
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "BEGIN; INSERT INTO t(id,f) VALUES (10,'ten'); REPLACE INTO t SET a=2 WHERE id=2; REPLACE INTO t SET b='y' WHERE id=2; SELECT @@session.last_insert_id; ROLLBACK" 2>&1
+––– output –––
+2
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SET autocommit=0; INSERT INTO t(id,f) VALUES (11,'eleven'); REPLACE INTO t SET a=3 WHERE id=3; REPLACE INTO t SET b='z' WHERE id=3; ROLLBACK" 2>&1
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id, a, b, f FROM t ORDER BY id ASC" 2>&1
+––– output –––
+1	1	x	one
+2	2	y	two
+3	3	z	three

@@ -20,6 +20,7 @@
 #include "cluster_recv_state_cleanup.h"
 #include "cluster_sst_progress.h"
 #include "cluster_check_node.h"
+#include "daemon/sharding_cluster.h"
 
 void operator<< ( ISphOutputBuffer& tOut, const ClusterRequest_t& tReq )
 {
@@ -200,6 +201,10 @@ void HandleAPICommandCluster ( GenericOutputBuffer_c & tOut, WORD uCommandVer, I
 
 	case E_CLUSTER::CHECK_NODE:
 		ReceiveClusterCheckNode ( tOut, tBuf, sCluster );
+		break;
+
+	case E_CLUSTER::SHARD_JOB:
+		ReceiveShardJob ( tOut, tBuf, sCluster );
 		break;
 
 	default:

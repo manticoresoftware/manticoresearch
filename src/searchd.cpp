@@ -15,6 +15,7 @@
 #include "attribute.h"
 #include "docstore.h"
 #include "searchdha.h"
+#include "searchdhttp.h"
 #include "searchdreplication.h"
 #include "replication/api_command_cluster.h"
 #include "replication/cluster_bulk_chunk.h"
@@ -53,16 +54,32 @@
 #include "daemon/crash_logger.h"
 #include "daemon/logger.h"
 #include "daemon/search_handler.h"
+#include "daemon/kafka_source.h"
+#include "daemon/sharding_cluster.h"
+#include "daemon/sharding_ddl.h"
+#include "daemon/sharding_recovery.h"
+#include "daemon/sharding_show.h"
+#include "daemon/sharding_takeover.h"
+#include "daemon/show_mysql.h"
+#include "daemon/mysql_vars.h"
+#include "daemon/information_schema.h"
+#include "daemon/table_ops.h"
+#include "daemon/table_name_reservation.h"
 #include "daemon/api_commands.h"
 #include "dict/stem/sphinxstem.h"
 #include "tdigest_aggr_utils.h"
 #include "std/tdigest.h"
 #include "std/tdigest_runtime.h"
 #include "daemon/notifier.h"
+#include "daemon/replace_select.h"
 #include "facetutils.h"
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
 #include "daemon/daemon_ipc.h"
+#include "daemon/distr_maintenance.h"
+#include "daemon/partial_replace.h"
+#include "daemon/backup.h"
+#include "daemon/chat.h"
 #include "api_reply_stream.h"
 
 // services
@@ -71,16 +88,18 @@
 #include "taskglobalidf.h"
 #include "tasksavestate.h"
 #include "taskflushbinlog.h"
+#include "daemon/telemetry.h"
 #include "taskflushattrs.h"
 #include "taskflushmutable.h"
 #include "taskpreread.h"
-#include "searchdbuddy.h"
 #include "detail/indexlink.h"
 #include "detail/expmeter.h"
 
 #include "auth/auth.h"
 #include "auth/auth_common.h"
 #include "auth/auth_proto_mysql.h"
+#include "daemon/autocomplete.h"
+#include "daemon/suggest.h"
 
 #include <csignal>
 #include <clocale>
@@ -174,12 +193,10 @@ CSphString				g_sBannerVersion { szMANTICORE_NAME };
 CSphString				g_sBanner;
 CSphString				g_sStatusVersion = szMANTICORE_VERSION;
 CSphString				g_sSecondaryError;
-static std::optional<CSphString>		g_sBuddyPath;
-static bool				g_bTelemetry = env_bool ( "MANTICORE_TELEMETRY" ).value_or ( true );
+static bool				g_bTelemetry = env_bool ( "MANTICORE_TELEMETRY" ).value_or ( true ) && env_bool ( "TELEMETRY" ).value_or ( true );
 static bool				g_bAutoSchema = true;
 static bool				g_bNoChangeCwd = env_exists ( "MANTICORE_NO_CHANGE_CWD" );
 static bool				g_bCwdChanged = false;
-static CSphString		g_sKbnVersion;
 static bool				g_bAttrAutoconvStrict = false;
 
 // for CLang thread-safety analysis
@@ -284,6 +301,20 @@ const char * szStatusVersion () noexcept
 }
 
 bool Shutdown (); // forward
+
+void WakeLockWaits()
+{
+	ServedSnap_t hLocals = g_pLocalIndexes->GetHash();
+	for ( const auto & tIt : *hLocals )
+		if ( ServedDesc_t::IsMutable ( tIt.second ) )
+			static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *tIt.second ) )->InterruptLockWait();
+}
+
+// writes waiting for the unlock of a frozen table get no timeouts at shutdown, so they have to be woken
+static void InterruptLockWaits()
+{
+	Threads::CallCoroutine ( WakeLockWaits );
+}
 
 bool DieOrFatalWithShutdownCb ( bool bDie, const char * sFmt, va_list ap )
 {
@@ -419,12 +450,15 @@ bool Shutdown () REQUIRES ( MainThread ) NO_THREAD_SAFETY_ANALYSIS
 
 	auto fnHandler = [] {
 		auto pDesc = PublishSystemInfo ( "SHUTDOWN" );
+		// a task which is still running would save a config without the tables
+		SealConfig();
 		SHUTINFO << "Abandon local tables list ...";
 		g_pLocalIndexes->ReleaseAndClear();
 
 		// unlock Distr indexes automatically done by d-tr
 		SHUTINFO << "Abandon distr tables list ...";
 		g_pDistIndexes->ReleaseAndClear();
+		ForgetRetiredTables();
 	};
 
 	std::atomic<bool> bIsDone { false };
@@ -759,6 +793,7 @@ bool AddGlobalListener ( const ListenerDesc_t& tDesc ) REQUIRES ( MainThread )
 #endif
 		tListener.m_iSock = sphCreateInetSocket ( tDesc );
 
+	AddEsNodeListener ( tDesc );
 	g_dListeners.Add ( tListener );
 	return true;
 }
@@ -1176,7 +1211,7 @@ OneResultset_t::~OneResultset_t()
 	ClampAllMatches();
 }
 
-inline static bool ClusterFlavour () noexcept
+bool ClusterFlavour () noexcept
 {
 	return !g_sClusterUser.IsEmpty () && session::GetClientSession ()->m_sUser==g_sClusterUser;
 }
@@ -1194,8 +1229,16 @@ static CSphString ApplyClusterName ( const CSphString& sIndex ) noexcept
 }
 
 // process system.table and remove 1-st subkey
-inline static void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
+void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
 {
+	// the source is another table than the one written to
+	CSphQuery & tQuery = pStmt->m_tQuery;
+	if ( pStmt->m_eStmt==STMT_REPLACE_SELECT && tQuery.m_sIndexes.EqN ( "system" ) && !tQuery.m_dStringSubkeys.IsEmpty() )
+	{
+		tQuery.m_sIndexes = SphSprintf ( "system%s", tQuery.m_dStringSubkeys[0].cstr() );
+		tQuery.m_dStringSubkeys.Remove(0);
+	}
+
 	auto sName = ApplyClusterName ( pStmt->m_sIndex );
 	bool bNameFromQuery = false;
 	if ( sName.EqN ( "system" ) )
@@ -1263,9 +1306,6 @@ bool CheckCommandVersion ( WORD uVer, WORD uDaemonVersion, ISphOutputBuffer & tO
 bool IsMaxedOut ()
 {
 	if ( session::GetVip () )
-		return false;
-
-	if ( session::GetBuddy() )
 		return false;
 
 	if ( g_iThdQueueMax!=0 )
@@ -2372,8 +2412,6 @@ void HandleCommandExcerpt ( ISphOutputBuffer & tOut, int iVer, InputBuffer_c & t
 // KEYWORDS HANDLER
 /////////////////////////////////////////////////////////////////////////////
 
-static bool DoGetKeywords ( const CSphString & sIndex, const CSphString & sQuery, const GetKeywordsSettings_t & tSettings, CSphVector <CSphKeywordInfo> & dKeywords, CSphString & sError, SearchFailuresLog_c & tFailureLog );
-
 static void HandleCommandKeywords ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tReq )
 {
 	if ( !CheckCommandVersion ( uVer, VER_COMMAND_KEYWORDS, tOut ) )
@@ -2841,7 +2879,6 @@ void BuildStatus ( VectorLike & dStatus )
 	dStatus.MatchTupletf ( "workers_active", "%d", myinfo::CountTasks () );
 	dStatus.MatchTupletf ( "workers_clients", "%d", myinfo::CountClients () );
 	dStatus.MatchTupletf ( "workers_clients_vip", "%u", session::GetVips() );
-	dStatus.MatchTupletf ( "workers_clients_buddy", "%u", session::GetBuddyCount() );
 	dStatus.MatchTupletf ( "work_queue_length", "%d", GlobalWorkPool ()->Works () );
 	dStatus.MatchTupletf ( "load", "%0.2f %0.2f %0.2f", g_tStat1m.Value(), g_tStat5m.Value(), g_tStat15m.Value() );
 	dStatus.MatchTupletf ( "load_primary", "%0.2f %0.2f %0.2f", g_tPriStat1m.Value(), g_tPriStat5m.Value(), g_tPriStat15m.Value() );
@@ -2973,7 +3010,6 @@ void BuildStatusOneline ( StringBuilder_c & sOut )
 	sOut
 	<< " Clients:" << myinfo::CountClients()
 	<< " Vip clients:" << session::GetVips()
-	<< " Buddy clients:" << session::GetBuddyCount()
 	<< " Tasks:" << iTasks
 	<< " Queries:" << g_tStats.m_iQueries.load ( std::memory_order_relaxed );
 	sOut.Sprintf ( " Wall: %t", (int64_t)g_tStats.m_iQueryTime.load ( std::memory_order_relaxed ) );
@@ -3255,7 +3291,7 @@ void HandleCommandCallPq ( ISphOutputBuffer &tOut, WORD uVer, InputBuffer_c &tRe
 static void HandleCommandSuggest ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tReq );
 
 /// ping/pong exchange over API
-void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tReq )
+void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, int iLength, InputBuffer_c & tReq )
 {
 	if ( !CheckCommandVersion ( uVer, VER_COMMAND_PING, tOut ) )
 		return;
@@ -3265,9 +3301,22 @@ void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tRe
 	if ( tReq.GetError () )
 		return;
 
+	// a longer request also asks which shard tables here may lack writes
+	bool bAskCopies = iLength>(int)sizeof ( iCookie );
+	StrVec_t dStale;
+	if ( bAskCopies )
+		dStale = GetStaleShardCopies();
+
 	// return last flush tag, just for the fun of it
 	auto tReply = APIAnswer ( tOut, VER_COMMAND_PING );
 	tOut.SendInt ( iCookie ); // echo the cookie back
+	if ( !bAskCopies )
+		return;
+
+	// anyone may ping, so no name leaves the server: the asker compares hashes of the names which it has
+	tOut.SendInt ( dStale.GetLength() );
+	for ( const auto & sTable : dStale )
+		tOut.SendUint64 ( sphFNV64 ( sTable.cstr() ) );
 }
 
 
@@ -3302,7 +3351,7 @@ void ExecuteApiCommand ( SearchdCommand_e eCommand, WORD uCommandVer, int iLengt
 		case SEARCHD_COMMAND_FLUSHATTRS:HandleCommandFlush ( tOut, uCommandVer ); break;
 		case SEARCHD_COMMAND_SPHINXQL:	HandleCommandSphinxql ( tOut, uCommandVer, tBuf ); break;
 		case SEARCHD_COMMAND_JSON:		HandleCommandJson ( tOut, uCommandVer, tBuf ); break;
-		case SEARCHD_COMMAND_PING:		HandleCommandPing ( tOut, uCommandVer, tBuf ); break;
+		case SEARCHD_COMMAND_PING:		HandleCommandPing ( tOut, uCommandVer, iLength, tBuf ); break;
 		case SEARCHD_COMMAND_UVAR:		HandleCommandUserVar ( tOut, uCommandVer, tBuf ); break;
 		case SEARCHD_COMMAND_CALLPQ:	HandleCommandCallPq ( tOut, uCommandVer, tBuf ); break;
 		case SEARCHD_COMMAND_CLUSTER:	HandleAPICommandCluster ( tOut, uCommandVer, tBuf, tSess.szClientName() ); break;
@@ -4684,6 +4733,9 @@ bool AttributeConverter_c::ConvertFloatVecArray ( const CSphColumnInfo & tCol, c
 		return false;
 	}
 
+	if ( tAddVals.GetLength() && !CheckKnnDims ( tCol, iDims, m_sError ) )
+		return false;
+
 	if ( !tAddVals.GetLength() )
 	{
 		AddMVALength(0);
@@ -4746,6 +4798,10 @@ bool AttributeConverter_c::CheckMVA ( const CSphColumnInfo & tCol, const SqlInse
 
 	if ( tCol.m_eAttrType==SPH_ATTR_FLOAT_VECTOR )
 	{
+		// a shard table adds the row to its shard at commit, which is too late to tell which row is wrong
+		if ( !CheckKnnDims ( tCol, tAddVals.GetLength(), m_sError ) )
+			return false;
+
 		AddMVALength ( tAddVals.GetLength() );
 
 		if ( tCol.IsIndexedKNN() && tCol.m_tKNN.m_eHNSWSimilarity==knn::HNSWSimilarity_e::COSINE && tAddVals.GetLength() )
@@ -5069,6 +5125,35 @@ static bool CheckAccIndex ( CSphSessionAccum & tSession, CSphString & sError, bo
 	return true;
 }
 
+// commits the rows pending in the session, guarded like a single write: not while the table is locked or renamed.
+// Counts the deleted rows, and the statement, for COMMIT only
+static bool CommitPendingRows ( RtAccum_t * pAccum, CSphString & sError, int * pDeleted=nullptr )
+{
+	auto pServed = GetServed ( pAccum->GetIndexName() );
+	if ( !pServed )
+	{
+		CleanupAcc ( true, pAccum, sError );
+		return false;
+	}
+
+	Threads::Coro::ScopedDmlWriteTable_c tWriting { pServed->Locker() };
+	if ( !tWriting.CanWrite() )
+	{
+		sError.SetSprintf ( "table '%s' is locked", pAccum->GetIndexName().cstr() );
+		pAccum->Cleanup();
+		return false;
+	}
+
+	if ( pDeleted )
+		StatCountCommand ( SEARCHD_COMMAND_COMMIT );
+
+	if ( pDeleted ? HandleCmdReplicateDelete ( *pAccum, *pDeleted ) : HandleCmdReplicate ( *pAccum ) )
+		return true;
+
+	TlsMsg::MoveError ( sError );
+	return false;
+}
+
 void sphHandleMysqlBegin ( StmtErrorReporter_i& tOut, Str_t sQuery )
 {
 	auto* pSession = session::GetClientSession();
@@ -5097,11 +5182,8 @@ void sphHandleMysqlBegin ( StmtErrorReporter_i& tOut, Str_t sQuery )
 		if ( !CheckAccIndex ( tAcc, sError, false ) )
 			return tOut.Error ( "%s", sError.cstr() );
 
-		if ( !HandleCmdReplicate ( *tAcc.GetAcc() ) )
-		{
-			TlsMsg::MoveError ( sError );
+		if ( !CommitPendingRows ( tAcc.GetAcc(), sError ) )
 			return tOut.Error ( "%s", sError.cstr() );
-		}
 	}
 	pSession->m_bInTransaction = true;
 	tOut.Ok ( 0 );
@@ -5159,27 +5241,8 @@ void sphHandleMysqlCommitRollback ( StmtErrorReporter_i& tOut, Str_t sQuery, boo
 
 		if ( bCommit )
 		{
-			auto pServed = GetServed ( pAccum->GetIndexName() );
-			if ( !pServed )
+			if ( !CommitPendingRows ( pAccum, sError, &iDeleted ) )
 			{
-				CleanupAcc ( true, pAccum, sError );
-				tOut.Error ( "%s", sError.cstr() );
-				return;
-			}
-
-			Threads::Coro::ScopedDmlWriteTable_c tWriting { pServed->Locker() };
-			if ( !tWriting.CanWrite() )
-			{
-				sError.SetSprintf ( "table '%s' is locked", pAccum->GetIndexName().cstr() );
-				pAccum->Cleanup();
-				tOut.Error ( "%s", sError.cstr() );
-				return;
-			}
-
-			StatCountCommand ( SEARCHD_COMMAND_COMMIT );
-			if ( !HandleCmdReplicateDelete ( *pAccum, iDeleted ) )
-			{
-				TlsMsg::MoveError(sError);
 				tOut.Error ( "%s", sError.cstr() );
 				return;
 			}
@@ -5475,7 +5538,7 @@ static bool AddDocument ( const SqlStmt_t & tStmt, cServedIndexRefPtr_c & pServe
 	if ( !sError.IsEmpty() )
 	{
 		pIndex->RollBack ( pAccum ); // clean up collected data
-		tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
+		tOut.ValueError ( sError.cstr() );
 		return false;
 	}
 
@@ -6458,7 +6521,7 @@ static bool SuggestDistIndexGet ( const cDistributedIndexRefPtr_t & pDistributed
 		auto pServed = GetServed ( sLocal );
 		if ( !pServed )
 		{
-			sError.SetSprintf ( sLocal.cstr(), sIndex.cstr(), "missed table %s at %s ", sLocal.cstr(), sIndex.cstr() );
+			sError.SetSprintf ( "missed table %s at %s", sLocal.cstr(), sIndex.cstr() );
 			return false;
 		}
 
@@ -6486,9 +6549,6 @@ static bool SuggestDistIndexGet ( const cDistributedIndexRefPtr_t & pDistributed
 		SuggestReplyParser_c tParser ( tRes, tRes.m_sSentence );
 		iAgentsReply = PerformRemoteTasks ( dAgents, &tReqBuilder, &tParser );
 
-		for ( const AgentConn_t * pAgent : dAgents )
-			if ( !pAgent->m_bSuccess && !pAgent->m_sFailure.IsEmpty() )
-				sError.SetSprintf ( "agent %s: %s", pAgent->m_tDesc.GetMyUrl().cstr(), pAgent->m_sFailure.cstr() );
 	}
 
 	// sort and relimit results sets
@@ -6499,6 +6559,24 @@ static bool SuggestDistIndexGet ( const cDistributedIndexRefPtr_t & pDistributed
 
 	return true;
 }
+
+bool DoSuggest ( const CSphString & sIndex, const SuggestArgs_t & tArgs, const char * sWord, SuggestResult_t & tRes, CSphString & sError )
+{
+	auto pLocal = GetServed ( sIndex );
+	auto pDistributed = GetDistr ( sIndex );
+
+	if ( !pLocal && !pDistributed )
+	{
+		sError.SetSprintf ( "no such table %s", sIndex.cstr() );
+		return false;
+	}
+
+	if ( pLocal )
+		return SuggestLocalIndexGet ( pLocal, tArgs, sWord, tRes, sError, true );
+
+	return SuggestDistIndexGet ( pDistributed, sIndex, tArgs, sWord, tRes, sError );
+}
+
 
 void HandleMysqlCallSuggest ( RowBuffer_i & tOut, SqlStmt_t & tStmt, bool bQueryMode )
 {
@@ -6587,29 +6665,10 @@ void HandleMysqlCallSuggest ( RowBuffer_i & tOut, SqlStmt_t & tStmt, bool bQuery
 		}
 	}
 
-	const CSphString & sIndex = tStmt.m_dInsertValues[1].m_sVal;
-
+	if ( !DoSuggest ( tStmt.m_dInsertValues[1].m_sVal, tArgs, sWord, tRes, sError ) )
 	{
-		auto pLocal = GetServed ( sIndex );
-		auto pDistributed = GetDistr ( sIndex );
-
-		if ( !pLocal && !pDistributed )
-		{
-			sError.SetSprintf ( "no such table %s", sIndex.cstr() );
-			tOut.Error ( sError.cstr () );
-			return;
-		}
-
-		if ( pLocal && !SuggestLocalIndexGet ( pLocal, tArgs, sWord, tRes, sError, true ) )
-		{
-			tOut.Error ( sError.cstr () );
-			return;
-		}
-		if ( pDistributed && !SuggestDistIndexGet ( pDistributed, sIndex, tArgs, sWord, tRes, sError ) )
-		{
-			tOut.Error ( sError.cstr () );
-			return;
-		}
+		tOut.Error ( sError.cstr () );
+		return;
 	}
 
 	SuggestSendResult ( tArgs, tRes, tRes.m_sSentence, tOut );
@@ -6757,16 +6816,13 @@ void DescribeLocalSchema ( VectorLike & dOut, const CSphSchema & tSchema, bool b
 }
 
 
-bool DescribeDistributedSchema ( VectorLike& dOut, const cDistributedIndexRefPtr_t & pDistr, bool bForce, bool bShowFields )
+bool DescribeDistributedSchema ( VectorLike& dOut, const cDistributedIndexRefPtr_t & pDistr, bool bForce )
 {
 	if ( IsDistrTableHasSystem ( *pDistr, bForce ) )
 		return false;
 
 	// result set header packet
 	dOut.SetColNames ( { "Agent", "Type" } );
-
-	if ( bShowFields )
-		return true;
 
 	for ( const auto & sIdx : pDistr->m_dLocal )
 		dOut.MatchTuplet( sIdx.cstr (), "local" );
@@ -6802,7 +6858,8 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 {
 	auto & tStmt = *pStmt;
 	VectorLike dOut ( tStmt.m_sStringParam, 0 );
-	bool bShowFields = tStmt.m_iIntParam == -2; // -2 emitted in parser
+	bool bFullColumns = tStmt.m_iIntParam == -3; // -2 and -3 emitted in parser
+	bool bShowFields = bFullColumns || tStmt.m_iIntParam == -2;
 
 	MaybeFixupIndexNameFromMysqldump ( tStmt );
 	FixupSystemTableName (&tStmt);
@@ -6841,41 +6898,27 @@ void HandleCmdDescribe ( RowBuffer_i & tOut, SqlStmt_t * pStmt )
 		if ( auto pShard = AsShard ( pDistr.Ptr() ); pShard && !tStmt.m_bDescTopo )
 		{
 			DescribeLocalSchema ( dOut, pShard->m_tSchema, bShowFields );
-		} else if ( !DescribeDistributedSchema ( dOut, pDistr, tStmt.m_bForce, bShowFields ) )
+		} else if ( bShowFields )	// SHOW COLUMNS has columns, not the parts of the table
+		{
+			if ( !DescribeTableColumns ( dOut, sName ) )
+				dOut.SetColNames ( { "Field", "Type", "Null", "Key", "Default", "Extra" } );
+		} else if ( !DescribeDistributedSchema ( dOut, pDistr, tStmt.m_bForce ) )
 		{
 			tOut.ErrorAbsent ( "can not describe table '%s' because it contains system table", tStmt.m_sIndex.cstr() );
 			return;
 		}
 	}
 
-	tOut.DataTable ( dOut );
+	CSphString sError;
+	if ( bFullColumns )
+	{
+		if ( !SendFullColumns ( tOut, dOut, tStmt, sError ) )
+			tOut.Error ( sError.cstr() );
+	} else if ( bShowFields && !FilterShowRows ( dOut, tStmt, "SHOW COLUMNS", sError ) )
+		tOut.Error ( sError.cstr() );
+	else
+		tOut.DataTable ( dOut );
 }
-
-struct NamedIndexType_t
-{
-	CSphString m_sName;
-	CSphString m_sCluster;
-	IndexType_e m_eType;
-
-
-	NamedIndexType_t() = default;
-	NamedIndexType_t ( NamedIndexType_t && ) noexcept = default;
-	NamedIndexType_t & operator= ( NamedIndexType_t && ) noexcept = default;
-	NamedIndexType_t ( const NamedIndexType_t & ) noexcept = default;
-	NamedIndexType_t & operator= ( const NamedIndexType_t & ) noexcept = default;
-
-
-	NamedIndexType_t ( CSphString sName, CSphString sCluster, IndexType_e eType )
-		: m_sName { std::move (sName) }
-		, m_sCluster { std::move (sCluster) }
-		, m_eType { eType }
-	{}
-
-	NamedIndexType_t ( CSphString sName, IndexType_e eType )
-		: m_sName { std::move (sName) }
-		, m_eType { eType }
-	{}
-};
 
 CSphVector<NamedIndexType_t> GetAllServedIndexes()
 {
@@ -6914,51 +6957,17 @@ CSphVector<NamedIndexType_t> GetAllServedIndexes()
 
 void HandleShowTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 {
-	auto dIndexes = GetAllServedIndexes();
-	bool bWithClusters = ClusterFlavour();
-	auto fnFilter = [bSystem = pStmt->m_iIntParam==1] ( const NamedIndexType_t& tIdx )
+	if ( pStmt->m_sShowDb=="information_schema" )
+		HandleShowSchemaTables ( tOut, *pStmt );
+	else
 	{
-		bool bIsSystem = tIdx.m_sName.SubString ( 0, 7 ).EqN ("system.");
-		return bSystem == bIsSystem;
-	};
-
-	CSphString sUser;
-	CSphString sPermsError;
-	bool bAuthCheck = IsAuthEnabled();
-	if ( bAuthCheck )
-		sUser = session::GetUser();
-
-	// output the results
-	VectorLike dTable ( pStmt->m_sStringParam, { "Table", "Type" } );
-	for ( auto& dPair : dIndexes )
-	{
-		if ( !fnFilter ( dPair ) )
-			continue;
-
-		if ( bAuthCheck && !CheckPerms ( sUser, AuthAction_e::READ, dPair.m_sName, false, sPermsError ) )
-			continue;
-
-		if ( bWithClusters && !dPair.m_sCluster.IsEmpty ())
-			dTable.MatchTuplet ( SphSprintf ("%s:%s", dPair.m_sCluster.cstr(), dPair.m_sName.cstr()).cstr(), szIndexType ( dPair.m_eType ) );
+		CSphVector<VisibleTable_t> dTables = GetVisibleTables ( pStmt->m_iIntParam==1 );
+		CSphString sError;
+		if ( !FilterShowTables ( dTables, *pStmt, sError ) )
+			tOut.Error ( sError.cstr() );
 		else
-			dTable.MatchTuplet( dPair.m_sName.cstr (), szIndexType(dPair.m_eType) );
+			SendTables ( tOut, pStmt->m_sStringParam, dTables );
 	}
-	tOut.DataTable ( dTable );
-}
-
-void HandleShowInformationTables ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
-{
-	auto dIndexes = GetAllServedIndexes();
-	// output the results
-	VectorLike dTable ( pStmt->m_sStringParam, { "table_schema", "table_name" } );
-	for ( auto& dPair : dIndexes )
-	{
-		if ( !dTable.Match ( dPair.m_sName.cstr() ) )
-			continue;
-
-		dTable.MatchTuplet( dPair.m_sName.cstr (), szIndexType(dPair.m_eType) );
-	}
-	tOut.DataTable ( dTable );
 }
 
 template <typename T, typename GETNAME>
@@ -6985,7 +6994,7 @@ static bool CheckAttrs ( const VecTraits_T<T> & dAttrs, GETNAME && fnGetName, CS
 }
 
 
-static bool CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bNameQuoted, CSphString & sError )
+bool CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bNameQuoted, CSphString & sError )
 {
 	if ( !sphValidateTableName ( sIndex.cstr(), bNameQuoted ? IdentifierValidation_e::ALLOW_LEADING_DIGIT : IdentifierValidation_e::ALLOW_NONE, sError ) )
 		return false;
@@ -7010,20 +7019,18 @@ static bool CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, 
 	return true;
 }
 
-static int CheckShardIntOpt ( const char * sName, const CSphString & sIndex, const CSphVector<NameValueStr_t> & dOpts, CSphString & sError )
+static void CheckShardIntOpt ( const char * sName, const CSphString & sIndex, const CSphVector<NameValueStr_t> & dOpts, CSphString & sError )
 {
 	int iPos = dOpts.GetFirst ( [&]( const auto & tItem ) { return tItem.m_sName==sName; } );
 	if ( iPos==-1 )
-		return iPos;
+		return;
 
 	CSphVariant tVal ( dOpts[iPos].m_sValue.cstr() );
 	if ( tVal.int64val()<0 )
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: negative '%s' option is not allowed", sIndex.cstr(), sName );
-
-	return iPos;
 }
 
-static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
+bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
 {
 	if ( !CheckExistingTables ( sIndex, tCreateTable.m_bIfNotExists, tCreateTable.m_bNameQuoted, sError ) )
 		return false;
@@ -7075,24 +7082,21 @@ static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSetti
 	const CSphVector<NameValueStr_t> & dOpts = tCreateTable.m_dOpts;
 	if ( dOpts.GetLength() )
 	{
-		int iShardsPos = CheckShardIntOpt ( "shards", sIndex, dOpts, sError );
+		CheckShardIntOpt ( "shards", sIndex, dOpts, sError );
 		if ( !sError.IsEmpty() )
 			return false;
-		int iRfPos = CheckShardIntOpt ( "rf", sIndex, dOpts, sError );
+		CheckShardIntOpt ( "rf", sIndex, dOpts, sError );
 		if ( !sError.IsEmpty() )
 			return false;
-
-		if ( iShardsPos!=-1 || iRfPos!=-1 )
-		{
-			sError.SetSprintf ( "table '%s': CREATE TABLE failed: 'shards' and 'rf' options require Buddy", sIndex.cstr() );
-			return false;
-		}
 	}
 
 	return true;
 }
 
-static Threads::Coro::Mutex_c g_tCreateTableMutex;
+bool IsAutoSchemaEnabled()
+{
+	return IsConfigless() && g_bAutoSchema;
+}
 
 static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString & sWarning )
 {
@@ -7110,8 +7114,30 @@ static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt
 		return;
 	}
 
-	// only one create table at the time allowed and multiple concurent CREATE TABLE if not exists passes well
-	Threads::ScopedCoroMutex_t tCreateTableLock ( g_tCreateTableMutex );
+	// concurrent CREATE TABLE of one name wait for each other, so CREATE TABLE IF NOT EXISTS passes well
+	TableNameReservation_c tName;
+	NameUse_e eHeld = NameUse_e::CREATE;
+	if ( !tName.Reserve ( tStmt.m_sIndex, NameUse_e::CREATE, sError, &eHeld ) )
+	{
+		// a table that a DROP is removing still counts as there, a table being imported does not
+		if ( eHeld==NameUse_e::DROP && tExpandedSettings.m_bIfNotExists )
+		{
+			tOut.Ok();
+			return;
+		}
+		sError.SetSprintf ( eHeld==NameUse_e::DROP ? "table '%s': CREATE TABLE failed: %s" : "error adding table '%s': %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	// a sharded table of this name whose CREATE or DROP did not finish: its mark must not be overwritten
+	if ( !IndexIsServed ( tStmt.m_sIndex ) && !FinishShardingChange ( tStmt.m_sIndex, tName, sError ) )
+	{
+		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( !ExpandCreateTableProfiles ( tExpandedSettings, sError ) )
 	{
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), sError.cstr() );
@@ -7123,6 +7149,19 @@ static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt
 	{
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), sError.cstr() );
 		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	if ( !tStmt.m_sCluster.IsEmpty() && !IsShardedCreate ( tExpandedSettings ) )
+	{
+		sError.SetSprintf ( "table '%s': CREATE TABLE failed: only a sharded table can be created in a cluster", tStmt.m_sIndex.cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	if ( IsShardedCreate ( tExpandedSettings ) )
+	{
+		CreateShardedTable ( tOut, tStmt.m_sIndex, tStmt.m_sCluster, tExpandedSettings, tName, sWarning );
 		return;
 	}
 
@@ -7184,6 +7223,12 @@ static void HandleMysqlCreateTableLike ( RowBuffer_i & tOut, const SqlStmt_t & t
 	{
 		sError = "CREATE TABLE requires data_dir to be set in the config file";
 		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	if ( tStmt.m_tCreateTable.m_bWithData )
+	{
+		HandleMysqlCopyTable ( tOut, tStmt, sWarning );
 		return;
 	}
 
@@ -7262,6 +7307,19 @@ static void HandleMysqlDropTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, 
 		sError = "DROP TABLE requires data_dir to be set in the config file";
 		tOut.Error ( sError.cstr() );
 		return;
+	}
+
+	if ( DropClusterShardedTable ( tOut, tStmt ) )
+		return;
+
+	// a sharded table is several tables, which CREATE TABLE must not see half dropped. A name that is
+	// not served may be what is left of one. Other tables must not wait here: IMPORT TABLE holds the lock for long
+	auto pDist = GetDistr ( tStmt.m_sIndex );
+	if ( pDist ? AsShard ( pDist.Ptr() )!=nullptr : !GetServed ( tStmt.m_sIndex ) )
+	{
+		pDist = nullptr;
+		if ( DropShardedTable ( tOut, tStmt.m_sIndex, sWarning ) )
+			return;
 	}
 
 	bool bDropped = DropIndexInt ( tStmt.m_sIndex.cstr(), tStmt.m_bIfExists, tStmt.m_bForce, sError, &sWarning );
@@ -7503,6 +7561,68 @@ void HandleShowThreads ( RowBuffer_i & tOut, const SqlStmt_t * pStmt )
 	tOut.Eof();
 }
 
+static void GatherSessions ( CSphSwapVector<PublicThreadDesc_t> & dSessions, std::optional<int> iCols )
+{
+	IterateTasks ( [&dSessions, iCols] ( ClientTaskInfo_t* pTask ) {
+		if ( pTask )
+		{
+			PublicThreadDesc_t& tDesc = dSessions.Add();
+			tDesc.m_iDescriptionLimit = iCols;
+			GatherPublicTaskInfo ( tDesc, pTask );
+		}
+	} );
+}
+
+static void PutLastCmdTime ( RowBuffer_i & tOut, const PublicThreadDesc_t & tThd )
+{
+	if ( tThd.m_tmLastJobDoneTimeUS==-1 ) // not yet finished
+		tOut.PutTimestampAsString ( tThd.m_tmLastJobStartTimeUS );
+	else
+		tOut.PutTimeAsString ( tThd.m_tmLastJobDoneTimeUS - tThd.m_tmLastJobStartTimeUS );
+}
+
+static void HandleShowQueries ( RowBuffer_i & tOut )
+{
+	tOut.HeadBegin ();
+	tOut.HeadColumn ( "id", MYSQL_COL_LONGLONG );
+	tOut.HeadColumn ( "query" );
+	tOut.HeadColumn ( "time" );
+	tOut.HeadColumn ( "protocol" );
+	tOut.HeadColumn ( "host" );
+	if ( !tOut.HeadEnd() )
+		return;
+
+	CSphSwapVector<PublicThreadDesc_t> dSessions;
+	GatherSessions ( dSessions, std::nullopt );
+
+	QuotationEscapedBuilder tBuf;
+	for ( const auto & tThd : dSessions )
+	{
+		if ( tThd.m_eTaskState==TaskState_e::UNKNOWN )
+			continue;
+		tOut.PutInt64 ( tThd.m_iConnID );
+		tOut.PutString ( FormatInfo ( tThd, THD_FORMAT_NATIVE, tBuf ) );
+		PutLastCmdTime ( tOut, tThd );
+		tOut.PutString ( tThd.m_sProto );
+		tOut.PutString ( tThd.m_sClientName );
+		if ( !tOut.Commit() )
+			return;
+	}
+
+	// a backup with async=1 has no session any more
+	for ( const auto & tBackup : GetRunningBackups() )
+	{
+		tOut.PutInt64 ( tBackup.m_iId );
+		tOut.PutString ( tBackup.m_sStatement );
+		tOut.PutTimestampAsString ( tBackup.m_tmStarted );
+		tOut.PutString ( "-" );
+		tOut.PutString ( "-" );
+		if ( !tOut.Commit() )
+			return;
+	}
+	tOut.Eof();
+}
+
 // helper; available only via 'select ... from @@system.sessions...'
 void HandleShowSessions ( RowBuffer_i& tOut, const SqlStmt_t* pStmt )
 {
@@ -7537,14 +7657,7 @@ void HandleShowSessions ( RowBuffer_i& tOut, const SqlStmt_t* pStmt )
 	//	sphLogDebug ( "^^ Show threads. Current info is %p", GetTaskInfo () );
 
 	CSphSwapVector<PublicThreadDesc_t> dFinal;
-	IterateTasks ( [&dFinal, iCols] ( ClientTaskInfo_t* pTask ) {
-		if ( pTask )
-		{
-			PublicThreadDesc_t& tDesc = dFinal.Add();
-			tDesc.m_iDescriptionLimit = iCols;
-			GatherPublicTaskInfo ( tDesc, pTask );
-		}
-	} );
+	GatherSessions ( dFinal, iCols );
 
 	for ( const auto& dThd : dFinal )
 	{
@@ -7557,10 +7670,7 @@ void HandleShowSessions ( RowBuffer_i& tOut, const SqlStmt_t* pStmt )
 		tOut.PutNumAsString ( dThd.m_bKilled ? 1 : 0);
 		if ( bAll )
 			tOut.PutString ( dThd.m_sChain ); // Chain
-		if ( dThd.m_tmLastJobDoneTimeUS==-1 ) // not yet finished
-			tOut.PutTimestampAsString ( dThd.m_tmLastJobStartTimeUS );
-		else
-			tOut.PutTimeAsString ( dThd.m_tmLastJobDoneTimeUS - dThd.m_tmLastJobStartTimeUS );
+		PutLastCmdTime ( tOut, dThd );
 		auto sInfo = FormatInfo ( dThd, eFmt, tBuf );
 		if ( iCols.has_value() )
 			sInfo.second = Min ( sInfo.second, iCols.value() );
@@ -7737,7 +7847,7 @@ void HandleCommandUserVar ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & 
 		return;
 	}
 
-	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::WRITE, sUserVar, tOut ) )
+	if ( !ApiCheckUserVarPerms ( session::GetUser(), sUserVar, tOut ) )
 		return;
 
 	SphAttr_t iLast = 0;
@@ -7854,9 +7964,17 @@ void SphinxqlRequestBuilder_c::BuildRequest ( const AgentConn_t & tAgent, ISphOu
 
 //////////////////////////////////////////////////////////////////////////
 
-static void DoExtendedUpdate ( const SqlStmt_t & tStmt, const CSphString & sIndex, const char * szDistributed, bool bBlobUpdate, bool bShardPhysicalUpdate, int & iSuccesses, int & iUpdated, SearchFailuresLog_c & dFails, CSphString & sWarning, const cServedIndexRefPtr_c & pServed )
+static void DoExtendedUpdate ( const SqlStmt_t & tStmt, const CSphString & sIndex, const char * szDistributed, bool bBlobUpdate, bool bShardPhysicalUpdate, int & iSuccesses, int & iUpdated, SearchFailuresLog_c & dFails, CSphString & sWarning, cServedIndexRefPtr_c pServed )
 {
 	TRACE_CORO ( "rt", "DoExtendedUpdate" );
+
+	// a write to a shard which moves waits, and then finds the table as it is after the move
+	std::optional<ShardWrite_c> tShardWrite;
+	if ( bShardPhysicalUpdate )
+	{
+		tShardWrite.emplace ( sIndex );
+		pServed = GetServed ( sIndex );
+	}
 
 	TlsMsg::ResetErr();
 	// checks
@@ -7926,6 +8044,13 @@ static void DoUpdate( DocsCollector_c& tCollector, AttrUpdateArgs& tArgs, CSphIn
 {
 	TRACE_CORO ( "rt", "DoUpdate" );
 	AttrUpdateSharedPtr_t& pUpdate = tArgs.m_pUpdate;
+	// at shutdown the dictionary lookup of a full-text WHERE stops early without an error, so its rows may be only a part
+	if ( sphInterrupted() && !tArgs.m_pQuery->m_sQuery.IsEmpty() )
+	{
+		pUpdate->m_bGivenUp = true;
+		*tArgs.m_pError = "daemon is shutting down, the update is not applied";
+		return;
+	}
 	while ( tCollector.GetValuesChunk ( pUpdate->m_dDocids, tArgs.m_pQuery->m_iMaxMatches ) )
 	{
 		int iChanged = 0;
@@ -8025,9 +8150,16 @@ void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt,
 	{
 		const auto * pShard = AsShard ( dDistributed[0] );
 		assert ( pShard );
-		if ( !ValidateClusterStatement ( dIndexNames[0], pShard->m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+		if ( !ValidateShardCluster ( tStmt, *pShard ) )
 		{
 			tOut.Error ( "%s", TlsMsg::szError() );
+			return;
+		}
+
+		CSphString sNotReady;
+		if ( !CheckShardWritable ( *pShard, dIndexNames[0], sNotReady ) )
+		{
+			tOut.Error ( "%s", sNotReady.cstr() );
 			return;
 		}
 
@@ -8181,14 +8313,7 @@ static bool IsDistributedRemoteAuthError ( const char * sError )
 
 static EMYSQL_ERR GetMysqlSelectErrorCode ( const char * sError )
 {
-	if ( !IsDistributedRemoteAuthError ( sError ) )
-		return EMYSQL_ERR::PARSE_ERROR;
-
-	ClientSession_c * pSession = session::Info().GetClientSession();
-	if ( pSession )
-		pSession->m_bAuthErrorSkipBuddy = true;
-
-	return EMYSQL_ERR::ACCESS_DENIED_ERROR;
+	return IsDistributedRemoteAuthError ( sError ) ? EMYSQL_ERR::ACCESS_DENIED_ERROR : EMYSQL_ERR::PARSE_ERROR;
 }
 
 
@@ -9031,6 +9156,7 @@ static int LocalIndexDoDeleteDocuments ( const CSphString & sName, const char * 
 		if ( !HandleCmdReplicateDelete ( *pAccum, iAffected ) )
 		{
 			dErrors.Submit ( sName, sDistributed, TlsMsg::szError() );
+			RIdx_T<RtIndex_i *> ( pServed )->RollBack ( pAccum ); // or the next write of the session would delete the rows
 			return 0;
 		}
 	}
@@ -9325,13 +9451,7 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 		{
 		case STMT_SELECT:
 			{
-				if ( !tHandler.m_pStmt )
-					tHandler.m_pStmt = &tStmt;
-
-				// no log for search queries from the buddy in the info verbosity
-				if ( session::IsQueryLogDisabled() )
-					tStmt.m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
-
+				tHandler.SetStmt ( iSelect, tStmt );
 				tHandler.SetQuery ( iSelect, tStmt.m_tQuery, std::move ( tStmt.m_pTableFunc ) );
 				tHandler.SetJoinQueryOptions ( iSelect, tStmt.m_tJoinQueryOptions );
 				++iSelect;
@@ -9375,6 +9495,10 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 			}
 		} else
 			UpdateLastMeta ( tLastMeta, tHandler.m_dAggrResults, tHandler.m_dQueries );
+
+		// for a following SHOW SCROLL
+		if ( tHandler.m_dQueries.GetLength()==1 )
+			FormatScrollSettings ( tHandler.m_dAggrResults.First(), tHandler.m_dQueries.First(), tLastMeta.m_sScroll );
 	}
 
 	if ( !bSearchOK )
@@ -9442,8 +9566,7 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 
 			auto uMatches = SendMysqlSelectResult ( dRows, tRes, bMoreResultsFollow, false, nullptr, ( tSess.IsProfile() ? &tProfile : nullptr ), tStatus );
 			
-			if ( !session::GetBuddy() )
-				gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tRes.GetQueryTimeUs() );
+			gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tRes.GetQueryTimeUs() );
 			break;
 		}
 		default:
@@ -9512,6 +9635,9 @@ void HandleMysqlMultiStmt ( CSphVector<SqlStmt_t> & dStmt, CSphQueryResultMeta &
 			break;
 		case STMT_SHOW_PLAN:
 			HandleMysqlShowPlan ( dRows, tProfile, bMoreResultsFollow, ::IsDot ( dStmt[i] ) );
+			break;
+		case STMT_SHOW_SCROLL:
+			HandleMysqlShowScroll ( dRows, dStmt[i], tLastMeta, bMoreResultsFollow );
 			break;
 		default:
 			break;
@@ -9587,6 +9713,10 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 		return true;
 	}
 
+	// MySQL clients set a limit of rows; ignored, as our own LIMIT rules apply
+	if ( sName == "sql_select_limit" )
+		return true;
+
 	// move check here from bison parser. Only boolean allowed below.
 	if ( iSetValue != 0 && iSetValue != 1 )
 	{
@@ -9605,25 +9735,23 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 		}
 
 		bool bAutoCommit = ( iSetValue != 0 );
-		pSession->m_bAutoCommit = bAutoCommit;
 		pSession->m_bInTransaction = false;
 
-		// commit all pending changes
+		// commit all pending changes; the mode stays as it is when that fails, the error is in sError
 		if ( bAutoCommit && pSession->m_tShardTxn.HasPendingData() )
 		{
 			CSphVector<int64_t> dCommittedDocIDs;
 			if ( !CommitShardTxn ( *pSession, sError, &dCommittedDocIDs ) )
 			{
 				pSession->m_dLastIds.SwapData ( dCommittedDocIDs );
-				return false;
+				return true;
 			}
 		}
 
-		if ( bAutoCommit && tAcc.GetIndex() && !HandleCmdReplicate ( *tAcc.GetAcc() ) )
-		{
-			TlsMsg::MoveError(sError);
-			return false;
-		}
+		if ( bAutoCommit && tAcc.GetIndex() && !CommitPendingRows ( tAcc.GetAcc(), sError ) )
+			return true;
+
+		pSession->m_bAutoCommit = bAutoCommit;
 		return true;
 	}
 
@@ -9645,6 +9773,7 @@ static bool HandleSetLocal ( CSphString& sError, const CSphString& sName, int64_
 	}
 
 	if ( sName == "character_set_results"
+				|| sName == "character_set_client"
 				|| sName == "sql_auto_is_null"
 				|| sName == "sql_safe_updates"
 				|| sName == "sql_mode"
@@ -9707,9 +9836,6 @@ static bool HandleSetGlobal ( CSphString & sError, const CSphString & sName, int
 		{
 			sError = "Unknown log_level value (must be one of info, debug, debugv, debugvv, replication)";
 		}
-		if ( sError.IsEmpty() )
-			BuddySetLogLevel ( g_eLogLevel );
-
 		return true;
 	}
 
@@ -10190,14 +10316,31 @@ void HandleMysqlAttach ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString
 		return;
 	}
 
+	if ( !CheckShardCopyWritable ( sTo ) || !CheckShardCopyWritable ( sFrom ) )
+	{
+		tOut.Error ( TlsMsg::szError() );
+		return;
+	}
+
 	bool bAttached = false;
 	CSphString sError;
 	WIdx_T<RtIndex_i *> pTo { pServedTo };
+	if ( !IsStillServed ( sTo, pServedTo ) )
+	{
+		tOut.ErrorEx ( "no such table '%s'", sTo.cstr() );
+		return;
+	}
 
 	if ( pServedFrom->m_eType==IndexType_e::PLAIN )
 	{
 		bool bFatal = false;
 		WIdx_c pPlainFrom { pServedFrom };
+		if ( !IsStillServed ( sFrom, pServedFrom ) )
+		{
+			tOut.ErrorEx ( "no such table '%s'", sFrom.cstr() );
+			return;
+		}
+
 		bAttached = pTo->AttachDiskIndex ( pPlainFrom, bTruncate, bFatal, sError );
 
 		if ( bAttached || bFatal )
@@ -10209,6 +10352,12 @@ void HandleMysqlAttach ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString
 	} else
 	{
 		WIdx_T<RtIndex_i*> pFrom { pServedFrom };
+		if ( !IsStillServed ( sFrom, pServedFrom ) )
+		{
+			tOut.ErrorEx ( "no such table '%s'", sFrom.cstr() );
+			return;
+		}
+
 		AttachArgs_t tArgs { pFrom };
 		tArgs.m_bTruncate = bTruncate;
 		tArgs.m_bConfigless = IsConfigless();
@@ -10344,6 +10493,11 @@ DiskAttachRes_e AttachIndexerRtBulkChunk ( const CSphString & sTable, const Serv
 
 	if ( ServedDesc_t::IsCluster ( pServed ) )
 		return AttachIndexerRtBulkChunkToCluster ( sTable, tReservation, iIndexId, iAlterGeneration, std::move ( pPlain ), bTargetStale, sError );
+	if ( !CheckShardCopyWritable ( sTable ) )
+	{
+		TlsMsg::MoveError ( sError );
+		return DiskAttachRes_e::NOT_ATTACHED;
+	}
 
 	auto eResult = DiskAttachRes_e::NOT_ATTACHED;
 	{
@@ -10413,27 +10567,52 @@ void HandleMysqlFlushRtindex ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 }
 
 
-void HandleMysqlFlushRamchunk ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
+static bool FlushLocalRamchunk ( const CSphString & sIndex, CSphString & sError )
 {
-	auto pIndex = GetServed ( tStmt.m_sIndex );
+	auto pIndex = GetServed ( sIndex );
 	if ( !ServedDesc_t::IsMutable ( pIndex ) )
 	{
-		tOut.Error ( "FLUSH RAMCHUNK requires an existing RT table" );
-		return;
+		sError = "FLUSH RAMCHUNK requires an existing RT table";
+		return false;
 	}
 
 	RIdx_T<RtIndex_i*> pRt { pIndex };
+	if ( !IsStillServed ( sIndex, pIndex ) )
+	{
+		sError = "FLUSH RAMCHUNK requires an existing RT table";
+		return false;
+	}
+
 	auto eFlushResult = pRt->ForceDiskChunkResult();
 	if ( eFlushResult!=RtActionResult_e::OK )
 	{
-		CSphString sError;
 		if ( eFlushResult==RtActionResult_e::TABLE_USABLE )
-			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; metadata was not committed, table remains available, binlog retained for recovery (%s)", tStmt.m_sIndex.cstr(), pRt->GetLastError().cstr() );
+			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; metadata was not committed, table remains available, binlog retained for recovery (%s)", sIndex.cstr(), pRt->GetLastError().cstr() );
 		else
-			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; TABLE UNUSABLE (%s)", tStmt.m_sIndex.cstr(), pRt->GetLastError().cstr() );
-		tOut.Error ( sError.cstr () );
+			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; TABLE UNUSABLE (%s)", sIndex.cstr(), pRt->GetLastError().cstr() );
 		if ( eFlushResult!=RtActionResult_e::TABLE_USABLE )
-			g_pLocalIndexes->Delete ( tStmt.m_sIndex );
+			g_pLocalIndexes->Delete ( sIndex );
+		return false;
+	}
+
+	return true;
+}
+
+
+void HandleMysqlFlushRamchunk ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery )
+{
+	if ( !GetServed ( tStmt.m_sIndex ) )
+		if ( const cDistributedIndexRefPtr_t pDistr = GetDistr ( tStmt.m_sIndex ) )
+		{
+			ForwardToAllMirrors ( tOut, tStmt, sQuery, *pDistr,
+				[&pDistr] ( int iLocal, CSphString & sError ) { return FlushLocalRamchunk ( pDistr->m_dLocal[iLocal], sError ); } );
+			return;
+		}
+
+	CSphString sError;
+	if ( !FlushLocalRamchunk ( tStmt.m_sIndex, sError ) )
+	{
+		tOut.Error ( sError.cstr() );
 		return;
 	}
 
@@ -10633,17 +10812,12 @@ static void HandleMysqlPurge ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 // fwd
 static bool PrepareReconfigure ( const char * szIndex, CSphReconfigureSettings & tSettings, StrVec_t * pWarnings, CSphString & sError );
 
-void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString & sWarning )
+// bOwnCluster: take the cluster from the table itself, as the statement names a shard table, not this one
+static bool TruncateLocalTable ( const SqlStmt_t & tStmt, const CSphString & sIndex, bool bOwnCluster, StrVec_t & dWarnings, CSphString & sError )
 {
-	if ( !sphCheckWeCanModify ( tOut ) )
-		return;
-
 	bool bReconfigure = ( tStmt.m_iIntParam==1 );
 
-	auto pCmd = MakeReplicationCommand ( ReplCmd_e::TRUNCATE, tStmt.m_sIndex, tStmt.m_sCluster );
-	CSphString sError;
-	StrVec_t dWarnings;
-	const CSphString & sIndex = tStmt.m_sIndex;
+	auto pCmd = MakeReplicationCommand ( ReplCmd_e::TRUNCATE, sIndex, tStmt.m_sCluster );
 
 	if ( bReconfigure )
 	{
@@ -10652,10 +10826,10 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	}
 
 	if ( bReconfigure && !PrepareReconfigure ( sIndex.cstr(), *pCmd->m_tReconfigure, &dWarnings, sError ) )
-	{
-		tOut.Error ( sError.cstr () );
-		return;
-	}
+		return false;
+
+	// a shard which moves to other nodes is truncated after that
+	ShardWrite_c tShardWrite ( sIndex );
 
 	// get an exclusive lock for operation
 	// but only read lock for check
@@ -10663,14 +10837,16 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	{
 		if ( !ServedDesc_t::IsMutable ( pIndex ) )
 		{
-			tOut.Error ( "TRUNCATE RTINDEX requires an existing RT table" );
-			return;
+			sError = "TRUNCATE RTINDEX requires an existing RT table";
+			return false;
 		}
 
-		if ( !ValidateClusterStatement ( sIndex, *pIndex, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+		if ( bOwnCluster )
+			pCmd->m_sCluster = pIndex->m_sCluster;
+		else if ( !ValidateClusterStatement ( sIndex, *pIndex, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
 		{
-			tOut.Error ( TlsMsg::szError() );
-			return;
+			sError = TlsMsg::szError();
+			return false;
 		}
 	}
 
@@ -10678,8 +10854,8 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	Threads::Coro::ScopedWriteTable_c tWriting { pIndex->Locker() };
 	if ( !tWriting.CanWrite () )
 	{
-		tOut.Error ( "table is locked" );
-		return;
+		sError = "table is locked";
+		return false;
 	}
 
 	auto* pSession = session::GetClientSession();
@@ -10687,11 +10863,37 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	auto* pAccum = tAcc.GetAcc();
 	pAccum->m_dCmd.Add ( std::move ( pCmd ) );
 
-	sWarning = ConcatWarnings ( dWarnings );
+	if ( !HandleCmdReplicate ( *pAccum ) )
+	{
+		sError = TlsMsg::szError();
+		return false;
+	}
 
-	bool bRes = HandleCmdReplicate ( *pAccum );
-	if ( !bRes )
-		tOut.Error ( TlsMsg::szError() );
+	return true;
+}
+
+
+void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, CSphString & sWarning )
+{
+	if ( !sphCheckWeCanModify ( tOut ) )
+		return;
+
+	StrVec_t dWarnings;
+	AT_SCOPE_EXIT ( [&] () { sWarning = ConcatWarnings ( dWarnings ); } );
+
+	if ( !GetServed ( tStmt.m_sIndex ) )
+		if ( const cDistributedIndexRefPtr_t pDistr = GetDistr ( tStmt.m_sIndex ) )
+		{
+			const bool bShard = AsShard ( pDistr )!=nullptr;
+			TruncateDistributed ( tOut, tStmt, sQuery, *pDistr, [&] ( int iLocal, CSphString & sError ) {
+				return TruncateLocalTable ( tStmt, pDistr->m_dLocal[iLocal], bShard, dWarnings, sError );
+			}, dWarnings );
+			return;
+		}
+
+	CSphString sError;
+	if ( !TruncateLocalTable ( tStmt, tStmt.m_sIndex, tStmt.m_bShardPhysicalUpdate, dWarnings, sError ) )
+		tOut.Error ( sError.cstr() );
 	else
 		tOut.Ok ( 0, dWarnings.GetLength() );
 }
@@ -10745,6 +10947,23 @@ static bool RunSynchronousOptimize ( const CSphString & sIndex, const cServedInd
 
 	sError.SetSprintf ( "OPTIMIZE TABLE did not reach the requested cutoff %d, got %d disk chunks", tTask.m_iCutoff, tStatus.m_iNumChunks );
 	return false;
+}
+
+static bool StartOptimizeWithoutWait ( const cServedIndexRefPtr_c & pIndex, int iCutoff, CSphString & sError )
+{
+	OptimizeTask_t tTask;
+	tTask.m_eVerb = OptimizeTask_t::eManualOptimize;
+	tTask.m_iCutoff = iCutoff;
+	if ( iCutoff>0 )
+		RIdx_T<RtIndex_i *> ( pIndex )->ManualOptimizeCutoff ( iCutoff );
+
+	if ( !RIdx_T<RtIndex_i *> ( pIndex )->StartOptimize ( tTask ) )
+	{
+		sError = "Can't optimize frozen table";
+		return false;
+	}
+
+	return true;
 }
 
 void BuildRemoteOptimizeRequest ( ISphOutputBuffer & tOut, DWORD uHeartbeatIntervalMs, const CSphString & sIndexes, int iCutoff )
@@ -10880,7 +11099,7 @@ void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 }
 
 
-void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
+void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery )
 {
 	if ( !sphCheckWeCanModify ( tOut ) )
 		return;
@@ -10891,19 +11110,15 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	const bool bSync = tStmt.m_tQuery.m_bSync;
 	if ( ServedDesc_t::IsMutable ( pIndex ) )
 	{
+		CSphString sError;
 		if ( !bSync )
 		{
-			OptimizeTask_t tTask;
-			tTask.m_eVerb = OptimizeTask_t::eManualOptimize;
-			tTask.m_iCutoff = iCutoff;
-			if ( iCutoff>0 )
-				RIdx_T<RtIndex_i *> ( pIndex )->ManualOptimizeCutoff ( iCutoff );
-			RIdx_T<RtIndex_i *> ( pIndex )->StartOptimize ( tTask );
+			// a frozen table is not reported without sync
+			StartOptimizeWithoutWait ( pIndex, iCutoff, sError );
 			tOut.Ok ();
 			return;
 		}
 
-		CSphString sError;
 		if ( !RunSynchronousOptimize ( sIndex, pIndex, iCutoff, sError ) )
 		{
 			tOut.Error ( sError.cstr() );
@@ -10922,21 +11137,11 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	}
 	const char * szRoutedType = GetIndexTypeName ( pRouted->GetType () );
 
-	if ( !bSync )
+	if ( !bSync && pRouted->GetType()!=IndexType_e::SHARD )
 	{
-		// Keep asynchronous public-shard OPTIMIZE delegated to Buddy.
-		if ( pRouted->GetType()==IndexType_e::SHARD )
-		{
-			tOut.Error ( "OPTIMIZE TABLE requires an existing RT table" );
-			return;
-		}
-
 		tOut.ErrorEx ( "OPTIMIZE TABLE on a %s table requires OPTION sync=1", szRoutedType );
 		return;
 	}
-
-	const int iQueryTimeoutMs = pRouted->GetAgentQueryTimeoutMs ();
-	const DWORD uHeartbeatIntervalMs = CalcRemoteHeartbeatIntervalMs ( iQueryTimeoutMs );
 
 	CSphVector<cServedIndexRefPtr_c> dLocalTargets;
 	dLocalTargets.Resize ( pRouted->m_dLocal.GetLength() );
@@ -10950,6 +11155,13 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 			tOut.Error ( sError.cstr() );
 			return;
 		}
+	}
+
+	if ( !bSync )
+	{
+		ForwardToAllMirrors ( tOut, tStmt, sQuery, *pRouted,
+			[&dLocalTargets, iCutoff] ( int iLocal, CSphString & sError ) { return StartOptimizeWithoutWait ( dLocalTargets[iLocal], iCutoff, sError ); } );
+		return;
 	}
 
 	VecRefPtrsAgentConn_t dAgents;
@@ -10970,34 +11182,16 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		return;
 	}
 
+	auto fnOptimizeLocal = [&] ( int iLocal, CSphString & sError )
+	{
+		return RunSynchronousOptimize ( pRouted->m_dLocal[iLocal], dLocalTargets[iLocal], iCutoff, sError );
+	};
+
 	SearchFailuresLog_c dFailures;
-	CSphString sError;
-	ARRAY_FOREACH ( i, dLocalTargets )
-		if ( !RunSynchronousOptimize ( pRouted->m_dLocal[i], dLocalTargets[i], iCutoff, sError ) )
-			dFailures.Submit ( pRouted->m_dLocal[i], sIndex.cstr(), sError.cstr() );
-
-	if ( !dAgents.IsEmpty () )
-	{
-		SetSessionAuth ( dAgents );
-		RemoteOptimizeRequestBuilder_c tRequest ( uHeartbeatIntervalMs, iCutoff );
-		RemoteOptimizeReplyParser_c tParser;
-		PerformRemoteTasks ( dAgents, &tRequest, &tParser, 0 );
-
-		for ( const AgentConn_t * pAgent : dAgents )
-			if ( !pAgent->m_bSuccess )
-				dFailures.SubmitEx ( pAgent->m_tDesc.m_sIndexes, sIndex.cstr(), "agent %s: %s",
-					pAgent->m_tDesc.GetMyUrl().cstr(), pAgent->m_sFailure.IsEmpty() ? "remote optimize failed" : pAgent->m_sFailure.cstr() );
-	}
-
-	if ( !dFailures.IsEmpty () )
-	{
-		StringBuilder_c sReport;
-		dFailures.BuildReport ( sReport );
-		tOut.Error ( sReport.cstr() );
-		return;
-	}
-
-	tOut.Ok ();
+	RemoteOptimizeRequestBuilder_c tRequest ( CalcRemoteHeartbeatIntervalMs ( pRouted->GetAgentQueryTimeoutMs () ), iCutoff );
+	RemoteOptimizeReplyParser_c tParser;
+	RunOnDistributedParts ( sIndex, pRouted->m_dLocal, dAgents, tRequest, tParser, fnOptimizeLocal, MAINTENANCE_CONCURRENCY, dFailures );
+	SendDistributedResult ( tOut, dFailures );
 }
 
 static CSphString GetLastInsertId ( const ClientSession_c * pSession )
@@ -11053,26 +11247,25 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 
 	const SysVar_t dSysvars[] =
 	{
-		{ MYSQL_COL_STRING,	nullptr, [&tOut] {tOut.PutString ("<empty>");}}, // stub
-		{ MYSQL_COL_LONG,	"@@session.auto_increment_increment", [&tOut] {tOut.PutDWORD(1);}},
-		{ MYSQL_COL_STRING,	"@@character_set_client", [&tOut] {tOut.PutString ("utf8");}},
-		{ MYSQL_COL_STRING,	"@@character_set_connection", [&tOut] {tOut.PutString ("utf8");}},
-		{ MYSQL_COL_LONG,	"@@max_allowed_packet", [&tOut] { tOut.PutDWORD (g_iMaxPacketSize);}},
-		{ MYSQL_COL_LONG,	"@@wait_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionWaitTimeoutS ());}},
-		{ MYSQL_COL_LONG,	"@@interactive_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionTimeoutS ());}},
-		{ MYSQL_COL_STRING,	"@@version_comment", [&tOut] { tOut.PutString (szGIT_BRANCH_ID);}},
-		{ MYSQL_COL_LONG,	"@@lower_case_table_names", [&tOut] { tOut.PutDWORD(1);}},
-		{ MYSQL_COL_STRING,	"@@session.last_insert_id", [pSession,&tOut] { tOut.PutString ( GetLastInsertId ( pSession ) );}},
-		{ MYSQL_COL_LONG, "@@autocommit", [pSession,&tOut] { tOut.PutDWORD ( pSession->m_bAutoCommit ? 1 : 0);}},
+		{ MYSQL_COL_LONG,	"auto_increment_increment", [&tOut] {tOut.PutDWORD(1);}},
+		{ MYSQL_COL_STRING,	"character_set_client", [&tOut] {tOut.PutString ("utf8");}},
+		{ MYSQL_COL_STRING,	"character_set_connection", [&tOut] {tOut.PutString ("utf8");}},
+		{ MYSQL_COL_LONG,	"max_allowed_packet", [&tOut] { tOut.PutDWORD (g_iMaxPacketSize);}},
+		{ MYSQL_COL_LONG,	"wait_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionWaitTimeoutS ());}},
+		{ MYSQL_COL_LONG,	"interactive_timeout", [&tOut] { tOut.PutDWORD (GetActiveSessionTimeoutS ());}},
+		{ MYSQL_COL_STRING,	"version_comment", [&tOut] { tOut.PutString (szGIT_BRANCH_ID);}},
+		{ MYSQL_COL_LONG,	"lower_case_table_names", [&tOut] { tOut.PutDWORD(1);}},
+		{ MYSQL_COL_STRING,	"last_insert_id", [pSession,&tOut] { tOut.PutString ( GetLastInsertId ( pSession ) );}},
+		{ MYSQL_COL_LONG, "autocommit", [pSession,&tOut] { tOut.PutDWORD ( pSession->m_bAutoCommit ? 1 : 0);}},
 	};
 
-	auto fnVarIdxByName = [&dSysvars] ( const CSphString& sName ) noexcept -> int
+	auto fnVarIdxByName = [&dSysvars] ( const char * szName ) noexcept -> int
 	{
 		constexpr auto iSysvars = sizeof ( dSysvars ) / sizeof ( dSysvars[0] );
-		for ( int i = 1; i<(int)iSysvars; ++i )
-			if ( sName == dSysvars[i].m_szName )
+		for ( int i = 0; i<(int)iSysvars; ++i )
+			if ( strcasecmp ( szName, dSysvars[i].m_szName )==0 )
 				return i;
-		return 0;
+		return -1;
 	};
 
 	const auto& dItems = tStmt.m_tQuery.m_dItems;
@@ -11083,58 +11276,48 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 		ISphExprRefPtr_c m_pExpr;
 		int m_iSysvarIdx;
 		const char* m_szAlias;
-		CSphString m_sError;
+		const char* m_szValue;	// of a variable which only MySQL has
 	};
 
 	CSphVector<PreparedItem_t> dColumns;
 
-	const bool bHasBuddy = HasBuddy();
 	bool bHaveValidExpressions = false; // whether we have at least one expression among @@sysvars
-	bool bHaveInvalidExpressions = false; // whether at least one expression is erroneous
 
 	for ( const auto & tItem : dItems )
 	{
-		CSphString sError;
-		auto iVar = fnVarIdxByName ( tItem.m_sExpr );
-		if ( !iVar )
+		const char * szSysvar = GetSysvarName ( tItem.m_sExpr.cstr() );
+		if ( szSysvar )
 		{
-			CSphString sVar = tItem.m_sExpr;
-			CSphSchema tSchema;
-			ESphAttr eAttrType;
-			ExprParseArgs_t tExprArgs;
-			tExprArgs.m_pAttrType = &eAttrType;
-			ISphExprRefPtr_c pExpr { sphExprParse ( sVar.cstr(), tSchema, sError, tExprArgs ) };
-			if ( pExpr )
+			int iVar = fnVarIdxByName ( szSysvar );
+			const char * szValue = iVar<0 ? FindMysqlVariable ( szSysvar ) : nullptr;
+			// the daemon's own names, not MySQL variables
+			if ( iVar<0 && !szValue && ( !strcasecmp ( szSysvar, "system" ) || !strcasecmp ( szSysvar, "session" ) || !strncasecmp ( szSysvar, "system.", 7 ) ) )
+				szValue = "<empty>";
+			if ( iVar<0 && !szValue )
 			{
-				dColumns.Add ( { eAttrType, ESphAttr2MysqlColumn ( eAttrType ), pExpr, -1, tItem.m_sAlias.cstr() } );
-				bHaveValidExpressions = true;
-				continue;
+				tOut.ErrorEx ( "unknown sysvar %s", tItem.m_sExpr.cstr() );
+				return;
 			}
-
-			// failure:
-			// - if a buddy exists and any unknown sysvar is requested
-			// - if no buddy exists and a non-sysvar is requested or the expression parser failed
-			bool bSysVar = tItem.m_sExpr.Begins ( "@@" );
-			if ( bSysVar && bHasBuddy )
-			{
-				sError.SetSprintf ( "unknown sysvar %s", tItem.m_sExpr.cstr() );
-				bHaveInvalidExpressions = true;
-			} else if ( !bSysVar )
-				bHaveInvalidExpressions = true;
+			dColumns.Add ( { SPH_ATTR_NONE, szValue ? MYSQL_COL_STRING : dSysvars[iVar].m_eType, nullptr, iVar, tItem.m_sAlias.cstr(), szValue } );
+			continue;
 		}
-		dColumns.Add ( { SPH_ATTR_NONE, dSysvars[iVar].m_eType, nullptr, iVar, tItem.m_sAlias.cstr(), sError } );
+
+		CSphString sError;
+		CSphSchema tSchema;
+		ESphAttr eAttrType;
+		ExprParseArgs_t tExprArgs;
+		tExprArgs.m_pAttrType = &eAttrType;
+		ISphExprRefPtr_c pExpr { sphExprParse ( tItem.m_sExpr.cstr(), tSchema, sError, tExprArgs ) };
+		if ( !pExpr )
+		{
+			tOut.Error ( sError.cstr() );
+			return;
+		}
+		dColumns.Add ( { eAttrType, ESphAttr2MysqlColumn ( eAttrType ), pExpr, -1, tItem.m_sAlias.cstr(), nullptr } );
+		bHaveValidExpressions = true;
 	}
 
 	assert ( dColumns.GetLength() == dItems.GetLength() );
-
-	// fail when we have error in expression or any unknown sysvar - buddy should handle that
-	if ( bHaveInvalidExpressions )
-	{
-		StringBuilder_c sError ("; ");
-		dColumns.for_each( [&sError] (const PreparedItem_t& dCol) { if ( !dCol.m_sError.IsEmpty()) sError << dCol.m_sError; });
-		tOut.Error ( sError.cstr() );
-		return;
-	}
 
 	// fill header
 	tOut.HeadBegin ();
@@ -11188,6 +11371,8 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 				break;
 			}
 		}
+		else if ( dColumn.m_szValue )
+			tOut.PutString ( dColumn.m_szValue );
 		else
 			dSysvars[dColumn.m_iSysvarIdx].m_fnValue();
 	}
@@ -11197,54 +11382,6 @@ void HandleMysqlSelectColumns ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Cli
 	tOut.Eof ();
 }
 
-
-void HandleMysqlShowCollations ( RowBuffer_i & tOut )
-{
-	// MySQL Connector/J really expects an answer here
-	// field packets
-	tOut.HeadBegin ();
-	tOut.HeadColumn ( "Collation" );
-	tOut.HeadColumn ( "Charset" );
-	tOut.HeadColumn ( "Id", MYSQL_COL_LONGLONG );
-	tOut.HeadColumn ( "Default" );
-	tOut.HeadColumn ( "Compiled" );
-	tOut.HeadColumn ( "Sortlen" );
-	tOut.HeadEnd();
-
-	// data packets
-	tOut.PutString ( "utf8_general_ci" );
-	tOut.PutString ( "utf8" );
-	tOut.PutInt64 ( 33 );
-	tOut.PutString ( "Yes" );
-	tOut.PutString ( "Yes" );
-	tOut.PutString ( "1" );
-	tOut.Commit();
-
-	// done
-	tOut.Eof();
-}
-
-void HandleMysqlShowCharacterSet ( RowBuffer_i & tOut )
-{
-	// MySQL Connector/J really expects an answer here
-	// field packets
-	tOut.HeadBegin ();
-	tOut.HeadColumn ( "Charset" );
-	tOut.HeadColumn ( "Description" );
-	tOut.HeadColumn ( "Default collation" );
-	tOut.HeadColumn ( "Maxlen" );
-	tOut.HeadEnd();
-
-	// data packets
-	tOut.PutString ( "utf8" );
-	tOut.PutString ( "UTF-8 Unicode" );
-	tOut.PutString ( "utf8_general_ci" );
-	tOut.PutString ( "3" );
-	tOut.Commit();
-
-	// done
-	tOut.Eof();
-}
 
 const char * sphCollationToName ( ESphCollation eColl )
 {
@@ -11274,8 +11411,7 @@ static const char * LogLevelName ( ESphLogLevel eLevel )
 	}
 }
 
-// SHOW [GLOBAL|SESSION] VARIABLES WHERE variable_name='xxx' [OR variable_name='xxx']
-// SHOW [GLOBAL|SESSION] VARIABLES WHERE variable_name='xxx' [OR variable_name='xxx']
+// SHOW [GLOBAL|SESSION] VARIABLES [LIKE 'xxx' | WHERE Variable_name|Value = 'xxx' | IN (..)]
 void HandleMysqlShowVariables ( RowBuffer_i & dRows, const SqlStmt_t & tStmt )
 {
 	VectorLike dTable ( tStmt.m_sStringParam );
@@ -11351,6 +11487,13 @@ void HandleMysqlShowVariables ( RowBuffer_i & dRows, const SqlStmt_t & tStmt )
 			return tBuf;
 		});
 		dTable.MatchTuplet ( "user", session::GetClientSession()->m_sUser.scstr () );
+	}
+
+	CSphString sError;
+	if ( !FilterShowRows ( dTable, tStmt, "SHOW VARIABLES", sError ) )
+	{
+		dRows.Error ( sError.cstr() );
+		return;
 	}
 
 	// fine
@@ -11533,30 +11676,39 @@ const char * szIndexType ( IndexType_e eType )
 	}
 }
 
-static void AddPlainIndexStatus ( RowBuffer_i & tOut, const cServedIndexRefPtr_c& pServed, const ServedStats_c& tStats, const CSphString & sName, const CSphString & sPattern )
+static void BuildPlainIndexStatus ( VectorLike & dStatus, const cServedIndexRefPtr_c& pServed, const ServedStats_c& tStats )
 {
 	assert ( pServed );
 	RIdx_c pIndex { pServed };
 	assert ( pIndex );
 
-	VectorLike dStatus ( sPattern );
 	dStatus.MatchTuplet ( "table_type", szIndexType ( pServed->m_eType ) );
 	if ( pServed->m_eType != IndexType_e::TEMPLATE )
 	{
 		AddDiskIndexStatus ( dStatus, pIndex, pServed->m_eType == IndexType_e::RT, pServed->m_eType == IndexType_e::PERCOLATE );
 		tStats.GetIndexQueryStats ( dStatus );
 	}
-	tOut.DataTable ( dStatus );
 }
 
 
-static void AddDistibutedIndexStatus ( RowBuffer_i & tOut, const cDistributedIndexRefPtr_t& pIndex, const CSphString & sName, const CSphString & sPattern )
+static void BuildDistributedIndexStatus ( VectorLike & dStatus, const cDistributedIndexRefPtr_t& pIndex )
 {
 	assert ( pIndex );
-	VectorLike dStatus ( sPattern );
 	dStatus.MatchTuplet( "table_type", szIndexType ( pIndex->GetType() ) );
 	pIndex->m_tStats.GetIndexQueryStats ( dStatus );
-	tOut.DataTable ( dStatus );
+}
+
+
+bool BuildTableStatus ( VectorLike & dStatus, const CSphString & sName )
+{
+	if ( auto pServed = GetServed ( sName ) )
+		BuildPlainIndexStatus ( dStatus, pServed, *pServed->m_pStats );
+	else if ( auto pDist = GetDistr ( sName ) )
+		BuildDistributedIndexStatus ( dStatus, pDist );
+	else
+		return false;
+
+	return true;
 }
 
 void HandleMysqlShowIndexStatus ( RowBuffer_i& tOut, const SqlStmt_t& tStmt )
@@ -11586,7 +11738,11 @@ void HandleMysqlShowIndexStatus ( RowBuffer_i& tOut, const SqlStmt_t& tStmt )
 				tOut.DataTable ( dStatus );
 			} );
 		} else
-			AddPlainIndexStatus ( tOut, pServed, *pServed->m_pStats, tStmt.m_sIndex, tStmt.m_sStringParam );
+		{
+			VectorLike dStatus ( tStmt.m_sStringParam );
+			BuildPlainIndexStatus ( dStatus, pServed, *pServed->m_pStats );
+			tOut.DataTable ( dStatus );
+		}
 		return;
 	}
 
@@ -11595,7 +11751,9 @@ void HandleMysqlShowIndexStatus ( RowBuffer_i& tOut, const SqlStmt_t& tStmt )
 	if ( pIndex )
 	{
 		pIndex->m_tStats.IncCmd ( SEARCHD_COMMAND_STATUS );
-		AddDistibutedIndexStatus ( tOut, pIndex, tStmt.m_sIndex, tStmt.m_sStringParam );
+		VectorLike dStatus ( tStmt.m_sStringParam );
+		BuildDistributedIndexStatus ( dStatus, pIndex );
+		tOut.DataTable ( dStatus );
 	} else
 	{
 		tOut.Error ( "SHOW TABLE STATUS requires an existing table" );
@@ -12080,8 +12238,21 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 			dErrors.SubmitEx ( sName, nullptr, "is part of cluster %s, ALTER is not supported for tables in cluster", tCluster->cstr() );
 			continue;
 		}
+		if ( !CheckShardCopyWritable ( sName ) )
+		{
+			dErrors.Submit ( sName, nullptr, TlsMsg::szError() );
+			continue;
+		}
 
 		CSphString sAlterError;
+		auto fnChange = [&] ( auto && fnAlter )
+		{
+			WIdx_c tIdx { pServed };
+			if ( IsStillServed ( sName, pServed ) )
+				fnAlter ( tIdx );
+			else
+				sAlterError = "unknown local table in ALTER request";
+		};
 
 		switch ( eAction )
 		{
@@ -12110,7 +12281,7 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 					dErrors.SubmitEx ( sName, nullptr, "is locked, ALTER is not supported for locked tables" );
 					break;
 				}
-				AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sAlterError, true );
+				fnChange ( [&] ( auto & tIdx ) { AddAttrToIndex ( tStmt, tIdx, sAlterError, true ); } );
 				break;
 			}
 
@@ -12122,16 +12293,16 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 					dErrors.SubmitEx ( sName, nullptr, "is locked, ALTER is not supported for locked tables" );
 					break;
 				}
-				RemoveAttrFromIndex ( tStmt, WIdx_c ( pServed ), sAlterError );
+				fnChange ( [&] ( auto & tIdx ) { RemoveAttrFromIndex ( tStmt, tIdx, sAlterError ); } );
 				break;
 			}
 
 		case Alter_e::RebuildSI:
-			WIdx_c(pServed)->AlterSI(sAlterError);
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterSI ( sAlterError ); } );
 			break;
 
 		case Alter_e::RebuildKNN:
-			WIdx_c(pServed)->AlterKNN(sAlterError);
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterKNN ( sAlterError ); } );
 			break;
 
 		case Alter_e::RebuildEmbeddings:
@@ -12152,18 +12323,18 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 			}
 
 		case Alter_e::ApiKey:
-			WIdx_c(pServed)->AlterApiKey ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError );
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterApiKey ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError ); } );
 			break;
 
 		case Alter_e::ApiUrl:
-			WIdx_c(pServed)->AlterApiUrl ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError );
+			fnChange ( [&] ( auto & tIdx ) { tIdx->AlterApiUrl ( tStmt.m_sAlterAttr, tStmt.m_sAlterOption, sAlterError ); } );
 			break;
 
 		case Alter_e::ApiTimeout:
 			{
 				int iTimeout = 0;
 				if ( ValidateEmbeddingsAPITimeout ( tStmt.m_sAlterOption, iTimeout, sAlterError ) )
-					WIdx_c(pServed)->AlterApiTimeout ( tStmt.m_sAlterAttr, iTimeout, sAlterError );
+					fnChange ( [&] ( auto & tIdx ) { tIdx->AlterApiTimeout ( tStmt.m_sAlterAttr, iTimeout, sAlterError ); } );
 			}
 			break;
 
@@ -12171,7 +12342,7 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 			{
 				int iMaxInputTokens = 0;
 				if ( ValidateEmbeddingsMaxInputTokens ( tStmt.m_sAlterOption, iMaxInputTokens, sAlterError ) )
-					WIdx_c(pServed)->AlterMaxInputTokens ( tStmt.m_sAlterAttr, iMaxInputTokens, sAlterError );
+					fnChange ( [&] ( auto & tIdx ) { tIdx->AlterMaxInputTokens ( tStmt.m_sAlterAttr, iMaxInputTokens, sAlterError ); } );
 			}
 			break;
 		}
@@ -12433,6 +12604,12 @@ static void HandleMysqlAlterIndexSettings ( RowBuffer_i & tOut, const SqlStmt_t 
 	}
 
 	auto pServed = GetServed ( tStmt.m_sIndex.cstr() );
+	if ( IsDistrDefinitionAlter ( tStmt ) && !( pServed && pServed->m_eType==IndexType_e::RT ) )
+	{
+		HandleMysqlAlterDistributed ( tOut, tStmt, sWarning );
+		return;
+	}
+
 	if ( !pServed || pServed->m_eType != IndexType_e::RT )
 	{
 		tOut.ErrorEx ( "table '%s' is not found, or not real-time", tStmt.m_sIndex.cstr() );
@@ -12446,8 +12623,18 @@ static void HandleMysqlAlterIndexSettings ( RowBuffer_i & tOut, const SqlStmt_t 
 		tOut.ErrorEx ( "table '%s' is part of cluster %s, ALTER is not supported for tables in cluster", tStmt.m_sIndex.cstr(), tCluster->cstr() );
 		return;
 	}
+	if ( !CheckShardCopyWritable ( tStmt.m_sIndex ) )
+	{
+		tOut.Error ( TlsMsg::szError() );
+		return;
+	}
 
 	WIdx_T<RtIndex_i*> pRtIndex { pServed };
+	if ( !IsStillServed ( tStmt.m_sIndex, pServed ) )
+	{
+		tOut.ErrorEx ( "table '%s' is not found, or not real-time", tStmt.m_sIndex.cstr() );
+		return;
+	}
 
 	// get all table settings as a string
 	CSphString sCreateTable = BuildCreateTable ( pRtIndex->GetName(), pRtIndex, pRtIndex->GetInternalSchema(), ExtFilesFormat_e::FILE );
@@ -12770,6 +12957,15 @@ void HandleMysqlImportTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphS
 		return;
 	}
 
+	// no other statement may create or drop the table while its files are copied
+	TableNameReservation_c tName;
+	if ( !tName.Reserve ( tStmt.m_sIndex, NameUse_e::IMPORT, sError ) )
+	{
+		sError.SetSprintf ( "unable to import table '%s': %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( IndexIsServed ( tStmt.m_sIndex ) )
 	{
 		sError.SetSprintf ( "table '%s' already exists", tStmt.m_sIndex.cstr() );
@@ -12806,6 +13002,49 @@ void HandleMysqlImportTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphS
 }
 
 //////////////////////////////////////////////////////////////////////////
+bool FreezeServedIndex ( const cServedIndexRefPtr_c & pIndex, StrVec_t & dFiles, FileLock_t * pLock )
+{
+	if ( ServedDesc_t::IsMutable ( pIndex ) )
+	{
+		// here we get non-locked instance to avoid deadlock with update.
+		// Deadlock happens by this sequence:
+		// 1. Update protects index from bein frozen.
+		// 2. We lock index here.
+		// 3. We wait until protection released.
+		// 4. Update tries to w-lock the index, locked by us.
+		auto * pRt = static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pIndex ) );
+		const FileLock_t tLock = pRt->LockFileState ( dFiles );
+		if ( pLock )
+			*pLock = tLock;
+		return tLock.m_bLocked;
+	}
+
+	Threads::Coro::ScopedFreezeTransition_c tFreezing { pIndex->Locker() };
+	if ( !tFreezing.CanFreeze() || pIndex->m_eType!=IndexType_e::PLAIN || !pIndex->LockRead() )
+		return false;
+
+	RIdx_c ( pIndex )->GetIndexFiles ( dFiles, dFiles );
+	return true;
+}
+
+bool UnfreezeServedIndex ( const cServedIndexRefPtr_c & pIndex )
+{
+	if ( ServedDesc_t::IsMutable ( pIndex ) )
+	{
+		// no table lock, as for freezing: ATTACH holds the write lock while it waits for the unlock
+		static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pIndex ) )->EnableSave();
+		return true;
+	}
+
+	if ( pIndex && pIndex->m_eType==IndexType_e::PLAIN && pIndex->UnlockRead() )
+	{
+		g_bNeedRotate = true;
+		return true;
+	}
+
+	return false;
+}
+
 void HandleMysqlFreezeIndexes ( RowBuffer_i& tOut, const SqlStmt_t& tStmt, CSphString& sWarningOut )
 {
 	// search through specified local indexes
@@ -12815,42 +13054,8 @@ void HandleMysqlFreezeIndexes ( RowBuffer_i& tOut, const SqlStmt_t& tStmt, CSphS
 	for ( const auto& sIndex : dIndexes )
 	{
 		auto pIndex = GetServed ( sIndex );
-		if ( !pIndex )
-		{
+		if ( !pIndex || !FreezeServedIndex ( pIndex, dIndexFiles ) )
 			dNonlockedIndexes.Add ( sIndex );
-			continue;
-		}
-		if ( ServedDesc_t::IsMutable ( pIndex ) )
-		{
-			// here we get non-locked instance to avoid deadlock with update.
-			// Deadlock happens by this sequence:
-			// 1. Update protects index from bein frozen.
-			// 2. We lock index here.
-			// 3. We wait until protection released.
-			// 4. Update tries to w-lock the index, locked by us.
-			auto * pRt = static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pIndex ) );
-			pRt->LockFileState ( dIndexFiles );
-			continue;
-		}
-		Threads::Coro::ScopedFreezeTransition_c tFreezing { pIndex->Locker() };
-		if ( !tFreezing.CanFreeze() )
-		{
-			dNonlockedIndexes.Add ( sIndex );
-			continue;
-		}
-
-		if ( pIndex && pIndex->m_eType==IndexType_e::PLAIN )
-		{
-			if ( !pIndex->LockRead() )
-			{
-				dNonlockedIndexes.Add ( sIndex );
-				continue;
-			}
-			RIdx_c ( pIndex )->GetIndexFiles ( dIndexFiles, dIndexFiles );
-			continue;
-		}
-
-		dNonlockedIndexes.Add ( sIndex );
 	}
 
 	int iWarnings=0;
@@ -12893,19 +13098,8 @@ void HandleMysqlUnfreezeIndexes ( RowBuffer_i& tOut, const CSphString& sIndexes 
 	int iUnlocked=0;
 	ParseIndexList ( sIndexes, dIndexes );
 	for ( const auto& sIndex : dIndexes )
-	{
-		auto pIndex = GetServed ( sIndex );
-		if ( ServedDesc_t::IsMutable ( pIndex ) )
-		{
-			RIdx_T<RtIndex_i *> pRt { pIndex };
-			pRt->EnableSave();
+		if ( UnfreezeServedIndex ( GetServed ( sIndex ) ) )
 			++iUnlocked;
-		} else if ( pIndex && pIndex->m_eType==IndexType_e::PLAIN && pIndex->UnlockRead() )
-		{
-			g_bNeedRotate = true;
-			++iUnlocked;
-		}
-	}
 
 	tOut.Ok ( iUnlocked );
 }
@@ -13111,10 +13305,6 @@ static void HandleMysqlShowSettings ( const CSphConfig & hConf, RowBuffer_i & tO
 bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 {
 	auto& tSess = session::Info();
-	// reset per query buddy auth fallback
-	m_bAuthAllowBuddy = false;
-	m_bAuthErrorSkipBuddy = false;
-
 	// set on query guard
 	tSess.SetTaskState ( TaskState_e::QUERY );
 	auto& tCrashQuery = GlobalCrashQueryGetRef();
@@ -13166,6 +13356,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		else
 			CanonicalizeIndexName ( tStmt.m_sIndex );
 		tStmt.m_bShardPhysicalUpdate = m_bShardPhysicalUpdate;
+		PrepareChatStmt ( tStmt );
 	}
 	SqlStmt_t * pStmt = dStmt.Begin();
 	assert ( !bParsedOK || pStmt );
@@ -13190,7 +13381,6 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	if ( bParsedOK && !SqlCheckPerms ( session::GetUser(), dStmt, m_sError ) )
 	{
 		FreezeLastMeta();
-		m_bAuthErrorSkipBuddy = true;
 		tOut.Error ( m_sError.cstr(), EMYSQL_ERR::ACCESS_DENIED_ERROR );
 		return true;
 	}
@@ -13231,12 +13421,9 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 			StatCountCommand ( SEARCHD_COMMAND_SEARCH );
 			SearchHandler_c tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true );
-			// no log for search queries from the buddy in the info verbosity
-			if ( session::IsQueryLogDisabled() )
-				dStmt.Begin()->m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
 			tHandler.SetQuery ( 0, dStmt.Begin()->m_tQuery, std::move ( dStmt.Begin()->m_pTableFunc ) );
 			tHandler.SetJoinQueryOptions ( 0, dStmt.Begin()->m_tJoinQueryOptions );
-			tHandler.m_pStmt = pStmt;
+			tHandler.SetStmt ( 0, *pStmt );
 
 			if ( tSess.IsProfile() )
 				tHandler.SetProfile ( &m_tProfile );
@@ -13251,8 +13438,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 				AggrResult_t & tLast = tHandler.m_dAggrResults.Last();
 				auto uMatches = SendMysqlSelectResult ( tOut, tLast, false, m_bFederatedUser, &m_sFederatedQuery, ( tSess.IsProfile() ? &m_tProfile : nullptr ) );
 
-				if ( !session::GetBuddy() )
-					gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tLast.GetQueryTimeUs() );
+				gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tLast.GetQueryTimeUs() );
 			}
 
 			// save meta for SHOW META (profile is saved elsewhere)
@@ -13285,12 +13471,27 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		HandleMysqlShowScroll ( tOut, *pStmt, m_tLastMeta, false );
 		return true;
 
+	case STMT_REPLACE_SELECT:
+		MaybeFixupIndexNameFromMysqldump ( *pStmt );
+		FreezeLastMeta();
+		HandleMysqlReplaceSelect ( tOut, *pStmt, m_tLastMeta.m_sWarning );
+		return true;
+
 	case STMT_INSERT:
 	case STMT_REPLACE:
 		{
 			StmtErrorReporter_c tErrorReporter ( tOut );
 			MaybeFixupIndexNameFromMysqldump ( *pStmt );
-			sphHandleMysqlInsert ( tErrorReporter, *pStmt );
+			if ( AutoCreateTableForSql ( *pStmt, tErrorReporter ) )
+				sphHandleMysqlInsert ( tErrorReporter, *pStmt );
+			return true;
+		}
+
+	case STMT_REPLACE_SET:
+		{
+			StmtErrorReporter_c tErrorReporter ( tOut );
+			MaybeFixupIndexNameFromMysqldump ( *pStmt );
+			HandlePartialReplace ( tErrorReporter, *pStmt );
 			return true;
 		}
 
@@ -13333,6 +13534,8 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 			HandleMysqlCallSuggest ( tOut, *pStmt, false );
 		else if ( pStmt->m_sCallProc=="QSUGGEST" )
 			HandleMysqlCallSuggest ( tOut, *pStmt, true );
+		else if ( pStmt->m_sCallProc=="AUTOCOMPLETE" )
+			HandleMysqlCallAutocomplete ( tOut, *pStmt );
 		else if ( pStmt->m_sCallProc=="PQ" )
 		{
 			HandleMysqlCallPQ ( tOut, *pStmt, m_tAcc, m_tPercolateMeta );
@@ -13341,7 +13544,9 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		} else if ( pStmt->m_sCallProc=="UUID_SHORT" )
 		{
 			HandleMysqlCallUuid ( tOut, *pStmt );
-		} else
+		} else if ( pStmt->m_sCallProc=="CHAT" )
+			HandleCallChat ( tOut, *pStmt );
+		else
 		{
 			m_sError.SetSprintf ( "no such built-in procedure %s", pStmt->m_sCallProc.cstr() );
 			tOut.Error ( m_sError.cstr() );
@@ -13462,7 +13667,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_FLUSH_RAMCHUNK:
-		HandleMysqlFlushRamchunk ( tOut, *pStmt );
+		HandleMysqlFlushRamchunk ( tOut, *pStmt, sQuery );
 		return true;
 
 	case STMT_SHOW_VARIABLES:
@@ -13471,11 +13676,11 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_TRUNCATE_RTINDEX:
 		m_tLastMeta.m_sWarning = "";
-		HandleMysqlTruncate ( tOut, *pStmt, m_tLastMeta.m_sWarning );
+		HandleMysqlTruncate ( tOut, *pStmt, sQuery, m_tLastMeta.m_sWarning );
 		return true;
 
 	case STMT_OPTIMIZE_INDEX:
-		HandleMysqlOptimize ( tOut, *pStmt );
+		HandleMysqlOptimize ( tOut, *pStmt, sQuery );
 		return true;
 
 	case STMT_SELECT_COLUMNS:
@@ -13483,11 +13688,39 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_SHOW_COLLATION:
-		HandleMysqlShowCollations ( tOut );
+		HandleShowCollation ( tOut, *pStmt );
 		return true;
 
 	case STMT_SHOW_CHARACTER_SET:
-		HandleMysqlShowCharacterSet ( tOut );
+		HandleShowCharacterSet ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_QUERIES:
+		HandleShowQueries ( tOut );
+		return true;
+
+	case STMT_SHOW_VERSION:
+		HandleShowVersion ( tOut );
+		return true;
+
+	case STMT_SHOW_ENGINES:
+		HandleShowEngines ( tOut );
+		return true;
+
+	case STMT_SHOW_CHARSET:
+		HandleShowCharset ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_FULL_TABLES:
+		HandleShowFullTables ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_OPEN_TABLES:
+		HandleShowOpenTables ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_TABLE_STATUS:
+		HandleShowTableStatus ( tOut, *pStmt );
 		return true;
 
 	case STMT_SHOW_INDEX_STATUS:
@@ -13568,6 +13801,13 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		HandleMysqlShowPlugins ( tOut, *pStmt );
 		return true;
 
+	case STMT_CREATE_CHAT_MODEL:
+	case STMT_SHOW_CHAT_MODELS:
+	case STMT_DESCRIBE_CHAT_MODEL:
+	case STMT_DROP_CHAT_MODEL:
+		HandleChatModel ( tOut, *pStmt );
+		return true;
+
 	case STMT_SHOW_THREADS:
 		HandleShowThreads ( tOut, pStmt );
 		return true;
@@ -13585,6 +13825,11 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	case STMT_ALTER_INDEX_SETTINGS: // ALTER TABLE <idx> create_table_option_list
 		FreezeLastMeta();
 		HandleMysqlAlterIndexSettings ( tOut, *pStmt, m_tLastMeta.m_sWarning );
+		return true;
+
+	case STMT_RENAME_TABLE:
+		m_tLastMeta.m_sWarning = "";
+		HandleMysqlRenameTable ( tOut, *pStmt, m_tLastMeta.m_sWarning );
 		return true;
 
 	case STMT_FLUSH_INDEX:
@@ -13613,7 +13858,9 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return false; // do not profile this call, keep last query profile
 
 	case STMT_JOIN_CLUSTER:
-		if ( ClusterJoin ( pStmt->m_sCluster, pStmt->m_dCallOptNames, pStmt->m_dCallOptValues, pStmt->m_bClusterUpdateNodes ) )
+		if ( !CheckUserClusterStatement ( pStmt->m_sCluster, {}, m_sError ) )
+			tOut.Error ( m_sError.cstr() );
+		else if ( ClusterJoin ( pStmt->m_sCluster, pStmt->m_dCallOptNames, pStmt->m_dCallOptValues, pStmt->m_bClusterUpdateNodes ) )
 			tOut.Ok();
 		else
 		{
@@ -13622,7 +13869,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		}
 		return true;
 	case STMT_CLUSTER_CREATE:
-		if ( ClusterCreate ( pStmt->m_sCluster, pStmt->m_dCallOptNames, pStmt->m_dCallOptValues ) )
+		if ( ClusterCreate ( pStmt->m_sCluster, pStmt->m_dCallOptNames, pStmt->m_dCallOptValues, pStmt->m_tCreateTable.m_bIfNotExists ) )
 			tOut.Ok();
 		else
 		{
@@ -13633,7 +13880,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_CLUSTER_DELETE:
 		m_tLastMeta = CSphQueryResultMeta();
-		if ( GloballyDeleteCluster ( pStmt->m_sCluster, m_tLastMeta.m_sError ) )
+		if ( CheckUserClusterStatement ( pStmt->m_sCluster, {}, m_tLastMeta.m_sError ) && GloballyDeleteCluster ( pStmt->m_sCluster, m_tLastMeta.m_sError ) )
 			tOut.Ok ( 0, m_tLastMeta.m_sWarning.IsEmpty() ? 0 : 1 );
 		else
 			tOut.Error ( m_tLastMeta.m_sError.cstr() );
@@ -13650,7 +13897,8 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	case STMT_CLUSTER_ALTER_ADD:
 	case STMT_CLUSTER_ALTER_DROP:
 		m_tLastMeta = CSphQueryResultMeta();
-		if ( ClusterAlter ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, ( eStmt==STMT_CLUSTER_ALTER_ADD ), m_tLastMeta.m_sError ) )
+		if ( CheckUserClusterStatement ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, m_tLastMeta.m_sError )
+			&& ClusterAlter ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, ( eStmt==STMT_CLUSTER_ALTER_ADD ), m_tLastMeta.m_sError ) )
 			tOut.Ok ( 0, m_tLastMeta.m_sWarning.IsEmpty() ? 0 : 1 );
 		else
 			tOut.Error ( m_tLastMeta.m_sError.cstr() );
@@ -13694,6 +13942,14 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_SHOW_LOCKS:
 		HandleMysqlShowLocks ( tOut );
+		return true;
+
+	case STMT_SHOW_SHARDING_STATUS:
+		HandleShowShardingStatus ( tOut, *pStmt );
+		return true;
+
+	case STMT_SHOW_SHARDING_MASTER:
+		HandleShowShardingMaster ( tOut );
 		return true;
 
 	case STMT_SHOW_TABLE_INDEXES:
@@ -13792,7 +14048,19 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_BACKUP:
-		tOut.Error ( "BACKUP requires Manticore Buddy" );
+		HandleMysqlBackup ( tOut, *pStmt, g_sConfigFile );
+		return true;
+
+	case STMT_CREATE_SOURCE:
+	case STMT_CREATE_VIEW:
+	case STMT_SHOW_SOURCES:
+	case STMT_SHOW_VIEWS:
+	case STMT_SHOW_SOURCE:
+	case STMT_SHOW_VIEW:
+	case STMT_ALTER_VIEW:
+	case STMT_DROP_SOURCE:
+	case STMT_DROP_VIEW:
+		HandleMysqlKafka ( tOut, *pStmt, sQuery );
 		return true;
 
 	default:
@@ -14039,6 +14307,11 @@ bool FixupFederatedQuery ( ESphCollation eCollation, CSphVector<SqlStmt_t> & dSt
 	tRealQuery.m_dRefItems = tSrcQuery.m_dItems; //select list items
 	tRealQuery.m_sIndexes = tSrcQuery.m_sIndexes; // index name
 	sFederatedQuery = sRealQuery;
+
+	// the parsed statement points into the filter value, which goes away with the source query; the copy lives as long as the session
+	Str_t & sStatement = tRealQuery.m_tFuzzy.m_sStatement;
+	if ( sStatement.first )
+		sStatement.first = sFederatedQuery.cstr() + ( sStatement.first - sRealQuery.cstr() );
 
 	// merge select list items
 	SmallStringHash_T<int> hItems;
@@ -14792,6 +15065,8 @@ bool ConfigureLocalIndex ( ServedDesc_t * pIdx, const CSphConfigSection & hIndex
 		return false;
 
 	pIdx->m_sGlobalIDFPath = pIdx->m_tSettings.m_sGlobalIDFPath;
+	const CSphVariant * pStamp = hIndex ( "shard_layout_version" );
+	pIdx->m_iShardLayoutVersion = pStamp ? pStamp->int64val() : 0;
 	return true;
 }
 
@@ -14911,11 +15186,7 @@ bool ConfigureDistributedIndex ( std::function<bool(const CSphString&)>&& fnChec
 	return true;
 }
 
-//////////////////////////////////////////////////
-/// configure distributed index and add it to hash
-//////////////////////////////////////////////////
-// AddIndex -> AddDistributedIndex
-static ResultAndIndex_t AddDistributedIndex ( const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings=nullptr )
+DistributedIndexRefPtr_t MakeDistributedIndex ( const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings )
 {
 	DistributedIndexRefPtr_t pIdx ( new DistributedIndex_t );
 	bool bOk = ConfigureDistributedIndex ( [] ( const auto& sIdx ) { return g_pLocalIndexes->Contains ( sIdx ); }, *pIdx, szIndexName, hIndex, sError, pWarnings );
@@ -14926,8 +15197,21 @@ static ResultAndIndex_t AddDistributedIndex ( const char * szIndexName, const CS
 			sError.SetSprintf ( "table '%s': %s", szIndexName, sError.cstr() );
 		else
 			sError.SetSprintf ( "table '%s': no valid local/remote tables in distributed table", szIndexName );
-		return { ADD_ERROR, nullptr };
+		return {};
 	}
+
+	return pIdx;
+}
+
+//////////////////////////////////////////////////
+/// configure distributed index and add it to hash
+//////////////////////////////////////////////////
+// AddIndex -> AddDistributedIndex
+static ResultAndIndex_t AddDistributedIndex ( const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings=nullptr )
+{
+	DistributedIndexRefPtr_t pIdx = MakeDistributedIndex ( szIndexName, hIndex, sError, pWarnings );
+	if ( !pIdx )
+		return { ADD_ERROR, nullptr };
 
 	// finally, check and add distributed index to global table
 	if ( !g_pDistIndexes->Add ( pIdx, szIndexName ) )
@@ -15183,7 +15467,7 @@ static ResultAndIndex_t LoadTemplateIndex ( const char * szIndexName, const CSph
 // ServiceMain() -> TickHead() -> CheckRotate() -> ReloadConfigAndRotateIndexes() -> AddIndex()
 // ConfigureAndPreloadIndex() -> AddIndex() // maybe from non-main thread!
 // 		ClientSession_c::Execute -> HandleMysqlImportTable -> AddExistingIndexConfigless -> ConfiglessPreloadIndex -> ConfigureAndPreloadIndex -> AddIndex
-ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError )
+ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError, const ShardLayouts_t * pLayouts )
 {
 	// check name
 	if ( bCheckDupe && IndexIsServed ( szIndexName ) )
@@ -15198,7 +15482,7 @@ ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & 
 		case IndexType_e::DISTR:
 			return AddDistributedIndex ( szIndexName, hIndex, sError, pWarnings );
 		case IndexType_e::SHARD:
-			return AddShardIndex ( szIndexName, hIndex, bShardLoadMeta, sError, pWarnings );
+			return AddShardIndex ( szIndexName, hIndex, bShardLoadMeta, sError, pWarnings, pLayouts );
 		case IndexType_e::RT:
 			return LoadRTPercolate ( true, szIndexName, hIndex, bMutableOpt, pWarnings, sError );
 		case IndexType_e::PERCOLATE:
@@ -16226,7 +16510,7 @@ void ConfigureSearchd ( const CSphConfig & hConf, bool bNeedPIDFile, bool bTestM
 
 	g_sMySQLVersion = hSearchd.GetStr ( "mysql_version_string", g_sMySQLVersion.cstr() );
 	sphinxexpr::MySQLVersion() = g_sMySQLVersion;
-	g_sKbnVersion = hSearchd.GetStr ( "kibana_version_string" );
+	SetKibanaVersion ( hSearchd.GetStr ( "kibana_version_string" ) );
 
 	AllowOnlyNot ( hSearchd.GetInt ( "not_terms_only_allowed", 0 )!=0 );
 	SetBooleanSimplify ( hSearchd.GetBool ( "boolean_simplify", CSphQuery::m_bDefaultSimplify ) );
@@ -16250,8 +16534,7 @@ void ConfigureSearchd ( const CSphConfig & hConf, bool bNeedPIDFile, bool bTestM
 	else
 		sphWarning ( "%s", sWarning.cstr() );
 
-	g_sBuddyPath = hSearchd.OptStr ( "buddy_path" );
-	g_bTelemetry = ( hSearchd.GetInt ( "telemetry", g_bTelemetry ? 1 : 0 )!=0 );
+	g_bTelemetry = g_bTelemetry && hSearchd.GetInt ( "telemetry", 1 )!=0; // any opt-out wins over the others
 	g_bAutoSchema = ( hSearchd.GetInt ( "auto_schema", g_bAutoSchema ? 1 : 0 )!=0 );
 
 	SetAccurateAggregationDefault ( hSearchd.GetInt ( "accurate_aggregation", GetAccurateAggregationDefault() )!=0 );
@@ -16530,9 +16813,10 @@ static void ConfigureAndPreloadOnStartup ( const CSphConfig & hConf, const StrVe
 			iValidIndexes += ( eAdd!=ADD_ERROR ? 1 : 0 );
 			iCounter +=  ( eAdd== ADD_NEEDLOAD ? 1 : 0 );
 		}
-	} else {
-		assert ( IsConfigless() );
+	} else if ( IsConfigless() )
+	{
 		ConfigureAndPreloadConfiglessIndexes ( iValidIndexes, iCounter );
+		RecoverShardedTables();
 	}
 
 	InitPersistentPool();
@@ -16655,21 +16939,19 @@ static void InitBanner()
 }
 
 // set up SSL once, before connections are served; no keys and no need for SSL is not an error
-static bool CheckSSL ( const CSphVector<ListenerDesc_t> & dListeners, bool bForced, bool bKeysConfigured )
+static void CheckSSL ( const CSphVector<ListenerDesc_t> & dListeners, bool bForced, bool bKeysConfigured )
 {
 	CSphString sError;
 	if ( CheckWeCanUseSSL ( &sError ) )
-		return true;
+		return;
 
 	if ( bForced )
-		sphFatal ( "SSL initialization failed but is required for Manticore Buddy: %s", sError.cstr() );
+		sphFatal ( "SSL initialization failed but is required for authentication: %s", sError.cstr() );
 
 	if ( bKeysConfigured )
 		sphWarning ( "SSL init error: %s", sError.cstr() );
 	else if ( dListeners.any_of ( [] ( const auto & tListener ) { return tListener.m_eProto==Proto_e::HTTPS; } ) )
 		sphWarning ( "SSL init error: %s", sError.IsEmpty() ? "HTTPS listener requires ssl_cert and ssl_key" : sError.cstr() );
-
-	return false;
 }
 
 
@@ -16744,7 +17026,6 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	std::optional<CSphString>		sOptListen;
 	bool			bTestMode = false;
 	bool			bConfigTest = false;
-	std::optional<bool>			bWithBuddy;
 	bool			bOptDebugQlog = true;
 	bool			bForcedPreread = false;
 	bool			bNewCluster = false;
@@ -16815,7 +17096,6 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 		OPT1 ( "--new-cluster" )	bNewCluster = true;
 		OPT1 ( "--new-cluster-force" )	bNewClusterForce = true;
 		OPT1 ( "--no_change_cwd" )	g_bNoChangeCwd = true;
-		OPT1 ( "--with-buddy" )	bWithBuddy = true;
 		OPT1 ( "--auth" )			{ bOptAuth = true; g_bOptNoLock = true; g_bOptNoDetach = true; }
 		OPT1 ( "--auth-non-interactive" )	{ bOptAuth = true; bOptAuthNonInteractive = true; g_bOptNoLock = true; g_bOptNoDetach = true; }
 
@@ -17016,7 +17296,7 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 
 	CSphVector<ListenerDesc_t> dListenerDescs;
 
-	auto InitCheckListeners = [&] ( CSphConfigSection & hDaemonConfig, auto fnAddGlobal, bool bUpdateConfig ) REQUIRES ( MainThread )
+	auto InitCheckListeners = [&] ( CSphConfigSection & hDaemonConfig, auto fnAddGlobal ) REQUIRES ( MainThread )
 	{
 		dListenerDescs.Reset();
 		auto AddCheck = [&] (const ListenerDesc_t& tDesc) REQUIRES ( MainThread )
@@ -17073,47 +17353,18 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 		FixPathAbsolute ( sSslCa );
 		SetServerSSLKeys ( sSslCert, sSslKey, sSslCa );
 
-		bool bForcedSsl = IsAuthEnabled() && HasBuddyConfigured ( g_sBuddyPath );
-		if ( bForcedSsl )
+		// clients get TLS with authentication on even without a configured certificate: one is then made in memory
+		if ( IsAuthEnabled() )
 			ForceSsl();
 
-		bool bGotSSL = CheckSSL ( dListenerDescs, bForcedSsl, !sSslCert.IsEmpty() || !sSslKey.IsEmpty() );
-		if ( !bForcedSsl || !bGotSSL )
-			return;
-
-		// add an HTTPS listener for Buddy if none exists
-		// Buddy can connect HTTPS even if the user did not configure it
-		if ( dListenerDescs.any_of ([] ( const auto & tListener ) { return tListener.m_eProto==Proto_e::HTTPS; }) )
-			return;
-
-		int iMaxPort = -1;
-		for ( CSphVariant * v = hDaemonConfig ( "listen" ); v; v = v->m_pNext )
-		{
-			auto tDesc = ParseListener ( v->cstr () );
-			iMaxPort = Max ( iMaxPort, tDesc.m_iPort + tDesc.m_iPortsCount );
-		}
-
-		if ( iMaxPort!=-1 )
-			iMaxPort++;
-		else
-			iMaxPort = SPHINXAPI_PORT + 1;
-
-		auto tDesc = MakeLocalhostListener ( iMaxPort, Proto_e::HTTPS );
-		dListenerDescs.Add ( tDesc );
-		AddCheck ( tDesc );
-
-		CSphString sHttps;
-		sHttps.SetSprintf ( "127.0.0.1:%d:HTTPS", iMaxPort );
-		if ( bUpdateConfig )
-			hDaemonConfig.AddEntry ( "listen", sHttps.cstr() );
-		sphLogDebug ( "no HTTPS listener configured, added '%s' for Buddy communication", sHttps.cstr() );
+		CheckSSL ( dListenerDescs, IsAuthEnabled(), !sSslCert.IsEmpty() || !sSslKey.IsEmpty() );
 	};
 
 	if ( bConfigTest )
 	{
 		CSphVector<ListenerDesc_t> dConfigTestListeners;
 		CSphConfigSection hConfigTest = hSearchdpre;
-		InitCheckListeners (hConfigTest, [&] (const ListenerDesc_t& tDesc ) { dConfigTestListeners.Add (tDesc); }, false);
+		InitCheckListeners (hConfigTest, [&] (const ListenerDesc_t& tDesc ) { dConfigTestListeners.Add (tDesc); });
 		fprintf ( stdout, "OK\n" );
 		fflush ( stdout );
 		return 0;
@@ -17254,10 +17505,11 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	// network startup
 	////////////////////
 
-	InitCheckListeners (hSearchd, [&] (const ListenerDesc_t& tDesc ) REQUIRES ( MainThread ) { AddGlobalListener (tDesc); }, true);
+	InitCheckListeners (hSearchd, [&] (const ListenerDesc_t& tDesc ) REQUIRES ( MainThread ) { AddGlobalListener (tDesc); });
 
 	// set up ping service (if necessary) before loading indexes
 	// (since loading ha-mirrors of distributed already assumes ping is usable).
+	SetOwnCopyCheck ( &CheckOwnShardCopy );
 	if ( g_iPingIntervalUs>0 )
 		Ping::Start();
 
@@ -17501,6 +17753,8 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	else if ( bNewCluster )
 		eBs = RplBootstrap_e::ON;
 	PrepareClustersOnStartup ( dListenerDescs, eBs );
+	FinishShardingRecovery();
+	Threads::CallCoroutine ( TakeOverLocalTables );
 
 	g_dNetLoops.Resize ( g_iNetWorkers );
 	for ( auto & pNetLoop : g_dNetLoops )
@@ -17520,13 +17774,18 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	searchd::AddShutdownCb ( ShutdownBulkChunkSessions ); // runs after replication has stopped applying commands
 	searchd::AddShutdownCb ( ReplicationServiceShutdown );
 	ReplicationServiceStart ( eBs );
-	searchd::AddShutdownCb ( BuddyShutdown );
+	// shards of dropped tables whose copies could not go before the clusters are up
+	Threads::CallCoroutine ( RemoveLeftShards );
 	searchd::AddShutdownCb ( ShutdownSharedBulkImport );
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );
-	// --test should not guess buddy path
-	// otherwise daemon generates warning message that counts as bad daemon restart by ubertest
-	if ( bWithBuddy.value_or (!bTestMode) )
-		BuddyStart ( g_sBuddyPath, PluginGetDir(), dListenerDescs, g_bTelemetry, MaxChildrenThreads(), g_sConfigFile, RealPath ( GetDataDirInt() ) );
+	// callbacks run in reverse order: a consumer which waits for a frozen table ends only after InterruptLockWaits
+	searchd::AddShutdownCb ( StopKafkaSources );
+	Threads::CallCoroutine ( StartKafkaSources );
+	searchd::AddShutdownCb ( ShutdownBackups );
+	searchd::AddShutdownCb ( InterruptLockWaits );
+	// test runs must not report anything
+	if ( g_bTelemetry && !bTestMode )
+		StartTelemetry();
 
 	g_bJsonConfigLoadedOk = true;
 

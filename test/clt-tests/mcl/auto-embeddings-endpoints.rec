@@ -1,5 +1,5 @@
 ––– comment –––
-Start Manticore Search with buddy
+Start Manticore Search
 ––– block: ../base/start-searchd –––
 ––– comment –––
 Install jq for JSON parsing

@@ -527,12 +527,26 @@ struct CreateTableSettings_t
 	CSphString						m_sLike;
 	bool							m_bIfNotExists = false;
 	bool							m_bNameQuoted = false;
+	bool							m_bWithData = false;
 	CSphVector<CreateTableAttr_t>	m_dAttrs;
 	CSphVector<CSphColumnInfo>		m_dFields;
 	CSphVector<NameValueStr_t>		m_dOpts;
+
+	void AddField ( const CSphString & sName, DWORD uFlags )
+	{
+		CSphColumnInfo & tField = m_dFields.Add();
+		tField.m_sName = sName;
+		tField.m_uFieldFlags = uFlags;
+	}
 };
 
 bool ExpandCreateTableProfiles ( CreateTableSettings_t & tCreateTable, CSphString & sError );
+
+class MemoryReader_c;
+class MemoryWriter_c;
+
+/// the lists of external files which IndexSettingsContainer_i::Save writes after the entries
+inline constexpr int EXT_FILE_SETS = 5;
 
 class IndexSettingsContainer_i
 {
@@ -550,12 +564,16 @@ public:
 	virtual bool			CheckPaths() = 0;
 	virtual bool			CopyExternalFiles ( const CSphString & sIndexPath, int iSuffix ) = 0;
 	virtual void			ResetCleanup() = 0;
+	virtual void			Save ( MemoryWriter_c & tOut ) const = 0;	///< everything Populate() made, for another node
+	virtual void			Load ( MemoryReader_c & tIn ) = 0;
 
 	virtual const CSphConfigSection &	AsCfg() const = 0;
 	virtual const CSphString &			GetError() const = 0;
 };
 
 IndexSettingsContainer_i * CreateIndexSettingsContainer ();
+// a free name <path>/<key>_chunk<suffix>_<n>.txt for an external file of a table, n counted from iFile
+CSphString GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile );
 
 class ISphTokenizer;
 class CSphDict;

@@ -1,7 +1,5 @@
 # Integration with Fluent Bit
 
-> NOTE: The integration with Fluent Bit requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 [Fluent Bit](https://fluentbit.io/) is an open source, cross-platform log processor that can aggregate data from many sources and ship it to multiple destinations. You can feed Fluent Bit outputs directly into Manticore to make the collected data searchable in real time.
 
 The following walkthrough indexes Debian's `dpkg.log` with Fluent Bit and Manticore.

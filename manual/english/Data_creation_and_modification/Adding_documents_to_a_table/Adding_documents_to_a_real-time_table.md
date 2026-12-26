@@ -159,8 +159,6 @@ POST /insert
 
 <!-- request Elasticsearch -->
 
-> NOTE: `_create` requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 ```json
 POST /products/_create/3
 {
@@ -541,8 +539,6 @@ insert_res = index_api.insert(insert_req).await;
 
 ## Auto schema
 
-> NOTE: Auto schema requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 Manticore features an automatic table creation mechanism, which activates when a specified table in the insert or replace query doesn't yet exist. This mechanism is enabled by default. To disable it, set `auto_schema = 0` in the [Searchd](../../Server_settings/Searchd.md#auto_schema) section of your Manticore config file.
 
 <!-- example auto-schema -->
@@ -556,16 +552,20 @@ If you attempt to INSERT/REPLACE multiple rows with different, incompatible valu
 
 The auto schema mechanism does not support creating tables with vector fields (fields of type `float_vector`) used for [KNN](../../Searching/KNN.md#Configuring-a-table-for-KNN-search) (K-Nearest Neighbors) similarity search. To use vector fields in your table, you must explicitly create the table with a schema that defines these fields. If you need to store vector data in a regular table without KNN search capability, you can store it as a JSON array using the standard JSON syntax, for example: `INSERT INTO table_name (vector_field) VALUES ('[1.0, 2.0, 3.0]')`.
 
-Also, the following formats of dates will be recognized and converted to timestamps while all other date formats will be treated as strings:
-- `%Y-%m-%dT%H:%M:%E*S%Z`
-- `%Y-%m-%d'T'%H:%M:%S%Z`
-- `%Y-%m-%dT%H:%M:%E*S`
-- `%Y-%m-%dT%H:%M:%s`
-- `%Y-%m-%dT%H:%M`
+In JSON requests (`/insert`, `/replace`, `/_bulk` and the Elasticsearch-like endpoints), a string in one of these formats creates a `timestamp` column:
+- `%Y-%m-%d`
 - `%Y-%m-%dT%H`
+- `%Y-%m-%dT%H:%M`
+- `%Y-%m-%dT%H:%M:%S`, with or without milliseconds (`.123`)
+
+Any other string, including a value with a time zone (`Z` or `+02:00`) and a date and time separated by a space instead of `T`, creates a `text` column. The one exception is an email address, which creates a `string` column. `/_bulk` and the other Elasticsearch-like endpoints create a `string attribute indexed` column instead of either of the two. In SQL `INSERT` and `REPLACE`, a date in quotes creates a `text` column. A column named `@timestamp` is a `timestamp` in both cases.
 
 
-Keep in mind that the `/bulk` HTTP endpoint does not support automatic table creation (auto schema). Only the `/_bulk` (Elasticsearch-like) endpoint and the SQL interface support this feature.
+A negative integer creates a `bigint` column, and a list with a negative integer creates a `multi64` column, as `int` and `multi` are unsigned. A JSON `true` or `false` creates a `bool` column. A column which is `null` in every row of the first request is not created.
+
+Tables are not created automatically in [plain mode](../../Creating_a_table/Local_tables/Plain_table.md), or for writes to a cluster.
+
+The `/bulk` HTTP endpoint does not support automatic table creation (auto schema). The SQL interface, `/insert`, `/replace`, and the Elasticsearch-like `/_bulk`, `/<table>/_doc` and `/<table>/_create/<id>` endpoints support it. Tables created through the Elasticsearch-like endpoints get `min_infix_len='2'`.
 
 <!-- intro -->
 ##### SQL:
@@ -1282,8 +1282,6 @@ POST /bulk
 ```
 
 <!-- request Elasticsearch -->
-
-> NOTE: `_bulk` requires [Manticore Buddy](Installation/Manticore_Buddy.md) if the table doesn't exist yet. If it doesn't work, make sure Buddy is installed.
 
 ```json
 POST /_bulk

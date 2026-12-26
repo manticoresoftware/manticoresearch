@@ -27,6 +27,8 @@
 #include "replication/portrange.h"
 #include "replication/nodes.h"
 #include "replication/commit_monitor.h"
+#include "daemon/sharding_cluster.h"
+#include "daemon/sharding_rebalance.h"
 #include "replication/receiver_ctx.h"
 #include "replication/serialize.h"
 #include "replication/cluster_delete.h"
@@ -39,6 +41,7 @@
 #include "replication/cluster_sst_progress.h"
 #include "replication/cluster_check_node.h"
 #include "replication/cluster_bulk_chunk.h"
+#include "replication/recv_state.h"
 #include "indexer_rt_bulk.h"
 
 #if !_WIN32
@@ -66,7 +69,13 @@ inline static bool IsSyncedOrDonor ( ClusterState_e eState ) noexcept
 enum class BOOTSTRAP_E : bool {NO,YES};
 enum class PrepareMode_e : bool { STARTUP, RUNTIME };
 
-static void StartClusterRejoin ( const CSphString & sCluster );
+struct ReplicationCluster_t;
+
+static void StartClusterRejoin ( const CSphString & sCluster, bool bNewFault );
+static void StartJoinWatch ( const CSphString & sCluster, uint64_t uObject, uint64_t uJoinId );
+
+// numbers the objects of clusters; 0 is none
+static std::atomic<uint64_t> g_uClusterObjects { 0 };
 
 // cluster related data
 struct ReplicationCluster_t final : public Wsrep::Cluster_i, ClusterBinlogData_c
@@ -81,21 +90,39 @@ public:
 	// receiver thread
 	Threads::Coro::Waitable_T<bool> m_bWorkerActive { false };
 
+	// at shutdown two threads can end a provider at once: ReplicationServiceShutdown() and the one which made it
+	CSphMutex m_tProviderLock;
+
 	// Galera port got from global ports list on cluster created
 	ScopedPort_c	m_tPort;
+	// of m_tPort while Galera listens there or is about to, else 0, so no node is sent to a port where nobody listens
+	std::atomic<int>	m_iListenPort { 0 };
 
 	bool m_bUserRequest { false }; // indicates, if cluster is joining by user request (i.e. stmt 'join ...')
 	std::atomic<bool>		m_bExiting { false };
-	std::atomic<bool>		m_bRejoinNeeded { false }; // IST refused on a files seqno mismatch, rejoin by SST once the receiver ends
+	std::atomic<bool>		m_bRejoinNeeded { false }; // IST refused on a files seqno mismatch, or a transfer broke: rejoin by SST once the receiver ends
+	std::atomic<uint64_t>	m_uJoinId { 0 }; // of the state transfer asked for last, see CheckJoinId(). 0 before the first
+	std::atomic<int64_t>	m_tmStateAnswered { 0 }; // when the donor answered the transfer of the join, 0 before
+	std::atomic<bool>		m_bJoinStalled { false }; // the watcher of the join ends it, as it can not end by itself
+	std::atomic<bool>		m_bStatementWaits { false }; // JOIN CLUSTER waits for this join: it fails, no rejoin
+	// tells this object from the later ones of the same cluster, which may get its address
+	const uint64_t			m_uObject = ++g_uClusterObjects;
+	// A rejoin is asked for and not begun (m_bRejoinDue), or begun and not synced yet (m_iRejoinAttempts). The node
+	// reports the cluster as starting while either is so, else the leader of the shards makes it leave the cluster which
+	// the rejoin is about to start
+	std::atomic<bool>		m_bRejoinDue { false };
 	std::atomic<int>		m_iRejoinAttempts { 0 }; // rejoin attempts after an IST refusal, reset once synced
 	std::shared_ptr<Threads::Coro::Waitable_T<bool>> m_pOnDestroyed; // set by a rejoin that replaced this object
 	std::atomic<bool>		m_bGaleraStateErased { false }; // Galera files erased by a forced SST and not synced since: Galera here can not ask for IST
-	bool					m_bFilesSeqNoReset = false; // under the index lock: files seqno reset to 0, applied commands keep it 0 until a SST
+	std::atomic<int64_t>	m_iSeqNoBeforeErase { -1 }; // of a node which lacks rows: how far it was when a forced SST erased that
+	std::atomic<bool>		m_bAwaitsState { false }; // asked for a state and not synced since: m_tGtid is the position of the group then
 
 	// state variables cached from Galera
 	int64_t					m_iConfID = 0;
 	Wsrep::ViewStatus_e		m_eStatus = Wsrep::ViewStatus_e::DISCONNECTED;
+	std::atomic<int64_t>	m_tmOutOfPrimary { sphMicroTimer() };	// since when the node is in no primary view; 0 while it is
 	int						m_iSize = 0;
+	int						m_iPrimarySize = 0; // members of the last primary view
 	int						m_iIdx = 0;
 
 	// error that got reported to main thread
@@ -118,6 +145,7 @@ public:
 		m_tOptions = std::move ( tDesc.m_tOptions );
 		m_iFilesSeqNo = tDesc.m_iFilesSeqNo;
 		m_bSelfBootstrapOnStartup = tDesc.m_bSelfBootstrapOnStartup;
+		m_bLacksRows = tDesc.m_bLacksRows;
 		m_pSstProgress = CreateProgress();
 	}
 
@@ -135,12 +163,14 @@ public:
 	bool Connect ( BOOTSTRAP_E eBootStrap );
 	void StartListen();
 	void DisconnectAndDeleteProvider();
+	void DisconnectAndForgetProvider();
 	void ResetProviderAfterStartupFailure();
 
 	void UpdateGroupView ( const Wsrep::ViewInfo_t* pView ) EXCLUDES ( m_tViewNodesLock );
 	StrVec_t FilterViewNodesByProto ( Proto_e eProto = Proto_e::SPHINX, bool bResolve = true ) const EXCLUDES ( m_tViewNodesLock );
 	StrVec_t GetViewNodes() const EXCLUDES ( m_tViewNodesLock );
 	void SetViewNodes ( StrVec_t&& dNodes );
+	void FillViews ( ClusterStatus_t & tStatus ) const EXCLUDES ( m_tViewNodesLock );
 	uint64_t GetViewVersion() const noexcept { return m_tViewVersion.GetValue(); }
 	bool WaitViewChangeUntil ( uint64_t uViewVersion, int64_t tmDeadlineUs ) const
 	{
@@ -191,12 +221,6 @@ public:
 	}
 
 	template<typename PRED>
-	void WaitHeartBeat ( PRED&& fnPred )
-	{
-		m_tHeardBeat.WaitVoid ( std::forward<PRED> ( fnPred ) );
-	}
-
-	template<typename PRED>
 	bool WaitHeartBeatForMs ( PRED&& fnPred, int64_t iPeriodMs )
 	{
 		return m_tHeardBeat.WaitVoidForMs ( std::forward<PRED> ( fnPred ), iPeriodMs );
@@ -222,7 +246,7 @@ public:
 	// callback for Galera synced_cb that cluster fully synced and could accept transactions
 	void SetSynced() final;
 
-	bool DonateSST ( CSphString sJoiner, const Wsrep::GlobalTid_t* pStateID, bool bBypass ) final;
+	bool DonateSST ( CSphString sJoiner, uint64_t uJoinId, const Wsrep::GlobalTid_t* pStateID, bool bBypass ) final;
 
 	void OnRecvStarted() final;
 
@@ -237,6 +261,11 @@ public:
 	{
 		Threads::SccRL_t tIndexRLock ( m_tIndexLock );
 		return fnVisitor ( m_hIndexes );
+	}
+
+	bool LacksRows() const EXCLUDES ( m_tIndexLock )
+	{
+		return WithRlockedIndexes ( [this] ( const auto & ) { return m_bLacksRows; } );
 	}
 
 	template<typename VISITOR>
@@ -276,6 +305,8 @@ private:
 	Threads::Coro::Waitable_T<uint64_t> m_tViewVersion { 0 };
 	mutable Threads::Coro::RWLock_c m_tViewNodesLock;
 	StrVec_t m_dViewNodes GUARDED_BY ( m_tViewNodesLock );
+	StrVec_t m_dLastView GUARDED_BY ( m_tViewNodesLock );		// members of the last view, primary or not
+	StrVec_t m_dPrimaryView GUARDED_BY ( m_tViewNodesLock );	// members of the last primary view seen since the start of this process
 
 	mutable Threads::Coro::RWLock_c m_tOptsLock;
 	mutable Threads::Coro::RWLock_c m_tIndexLock;
@@ -316,6 +347,22 @@ ReplicationClusterRefPtr_c ClusterByName ( const CSphString& sCluster, const cha
 	return pCluster;
 }
 
+// how long a wait keeps the object of a cluster at once: a rejoin has to replace it
+static constexpr int64_t CLUSTER_WAIT_SLICE_MS = 50;
+
+// For a wait, which must not keep the object, and can not go on with a new one: that has the position of the group
+// before it has the tables. Nothing, with TlsMsg, when the object of the cluster is not the one numbered uObject any more
+static ReplicationClusterRefPtr_c SameCluster ( const CSphString & sCluster, uint64_t uObject ) EXCLUDES ( g_tClustersLock )
+{
+	auto pCluster = ClusterByName ( sCluster, nullptr );
+	if ( !pCluster || pCluster->m_uObject!=uObject )
+	{
+		pCluster = nullptr;
+		TlsMsg::Err ( "cluster '%s' was started anew meanwhile", sCluster.cstr() );
+	}
+	return pCluster;
+}
+
 static bool CheckClusterIndexes ( const VecTraits_T<CSphString> & dIndexes, ReplicationClusterRefPtr_c pCluster )
 {
 	auto fnCmdValidate =  [&]( const auto & hIndexes )
@@ -352,7 +399,7 @@ static bool CheckClusterIndex ( const CSphString & sIndex, ReplicationClusterRef
 /////////////////////////////////////////////////////////////////////////////
 
 // send local indexes to remote nodes via API
-static bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sNode, bool bBypass, const Wsrep::GlobalTid_t & tStateID );
+static bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sNode, uint64_t uJoinId, bool bBypass, const Wsrep::GlobalTid_t & tStateID, bool & bOutOfDate );
 
 static bool ValidateUpdate ( const ReplicationCommand_t & tCmd );
 
@@ -417,6 +464,22 @@ bool ReplicationCluster_t::IsHealthy() const
 		|| TlsMsg::Err ( "cluster '%s' is not ready, current state is %s", m_sName.cstr(), szState() );
 }
 
+// a state by IST of which no event came. Galera waits for the first one for ever when the donor went away before it
+static bool IsIstWithoutEvents ( Wsrep::Provider_i & tProvider )
+{
+	// both stay 0 when no IST is going on
+	int64_t iFirst = 0;
+	int64_t iLast = 0;
+	tProvider.EnumFindStatsVar ( [&iFirst,&iLast] ( const Wsrep::StatsVars_t & tVar ) -> bool {
+		if ( 0==strcmp ( tVar.m_szName, "ist_receive_seqno_start" ) )
+			iFirst = tVar.m_tValue.iVal64;
+		else if ( 0==strcmp ( tVar.m_szName, "ist_receive_seqno_current" ) )
+			iLast = tVar.m_tValue.iVal64;
+		return false;
+	} );
+	return iFirst>0 && iLast<iFirst;
+}
+
 static int GetClusterMemLimitMB ( int iMemLimit, int iIndexes )
 {
 	const int CACHE_PER_INDEX = 16;
@@ -456,9 +519,12 @@ bool ReplicationCluster_t::Init()
 	{
 		int iMaxMemLimit = 0;
 		int iIndexes = 0;
+		// Galera allocates the whole cache file when it starts. The shards of a table, which can be thousands, do not
+		// count: their cluster keeps the size it was created with
 		WithRlockedIndexes ( [&iMaxMemLimit, &iIndexes] ( const auto& hIndexes ) {
-			iIndexes = hIndexes.GetLength();
-			for_each ( hIndexes, [&iMaxMemLimit] ( const auto& hIndex ) {
+			for_each ( hIndexes, [&iMaxMemLimit, &iIndexes] ( const auto& hIndex ) {
+				if ( !hIndex.first.Begins ( "system." ) )
+					++iIndexes;
 				cServedIndexRefPtr_c pServed = GetServed ( hIndex.first );
 				if ( pServed && pServed->m_tSettings.m_iMemLimit > iMaxMemLimit )
 					iMaxMemLimit = pServed->m_tSettings.m_iMemLimit;
@@ -536,48 +602,103 @@ CSphString WaitClusterReady ( const CSphString& sCluster, int64_t iTimeoutS )
 	return szNodeState ( eState );
 }
 
-std::pair<int, CSphString> WaitClusterCommit ( const CSphString& sCluster, int iTxn, int64_t iTimeoutS )
+// calls fnVisit for the status variable of this name, when the provider has one
+static void VisitStatsVar ( Wsrep::Provider_i & tProvider, const char * szName, const Wsrep::StatsVarsVisitorFN & fnVisit )
+{
+	tProvider.EnumFindStatsVar ( [szName,&fnVisit] ( const Wsrep::StatsVars_t & tVar ) -> bool {
+		if ( 0!=strcmp ( tVar.m_szName, szName ) )
+			return false;
+		fnVisit ( tVar );
+		return true;
+	} );
+}
+
+// -1 when the provider does not know it
+static int64_t GetLastCommitted ( Wsrep::Provider_i & tProvider )
+{
+	int64_t iVal = -1;
+	VisitStatsVar ( tProvider, "last_committed", [&iVal] ( const Wsrep::StatsVars_t & tVar ) { iVal = tVar.m_tValue.iVal64; } );
+	return iVal;
+}
+
+
+std::pair<int64_t, CSphString> WaitClusterCommit ( const CSphString& sCluster, int64_t iTxn, int64_t iTimeoutS )
 {
 	auto pCluster = ClusterByName ( sCluster );
-	if (!pCluster)
-		return {-1,TlsMsg::MoveToString()};
+	if ( !pCluster )
+		return { -1, TlsMsg::MoveToString() };
 
-	int64_t iVal = -1;
-	auto fnPred = [iTxn, &iVal, pProvider=pCluster->m_pProvider]()
+	// there is nothing to wait for: the caller asks where the cluster is, which a closed one can not tell
+	if ( iTxn<=0 )
 	{
-		if ( !pProvider )
-			return false;
-		assert ( pProvider );
-		pProvider->EnumFindStatsVar ( [&iVal] ( const Wsrep::StatsVars_t& tVar ) -> bool {
-			if ( 0 != strcmp ( tVar.m_szName, "last_committed" ) )
+		if ( pCluster->GetState()==ClusterState_e::CLOSED || !pCluster->m_pProvider )
+			return { -1, SphSprintf ( "cluster '%s' is closed", sCluster.cstr() ) };
+		return { GetLastCommitted ( *pCluster->m_pProvider ), "" };
+	}
+
+	const uint64_t uObject = pCluster->m_uObject;
+	const int64_t tmDeadline = iTimeoutS>0 ? sphMicroTimer() + iTimeoutS*1000000 : INT64_MAX;
+	int64_t iVal = -1;
+	while ( true )
+	{
+		auto fnPred = [iTxn, &iVal, pObject=pCluster.Ptr()]()
+		{
+			// the provider of a cluster which failed to start is deleted while the object is still there
+			if ( pObject->GetState()==ClusterState_e::CLOSED || !pObject->m_pProvider )
 				return false;
-			iVal = tVar.m_tValue.iVal64;
-			return true;
-		} );
-		return iVal >= iTxn;
-	};
-	bool bSuccess = true;
-	if ( iTimeoutS <= 0 )
-		pCluster->WaitHeartBeat ( std::move ( fnPred ) );
-	else
-		bSuccess = pCluster->WaitHeartBeatForMs ( std::move ( fnPred ), iTimeoutS * 1000 );
-	if ( !bSuccess )
-		return { iVal, "timeout" };
-	return { iVal, "" };
+			iVal = GetLastCommitted ( *pObject->m_pProvider );
+			return iVal >= iTxn;
+		};
+		// Galera counts an isolated command only after the callback which wakes us, and a local write wakes nobody: look
+		// again after this time
+		if ( pCluster->WaitHeartBeatForMs ( fnPred, CLUSTER_WAIT_SLICE_MS ) )
+			return { iVal, "" };
+		if ( sphMicroTimer()>=tmDeadline )
+			return { iVal, "timeout" };
+
+		pCluster = SameCluster ( sCluster, uObject );
+		if ( !pCluster )
+			return { iVal, TlsMsg::MoveToString() };
+	}
 }
 
 // callback for Galera that cluster view got changed, ie node either added or removed from cluster.
 // It is guaranteed that no other callbacks are called concurrently with it.
 void ReplicationCluster_t::ChangeView ( const Wsrep::ViewInfo_t* pView, const char* pState, uint64_t uStateLen, void** ppSstReq, uint64_t* pSstReqLen )
 {
+	const bool bWasPrimary = IsPrimary();
+	const bool bFirstView = m_eStatus==Wsrep::ViewStatus_e::DISCONNECTED;
 	m_tGtid = pView->m_tStateId;
 	m_iConfID = pView->m_ViewSeqNo;
 	m_iSize = pView->m_iNMembers;
 	m_iIdx = pView->m_iIdx;
 	m_eStatus = pView->m_eStatus;
-	m_bSelfBootstrapOnStartup = ( pView->m_eStatus==Wsrep::ViewStatus_e::PRIMARY && pView->m_iNMembers==1 && pView->m_iIdx==0 );
+	// the views of our own leave at shutdown are not primary and say nothing about the cluster
+	if ( IsPrimary() || !sphInterrupted() )
+		m_bSelfBootstrapOnStartup = ( IsPrimary() && pView->m_iNMembers==1 && pView->m_iIdx==0 );
 	if ( IsPrimary() )
+	{
+		m_tmOutOfPrimary = 0;
+		m_iPrimarySize = pView->m_iNMembers;
 		UpdateGroupView ( pView );
+	} else if ( !m_tmOutOfPrimary )
+		m_tmOutOfPrimary = sphMicroTimer();
+	{
+		const auto * pBoxes = &pView->m_tMemInfo;
+		StrVec_t dMembers;
+		for ( int i=0; i<pView->m_iNMembers; ++i )
+			dMembers.Append ( ParseNodesFromString ( pBoxes[i].m_sIncoming ) );
+		dMembers = FilterNodesByProto ( dMembers, Proto_e::SPHINX, false );
+
+		Threads::SccWL_t tNodesWLock ( m_tViewNodesLock );
+		m_dLastView = dMembers;
+		if ( IsPrimary() )
+			m_dPrimaryView = std::move ( dMembers );
+	}
+	// after a state transfer SetSynced() does it. A provider which can not finish a view change delivers a view which is
+	// not primary many times a second: only the first view and the loss of the primary view say something new
+	if ( !pView->m_bGap && ( IsPrimary() || bWasPrimary || bFirstView ) )
+		ScheduleShardingJobs();
 
 	*ppSstReq = nullptr;
 	*pSstReqLen = 0;
@@ -585,45 +706,77 @@ void ReplicationCluster_t::ChangeView ( const Wsrep::ViewInfo_t* pView, const ch
 	if ( !pView->m_bGap )
 		return;
 
-	auto sAddr = FromSz ( szIncomingProto() );
-	sphLogDebugRpl ( "join %s to '%s', gtid %s", sAddr.first, m_sName.cstr(), Wsrep::Gtid2Str ( m_tGtid ).cstr() );
-	*ppSstReq = memcpy ( malloc ( sAddr.second ), sAddr.first, sAddr.second ); // mem will be freed by Galera
-	*pSstReqLen = sAddr.second;
+	// a number of this join which no other join of this node has, not even one of an earlier run of the daemon.
+	// Not UidShort(), which numbers documents
+	const uint64_t dSeed[] = { m_uObject, (uint64_t)sphMicroTimer() };
+	const uint64_t uJoinId = sphFNV64 ( dSeed, sizeof ( dSeed ) );
+	m_uJoinId = uJoinId;
+	m_bAwaitsState = true;
+
+	// the address, a 0 byte and the id
+	const char * szAddr = szIncomingProto();
+	const size_t uAddrLen = strlen ( szAddr ) + 1;
+	const size_t uRequestLen = uAddrLen + sizeof ( uJoinId );
+	auto * pRequest = (BYTE*)malloc ( uRequestLen ); // mem will be freed by Galera
+	memcpy ( pRequest, szAddr, uAddrLen );
+	memcpy ( pRequest + uAddrLen, &uJoinId, sizeof ( uJoinId ) );
+
+	sphLogDebugRpl ( "join %s to '%s', join " UINT64_FMT ", gtid %s", szAddr, m_sName.cstr(), uJoinId, Wsrep::Gtid2Str ( m_tGtid ).cstr() );
+	*ppSstReq = pRequest;
+	*pSstReqLen = uRequestLen;
+	m_tmStateAnswered = 0;
 	SetState ( ClusterState_e::JOINING );
+	StartJoinWatch ( m_sName, m_uObject, uJoinId );
 }
 
 // callback for Galera synced_cb that cluster fully synced and could accept transactions
 void ReplicationCluster_t::SetSynced()
 {
 	SetState ( ClusterState_e::SYNCED );
+	// a rejoin which has been asked for and not begun stays due: what it was asked for happened after the node got its
+	// data, or while it was applying what was written meanwhile
 	m_iRejoinAttempts.store ( 0, std::memory_order_release );
 	m_bGaleraStateErased.store ( false, std::memory_order_release );
+	// the transfers it waited for are over, so what they hold of the tables is released. In a job of its own: the release
+	// waits for a write which is still in flight, and Galera's callback must not be held by it
+	if ( m_bAwaitsState.exchange ( false ) )
+		Threads::StartJob ( [sCluster=m_sName] { RecvState::FreeJoinStates ( sCluster ); } );
 	if ( IsPrimary() )
-		RplBinlog()->OnClusterSynced ( *this );
+	{
+		if ( !LacksRows() )
+			RplBinlog()->OnClusterSynced ( *this );
+		ScheduleShardingJobs();
+	}
 
 	sphLogDebugRpl ( "synced cluster '%s', gtid %s", m_sName.cstr(), Wsrep::Gtid2Str ( m_tGtid ).cstr() );
 }
 
-bool ReplicationCluster_t::DonateSST ( CSphString sJoiner, const Wsrep::GlobalTid_t* pStateID, bool bBypass )
+bool ReplicationCluster_t::DonateSST ( CSphString sJoiner, uint64_t uJoinId, const Wsrep::GlobalTid_t* pStateID, bool bBypass )
 {
 	Wsrep::GlobalTid_t tGtid = *pStateID;
 
-	sphLogDebugRpl ( "donate %s to %s, state gtid %s, current gtid %s, current indexes '%s', bypass %d", m_sName.cstr(), sJoiner.cstr(), Wsrep::Gtid2Str ( tGtid ).cstr(), Wsrep::Gtid2Str ( m_tGtid ).cstr(), Vec2Str ( GetIndexes() ).cstr(), (int)bBypass );
+	sphLogDebugRpl ( "donate %s to %s, join " UINT64_FMT ", state gtid %s, current gtid %s, current indexes '%s', bypass %d", m_sName.cstr(), sJoiner.cstr(), uJoinId, Wsrep::Gtid2Str ( tGtid ).cstr(), Wsrep::Gtid2Str ( m_tGtid ).cstr(), Vec2Str ( GetIndexes() ).cstr(), (int)bBypass );
 
 	SetState ( ClusterState_e::DONOR );
-	const bool bOk = SendClusterIndexes ( this, sJoiner, bBypass, tGtid );
+	bool bOutOfDate = false;
+	const bool bOk = SendClusterIndexes ( this, sJoiner, uJoinId, bBypass, tGtid, bOutOfDate );
 	SetState ( ClusterState_e::SYNCED );
 
-	if ( !bOk ) {
+	if ( !bOk )
 		sphWarning ( "%s", TlsMsg::szError() );
+
+	// The joiner has asked for its state again, so another donation is on the way to it. Galera knows a donation by donor
+	// and joiner only: a failure of this one would reach the join of now, and a joiner aborts on that. Reported as sent,
+	// it takes the donor out of its state and does nothing to the joiner, which waits for the donation with its id
+	const bool bReportSent = bOk || bOutOfDate;
+	if ( !bReportSent )
 		tGtid.m_iSeqNo = Wsrep::WRONG_SEQNO;
-	}
 
 	// on shutdown a failed SST is not reported: Galera aborts the joiner on such a report; the donor just leaves the group
-	if ( bOk || !sphInterrupted() )
-		m_pProvider->SstSent ( tGtid, bOk );
+	if ( bReportSent || !sphInterrupted() )
+		m_pProvider->SstSent ( tGtid, bReportSent );
 
-	sphLogDebugRpl ( "donate cluster %s to %s, gtid %s, bypass %d, done %d", m_sName.cstr(), sJoiner.cstr(), Wsrep::Gtid2Str ( tGtid ).cstr(), (int)bBypass, (int)bOk );
+	sphLogDebugRpl ( "donate cluster %s to %s, gtid %s, bypass %d, done %d, out of date %d", m_sName.cstr(), sJoiner.cstr(), Wsrep::Gtid2Str ( tGtid ).cstr(), (int)bBypass, (int)bOk, (int)bOutOfDate );
 	return bOk;
 }
 
@@ -635,13 +788,23 @@ void ReplicationCluster_t::OnRecvStarted()
 
 void ReplicationCluster_t::OnRecvFinished ( bool bSuccess )
 {
+	// a transfer which the watcher of the join ended is a failure, however the receiver ends after it
+	if ( m_bJoinStalled.exchange ( false ) )
+		bSuccess = false;
+
+	// IST refused on the files seqno, or a transfer broke: rejoin by a separate task, not from this callback
+	bool bMarked = m_bRejoinNeeded.exchange ( false, std::memory_order_acq_rel );
+	const bool bRejoin = !bSuccess && ( bMarked || m_iRejoinAttempts.load ( std::memory_order_acquire )>0 ) && !IsExiting() && !sphInterrupted();
+	m_iListenPort = 0;
+	// before the state: the node must not report a cluster which neither joins nor is about to
+	if ( bRejoin )
+		m_bRejoinDue = true;
+
 	SetState ( bSuccess ? ClusterState_e::CLOSED : ClusterState_e::DESTROYED );
 	m_bWorkerActive.SetValueAndNotifyAll ( false );
 
-	// IST refused on the files seqno, or a rejoin by SST broke: rejoin by a separate task, not from this callback
-	bool bMarked = m_bRejoinNeeded.exchange ( false, std::memory_order_acq_rel );
-	if ( !bSuccess && ( bMarked || m_iRejoinAttempts.load ( std::memory_order_acquire )>0 ) && !IsExiting() && !sphInterrupted() )
-		StartClusterRejoin ( m_sName );
+	if ( bRejoin )
+		StartClusterRejoin ( m_sName, false );
 }
 
 void ReplicationCluster_t::AbortSST()
@@ -655,22 +818,53 @@ void ReplicationCluster_t::AbortSST()
 	m_pProvider->SstReceived ( tGtid, -ECANCELED );
 }
 
+// how long the cancel of a state transfer has to reach Galera before Disconnect() goes on
+static constexpr int SST_CANCEL_START_MS = 1000;
+
 // shutdown and delete cluster, also join cluster recv thread
 void ReplicationCluster_t::DisconnectAndDeleteProvider()
 {
+	m_iListenPort = 0; // also where the start failed before there was a provider
+	ScopedMutex_t tLock ( m_tProviderLock );
 	if ( !m_pProvider )
 		return;
 
-	AbortSST ();
+	// The cancel waits for Galera's mutex of the state transfer, which a receiver of an IST holds until the IST ends. With
+	// a donor which went away before the first event it never ends, only Disconnect() stops it: so both run at once.
+	// Galera marks the transfer as canceled before it waits, and this has to happen before Disconnect() lets the receiver
+	// go on, else it waits for events which never come. The mark can not be seen from here, so the cancel gets time
+	CSphAutoEvent tCancelDone;
+	SphThread_t tCancelThread;
+	const bool bCancelThread = GetState()==ClusterState_e::JOINING
+		&& Threads::Create ( &tCancelThread, [this,&tCancelDone] { AbortSST(); tCancelDone.SetEvent(); }, false, "sst_cancel" );
+	if ( bCancelThread )
+		tCancelDone.WaitEvent ( SST_CANCEL_START_MS );
+	else
+		AbortSST();
+
 	sphLogDebugRpl ( "disconnecting from cluster %s, gtid %s", m_sName.cstr(), Wsrep::Gtid2Str ( m_tGtid ).cstr() );
 	m_pProvider->Disconnect();
 	sphLogDebugRpl ( "disconnected from cluster %s, gtid %s", m_sName.cstr(), Wsrep::Gtid2Str ( m_tGtid ).cstr() );
+
+	if ( bCancelThread )
+		Threads::Join ( &tCancelThread );
+}
+
+// Galera can not delete a provider which is connected and whose receiver never ran: the destructor waits for ever for
+// the queue of the views to be read (fifo_flush() in gu_fifo.c). At a shutdown such a provider leaves the group and is
+// left behind: its connection is closed by then, and it goes with the process
+void ReplicationCluster_t::DisconnectAndForgetProvider()
+{
+	DisconnectAndDeleteProvider();
+	ScopedMutex_t tLock ( m_tProviderLock );
+	m_pProvider = nullptr;
 }
 
 void ReplicationCluster_t::ResetProviderAfterStartupFailure()
 {
 	DisconnectAndDeleteProvider();
 	m_bWorkerActive.Wait ( [] ( bool bWorking ) { return !bWorking; } );
+	ScopedMutex_t tLock ( m_tProviderLock );
 	SafeDelete ( m_pProvider );
 }
 
@@ -747,14 +941,17 @@ static StringBuilder_c & operator << ( StringBuilder_c & tBuilder, const Replica
 		for ( uint64_t uDocid : dKeys )
 			tBuilder.Sprintf ( "0x%X%s", uDocid, sExclusive );
 	}
-	
+
 	tBuilder.FinishBlock();
 	return tBuilder;
 }
 
+// local writes from before their certification to the end of their commit; the shutdown waits for them
+static Threads::Coro::Waitable_T<int> g_tCommittingWrites { 0 };
+
 // repl version
 // replicate serialized data into cluster and call commit monitor along
-static bool Replicate ( const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& dQueries, Wsrep::Writeset_i& tWriteSet, CommitMonitor_c&& tMonitor, bool bUpdate, bool bSharedKeys )
+static bool Replicate ( const CSphString & sCluster, const CSphString & sTable, const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& dQueries, Wsrep::Writeset_i& tWriteSet, CommitMonitor_c&& tMonitor, const AttrUpdateSharedPtr_t & pUpdate, bool bUpdate, bool bSharedKeys )
 {
 	TRACE_CONN ( "conn", "Replicate" );
 
@@ -784,6 +981,9 @@ static bool Replicate ( const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& 
 		return false;
 	}
 
+	// the other nodes apply a certified write whatever happens here: DROP or ALTER of its own session must not end its wait
+	session::IgnoreStopLockWait_c tIgnoreStop;
+
 	if ( !tWriteSet.PreCommit() )
 		return false;
 
@@ -795,15 +995,26 @@ static bool Replicate ( const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& 
 	else
 		bOk = tMonitor.UpdateTOI ();
 
+	// Galera has given this write its place and the other nodes apply it, so it is finished as committed even if the
+	// commit failed here: otherwise its seqno stays in the commit monitor and nothing after it is ever committed
+	const CSphString sError = bOk ? "" : TlsMsg::szError();
+	// marked while this write still holds the commit order: once it is released, a later write saves its position,
+	// and a node which dies before the mark is saved would ask only for what follows that one
 	if ( !bOk )
 	{
-		tWriteSet.AbortPreCommit();
-		return false;
+		// a wrong update fails on every node; one which the shutdown stopped fails here only
+		if ( !bUpdate || ( pUpdate && pUpdate->m_bGivenUp ) )
+		{
+			CSphString sWhat;
+			sWhat.SetSprintf ( "a write which the other nodes apply was not committed here (%s)", sError.cstr() );
+			MarkClusterLacksRows ( sCluster, sWhat.cstr(), tWriteSet.LastSeqno() );
+		} else
+			sphWarning ( "cluster '%s': update of table '%s' failed: %s", sCluster.cstr(), sTable.cstr(), sError.cstr() );
 	}
-
 	tWriteSet.InterimCommit();
 	tWriteSet.PostCommit();
-	return true;
+
+	return bOk || TlsMsg::Err ( "%s", sError.cstr() );
 }
 
 // replicate serialized data into cluster in TotalOrderIsolation mode and call commit monitor along
@@ -961,6 +1172,23 @@ void ReplicationCluster_t::ShowStatus ( VectorLike& dOut )
 	} );
 }
 
+// The node asked for the data of the cluster and has not synced since. A restart forgets that, so of a node which is not
+// synced it is also told by the disk: a forced SST removes grastate.dat and the position in the binlog, and Galera writes
+// a file with a zero uuid until the node has a state
+static bool AwaitsState ( const ReplicationCluster_t & tCluster )
+{
+	if ( tCluster.m_bAwaitsState )
+		return true;
+	if ( IsSyncedOrDonor ( tCluster.GetState() ) || tCluster.m_tGtid.m_iSeqNo>=0 )
+		return false;
+
+	Wsrep::GlobalTid_t tSaved;
+	bool bLastToLeave = false;
+	ReadGrastate ( GetDatadirPath ( tCluster.m_sPath ), tSaved, bLastToLeave );
+	return tSaved.m_tUuid==Wsrep::UUID_t {};
+}
+
+
 // set Galera option for cluster
 bool ReplicateSetOption ( const CSphString& sCluster, const CSphString& sName, const CSphString& sVal )
 {
@@ -969,7 +1197,31 @@ bool ReplicateSetOption ( const CSphString& sCluster, const CSphString& sName, c
 		return false;
 
 	if ( !pCluster->m_pProvider )
-		return TlsMsg::Err ( "cluster '%s' is not ready, recovery is required", sCluster.cstr() );
+	{
+		// the one option which means something for a cluster which did not start: start it from this node
+		if ( sName!="pc.bootstrap" || sVal!="1" )
+			return TlsMsg::Err ( "cluster '%s' is not ready, recovery is required", sCluster.cstr() );
+
+		pCluster = nullptr; // the start replaces the object, and waits for it to be freed
+		if ( IsShardClusterName ( sCluster ) )
+			return StartShardCluster ( sCluster );
+
+		bool bNewHistory = false;
+		return CheckClusterCanStartHere ( sCluster, bNewHistory ) && ClusterBootstrap ( sCluster, bNewHistory );
+	}
+
+	// without a primary view this one has to end with a primary view or with an error. A node which waits for a state may
+	// still take itself for a member of one
+	const bool bAwaitsState = AwaitsState ( *pCluster );
+	if ( sName=="pc.bootstrap" && sVal=="1" && ( bAwaitsState || !pCluster->IsPrimary() ) )
+	{
+		pCluster = nullptr; // a restart replaces the object
+		// such a node is refused before anything is done on it, with the member to start the cluster from
+		bool bNewHistory = false;
+		if ( bAwaitsState && !CheckClusterCanStartHere ( sCluster, bNewHistory ) )
+			return false;
+		return ClusterBootstrap ( sCluster, bNewHistory );
+	}
 
 	if ( !pCluster->m_pProvider->OptionsSet ( sName, sVal ) )
 		return false;
@@ -978,22 +1230,56 @@ bool ReplicateSetOption ( const CSphString& sCluster, const CSphString& sName, c
 	return true;
 }
 
+// The binlog, which has the position of a cluster after a crash, is removed at a clean stop, and only a cluster which ran
+// writes it into grastate.dat. Without it nothing can choose the member to restart a shard cluster from
+static void KeepShardPosition ( const ReplicationCluster_t & tCluster )
+{
+	// the position of the group, of which the node has only a part
+	if ( tCluster.m_bAwaitsState )
+		return;
+
+	const CSphString sPath = GetDatadirPath ( tCluster.m_sPath );
+	Wsrep::GlobalTid_t tSaved;
+	bool bLastToLeave = false;
+	ReadGrastate ( sPath, tSaved, bLastToLeave );
+	if ( tSaved.m_iSeqNo<0 && tCluster.m_tGtid.m_iSeqNo>=0 && tSaved.m_tUuid==tCluster.m_tGtid.m_tUuid && !SaveGrastatePosition ( sPath, tCluster.m_tGtid ) )
+		sphWarning ( "cluster '%s': %s", tCluster.m_sName.cstr(), TlsMsg::szError() );
+}
+
+
 // delete all clusters on daemon shutdown
 void ReplicationServiceShutdown() EXCLUDES ( g_tClustersLock )
 {
 	Threads::CallCoroutine ( [] {
-		Threads::SccWL_t wLock ( g_tClustersLock );
-		if ( g_hClusters.IsEmpty() )
+		// a commit which fails now has to find its cluster to save that, so no lock is held until all commits have ended
+		CSphVector<ReplicationClusterRefPtr_c> dClusters;
+		{
+			Threads::SccRL_t rLock ( g_tClustersLock );
+			for ( auto & tCluster : g_hClusters )
+				dClusters.Add ( tCluster.second );
+		}
+		if ( dClusters.IsEmpty() )
 			return;
 
-		sphLogDebugRpl ( "clusters (%d) delete invoked", g_hClusters.GetLength() );
-		for ( auto & tCluster : g_hClusters )
+		sphLogDebugRpl ( "clusters (%d) delete invoked", dClusters.GetLength() );
+		for ( auto & pCluster : dClusters )
 		{
-			sphLogDebugRpl ( "cluster '%s' delete", tCluster.first.cstr() );
-			tCluster.second->DisconnectAndDeleteProvider();
+			sphLogDebugRpl ( "cluster '%s' delete", pCluster->m_sName.cstr() );
+			// a user cluster keeps what it had: --new-cluster-force depends on it
+			if ( !pCluster->m_pProvider && IsShardClusterName ( pCluster->m_sName ) )
+				KeepShardPosition ( *pCluster );
+			pCluster->DisconnectAndDeleteProvider();
+			// the receiver thread may still be committing
+			pCluster->m_bWorkerActive.Wait ( [] ( bool bWorking ) { return !bWorking; } );
 		}
 
+		// after the disconnect, which releases a write that waits for the other nodes
+		g_tCommittingWrites.Wait ( [] ( int iWrites ) { return !iWrites; } );
+
 		sphLogDebugRpl ( "clusters delete done" );
+		// a config saved from now on would not have the clusters
+		SealConfig();
+		Threads::SccWL_t wLock ( g_tClustersLock );
 		g_hClusters.Reset();
 	} );
 }
@@ -1058,6 +1344,7 @@ CSphVector<ClusterDesc_t> ReplicationCollectClusters ()  EXCLUDES ( g_tClustersL
 		pCluster->WithRlockedIndexes ( [&tDesc,pCluster] ( const auto & hIndexes )
 		{
 			tDesc.m_iFilesSeqNo = pCluster->m_iFilesSeqNo;
+			tDesc.m_bLacksRows = pCluster->m_bLacksRows;
 			for ( const auto & tIndex : hIndexes )
 				tDesc.m_hIndexes.Add ( tIndex.first );
 		} );
@@ -1120,7 +1407,7 @@ static bool CheckIndexesExists ( const CSphString & sIndex )
 }
 
 // set cluster name into index desc for fast rejects
-bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sCluster )
+static bool AssignClusterToIndexUnl ( const CSphString & sIndex, const CSphString & sCluster )
 {
 	TlsMsg::ResetErr();
 	cServedIndexRefPtr_c pServed = GetServed ( sIndex );
@@ -1136,7 +1423,9 @@ bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sClust
 
 		ServedIndexRefPtr_c pClone = MakeFullClone ( pServed );
 		pClone->m_sCluster = sCluster;
-		g_pLocalIndexes->Replace ( pClone, sIndex );
+		// a clone of a table which was dropped or renamed meanwhile must not take its name back
+		if ( !g_pLocalIndexes->Replace ( pClone, sIndex, pServed.Ptr() ) )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
 	} else
 	{
 		if ( pDist->m_sCluster==sCluster )
@@ -1144,10 +1433,20 @@ bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sClust
 
 		DistributedIndexRefPtr_t pNewDist ( pDist->Clone() );
 		pNewDist->m_sCluster = sCluster;
-		g_pDistIndexes->Replace ( pNewDist, sIndex );
+		if ( !g_pDistIndexes->Replace ( pNewDist, sIndex, pDist.Ptr() ) )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
 	}
 
 	return true;
+}
+
+bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sCluster )
+{
+	return Threads::CallCoroutineRes ( [&]
+	{
+		Threads::ScopedCoroMutex_t tLock ( g_tClusterAssignLock );
+		return AssignClusterToIndexUnl ( sIndex, sCluster );
+	});
 }
 
 bool AssignClusterToIndexes ( const VecTraits_T<CSphString> & dIndexes, const CSphString & sCluster )
@@ -1189,7 +1488,8 @@ bool HandleCmdReplicated ( RtAccum_t & tAcc ) NO_THREAD_SAFETY_ANALYSIS
 	const ReplicationCommand_t & tCmd = *tAcc.m_dCmd[0];
 	bool bCmdCluster = ( tAcc.m_dCmd.GetLength()==1
 		&& ( tCmd.m_eCommand==ReplCmd_e::CLUSTER_ALTER_ADD || tCmd.m_eCommand==ReplCmd_e::CLUSTER_ALTER_DROP || tCmd.m_eCommand==ReplCmd_e::CLUSTER_ALTER_UPDATE_USER
-			|| tCmd.m_eCommand==ReplCmd_e::BULK_IMPORT_ATTACH ) );
+			|| tCmd.m_eCommand==ReplCmd_e::BULK_IMPORT_ATTACH || tCmd.m_eCommand==ReplCmd_e::SHARD_PREPARE
+			|| tCmd.m_eCommand==ReplCmd_e::SHARD_ACTIVATE || tCmd.m_eCommand==ReplCmd_e::SHARD_CANCEL || tCmd.m_eCommand==ReplCmd_e::SHARD_DROP ) );
 	if ( bCmdCluster )
 	{
 		if ( tCmd.m_eCommand==ReplCmd_e::CLUSTER_ALTER_ADD && !CheckIndexesExists ( tCmd.m_sIndex ) )
@@ -1232,7 +1532,10 @@ bool HandleCmdReplicated ( RtAccum_t & tAcc ) NO_THREAD_SAFETY_ANALYSIS
 	if ( tCmd.m_eCommand == ReplCmd_e::TRUNCATE )
 	{
 		RPL_TNX << "truncate-commit, table '" << tCmd.m_sIndex.cstr() << "'";
-		return WIdx_T<RtIndex_i*> ( pServed )->Truncate ( sError, RtIndex_i::TRUNCATE )
+		WIdx_T<RtIndex_i*> pRt { pServed };
+		if ( !IsStillServed ( tCmd.m_sIndex, pServed ) )
+			return TlsMsg::Err ( "unknown table '%s' for replication, command %d, cluster '%s'", tCmd.m_sIndex.cstr(), (int)tCmd.m_eCommand, tCmd.m_sCluster.cstr() );
+		return pRt->Truncate ( sError, RtIndex_i::TRUNCATE )
 			|| TlsMsg::Err ( "%s", sError.cstr() );
 	}
 
@@ -1245,7 +1548,7 @@ bool HandleCmdReplicated ( RtAccum_t & tAcc ) NO_THREAD_SAFETY_ANALYSIS
 		sphWarning ( "%s, table '%s', command %d", sError.cstr(), tCmd.m_sIndex.cstr(), (int)tCmd.m_eCommand );
 		return false;
 	}
-	
+
 	// tAcc.m_dCmd and tCmd are invalidated after commit
 	tAcc.m_tCmdReplicated = tCmd;
 
@@ -1485,10 +1788,19 @@ static bool HandleRealCmdReplicate ( RtAccum_t & tAcc, CommitMonitor_c && tMonit
 			bTOI = true;
 			tKeys.AddKeys ( 1, false )[0] = uIndex;
 			break;
-			
+
 		case ReplCmd_e::CLUSTER_ALTER_UPDATE_USER:
 			bTOI = true;
 			tKeys.AddKeys ( 1, false )[0] = sphFNV64 ( tCmdCluster.m_sCluster.cstr() );
+			break;
+
+		case ReplCmd_e::SHARD_PREPARE:
+		case ReplCmd_e::SHARD_ACTIVATE:
+		case ReplCmd_e::SHARD_CANCEL:
+		case ReplCmd_e::SHARD_DROP:
+			bTOI = true;
+			tKeys.AddKeys ( 1, false )[0] = uIndex;
+			tWriter.PutBytes ( tCmd.m_dShardChange.Begin(), tCmd.m_dShardChange.GetLength() );
 			break;
 
 		case ReplCmd_e::BULK_IMPORT_ATTACH:
@@ -1527,6 +1839,12 @@ static bool HandleRealCmdReplicate ( RtAccum_t & tAcc, CommitMonitor_c && tMonit
 	Threads::ScopedCoroMutex_t tClusterLock { pCluster->m_tReplicationMutex };
 	END_CONN ( "conn" );
 
+	g_tCommittingWrites.ModifyValue ( [] ( int & iWrites ) { ++iWrites; } );
+	AT_SCOPE_EXIT ( [] { g_tCommittingWrites.ModifyValueAndNotifyAll ( [] ( int & iWrites ) { --iWrites; } ); } );
+	// nothing is sent yet, so the write can still be refused
+	if ( sphInterrupted() )
+		return TlsMsg::Err ( "cluster '%s': daemon is shutting down", pCluster->m_sName.cstr() );
+
 	tAcc.CleanReplicated();
 	bool bReplicated = false;
 	if ( bTOI )
@@ -1534,7 +1852,9 @@ static bool HandleRealCmdReplicate ( RtAccum_t & tAcc, CommitMonitor_c && tMonit
 		bReplicated = ReplicateTOI ( tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), *tAcc.m_dCmd[0] );
 	} else
 	{
-		bReplicated = Replicate ( tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), bUpdate, tAcc.IsReplace () );
+		const AttrUpdateSharedPtr_t pUpdate = tAcc.m_dCmd[0]->m_pUpdateAPI; // the commit drops the command
+		const CSphString sTable = tAcc.m_dCmd[0]->m_sIndex;
+		bReplicated = Replicate ( pCluster->m_sName, sTable, tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), pUpdate, bUpdate, tAcc.IsReplace () );
 	}
 	if ( bReplicated )
 		pCluster->OnSeqnoCommited ( tAcc.m_tCmdReplicated, pWriteSet->LastSeqno() );
@@ -1583,6 +1903,14 @@ static bool HandleCmdReplicateImpl ( RtAccum_t & tAcc, int * pDeletedCount, CSph
 	if ( tAcc.IsClusterCommand () )
 		return HandleRealCmdReplicate ( tAcc, std::move ( tMonitor ) );
 
+	// every local write of a table passes here: inserts, deletes, updates, truncate, and the batches of the shards
+	if ( !tAcc.m_dCmd.IsEmpty() && !CheckShardCopyWritable ( tAcc.m_dCmd[0]->m_sIndex ) )
+	{
+		if ( pUpdated )
+			*pUpdated = -1; // some callers of an update look at the count only
+		return false;
+	}
+
 	if ( tAcc.IsUpdateCommand () )
 		return tMonitor.UpdateTOI ();
 	return tMonitor.Commit ();
@@ -1608,25 +1936,37 @@ bool HandleCmdReplicateUpdate ( RtAccum_t & tAcc, CSphString & sWarning, int & i
 static void SetFilesSeqNo ( ReplicationCluster_t & tCluster, int64_t iSeqNo )
 {
 	assert ( iSeqNo>0 );
-	if ( !tCluster.m_bFilesSeqNoReset )
-		tCluster.m_iFilesSeqNo = iSeqNo;
+	// also on a node that lacks rows: other nodes compare their number with this one
+	tCluster.m_iFilesSeqNo = iSeqNo;
 }
 
-// a node that could not apply a command needing table files: 0 differs from the cluster value, so the node joins by SST next time;
-// commands applied later do not change it while this object lives, only a received SST sets the donor value
-bool ResetClusterFilesSeqNo ( const CSphString & sCluster )
+// a node which lacks what the other nodes have: it joins by SST next time and donates to nobody until then.
+// On the only node of a cluster nobody else has the failed write, but a node which comes back can still get it by IST:
+// there the files seqno moves to the write, so that node copies the tables of this one
+void MarkClusterLacksRows ( const CSphString & sCluster, const char * szWhat, int64_t iSeqNo )
 {
 	auto pCluster = ClusterByName ( sCluster );
 	if ( !pCluster )
-		return false;
-
-	pCluster->WithWlockedIndexes ( [&pCluster] ( auto &, auto & )
 	{
-		pCluster->m_iFilesSeqNo = 0;
-		pCluster->m_bFilesSeqNoReset = true;
+		sphWarning ( "cluster '%s': %s", sCluster.cstr(), szWhat );
+		return;
+	}
+
+	const bool bOnlyNode = pCluster->m_iPrimarySize==1;
+	sphWarning ( "cluster '%s': %s; %s", sCluster.cstr(), szWhat,
+		bOnlyNode ? "nodes which join later will copy the tables of this node" : "this node will copy the tables of the cluster at its next join" );
+
+	pCluster->WithWlockedIndexes ( [&] ( auto &, auto & )
+	{
+		if ( bOnlyNode )
+			SetFilesSeqNo ( *pCluster, iSeqNo );
+		else
+			pCluster->m_bLacksRows = true;
 	});
-	TLS_MSG_STRING ( sError );
-	return SaveConfigInt ( sError );
+	// not into TlsMsg, which holds the error of the failed command
+	CSphString sError;
+	if ( !SaveConfigInt ( sError ) )
+		sphWarning ( "cluster '%s': failed to save that a write is missing: %s", sCluster.cstr(), sError.cstr() );
 }
 
 bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd )
@@ -1650,6 +1990,8 @@ bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd )
 		if ( !AssignClusterToIndexes ( dIndexes, tCmd.m_sCluster ) )
 			return false;
 
+		// the save of the config has both, or neither
+		StampShardCopies ( dIndexes, true );
 		pCluster->WithWlockedIndexes ( [&] ( auto & hIndexes, auto & hIndexesLoaded )
 		{
 			for ( const CSphString & sIndex : dIndexes )
@@ -1662,6 +2004,8 @@ bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd )
 
 	} else
 	{
+		// before they leave the cluster: the save of the config has both, or neither
+		StampShardCopies ( dIndexes, false );
 		if ( !AssignClusterToIndexes ( dIndexes, "" ) )
 			return false;
 
@@ -1675,6 +2019,10 @@ bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd )
 
 	TLS_MSG_STRING ( sError );
 	bool bSaved = SaveConfigInt ( sError );
+	// only once the config has the change: until then the mark lets a node which was stopped take the table again. A mark
+	// which a kill left on a member goes with ALTER CLUSTER DROP too, after which the table would count as left
+	if ( bSaved )
+		MarkShardTablesLeft ( "", dIndexes, false );
 
 	int64_t iFilesSeqNo = pCluster->WithRlockedIndexes ( [&pCluster] ( const auto & ) { return pCluster->m_iFilesSeqNo; } );
 	sphLogDebugRpl ( "SetIndexesClusterTOI finished '%s' for cluster '%s': command seqno " INT64_FMT ", files seqno " INT64_FMT ", indexes '%s' > '%s', error: %s", ( tCmd.m_eCommand==ReplCmd_e::CLUSTER_ALTER_ADD ? "add" : "drop" ), pCluster->m_sName.cstr(), tCmd.m_iOrderSeqNo, iFilesSeqNo, tCmd.m_sIndex.cstr(), Vec2Str ( pCluster->GetIndexes() ).cstr(), sError.scstr() );
@@ -1683,7 +2031,8 @@ bool SetIndexesClusterTOI ( const ReplicationCommand_t * pCmd )
 }
 
 // The bulk_import attach command, the same on every node. A table out of the cluster is skipped everywhere; a local
-// failure leaves files seqno 0 on this node, so it joins by SST next time.
+// failure marks this node and leaves files seqno 0 on it, so it joins by SST next time. The only node of a cluster
+// keeps the command's seqno instead: there the nodes which join later copy its tables.
 bool AttachBulkChunkTOI ( const ReplicationCommand_t & tCmd )
 {
 	assert ( tCmd.m_eCommand==ReplCmd_e::BULK_IMPORT_ATTACH );
@@ -1711,9 +2060,12 @@ bool AttachBulkChunkTOI ( const ReplicationCommand_t & tCmd )
 	CSphString sError;
 	if ( !AttachBulkChunk ( tCmd.m_sCluster, tCmd.m_sIndex, tCmd.m_uBulkChunkId, sError ) )
 	{
-		sphWarning ( "cluster '%s': bulk_import chunk " UINT64_FMT " of table '%s' was not attached on this node, files seqno set to 0: %s", tCmd.m_sCluster.cstr(), tCmd.m_uBulkChunkId, tCmd.m_sIndex.cstr(), sError.cstr() );
-		if ( !ResetClusterFilesSeqNo ( tCmd.m_sCluster ) )
-			sphWarning ( "cluster '%s': failed to save files seqno 0: %s", tCmd.m_sCluster.cstr(), TlsMsg::szError() );
+		CSphString sWhat;
+		sWhat.SetSprintf ( "bulk_import chunk " UINT64_FMT " of table '%s' was not attached on this node (%s)", tCmd.m_uBulkChunkId, tCmd.m_sIndex.cstr(), sError.cstr() );
+		// older daemons know only the files seqno
+		if ( auto pFailed = ClusterByName ( tCmd.m_sCluster ) )
+			pFailed->WithWlockedIndexes ( [&pFailed] ( auto &, auto & ) { pFailed->m_iFilesSeqNo = 0; } );
+		MarkClusterLacksRows ( tCmd.m_sCluster, sWhat.cstr(), tCmd.m_iOrderSeqNo );
 		tResult.m_eResult = BulkChunkAttach_e::FAILED;
 		tResult.m_sError = sError;
 		return TlsMsg::Err ( "%s", sError.cstr() );
@@ -1805,6 +2157,7 @@ static bool ReplicatedIndexes ( const VecTraits_T<CSphString> & dIndexes, const 
 		if ( !hIndexes[sIndex] )
 			dStaleIndexes.Add ( sIndex );
 
+	MarkShardTablesLeft ( sCluster, dStaleIndexes, false );
 	bool bOk = AssignClusterToIndexes ( dStaleIndexes, "" );
 	bOk &= AssignClusterToIndexes ( dIndexes, sCluster );
 
@@ -1825,11 +2178,16 @@ static bool ReplicatedIndexes ( const VecTraits_T<CSphString> & dIndexes, const 
 		});
 
 		pCluster->m_iFilesSeqNo = iFilesSeqNo;
-		pCluster->m_bFilesSeqNoReset = false;
+		pCluster->m_bLacksRows = false;
 	});
 
 	TLS_MSG_STRING ( sError );
-	return SaveConfigInt ( sError );
+	if ( !SaveConfigInt ( sError ) )
+		return false;
+
+	// the tables which were received keep their mark until the config has them in the cluster
+	MarkShardTablesLeft ( "", dIndexes, false );
+	return true;
 }
 
 bool CanReplaceIndex ( const CSphString & sCluster, const CSphString & sIndex ) EXCLUDES ( g_tClustersLock )
@@ -1920,6 +2278,7 @@ static ReplicationCluster_t* MakeClusterOffline ( ClusterDesc_t tDesc )
 
 	CSphRefcountedPtr<ReplicationCluster_t> pCluster ( new ReplicationCluster_t ( std::move ( tDesc ) ) );
 	pCluster->m_tPort = std::move ( tPort );
+	pCluster->m_iListenPort = int ( pCluster->m_tPort );
 
 	return pCluster.Leak();
 }
@@ -1927,12 +2286,39 @@ static ReplicationCluster_t* MakeClusterOffline ( ClusterDesc_t tDesc )
 static void ForceSst ( ReplicationCluster_t & tCluster );
 static bool CheckForceSst ( const ReplicationCluster_t & tCluster, int64_t iRemoteFilesSeqNo );
 
+// the last write which is saved for a cluster which does not run, seqno -1 when not known; and whether Galera saw this node
+// leave it last
+static Wsrep::GlobalTid_t ReadSavedPosition ( const ReplicationCluster_t & tCluster, bool & bLastToLeave )
+{
+	Wsrep::GlobalTid_t tPosition;
+	ReadGrastate ( GetDatadirPath ( tCluster.m_sPath ), tPosition, bLastToLeave );
+	// the binlog has the last write also after a crash, when grastate.dat does not. A node which waits for a state holds
+	// the position of the group there, which is not its own
+	return tCluster.m_tGtid.m_iSeqNo>=0 && !tCluster.m_bAwaitsState ? tCluster.m_tGtid : tPosition;
+}
+
+
+// of the node itself: the one of the last view is zero when that view is not primary
+static Wsrep::UUID_t GetStateUuid ( Wsrep::Provider_i & tProvider )
+{
+	Wsrep::UUID_t tUuid {};
+	VisitStatsVar ( tProvider, "local_state_uuid", [&tUuid] ( const Wsrep::StatsVars_t & tVar ) { tUuid = Wsrep::Str2Uuid ( tVar.m_tValue.szString ); } );
+	return tUuid;
+}
+
+
+static Wsrep::GlobalTid_t GetClusterPosition ( const ReplicationCluster_t & tCluster )
+{
+	if ( tCluster.m_pProvider )
+		return { GetStateUuid ( *tCluster.m_pProvider ), GetLastCommitted ( *tCluster.m_pProvider ) };
+
+	bool bLastToLeave = false;
+	return ReadSavedPosition ( tCluster, bLastToLeave );
+}
+
 static bool PrepareNodesAndInitCluster ( ReplicationCluster_t & tCluster, BOOTSTRAP_E eBootStrap, PrepareMode_e ePrepareMode, bool bKeepClusterNodes = false )
 {
 	sphLogDebugRpl ( "PrepareNodesAndInitCluster '%s', bootstrap %d, mode %d, nodes: %d", tCluster.m_sName.cstr(), (int)eBootStrap, (int)ePrepareMode, tCluster.m_dClusterNodes.GetLength() );
-
-	if ( ePrepareMode==PrepareMode_e::STARTUP )
-		RplBinlog()->OnClusterLoad ( tCluster );
 
 	if ( tCluster.m_dClusterNodes.IsEmpty() && eBootStrap!=BOOTSTRAP_E::YES )
 	{
@@ -1946,7 +2332,7 @@ static bool PrepareNodesAndInitCluster ( ReplicationCluster_t & tCluster, BOOTST
 		if ( ePrepareMode==PrepareMode_e::STARTUP )
 		{
 			CSphString sRemoteUser = tCluster.GetUserSnapshot(); // kept when no remote node is listed
-			int64_t iRemoteFilesSeqNo = 0;
+			int64_t iRemoteFilesSeqNo = FILES_SEQNO_UNKNOWN; // stays when no other node is listed
 			if ( !CheckRemotesVersions ( tCluster, sRemoteUser, &iRemoteFilesSeqNo ) )
 				return false;
 			tCluster.SetUserSnapshot ( sRemoteUser );
@@ -1970,6 +2356,11 @@ static bool PrepareNodesAndInitCluster ( ReplicationCluster_t & tCluster, BOOTST
 	if ( !tCluster.Init () )
 		return false;
 
+	// the first node of a cluster: its data is the cluster's data from now on
+	// in memory only: the caller may hold the lock which saving the config takes
+	if ( eBootStrap==BOOTSTRAP_E::YES )
+		tCluster.WithWlockedIndexes ( [&tCluster] ( auto &, auto & ) { tCluster.m_bLacksRows = false; } );
+
 	tCluster.SetViewNodes ( std::move ( dNodes ) );
 	if ( !bKeepClusterNodes )
 		tCluster.m_dClusterNodes = tCluster.FilterViewNodesByProto ( Proto_e::SPHINX, false ); // no DNS: one name that does not resolve must not empty the list
@@ -1987,16 +2378,32 @@ static ReplicationCluster_t* MakeCluster ( ClusterDesc_t tDesc, BOOTSTRAP_E eBoo
 	return pCluster.Leak();
 }
 
+// ReplicationServiceShutdown() ends the clusters which are in the list when it takes it, and nobody ends a receiver
+// which starts later. The daemon is marked as stopping before that, so under the lock of the list one of the two is true:
+// the daemon is not marked and the cluster will be in the list which is taken, or it is marked and no receiver starts
+static bool StartReceiverUnlessShutdown ( ReplicationCluster_t & tCluster ) REQUIRES ( g_tClustersLock )
+{
+	if ( sphInterrupted() )
+	{
+		tCluster.DisconnectAndForgetProvider();
+		return TlsMsg::Err ( "daemon shutdown" );
+	}
+
+	tCluster.StartListen();
+	return true;
+}
+
 static bool AddAndStartCluster ( ReplicationClusterRefPtr_c pCluster )
 {
 	{
 		Threads::SccWL_t tLock ( g_tClustersLock );
-		if ( !g_hClusters.Add ( pCluster, pCluster->m_sName ) )
-			return false;
+		if ( !sphInterrupted() )
+			return g_hClusters.Add ( pCluster, pCluster->m_sName ) && StartReceiverUnlessShutdown ( *pCluster );
 	}
 
-	pCluster->StartListen();
-	return true;
+	// it is in no list, so only this thread can end it
+	pCluster->DisconnectAndForgetProvider();
+	return TlsMsg::Err ( "daemon shutdown" );
 }
 
 static bool ClusterDescOk ( const ClusterDesc_t& tDesc, bool bForce ) noexcept
@@ -2115,8 +2522,11 @@ static bool PrepareClusterStartupMode ( ReplicationCluster_t & tCluster, RplBoot
 	return true;
 }
 
-static bool StartOfflineCluster ( ReplicationCluster_t & tCluster, RplBootstrap_e eBs )
+static bool ConnectOfflineCluster ( ReplicationCluster_t & tCluster, RplBootstrap_e eBs )
 {
+	// before anything can fail: what the node has of a cluster which does not start is asked for
+	RplBinlog()->OnClusterLoad ( tCluster );
+
 	ClusterStartupMode_t tMode;
 	if ( !PrepareClusterStartupMode ( tCluster, eBs, tMode ) )
 		return false;
@@ -2124,11 +2534,7 @@ static bool StartOfflineCluster ( ReplicationCluster_t & tCluster, RplBootstrap_
 	if ( !PrepareNodesAndInitCluster ( tCluster, tMode.m_eBootStrap, PrepareMode_e::STARTUP, tMode.m_bKeepClusterNodes ) )
 		return false;
 
-	if ( !tCluster.Connect ( tMode.m_eBootStrap ) )
-		return false;
-
-	tCluster.StartListen();
-	return true;
+	return tCluster.Connect ( tMode.m_eBootStrap );
 }
 
 static constexpr int g_iMaxRejoinAttempts = 2;
@@ -2151,6 +2557,7 @@ static ClusterDesc_t CopyClusterDesc ( const ReplicationCluster_t & tCluster )
 	tCluster.WithRlockedIndexes ( [&tDesc, &tCluster] ( const auto & hIndexes )
 	{
 		tDesc.m_iFilesSeqNo = tCluster.m_iFilesSeqNo;
+		tDesc.m_bLacksRows = tCluster.m_bLacksRows;
 		for ( const auto & tIndex : hIndexes )
 			tDesc.m_hIndexes.Add ( tIndex.first );
 	} );
@@ -2158,39 +2565,20 @@ static ClusterDesc_t CopyClusterDesc ( const ReplicationCluster_t & tCluster )
 	return tDesc;
 }
 
-enum class Rejoin_e { STARTED, FAILED, DROPPED };
+enum class Rejoin_e { DONE, FAILED, DROPPED };
 
-// one rejoin attempt: replace the cluster object by a new one built from its description and start it by full SST
-static Rejoin_e RejoinClusterOnce ( const CSphString & sCluster, int iAttempt ) EXCLUDES ( g_tClustersLock )
+// the object of a cluster whose provider is disconnected goes, and a new one built from tDesc takes its place. It has
+// yet to be started. pOld must be the only reference of the caller
+static Rejoin_e ReplaceClusterObject ( ReplicationClusterRefPtr_c pOld, ClusterDesc_t tDesc, int iRejoinAttempt, ReplicationClusterRefPtr_c & pNew ) EXCLUDES ( g_tClustersLock )
 {
-	Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
-	TlsMsg::ResetErr();
-
-	ReplicationClusterRefPtr_c pOld = ClusterByName ( sCluster, nullptr );
-	if ( sphInterrupted() || !pOld || pOld->IsExiting() )
-		return Rejoin_e::DROPPED;
-
-	sphWarning ( "cluster '%s': rejoin by SST, attempt %d of %d", sCluster.cstr(), iAttempt, g_iMaxRejoinAttempts );
-
-	// the old provider stays with the old object and dies with it
-	pOld->DisconnectAndDeleteProvider();
-	pOld->m_bWorkerActive.Wait ( [] ( bool bWorking ) { return !bWorking; } );
-
-	// parameters of CREATE/JOIN CLUSTER and the tables; the files seqno comes from the donor, the port is taken after the old object dies
-	ClusterDesc_t tDesc = CopyClusterDesc ( *pOld );
-	tDesc.m_iFilesSeqNo = 0;
-	if ( tDesc.m_dClusterNodes.IsEmpty() )
-	{
-		// an empty node list would bootstrap a new cluster
-		TlsMsg::Err ( "no nodes to rejoin" );
-		pOld->SetState ( ClusterState_e::CLOSED );
-		return Rejoin_e::FAILED;
-	}
-
+	const CSphString sCluster = tDesc.m_sName;
 	sph::StringSet hIndexes = tDesc.m_hIndexes;
-	CSphRefcountedPtr<ReplicationCluster_t> pNew { new ReplicationCluster_t ( std::move ( tDesc ) ) };
+	pNew = new ReplicationCluster_t ( std::move ( tDesc ) );
 	pNew->WithWlockedIndexes ( [&hIndexes] ( auto & hNewIndexes, auto & ) { for ( const auto & tIndex : hIndexes ) hNewIndexes.Add ( tIndex.first ); } );
-	pNew->m_iRejoinAttempts.store ( iAttempt, std::memory_order_release );
+	pNew->m_iRejoinAttempts.store ( iRejoinAttempt, std::memory_order_release );
+	pNew->m_iSeqNoBeforeErase.store ( pOld->m_iSeqNoBeforeErase.load() );
+	pNew->m_bAwaitsState.store ( pOld->m_bAwaitsState.load() );
+	pNew->m_bRejoinDue.store ( pOld->m_bRejoinDue.load() );
 
 	auto pDestroyed = std::make_shared<Threads::Coro::Waitable_T<bool>> ( false );
 	pOld->m_pOnDestroyed = pDestroyed;
@@ -2222,56 +2610,193 @@ static Rejoin_e RejoinClusterOnce ( const CSphString & sCluster, int iAttempt ) 
 		pNew->SetState ( ClusterState_e::CLOSED );
 		return Rejoin_e::FAILED;
 	}
+	pNew->m_iListenPort = int ( pNew->m_tPort );
+
+	return Rejoin_e::DONE;
+}
+
+// one rejoin attempt: replace the cluster object by a new one built from its description and start it by full SST
+static Rejoin_e RejoinClusterOnce ( const CSphString & sCluster, int iAttempt ) EXCLUDES ( g_tClustersLock )
+{
+	Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
+	TlsMsg::ResetErr();
+
+	ReplicationClusterRefPtr_c pOld = ClusterByName ( sCluster, nullptr );
+	if ( sphInterrupted() || !pOld || pOld->IsExiting() )
+		return Rejoin_e::DROPPED;
+	// a start of the cluster from this node, or a rejoin which has begun since this one was asked for, takes its place
+	if ( !pOld->m_bRejoinDue )
+	{
+		sphWarning ( "cluster '%s': no rejoin by SST, the cluster has been started or a rejoin has begun since it was asked for", sCluster.cstr() );
+		return Rejoin_e::DROPPED;
+	}
+
+	sphWarning ( "cluster '%s': rejoin by SST, attempt %d of %d", sCluster.cstr(), iAttempt, g_iMaxRejoinAttempts );
+
+	// the old provider stays with the old object and dies with it
+	pOld->DisconnectAndDeleteProvider();
+	pOld->m_bWorkerActive.Wait ( [] ( bool bWorking ) { return !bWorking; } );
+
+	// parameters of CREATE/JOIN CLUSTER and the tables; the files seqno comes from the donor, the port is taken after the old object dies
+	ClusterDesc_t tDesc = CopyClusterDesc ( *pOld );
+	tDesc.m_iFilesSeqNo = 0;
+	if ( tDesc.m_dClusterNodes.IsEmpty() )
+	{
+		// an empty node list would bootstrap a new cluster
+		TlsMsg::Err ( "no nodes to rejoin" );
+		pOld->SetState ( ClusterState_e::CLOSED );
+		return Rejoin_e::FAILED;
+	}
+
+	ReplicationClusterRefPtr_c pNew;
+	Rejoin_e eReplaced = ReplaceClusterObject ( std::move ( pOld ), std::move ( tDesc ), iAttempt, pNew );
+	if ( eReplaced!=Rejoin_e::DONE )
+		return eReplaced;
 
 	ForceSst ( *pNew );
-	if ( !StartOfflineCluster ( *pNew, RplBootstrap_e::OFF ) )
+	// what was asked for so far is what this start is about to bring; whatever is asked for from here on needs another one
+	pNew->m_bRejoinDue = false;
+	bool bStarted = ConnectOfflineCluster ( *pNew, RplBootstrap_e::OFF );
+	if ( bStarted )
+	{
+		Threads::SccWL_t tLock ( g_tClustersLock );
+		bStarted = StartReceiverUnlessShutdown ( *pNew );
+	}
+	if ( !bStarted )
 	{
 		// the provider stays with the object, the next attempt replaces the object
 		pNew->DisconnectAndDeleteProvider();
 		pNew->m_bWorkerActive.Wait ( [] ( bool bWorking ) { return !bWorking; } );
+		pNew->m_bRejoinDue = true;
 		pNew->SetState ( ClusterState_e::CLOSED );
 		return Rejoin_e::FAILED;
 	}
 
-	// shutdown could drop the cluster list meanwhile
-	bool bInList = false;
+	sphLogDebugRpl ( "cluster '%s' rejoin started, attempt %d", sCluster.cstr(), iAttempt );
+	return Rejoin_e::DONE;
+}
+
+// A new uuid is a new history: each other member takes a full copy when it returns. The number of the last write stays,
+// so a start which fails, or a daemon which dies on the way, loses no position. tSaved gets the position from before
+static bool StartNewHistory ( ReplicationCluster_t & tCluster, Wsrep::GlobalTid_t & tSaved )
+{
+	RplBinlog()->OnClusterLoad ( tCluster );
+	bool bLastToLeave = false;
+	tSaved = ReadSavedPosition ( tCluster, bLastToLeave );
+
+	Wsrep::GlobalTid_t tNew { {}, tSaved.m_iSeqNo };
+	const int64_t dSeed[] = { UidShort(), sphMicroTimer() };
+	static_assert ( sizeof ( dSeed )==sizeof ( tNew.m_tUuid ) );
+	memcpy ( tNew.m_tUuid.data(), dSeed, sizeof ( dSeed ) );
+
+	// grastate.dat first: the binlog has the old position until it is there
+	if ( !SaveGrastatePosition ( GetDatadirPath ( tCluster.m_sPath ), tNew ) )
+		return false;
+
+	RplBinlog()->InvalidateCluster ( tCluster.m_sName );
+	tCluster.m_tGtid = tNew;
+	return true;
+}
+
+
+// a cluster which did not start, as its other members were away, is started from this node as their new primary
+static bool StartClusterAsPrimary ( const CSphString & sCluster, bool bNewHistory ) EXCLUDES ( g_tClustersLock )
+{
+	Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
+	TlsMsg::ResetErr();
+
+	ReplicationClusterRefPtr_c pOld = ClusterByName ( sCluster );
+	if ( !pOld )
+		return false;
+	if ( pOld->m_pProvider || pOld->GetState()!=ClusterState_e::CLOSED || pOld->IsExiting() )
+		return TlsMsg::Err ( "cluster '%s' is not started", sCluster.cstr() );
+
+	sphInfo ( "cluster '%s' did not start, starting it from this node", sCluster.cstr() );
+
+	// the start takes the mark away: the data of the first node of a cluster is the data of the cluster from now on, and
+	// a node which keeps the mark would give it to nobody
+	bool bLacksRows = pOld->LacksRows();
+	if ( bLacksRows )
+		sphWarning ( "cluster '%s': this node lacks rows of the cluster; the other nodes will copy what it has", sCluster.cstr() );
+
+	// Galera starts a new primary only where grastate.dat says that it is safe
+	auto sPath = GetDatadirPath ( pOld->m_sPath );
+	if ( !CheckClusterNew ( sPath ) )
 	{
-		Threads::SccRL_t tLock ( g_tClustersLock );
-		bInList = g_hClusters.Exists ( sCluster ) && g_hClusters[sCluster]==pNew;
-	}
-	if ( !bInList )
-	{
-		pNew->DisconnectAndDeleteProvider();
-		return Rejoin_e::DROPPED;
+		TlsMsg::ResetErr();
+		if ( !NewClusterForce ( sPath ) )
+			return false;
 	}
 
-	sphLogDebugRpl ( "cluster '%s' rejoin started, attempt %d", sCluster.cstr(), iAttempt );
-	return Rejoin_e::STARTED;
+	ClusterDesc_t tDesc = CopyClusterDesc ( *pOld );
+	ReplicationClusterRefPtr_c pNew;
+	if ( ReplaceClusterObject ( std::move ( pOld ), std::move ( tDesc ), 0, pNew )!=Rejoin_e::DONE )
+		return TlsMsg::HasErr() ? false : TlsMsg::Err ( "cluster '%s' was removed meanwhile", sCluster.cstr() );
+	pNew->m_bRejoinDue = false;
+
+	Wsrep::GlobalTid_t tSaved;
+	bool bStarted = ( !bNewHistory || StartNewHistory ( *pNew, tSaved ) ) && ConnectOfflineCluster ( *pNew, RplBootstrap_e::ON );
+	if ( bStarted )
+	{
+		Threads::SccWL_t tLock ( g_tClustersLock );
+		bStarted = StartReceiverUnlessShutdown ( *pNew );
+	}
+	if ( !bStarted )
+	{
+		CSphString sError = TlsMsg::szError();
+		TlsMsg::ResetErr(); // grastate.dat is not rewritten while an error is pending
+		// back to the history it had: the statement can be repeated as before
+		if ( bNewHistory && tSaved.m_iSeqNo>=0 && SaveGrastatePosition ( sPath, tSaved ) )
+			pNew->m_tGtid = tSaved;
+		pNew->ResetProviderAfterStartupFailure();
+		pNew->SetState ( ClusterState_e::CLOSED );
+		return TlsMsg::Err ( "%s", sError.cstr() );
+	}
+
+	// else the mark is back after a restart
+	if ( bLacksRows )
+	{
+		CSphString sError;
+		if ( !SaveConfigInt ( sError ) )
+			sphWarning ( "cluster '%s': failed to save that this node has started it: %s", sCluster.cstr(), sError.cstr() );
+	}
+
+	// the start leaves the error of the search for other members, of which there is none
+	TlsMsg::ResetErr();
+	return true;
 }
 
 static void GiveUpClusterRejoin ( const CSphString & sCluster, const CSphString & sLastError ) EXCLUDES ( g_tClustersLock )
 {
 	Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
 	auto pCluster = ClusterByName ( sCluster, nullptr );
-	if ( !pCluster )
+	// started from this node since the last attempt
+	if ( !pCluster || !pCluster->m_bRejoinDue )
 		return;
 
 	CSphString sError;
 	sError.SetSprintf ( "rejoin by SST failed %d times: %s", g_iMaxRejoinAttempts, sLastError.cstr() );
 	sphWarning ( "cluster '%s': %s", sCluster.cstr(), sError.cstr() );
+	pCluster->m_bRejoinDue = false;
+	pCluster->m_iRejoinAttempts.store ( 0, std::memory_order_release );
 	pCluster->SetState ( ClusterState_e::CLOSED );
 	AppendClusterError ( *pCluster, FromStr ( sError ) );
 }
 
-static void CoRejoinCluster ( const CSphString & sCluster ) EXCLUDES ( g_tClustersLock )
+// bNewFault: something else failed on the node, which gets its own attempts; else a transfer of a rejoin broke
+static void CoRejoinCluster ( const CSphString & sCluster, bool bNewFault ) EXCLUDES ( g_tClustersLock )
 {
 	int iAttempt = 0;
+	// a node which is of a rejoin already pauses first: a change which fails each time would copy the cluster without a break
+	bool bAfterRejoin = false;
 	CSphString sLastError;
 	{
 		auto pCluster = ClusterByName ( sCluster, nullptr );
 		if ( !pCluster )
 			return;
-		iAttempt = pCluster->m_iRejoinAttempts.load ( std::memory_order_acquire ) + 1;
+		const int iAttempts = pCluster->m_iRejoinAttempts.load ( std::memory_order_acquire );
+		iAttempt = bNewFault ? 1 : iAttempts+1;
+		bAfterRejoin = iAttempts>0;
 		if ( iAttempt>1 )
 		{
 			// the previous attempt started and its state transfer broke
@@ -2288,12 +2813,12 @@ static void CoRejoinCluster ( const CSphString & sCluster ) EXCLUDES ( g_tCluste
 			return;
 		}
 
-		if ( iAttempt>1 )
+		if ( iAttempt>1 || bAfterRejoin )
 			Threads::Coro::SleepMsec ( ReplicationRetryDelay() );
 
 		switch ( RejoinClusterOnce ( sCluster, iAttempt ) )
 		{
-		case Rejoin_e::STARTED:
+		case Rejoin_e::DONE:
 		case Rejoin_e::DROPPED:
 			return;
 		case Rejoin_e::FAILED:
@@ -2310,16 +2835,172 @@ static void CoRejoinCluster ( const CSphString & sCluster ) EXCLUDES ( g_tCluste
 	}
 }
 
-static void StartClusterRejoin ( const CSphString & sCluster )
+static void StartClusterRejoin ( const CSphString & sCluster, bool bNewFault )
 {
-	Threads::StartJob ( [sCluster] () { CoRejoinCluster ( sCluster ); } );
+	Threads::StartJob ( [sCluster,bNewFault] () { CoRejoinCluster ( sCluster, bNewFault ); } );
+}
+
+// what a node counts with in a primary view by default
+static constexpr int ONE_NODE_WEIGHT = 1;
+
+// The weight of the members of the primary view this node is in now: 0 without a primary view, -1 when the provider does
+// not tell. The thread which delivers the views waits for the state during a transfer, so only the group layer of Galera
+// knows who is still there
+static int GetGroupWeight ( Wsrep::Provider_i & tProvider )
+{
+	int iWeight = -1;
+	VisitStatsVar ( tProvider, "cluster_weight", [&iWeight] ( const Wsrep::StatsVars_t & tVar ) { iWeight = atoi ( tVar.m_tValue.szString ); } );
+	return iWeight;
+}
+
+static constexpr const char * JOIN_STALL_DONOR_GONE = "no news of the state transfer and its donor is gone";
+static constexpr const char * JOIN_STALL_NO_MAJORITY = "no news of the state transfer and no primary view";
+static constexpr const char * JOIN_STALL_NOBODY = "no news of the state transfer and no member has the state to give";
+
+// why a state transfer which has brought no news for long can not end by itself, nullptr when it still can.
+// bWasLost: the node was out of every primary view at some moment of this join
+static const char * FindJoinStall ( const ReplicationCluster_t & tCluster, bool bWasLost )
+{
+	const int iWeight = GetGroupWeight ( *tCluster.m_pProvider );
+	// the thread of the views waits for the state, so a node which has lost the majority may still take itself for a member of it
+	if ( iWeight!=0 && !tCluster.IsPrimary() )
+		return nullptr;
+
+	const ClusterDesc_t tAsk = CopyClusterDesc ( tCluster ); // the list of the cluster may change while its members are asked
+	const int64_t iOthers = tAsk.m_dClusterNodes.count_of ( [] ( const CSphString & sNode ) { return sNode!=szIncomingProto(); } );
+	const auto dStates = GetStatesFromRemotes ( tAsk );
+	if ( dStates.any_of ( [] ( const auto & tState ) { return tState.m_eState==ClusterState_e::DONOR; } ) )
+		return nullptr;
+	// every other member is here to ask, and none of them has the state to give: waiting changes nothing
+	if ( dStates.GetLength()>=iOthers && ( iWeight==0 || !dStates.any_of ( [] ( const auto & tState ) { return tState.m_eState==ClusterState_e::SYNCED; } ) ) )
+		return iWeight==0 ? JOIN_STALL_NO_MAJORITY : JOIN_STALL_NOBODY;
+	// The donor may have been one half of the group. Its return makes the group again, so only a statement does not wait
+	// for that: it holds the lock of all cluster operations
+	if ( iWeight==0 )
+		return tCluster.m_bStatementWaits ? JOIN_STALL_NO_MAJORITY : nullptr;
+	// Alone in the view: everyone else left. Otherwise a member must have left or come since the join began, as a donor
+	// which still applies what came before is not in the donor state yet
+	// A group which was lost and is there again cannot finish the old transfer, whatever its view numbers are now
+	if ( iWeight==ONE_NODE_WEIGHT
+		|| dStates.any_of ( [&tCluster,bWasLost] ( const auto & tState ) { return tState.m_eState==ClusterState_e::SYNCED && ( bWasLost || tState.m_iConfID>tCluster.m_iConfID ); } ) )
+		return JOIN_STALL_DONOR_GONE;
+	return nullptr;
+}
+
+static constexpr int64_t JOIN_WATCH_MS = 1000;
+static constexpr int64_t JOIN_STALL_US = 30000000;
+
+// ends a join which can not end by itself: a statement which waits for it fails, any other join is asked for again
+static void EndStalledJoin ( ReplicationCluster_t & tCluster, const char * szStall, const char * szStatementError )
+{
+	sphWarning ( "cluster '%s': %s for " INT64_FMT " seconds, ending the join", tCluster.m_sName.cstr(), szStall, JOIN_STALL_US/1000000 );
+	// the end of the receiver starts the rejoin
+	if ( tCluster.m_bStatementWaits )
+		AppendClusterError ( tCluster, FromSz ( szStatementError ) );
+	else
+		tCluster.m_bRejoinNeeded = true;
+	tCluster.m_bJoinStalled = true;
+	// not under g_tClusterOpsLock: a statement which waits for this join holds it
+	tCluster.DisconnectAndDeleteProvider();
+}
+
+// ends a state transfer which can not end by itself. Galera keeps waiting when the donor goes away before the files are
+// sent, or before the first event of an IST
+static void CoWatchJoin ( const CSphString & sCluster, uint64_t uObject, uint64_t uJoinId )
+{
+	SstProgressStatus_t tSeen; // what the donor said last about the files it sends
+	int64_t tmSeen = sphMicroTimer();
+	ReplicationClusterRefPtr_c pCluster;
+	auto fnStillJoining = [&] ()
+	{
+		pCluster = ClusterByName ( sCluster, nullptr );
+		return !sphInterrupted() && pCluster && pCluster->m_uObject==uObject && !pCluster->IsExiting() && pCluster->m_uJoinId==uJoinId
+			&& pCluster->GetState()==ClusterState_e::JOINING;
+	};
+	const char * szStall = nullptr;
+	bool bWasLost = false;
+	while ( !szStall )
+	{
+		pCluster = nullptr; // a rejoin waits for the old object to die
+		Threads::Coro::SleepMsec ( JOIN_WATCH_MS );
+		if ( !fnStillJoining() )
+			return;
+
+		bWasLost |= GetGroupWeight ( *pCluster->m_pProvider )==0;
+
+		const int64_t tmAnswered = pCluster->m_tmStateAnswered;
+		if ( tmAnswered )
+		{
+			// an IST of which an event came ends by itself: a broken stream aborts the daemon. Or there is no IST at all
+			if ( !IsIstWithoutEvents ( *pCluster->m_pProvider ) )
+				return;
+			// nothing is lost by a new join then, whatever the reason is
+			if ( sphMicroTimer()-tmAnswered>=JOIN_STALL_US )
+				szStall = "no event of the state by IST";
+			continue;
+		}
+
+		// a donor of an earlier join which still pushes its progress only delays the end of this one
+		SstProgressStatus_t tNow;
+		pCluster->m_pSstProgress->GetStatus ( tNow );
+		if ( tNow.m_fTotal!=tSeen.m_fTotal || tNow.m_eCurrentStage!=tSeen.m_eCurrentStage || tNow.m_iTable!=tSeen.m_iTable
+			|| tNow.m_fCurrentStageTotal!=tSeen.m_fCurrentStageTotal )
+		{
+			tSeen = tNow;
+			tmSeen = sphMicroTimer();
+		}
+		if ( sphMicroTimer()-tmSeen<JOIN_STALL_US )
+			continue;
+		const char * szFound = FindJoinStall ( *pCluster, bWasLost );
+		tmSeen = sphMicroTimer(); // ask again later
+		// the others were asked meanwhile, which takes time: the donor may have answered and the join may be over. No
+		// other coroutine may run between this check and the disconnect below
+		if ( !fnStillJoining() )
+			return;
+		if ( !pCluster->m_tmStateAnswered )
+			szStall = szFound;
+	}
+
+	EndStalledJoin ( *pCluster, szStall, szStall==JOIN_STALL_NO_MAJORITY ? "the cluster lost its majority during the state transfer"
+		: szStall==JOIN_STALL_NOBODY ? "no member of the cluster has the state to give" : "the donor went away during the state transfer" );
+}
+
+// the join of a statement until it asks for its state, CoWatchJoin takes over there. A node which is left without a
+// majority before that waits for ever, and the statement holds the lock of all cluster operations meanwhile
+static void CoWatchStatementJoin ( const CSphString & sCluster, uint64_t uObject )
+{
+	int64_t tmWithWeight = sphMicroTimer();
+	ReplicationClusterRefPtr_c pCluster;
+	while ( sphMicroTimer()-tmWithWeight<JOIN_STALL_US )
+	{
+		pCluster = nullptr;
+		Threads::Coro::SleepMsec ( JOIN_WATCH_MS );
+		pCluster = ClusterByName ( sCluster, nullptr );
+		if ( sphInterrupted() || !pCluster || pCluster->m_uObject!=uObject || pCluster->IsExiting() || pCluster->GetState()==ClusterState_e::SYNCED
+			|| pCluster->GetState()==ClusterState_e::DESTROYED )
+			return;
+		if ( GetGroupWeight ( *pCluster->m_pProvider )!=0 )
+			tmWithWeight = sphMicroTimer();
+		// nothing may yield between this check and the end of the join: a state asked for is watched by CoWatchJoin
+		if ( pCluster->m_uJoinId )
+			return;
+	}
+
+	EndStalledJoin ( *pCluster, "no majority before the state transfer", "the cluster lost its majority before the state transfer" );
+}
+
+static void StartJoinWatch ( const CSphString & sCluster, uint64_t uObject, uint64_t uJoinId )
+{
+	Threads::StartJob ( [sCluster,uObject,uJoinId] () { CoWatchJoin ( sCluster, uObject, uJoinId ); } );
 }
 
 // the rejoin disconnects the live provider itself; its receiver then ends with success and starts nothing more
 void RejoinClusterBySst ( const CSphString & sCluster )
 {
 	sphWarning ( "cluster '%s': a command failed on this node only, rejoining by SST", sCluster.cstr() );
-	StartClusterRejoin ( sCluster );
+	if ( auto pCluster = ClusterByName ( sCluster, nullptr ); pCluster )
+		pCluster->m_bRejoinDue = true;
+	StartClusterRejoin ( sCluster, true );
 }
 
 // called from ReplicationServiceStart - see below
@@ -2337,7 +3018,9 @@ static void CoReplicationServiceStart ( RplBootstrap_e eBs ) EXCLUDES ( g_tClust
 		auto& sName = tCluster.first;
 		auto& pCluster = tCluster.second;
 
-		if ( !StartOfflineCluster ( *pCluster, eBs ) )
+		// --new-cluster and --new-cluster-force are about the clusters of the administrator. Shard clusters choose the
+		// member to start from themselves: a forced one could start from an older copy of a shard
+		if ( !ConnectOfflineCluster ( *pCluster, IsShardClusterName ( sName ) ? RplBootstrap_e::OFF : eBs ) || !StartReceiverUnlessShutdown ( *pCluster ) )
 		{
 			PreserveFailedCluster ( tCluster, iFailedClusters );
 			continue;
@@ -2374,7 +3057,7 @@ static void CoPrepareClustersOnStartup ( RplBootstrap_e eBs ) EXCLUDES ( g_tClus
 	assert ( Threads::IsInsideCoroutine() );
 	for ( const ClusterDesc_t& tDesc : GetClustersInt() )
 	{
-		if ( !ClusterDescOk ( tDesc, eBs==RplBootstrap_e::FORCED ) )
+		if ( !ClusterDescOk ( tDesc, eBs==RplBootstrap_e::FORCED && !IsShardClusterName ( tDesc.m_sName ) ) )
 			continue;
 
 		CSphRefcountedPtr<ReplicationCluster_t> pNewCluster { MakeClusterOffline ( tDesc ) };
@@ -2448,7 +3131,7 @@ static std::optional <CSphString> CheckClusterOption ( const SmallStringHash_T<S
 }
 
 // validate cluster SphinxQL statement
-static bool CheckClusterExists ( const CSphString & sCluster ) EXCLUDES ( g_tClustersLock )
+bool CheckClusterExists ( const CSphString & sCluster ) EXCLUDES ( g_tClustersLock )
 {
 	Threads::SccRL_t rLock ( g_tClustersLock );
 	return g_hClusters.Exists ( sCluster );
@@ -2637,6 +3320,7 @@ bool ClusterJoin ( const CSphString & sCluster, const StrVec_t & dNames, const C
 		return false;
 
 	pCluster->m_bUserRequest = true;
+	pCluster->m_bStatementWaits = true;
 
 	pCluster->m_pSstProgress->Init ( SstProgress_i::Role_e::JOINER );
 
@@ -2647,8 +3331,10 @@ bool ClusterJoin ( const CSphString & sCluster, const StrVec_t & dNames, const C
 		return false;
 
 	pCluster->m_bUserRequest = false;
+	Threads::StartJob ( [sCluster,uObject=pCluster->m_uObject] () { CoWatchStatementJoin ( sCluster, uObject ); } );
 
 	bool bOk = IsSyncedOrDonor ( pCluster->WaitReady() );
+	pCluster->m_bStatementWaits = false;
 	if ( bOk && bUpdateNodes )
 		bOk &= DoClusterAlterUpdate ( sCluster, "nodes", NODES_E::BOTH );
 	if ( bOk )
@@ -2686,12 +3372,15 @@ bool ClusterJoin ( const CSphString & sCluster, const StrVec_t & dNames, const C
  /////////////////////////////////////////////////////////////////////////////
 // cluster creates master node
 /////////////////////////////////////////////////////////////////////////////
-bool ClusterCreate ( const CSphString & sCluster, const StrVec_t & dNames, const CSphVector<SqlInsert_t> & dValues ) EXCLUDES ( g_tClustersLock )
+bool ClusterCreate ( const CSphString & sCluster, const StrVec_t & dNames, const CSphVector<SqlInsert_t> & dValues, bool bIfNotExists ) EXCLUDES ( g_tClustersLock )
 {
 	Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
 	TlsMsg::ResetErr();
 	if ( !g_bReplicationStarted )
 		return TlsMsg::Err ( "can not create cluster '%s': %s", sCluster.cstr(), g_sReplicationStartError.cstr() );
+
+	if ( bIfNotExists && CheckClusterExists ( sCluster ) )
+		return true;
 
 	auto tDesc = ClusterDescFromSphinxqlStatement ( sCluster, dNames, dValues, MAKE_E::CREATE );
 	if ( !tDesc )
@@ -2747,6 +3436,14 @@ void ReplicationCluster_t::SetViewNodes ( StrVec_t&& dNodes )
 	m_tViewVersion.ModifyValueAndNotifyAll ( [] ( uint64_t & uViewVersion ) { ++uViewVersion; } );
 }
 
+void ReplicationCluster_t::FillViews ( ClusterStatus_t & tStatus ) const
+{
+	Threads::SccRL_t tNodesRLock ( m_tViewNodesLock );
+	tStatus.m_dView = m_dLastView;
+	tStatus.m_dPrimaryView = m_dPrimaryView;
+}
+
+
 StrVec_t ReplicationCluster_t::GetIndexes() const noexcept
 {
 	StrVec_t dIndexes;
@@ -2761,6 +3458,21 @@ StrVec_t ReplicationCluster_t::GetIndexes() const noexcept
 		}
 	});
 	return dIndexes;
+}
+
+bool CheckJoinId ( const CSphString & sCluster, uint64_t uJoinId )
+{
+	if ( !uJoinId )
+		return true;
+
+	auto pCluster = ClusterByName ( sCluster, nullptr );
+	return !pCluster || pCluster->m_uJoinId==uJoinId || TlsMsg::Err ( "the state transfer belongs to an earlier join" );
+}
+
+uint64_t AwaitedJoinId ( const CSphString & sCluster )
+{
+	auto pCluster = ClusterByName ( sCluster, nullptr );
+	return pCluster && pCluster->m_bAwaitsState ? pCluster->m_uJoinId.load() : 0;
 }
 
 void ReportClusterError ( const CSphString & sCluster, const CSphString & sError, const char * szClient, E_CLUSTER eCmd )
@@ -2919,6 +3631,8 @@ bool ClusterExit ( const CSphString & sCluster, CSphString & sError, CSphString 
 	const CSphString sClusterUser = pCluster->m_sUser;
 	const CSphString sLeavingNode = szIncomingProto();
 
+	// while the tables are still those of the cluster: a JOIN may replace them, as it does plain tables
+	MarkShardTablesLeft ( sCluster, pCluster->GetIndexes(), true );
 	ClusterDetachLocal ( pCluster );
 
 	TLS_MSG_STRING ( sSaveError );
@@ -2946,7 +3660,14 @@ bool ClusterGetState ( const CSphString & sCluster, RemoteNodeClusterState_t & t
 		return false;
 
 	tState.m_eState = pCluster->GetState();
+	// the state stays synced in no primary view. A node which starts a shard cluster anew asks only who runs it
+	if ( IsShardClusterName ( sCluster ) && IsSyncedOrDonor ( tState.m_eState ) && !pCluster->IsPrimary() )
+		tState.m_eState = ClusterState_e::CLOSED;
 	tState.m_sNode = pCluster->GetNodeName();
+	tState.m_tPosition = GetClusterPosition ( *pCluster );
+	tState.m_bAwaitsState = AwaitsState ( *pCluster );
+	if ( pCluster->IsPrimary() )
+		tState.m_iConfID = pCluster->m_iConfID;
 	return true;
 }
 
@@ -2963,8 +3684,8 @@ bool ClusterGetDonorMeta ( const CSphString & sCluster, CSphString & sUser ) EXC
 int64_t ClusterGetRemoteFilesSeqNo ( const CSphString & sCluster ) EXCLUDES ( g_tClustersLock )
 {
 	auto pCluster = ClusterByName ( sCluster );
-	if ( !pCluster || !pCluster->IsPrimary() || pCluster->GetState() != ClusterState_e::SYNCED )
-		return 0;
+	if ( !pCluster || !pCluster->IsPrimary() || !IsSyncedOrDonor ( pCluster->GetState() ) )
+		return FILES_SEQNO_UNKNOWN;
 
 	return pCluster->m_iFilesSeqNo;
 }
@@ -3171,7 +3892,7 @@ static bool SendIndex ( const CSphString & sIndex, ReplicationClusterRefPtr_c pC
 
 			if ( dDesc.GetLength() )
 			{
-				bool bReplicated = ( bMutable ? ReplicateIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc, pServed, *pCluster->m_pSstProgress ) : ReplicateDistIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc ) );
+				bool bReplicated = ( bMutable ? ReplicateIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc, pServed, 0, *pCluster->m_pSstProgress ) : ReplicateDistIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc ) );
 				if ( !bReplicated )
 				{
 					if ( TlsMsg::HasErr() )
@@ -3243,7 +3964,7 @@ static bool ClusterAlterAdd ( const CSphString & sCluster, const VecTraits_T<CSp
 
 	// collect stats for all tables to get correct overall weights
 	pCluster->m_pSstProgress->CollectFilesStats ( dIndexes, 0, dDesc.GetLength() );
-	
+
 	// start pushing updates to the all other nodes
 	SstProgress_i::StartPushUpdates ( pCluster->m_sName, pCluster->m_sUser, dDesc, pCluster->m_pSstProgress );
 
@@ -3265,7 +3986,7 @@ static bool ClusterAlterAdd ( const CSphString & sCluster, const VecTraits_T<CSp
 	RtAccum_t tAcc;
 	ReplicationCommand_t * pAddCmd = tAcc.AddCommand ( ReplCmd_e::CLUSTER_ALTER_ADD, Vec2Str ( dIndexes ), sCluster );
 	pAddCmd->m_bCheckIndex = false;
-	
+
 	bAdded = HandleCmdReplicate ( tAcc );
 	sphLogDebugRpl ( "alter '%s' %s index '%s'", pCluster->m_sName.cstr(), ( bAdded ? "added" : "failed to add" ), Vec2Str ( dIndexes ).cstr() );
 	return bAdded;
@@ -3396,7 +4117,7 @@ bool AddLoadedIndexIntoCluster ( const CSphString & sCluster, const CSphString &
 }
 
 // send local indexes to remote nodes via API
-bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sNode, bool bBypass, const Wsrep::GlobalTid_t & tStateID )
+bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sNode, uint64_t uJoinId, bool bBypass, const Wsrep::GlobalTid_t & tStateID, bool & bOutOfDate )
 {
 	auto dDesc = GetDescAPINodes ( ParseNodesFromString ( sNode ), Resolve_e::SLOW );
 	if ( dDesc.IsEmpty() )
@@ -3418,17 +4139,17 @@ bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sN
 	tSyncedRequest.m_iFilesSeqNo = pCluster->m_iFilesSeqNo;
 	tSyncedRequest.m_dIndexes = dIndexes;
 	tSyncedRequest.m_bIst = bBypass;
+	tSyncedRequest.m_uJoinId = uJoinId;
 
 	if ( bBypass )
-		return SendClusterSynced ( dDesc, tSyncedRequest, pCluster->m_sUser );
+		return SendClusterSynced ( dDesc, tSyncedRequest, pCluster->m_sUser, bOutOfDate );
 
-	// a node that did not attach a bulk_import chunk waits for its own rejoin: its tables lack the chunk, so it must not donate them
-	bool bFilesSeqNoReset = pCluster->WithRlockedIndexes ( [&pCluster] ( const auto & ) { return pCluster->m_bFilesSeqNoReset; } );
-	if ( bFilesSeqNoReset )
+	// a marked node waits for its own rejoin: its tables lack rows of the cluster, so it must not donate them
+	if ( pCluster->LacksRows() )
 	{
 		tSyncedRequest.m_bSendFilesSuccess = false;
-		tSyncedRequest.m_sMsg = "the donor did not attach a bulk_import chunk and leaves the cluster, join again";
-		SendClusterSynced ( dDesc, tSyncedRequest, pCluster->GetUserSnapshot() );
+		tSyncedRequest.m_sMsg = "the donor lacks rows of the cluster, join again from another node";
+		SendClusterSynced ( dDesc, tSyncedRequest, pCluster->GetUserSnapshot(), bOutOfDate );
 		return TlsMsg::Err ( "refused to donate SST to '%s': %s", sNode.cstr(), tSyncedRequest.m_sMsg.cstr() );
 	}
 
@@ -3458,7 +4179,7 @@ bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sN
 
 			pCluster->m_pSstProgress->SetTable ( sIndex );
 
-			bool bReplicated = ( bMutable ? ReplicateIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc, pServed, *pCluster->m_pSstProgress ) : ReplicateDistIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc ) );
+			bool bReplicated = ( bMutable ? ReplicateIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc, pServed, uJoinId, *pCluster->m_pSstProgress ) : ReplicateDistIndexToNodes ( pCluster->m_sName, sIndex, pCluster->m_sUser, dDesc ) );
 			if ( !bReplicated )
 			{
 				sphWarning ( "%s", TlsMsg::szError() );
@@ -3491,7 +4212,7 @@ bool SendClusterIndexes ( ReplicationCluster_t * pCluster, const CSphString & sN
 	// on shutdown a request to the agents never completes
 	if ( sphInterrupted() )
 		return TlsMsg::Err ( "daemon shutdown" );
-	bool bSyncOk = SendClusterSynced ( dDesc, tSyncedRequest, pCluster->m_sUser );
+	bool bSyncOk = SendClusterSynced ( dDesc, tSyncedRequest, pCluster->m_sUser, bOutOfDate );
 	return bSentOk && bSyncOk;
 }
 
@@ -3513,6 +4234,14 @@ bool ClusterSynced ( const ClusterSyncedRequest_t & tCmd, ClusterSyncedReply_t &
 	if ( !pCluster )
 		return false;
 
+	// an answer to an earlier join must not end, mark or feed the present one
+	if ( !CheckJoinId ( tCmd.m_sCluster, tCmd.m_uJoinId ) )
+	{
+		tReply.m_bOutOfDate = true;
+		RefuseClusterSynced ( tCmd, tReply, FromStr ( TlsMsg::MoveToString() ), szClient );
+		return true;
+	}
+
 	// a cluster object replaced by a rejoin has no provider until it starts
 	if ( !pCluster->m_pProvider )
 	{
@@ -3531,10 +4260,13 @@ bool ClusterSynced ( const ClusterSyncedRequest_t & tCmd, ClusterSyncedReply_t &
 
 		// the node missed a command whose replay needs table files: IST can not bring it, rejoin by full SST
 		int64_t iLocalFilesSeqNo = pCluster->m_iFilesSeqNo;
-		if ( iLocalFilesSeqNo!=tCmd.m_iFilesSeqNo )
+		if ( CheckForceSst ( *pCluster, tCmd.m_iFilesSeqNo ) )
 		{
 			CSphString sReason;
-			sReason.SetSprintf ( "files seqno " INT64_FMT " differs from donor files seqno " INT64_FMT " on IST, rejoining by SST", iLocalFilesSeqNo, tCmd.m_iFilesSeqNo );
+			if ( pCluster->m_bLacksRows )
+				sReason = "this node lacks rows of the cluster, rejoining by SST";
+			else
+				sReason.SetSprintf ( "files seqno " INT64_FMT " differs from donor files seqno " INT64_FMT " on IST, rejoining by SST", iLocalFilesSeqNo, tCmd.m_iFilesSeqNo );
 
 			// mark and refuse before the cancel: the receiver ends right after it and checks the mark
 			pCluster->m_bRejoinNeeded.store ( true, std::memory_order_release );
@@ -3568,9 +4300,15 @@ bool ClusterSynced ( const ClusterSyncedRequest_t & tCmd, ClusterSyncedReply_t &
 		tGtid.m_iSeqNo = Wsrep::WRONG_SEQNO;
 		iRes = -ECANCELED;
 		CSphString sReason = TlsMsg::HasErr() ? TlsMsg::szError() : "state transfer refused";
+		// nobody else tries again after a broken transfer; a JOIN CLUSTER which waits reports it itself.
+		// Marked before the cancel: the receiver ends right after it and checks the mark
+		if ( pCluster->GetState()==ClusterState_e::JOINING && !pCluster->m_bStatementWaits )
+			pCluster->m_bRejoinNeeded.store ( true, std::memory_order_release );
 		RefuseClusterSynced ( tCmd, tReply, FromStr ( sReason ), szClient );
 	}
 
+	if ( !iRes )
+		pCluster->m_tmStateAnswered = sphMicroTimer();
 	pCluster->m_pProvider->SstReceived ( tGtid, iRes );
 	if ( !bValid )
 	{
@@ -3581,7 +4319,7 @@ bool ClusterSynced ( const ClusterSyncedRequest_t & tCmd, ClusterSyncedReply_t &
 	return true;
 }
 
-// validate that SphinxQL statement could be run for this cluster:index 
+// validate that SphinxQL statement could be run for this cluster:index
 bool ValidateClusterStatement ( const CSphString & sIndexName, const CSphString & sIndexCluster, const CSphString & sStmtCluster, bool bHTTP )
 {
 	if ( sIndexCluster==sStmtCluster )
@@ -3609,6 +4347,354 @@ std::optional<CSphString> IsPartOfCluster ( const ServedDesc_t * pDesc )
 	return {};
 }
 
+// a change which every member has to see is refused unless the cluster is whole
+bool CheckClusterAllAlive ( const CSphString & sCluster, const char * szRefused, CSphString & sError )
+{
+	auto pCluster = ClusterByName ( sCluster, nullptr );
+	if ( !pCluster || !pCluster->m_pProvider )
+		sError.SetSprintf ( "cluster '%s' is not started", sCluster.cstr() );
+	else if ( !pCluster->IsPrimary() )
+		sError.SetSprintf ( "cluster '%s' is not in primary view (status='%s'): refusing to %s — retry when the cluster is fully synced", sCluster.cstr(), Wsrep::GetViewStatus ( pCluster->m_eStatus ), szRefused );
+	else if ( pCluster->GetState()!=ClusterState_e::SYNCED )
+		sError.SetSprintf ( "cluster '%s' local node is not synced (node_state='%s'): refusing to %s — retry when the cluster is fully synced", sCluster.cstr(), pCluster->szState(), szRefused );
+	else if ( pCluster->m_iSize<pCluster->m_dClusterNodes.GetLength() )
+		sError.SetSprintf ( "cluster '%s' has unreachable members (%d of %d alive): refusing to %s — retry when the cluster is fully synced", sCluster.cstr(), pCluster->m_iSize, pCluster->m_dClusterNodes.GetLength(), szRefused );
+	else
+		return true;
+
+	return false;
+}
+
+std::optional<ClusterStatus_t> ClusterGetStatus ( const CSphString & sCluster )
+{
+	auto pCluster = ClusterByName ( sCluster, nullptr );
+	if ( !pCluster )
+		return std::nullopt;
+
+	ClusterStatus_t tStatus;
+	ClusterState_e eState = pCluster->GetState();
+	tStatus.m_bSynced = pCluster->IsPrimary() && IsSyncedOrDonor ( eState );
+	tStatus.m_bStarting = eState==ClusterState_e::JOINING || pCluster->m_bRejoinDue || pCluster->m_iRejoinAttempts>0;
+	int64_t tmOut = pCluster->m_tmOutOfPrimary;
+	tStatus.m_iOutOfPrimaryUs = tmOut ? sphMicroTimer()-tmOut : 0;
+	tStatus.m_bLacksRows = pCluster->LacksRows();
+	const Wsrep::GlobalTid_t tPosition = pCluster->m_pProvider ? GetClusterPosition ( *pCluster ) : ReadSavedPosition ( *pCluster, tStatus.m_bLastToLeave );
+	tStatus.m_iSeqNo = tPosition.m_iSeqNo;
+	tStatus.m_tUuid = tPosition.m_tUuid;
+	// it has nothing which its donor lacks, so it need not be waited for; unless it has rows of its own to lose
+	tStatus.m_bNoState = AwaitsState ( *pCluster ) && !tStatus.m_bLacksRows;
+	// a node which lacks rows and waits for a SST has erased its position
+	if ( tStatus.m_bLacksRows && !tStatus.m_bSynced && pCluster->m_iSeqNoBeforeErase>=0 )
+		tStatus.m_iSeqNo = pCluster->m_iSeqNoBeforeErase;
+	pCluster->FillViews ( tStatus );
+	return tStatus;
+}
+
+
+bool ClusterHasAllWrites ( const CSphString & sCluster )
+{
+	auto pCluster = ClusterByName ( sCluster, nullptr );
+	return pCluster && pCluster->IsPrimary() && IsSyncedOrDonor ( pCluster->GetState() )
+		&& !pCluster->LacksRows();
+}
+
+
+bool CheckClusterIsHealthy ( const CSphString & sCluster )
+{
+	auto pCluster = ClusterByName ( sCluster );
+	return pCluster && pCluster->IsHealthy();
+}
+
+
+StrVec_t ClusterGetNames() EXCLUDES ( g_tClustersLock )
+{
+	StrVec_t dNames;
+	Threads::SccRL_t tLock ( g_tClustersLock );
+	for ( const auto & tCluster : g_hClusters )
+		dNames.Add ( tCluster.first );
+
+	return dNames;
+}
+
+
+bool IsClusterStarted ( const CSphString & sCluster )
+{
+	auto pCluster = ClusterByName ( sCluster );
+	return pCluster && pCluster->m_pProvider;
+}
+
+
+// A second primary of a cluster which another node runs or starts would split it. A node which has later writes of the
+// cluster is stopped by Galera when it joins one started here, again after each restart, so the cluster has to be started
+// there. A node which does not answer can not be asked
+bool CheckClusterCanStartHere ( const CSphString & sCluster, bool & bNewHistory, bool bJoiningAllowed )
+{
+	bNewHistory = false;
+	auto pCluster = ClusterByName ( sCluster );
+	if ( !pCluster )
+		return false;
+
+	const bool bAwaitsState = AwaitsState ( *pCluster );
+	const Wsrep::GlobalTid_t tHere = GetClusterPosition ( *pCluster );
+	StrVec_t dSilent, dUnknown, dOtherHistory;
+	CSphString sAhead;
+	bool bCompared = false;
+	int64_t iAhead = tHere.m_iSeqNo;
+
+	// one node at a time, as a reply names the node and not the address which was asked
+	ClusterDesc_t tAsk = CopyClusterDesc ( *pCluster );
+	const StrVec_t dNodes = tAsk.m_dClusterNodes; // the list of the cluster may change while a node is asked
+	for ( const CSphString & sNode : dNodes )
+	{
+		if ( sNode==szIncomingProto() )
+			continue;
+
+		tAsk.m_dClusterNodes.Resize ( 0 );
+		tAsk.m_dClusterNodes.Add ( sNode );
+		ClusterNodesStatesVec_t dStates = GetStatesFromRemotes ( tAsk );
+		TlsMsg::ResetErr();
+
+		if ( dStates.IsEmpty() )
+		{
+			dSilent.Add ( sNode );
+			continue;
+		}
+
+		const RemoteNodeClusterState_t & tState = dStates[0];
+		// it waits for the data as well, or for this node: it neither runs the cluster nor has anything to compare
+		if ( tState.m_bAwaitsState )
+			continue;
+		// else it has the data, whether or not it knows its position; a node without the cluster has no name in it
+		if ( bAwaitsState && !tState.m_sNode.IsEmpty() )
+			return TlsMsg::Err ( "cluster '%s': this node waits for the data of the cluster, which node %s has: run the statement there", sCluster.cstr(), sNode.cstr() );
+		if ( IsSyncedOrDonor ( tState.m_eState ) || ( !bJoiningAllowed && tState.m_eState==ClusterState_e::JOINING ) )
+			return TlsMsg::Err ( "cluster '%s' is running or starting on node %s: run the statement there, or join it from this node", sCluster.cstr(), sNode.cstr() );
+
+		// a node which does not have the cluster has no name in it, and no writes of it either
+		if ( tState.m_sNode.IsEmpty() )
+			continue;
+
+		bCompared = true;
+		if ( tState.m_tPosition.m_iSeqNo<0 )
+			dUnknown.Add ( sNode );
+		else if ( tHere.m_iSeqNo>=0 && tState.m_tPosition.m_tUuid!=tHere.m_tUuid )
+			dOtherHistory.Add ( sNode );
+		else if ( tState.m_tPosition.m_iSeqNo>iAhead )
+		{
+			sAhead = sNode;
+			iAhead = tState.m_tPosition.m_iSeqNo;
+		}
+	}
+
+	if ( !sAhead.IsEmpty() && tHere.m_iSeqNo<0 )
+		return TlsMsg::Err ( "cluster '%s': the position of this node is not known, and node %s has one (" INT64_FMT "): start the cluster there", sCluster.cstr(), sAhead.cstr(), iAhead );
+	if ( !sAhead.IsEmpty() )
+		return TlsMsg::Err ( "cluster '%s': node %s has later writes (" INT64_FMT ") than this node (" INT64_FMT "): start the cluster there", sCluster.cstr(), sAhead.cstr(), iAhead, tHere.m_iSeqNo );
+
+	// The copies of a shard cluster are the daemon's, and no option starts just one of them: it is started from the node
+	// the administrator chose, unless that node has less by all which can be compared
+	if ( !IsShardClusterName ( sCluster ) )
+	{
+		// with nobody to compare with, the position of this node does not matter
+		if ( tHere.m_iSeqNo<0 && bCompared )
+			dUnknown.Add ( szIncomingProto() );
+		if ( !dUnknown.IsEmpty() )
+			return TlsMsg::Err ( "cluster '%s': can not tell which node has the latest writes, as the position of %s is not known. Start the node which was stopped last with --new-cluster-force", sCluster.cstr(), Vec2Str ( dUnknown ).cstr() );
+
+		if ( !dOtherHistory.IsEmpty() )
+			return TlsMsg::Err ( "cluster '%s': %s has another history of the cluster, whose writes can not be compared with those of this node and would be lost here. Start the node whose data is wanted with --new-cluster-force", sCluster.cstr(), Vec2Str ( dOtherHistory ).cstr() );
+	}
+
+	for ( const auto & sNode : dUnknown )
+		dSilent.Add ( sNode );
+	for ( const auto & sNode : dOtherHistory )
+		dSilent.Add ( sNode );
+
+	// Nothing else could start the cluster from what is left of it when nobody who answers has the data
+	if ( bAwaitsState && dNodes.GetLength()>1 )
+		sphWarning ( "cluster '%s': this node was still waiting for the data of the cluster: its copy may lack writes, and may be incomplete", sCluster.cstr() );
+
+	bNewHistory = !dSilent.IsEmpty();
+	if ( bNewHistory )
+		sphWarning ( "cluster '%s' is started from this node with a new history, as it can not be compared with %s: the writes which only such a node has are dropped when it takes the data of the cluster. To keep them, start the cluster from that node instead", sCluster.cstr(), Vec2Str ( dSilent ).cstr() );
+
+	return true;
+}
+
+
+// A second primary of a cluster would split it. So none is started while another member has the cluster primary, and a
+// member which does not answer must be one which could not form a primary without this node
+static bool CheckNoOtherPrimary ( const ReplicationCluster_t & tCluster, const ClusterStatus_t & tBefore )
+{
+	// the members which vanished from the last primary view of this node have no majority when they are half or less
+	StrVec_t dVanished;
+	for ( const CSphString & sMember : tBefore.m_dPrimaryView )
+		if ( !tBefore.m_dView.Contains ( sMember ) )
+			dVanished.Add ( sMember );
+	bool bMinority = !tBefore.m_dPrimaryView.IsEmpty() && 2*dVanished.GetLength()<=tBefore.m_dPrimaryView.GetLength();
+
+	// one member at a time, as a reply names the node and not the address which was asked
+	ClusterDesc_t tAsk = CopyClusterDesc ( tCluster );
+	const StrVec_t dMembers = tAsk.m_dClusterNodes; // the list of the cluster may change while a member is asked
+	for ( const CSphString & sNode : dMembers )
+	{
+		if ( sNode==szIncomingProto() )
+			continue;
+
+		tAsk.m_dClusterNodes.Resize ( 0 );
+		tAsk.m_dClusterNodes.Add ( sNode );
+		ClusterNodesStatesVec_t dStates = GetStatesFromRemotes ( tAsk );
+		TlsMsg::ResetErr();
+
+		if ( dStates.IsEmpty() )
+		{
+			if ( !bMinority || !dVanished.Contains ( sNode ) )
+				return TlsMsg::Err ( "cluster '%s' is closed and not started: node %s does not answer and may run it", tCluster.m_sName.cstr(), sNode.cstr() );
+		} else if ( IsSyncedOrDonor ( dStates[0].m_eState ) )
+			return TlsMsg::Err ( "cluster '%s' is closed and not started: node %s runs it", tCluster.m_sName.cstr(), sNode.cstr() );
+	}
+	return true;
+}
+
+
+// The provider refuses pc.bootstrap, or accepts it to no effect, while it is held in a change of the view which never
+// ends. Closes the cluster on this node and starts it anew from here, as one which did not start. The saved position must
+// not be older than the one the running provider had, else the cluster stays closed: a start from it would lose writes
+static bool RestartClusterProvider ( const CSphString & sCluster, bool bAskedNewHistory ) EXCLUDES ( g_tClustersLock )
+{
+	bool bNewHistory = false;
+	{
+		Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
+		TlsMsg::ResetErr();
+
+		ReplicationClusterRefPtr_c pOld = ClusterByName ( sCluster );
+		if ( !pOld || !pOld->m_pProvider || pOld->IsExiting() )
+			return TlsMsg::Err ( "cluster '%s' was changed meanwhile, retry later", sCluster.cstr() );
+
+		// the view change which refused pc.bootstrap may have ended meanwhile
+		if ( pOld->IsPrimary() && IsSyncedOrDonor ( pOld->GetState() ) )
+			return true;
+
+		// before the provider is closed: a refusal changes nothing
+		if ( !CheckClusterCanStartHere ( sCluster, bNewHistory, true ) )
+			return false;
+
+		// a node which waited for the data has no position to compare: the statement allows it only when nobody has the data
+		const bool bAwaitedState = AwaitsState ( *pOld );
+		ClusterStatus_t tBefore;
+		pOld->FillViews ( tBefore );
+		int64_t iSeqNo = GetLastCommitted ( *pOld->m_pProvider );
+		const Wsrep::UUID_t tUuid = GetStateUuid ( *pOld->m_pProvider );
+		pOld->DisconnectAndDeleteProvider();
+		pOld->m_bWorkerActive.Wait ( [] ( bool bWorking ) { return !bWorking; } );
+
+		// the new object has no provider: a closed cluster, which is what a crash from here on leaves too
+		ClusterDesc_t tDesc = CopyClusterDesc ( *pOld );
+		ReplicationClusterRefPtr_c pNew;
+		if ( ReplaceClusterObject ( std::move ( pOld ), std::move ( tDesc ), 0, pNew )!=Rejoin_e::DONE )
+			return TlsMsg::HasErr() ? false : TlsMsg::Err ( "cluster '%s' was removed meanwhile", sCluster.cstr() );
+		pNew->SetState ( ClusterState_e::CLOSED );
+		// the end of the receiver which was just closed may have asked for a rejoin, which would undo the start
+		pNew->m_bRejoinDue = false;
+		// the position of the object, which a clean stop keeps
+		RplBinlog()->OnClusterLoad ( *pNew );
+
+		// what the start is going to use. A provider which never got a state from the others may have no position of its own
+		bool bLastToLeave = false;
+		const Wsrep::GlobalTid_t tSaved = ReadSavedPosition ( *pNew, bLastToLeave );
+		if ( !bAwaitedState && ( tSaved.m_iSeqNo<0 || tSaved.m_iSeqNo<iSeqNo ) )
+			return TlsMsg::Err ( "cluster '%s' is closed and not started: its provider was at write " INT64_FMT ", the saved position is " INT64_FMT, sCluster.cstr(), iSeqNo, tSaved.m_iSeqNo );
+		if ( !bAwaitedState && tUuid!=Wsrep::UUID_t {} && tUuid!=tSaved.m_tUuid )
+			return TlsMsg::Err ( "cluster '%s' is closed and not started: the saved position is of another history than the one of its provider", sCluster.cstr() );
+		sphInfo ( "cluster '%s': starting it anew from write " INT64_FMT ", its provider was at " INT64_FMT, sCluster.cstr(), tSaved.m_iSeqNo, iSeqNo );
+
+		// a new history was asked for as members did not answer: they are taken to be gone, as for a cluster which did not
+		// start. A member which answers and runs the cluster was refused above
+		if ( !bAskedNewHistory && !CheckNoOtherPrimary ( *pNew, tBefore ) )
+			return false;
+	}
+	// by its own finding a shard cluster keeps its history: who may restart it, and whose copies stay current, is
+	// recorded by its tables. A new one asked for by the statement is for a node which may lack writes of it
+	if ( !StartClusterAsPrimary ( sCluster, bAskedNewHistory || ( bNewHistory && !IsShardClusterName ( sCluster ) ) ) )
+		return false;
+
+	// Galera may still count the other members to the primary component of the provider which was closed here, and such a
+	// member joins no other. The leader makes a member of a shard cluster which stays out join again
+	if ( !IsShardClusterName ( sCluster ) )
+		sphWarning ( "cluster '%s': restart a node which stays non-primary, it may not join by itself", sCluster.cstr() );
+	return true;
+}
+
+
+// how long a primary view is waited for after the provider was told to make one from this node
+static constexpr int64_t BOOTSTRAP_WAIT_MS = 10000;
+static constexpr int BOOTSTRAP_CHECK_MS = 100;
+
+static bool WaitBootstrapped ( const CSphString & sCluster )
+{
+	const int64_t tmEnd = sphMicroTimer() + BOOTSTRAP_WAIT_MS*1000;
+	while ( true )
+	{
+		{
+			auto pCluster = ClusterByName ( sCluster, nullptr );
+			if ( !pCluster )
+				return false;
+			if ( pCluster->IsPrimary() && IsSyncedOrDonor ( pCluster->GetState() ) )
+				return true;
+		}
+		if ( sphInterrupted() || sphMicroTimer()>tmEnd )
+			return false;
+		Threads::Coro::SleepMsec ( BOOTSTRAP_CHECK_MS );
+	}
+}
+
+
+bool ClusterBootstrap ( const CSphString & sCluster, bool bNewHistory )
+{
+	bool bStarted = false;
+	bool bAccepted = false;
+	{
+		auto pCluster = ClusterByName ( sCluster );
+		if ( !pCluster )
+			return false;
+		bStarted = pCluster->m_pProvider!=nullptr;
+		if ( bStarted )
+			sphInfo ( "cluster '%s' has no majority, restarting it from this node", sCluster.cstr() );
+		// pc.bootstrap keeps the history: for a new one the provider has to be started anew
+		if ( bStarted && !bNewHistory )
+		{
+			// only for now: an option which is saved would make each start of the daemon bootstrap the cluster
+			bAccepted = pCluster->m_pProvider->OptionsSet ( "pc.bootstrap", "1" );
+			// the data of this node is the data of the cluster from now on: a rejoin which was due would replace it
+			if ( bAccepted )
+				pCluster->m_bRejoinDue = false;
+			else
+				sphWarning ( "cluster '%s': pc.bootstrap refused (%s), closing the cluster and starting it anew from this node", sCluster.cstr(), TlsMsg::szError() );
+		}
+	}
+	if ( !bStarted )
+		return StartClusterAsPrimary ( sCluster, bNewHistory );
+
+	// accepted is not done: with a member whose state is not complete, the change of the view ends with no primary view
+	if ( bAccepted )
+	{
+		if ( WaitBootstrapped ( sCluster ) )
+			return true;
+		if ( sphInterrupted() )
+			return TlsMsg::Err ( "daemon shutdown" );
+		sphWarning ( "cluster '%s': no primary view after pc.bootstrap, closing the cluster and starting it anew from this node", sCluster.cstr() );
+	}
+	return RestartClusterProvider ( sCluster, bNewHistory );
+}
+
+
+// API addresses of the nodes which are in the cluster now
+StrVec_t ClusterGetViewApiNodes ( const CSphString & sCluster )
+{
+	auto pCluster = ClusterByName ( sCluster, nullptr );
+	return pCluster ? pCluster->FilterViewNodesByProto ( Proto_e::SPHINX, false ) : StrVec_t();
+}
+
 // return set of nodes for given cluster (both, clusternodes and viewnodes)
 StrVec_t ClusterGetAllNodes ( const CSphString & sCluster ) EXCLUDES ( g_tClustersLock )
 {
@@ -3621,6 +4707,12 @@ StrVec_t ClusterGetAllNodes ( const CSphString & sCluster ) EXCLUDES ( g_tCluste
 	sph::StringSet hNodes;
 	for_each ( pCluster->GetViewNodes(), [&hNodes] ( const auto& sNode ) { hNodes.Add ( sNode ); } );
 	for_each ( pCluster->m_dClusterNodes, [&hNodes] ( const auto& sNode ) { hNodes.Add ( sNode ); } );
+	// a start may take another port, and a node which had no view since then knows old ones only, never its own of now:
+	// without it the node which asks may not find this one. By the port: two nodes which start at once ask each other
+	// before either has a provider, and Galera keeps trying an address
+	const int iPort = pCluster->m_iListenPort;
+	if ( iPort>0 )
+		hNodes.Add ( SphSprintf ( "%s:%d:replication", szIncomingIP(), iPort ) );
 	StrVec_t dNodes;
 	for_each ( hNodes, [&dNodes] ( const auto& tNode ) { dNodes.Add ( tNode.first ); } );
 	return dNodes;
@@ -3723,26 +4815,27 @@ static bool HasViewNode ( ReplicationCluster_t * pCluster, const CSphString & sN
 	return dViewNodes.any_of ( [&sNode] ( const auto & sViewNode ) { return sViewNode==sNode; } );
 }
 
-static bool WaitUntilNodeLeavesView ( ReplicationCluster_t * pCluster, const CSphString & sNode, int64_t iWaitTimeoutMs )
+// false with TlsMsg
+static bool WaitUntilNodeLeavesView ( const CSphString & sCluster, uint64_t uObject, const CSphString & sNode, int64_t iWaitTimeoutMs ) EXCLUDES ( g_tClustersLock )
 {
-	assert ( pCluster );
 	assert ( iWaitTimeoutMs>0 );
 
-	int64_t tmDeadline = sphMicroTimer() + iWaitTimeoutMs * 1000;
+	const int64_t tmDeadline = sphMicroTimer() + iWaitTimeoutMs * 1000;
 	while ( true )
 	{
-		uint64_t uViewVersion = pCluster->GetViewVersion();
-		if ( !HasViewNode ( pCluster, sNode ) )
+		auto pCluster = SameCluster ( sCluster, uObject );
+		if ( !pCluster )
+			return false;
+
+		const uint64_t uViewVersion = pCluster->GetViewVersion();
+		if ( !HasViewNode ( pCluster.Ptr(), sNode ) )
 			return true;
 
 		if ( sphMicroTimer()>=tmDeadline )
-			break;
+			return TlsMsg::Err ( "cluster '%s', timeout waiting for node '%s' to leave local view", sCluster.cstr(), sNode.cstr() );
 
-		if ( !pCluster->WaitViewChangeUntil ( uViewVersion, tmDeadline ) )
-			break;
+		pCluster->WaitViewChangeUntil ( uViewVersion, Min ( tmDeadline, sphMicroTimer() + CLUSTER_WAIT_SLICE_MS*1000 ) );
 	}
-
-	return !HasViewNode ( pCluster, sNode );
 }
 
 // callback at remote node for CLUSTER_UPDATE_NODES to update nodes list at cluster from actual nodes list
@@ -3775,8 +4868,10 @@ bool ClusterExitUpdateNodes ( const CSphString & sCluster, const CSphString & sL
 	if ( !pCluster || !pCluster->IsHealthy() )
 		return false;
 
-	if ( !WaitUntilNodeLeavesView ( pCluster.Ptr(), sLeavingNode, iWaitTimeoutMs ) )
-		return TlsMsg::Err ( "cluster '%s', timeout waiting for node '%s' to leave local view", sCluster.cstr(), sLeavingNode.cstr() );
+	const uint64_t uObject = pCluster->m_uObject;
+	pCluster = nullptr;
+	if ( !WaitUntilNodeLeavesView ( sCluster, uObject, sLeavingNode, iWaitTimeoutMs ) )
+		return false;
 
 	Threads::ScopedCoroMutex_t tClusterLock { g_tClusterOpsLock };
 
@@ -3795,7 +4890,9 @@ bool ClusterExitUpdateNodes ( const CSphString & sCluster, const CSphString & sL
 void ReplicationCluster_t::OnSeqnoCommited ( const ReplicatedCommand_t & tCmd, int64_t iSeqNo )
 {
 	m_tGtid.m_iSeqNo = iSeqNo;
-	RplBinlog()->ClusterTnx ( *this );
+	// the saved position stays before the missing write, also when the mark itself could not be saved
+	if ( !LacksRows() )
+		RplBinlog()->ClusterTnx ( *this );
 }
 
 CSphRefcountedPtr<SstProgress_i> GetClusterProgress ( const CSphString & sCluster )
@@ -3821,9 +4918,17 @@ CSphString GetFirstClusterName()
 
 	return sCluster;
 }
-	
+
 void ForceSst ( ReplicationCluster_t & tCluster )
 {
+	// a node which lacks rows still reports how far it was, and the erase loses that
+	if ( tCluster.m_bLacksRows )
+	{
+		RplBinlog()->OnClusterLoad ( tCluster );
+		bool bLastToLeave = false;
+		tCluster.m_iSeqNoBeforeErase = Max ( tCluster.m_iSeqNoBeforeErase.load(), ReadSavedPosition ( tCluster, bLastToLeave ).m_iSeqNo );
+	}
+
 	auto sClusterPath = GetDatadirPath ( tCluster.m_sPath );
 	CleanClusterFiles ( sClusterPath );
 	RplBinlog()->InvalidateCluster ( tCluster.m_sName );
@@ -3833,5 +4938,8 @@ void ForceSst ( ReplicationCluster_t & tCluster )
 
 bool CheckForceSst ( const ReplicationCluster_t & tCluster, int64_t iRemoteFilesSeqNo )
 {
-	return iRemoteFilesSeqNo!=tCluster.m_iFilesSeqNo;
+	// with nobody who knows, the node keeps its state: erased, it could not restart the cluster nor tell how far it was.
+	// One which lacks rows is erased anyway: when its position equals the one of the others, Galera asks for no state
+	// transfer, and no later check sees what it lacks
+	return tCluster.m_bLacksRows || ( iRemoteFilesSeqNo!=FILES_SEQNO_UNKNOWN && iRemoteFilesSeqNo!=tCluster.m_iFilesSeqNo );
 }

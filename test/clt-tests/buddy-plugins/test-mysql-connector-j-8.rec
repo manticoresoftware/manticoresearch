@@ -1,7 +1,7 @@
 ––– comment –––
 MySQL Connector/J 8.0.30 must complete its connection initialization when Buddy
 handles the driver's system-variable query, then execute a basic query.
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 apt-get update -qq && apt-get install -y -qq openjdk-17-jdk-headless > /dev/null; echo $?
 ––– output –––

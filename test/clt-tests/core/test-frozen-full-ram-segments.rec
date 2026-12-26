@@ -1,0 +1,43 @@
+––– comment –––
+A frozen table saves nothing, so inserts wait once its RAM segments are at the limit. The wait ends on UNFREEZE and when the daemon stops
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE f (id bigint, s text) rt_mem_limit='128k'" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "FREEZE f" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+ROWS=$(printf "('one two three four five six seven %s')," $(seq 200)); for i in $(seq 200); do timeout 5 mysql -h0 -P9306 -e "INSERT INTO f (s) VALUES ${ROWS%,}" >/dev/null 2>&1 || break; done; [ $i -lt 200 ] && echo blocked
+––– output –––
+blocked
+––– input –––
+rm -f /tmp/ins; (mysql -h0 -P9306 -e "INSERT INTO f (s) VALUES ('last')" >/dev/null 2>&1; echo $? > /tmp/ins) > /dev/null 2>&1 & sleep 3; test -e /tmp/ins || echo waiting
+––– output –––
+waiting
+––– input –––
+mysql -h0 -P9306 -e "UNFREEZE f" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+for i in $(seq 100); do [ -e /tmp/ins ] && break; sleep 0.1; done; cat /tmp/ins
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "FREEZE f" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+ROWS=$(printf "('one two three four five six seven %s')," $(seq 200)); for i in $(seq 200); do timeout 5 mysql -h0 -P9306 -e "INSERT INTO f (s) VALUES ${ROWS%,}" >/dev/null 2>&1 || break; done; [ $i -lt 200 ] && echo blocked
+––– output –––
+blocked
+––– input –––
+rm -f /tmp/ins; (mysql -h0 -P9306 -e "INSERT INTO f (s) VALUES ('last')" >/dev/null 2>&1; echo $? > /tmp/ins) > /dev/null 2>&1 & sleep 3; test -e /tmp/ins || echo waiting
+––– output –––
+waiting
+––– input –––
+timeout 20 searchd --stopwait >/dev/null; echo $?
+––– output –––
+2

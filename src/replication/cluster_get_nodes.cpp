@@ -136,6 +136,11 @@ void operator<< ( ISphOutputBuffer & tOut, const ClusterNodesStatesReply_t & tRe
 	tOut.SendByte ( (BYTE)tReq.m_tState.m_eState );
 	tOut.SendString ( tReq.m_tState.m_sNode.cstr() );
 	tOut.SendString ( tReq.m_tState.m_sHash.cstr() );
+	const Wsrep::GlobalTid_t & tPosition = tReq.m_tState.m_tPosition;
+	tOut.SendBytes ( tPosition.m_tUuid.data(), (int)tPosition.m_tUuid.size() );
+	tOut.SendUint64 ( tPosition.m_iSeqNo );
+	tOut.SendUint64 ( tReq.m_tState.m_iConfID );
+	tOut.SendByte ( tReq.m_tState.m_bAwaitsState );
 }
 
 void operator>> ( InputBuffer_c & tIn, ClusterNodesStatesReply_t & tReq )
@@ -146,6 +151,10 @@ void operator>> ( InputBuffer_c & tIn, ClusterNodesStatesReply_t & tReq )
 	tState.m_eState = (ClusterState_e)tIn.GetByte();
 	tState.m_sNode = tIn.GetString();
 	tState.m_sHash = tIn.GetString();
+	tIn.GetBytes ( tState.m_tPosition.m_tUuid.data(), (int)tState.m_tPosition.m_tUuid.size() );
+	tState.m_tPosition.m_iSeqNo = tIn.GetUint64();
+	tState.m_iConfID = (int64_t)tIn.GetUint64();
+	tState.m_bAwaitsState = !!tIn.GetByte();
 }
 
 static bool SendClusterNodesStates ( const CSphString & sCluster, const CSphString & sUser, const VecTraits_T<CSphString> & dNodes, ClusterNodesStatesVec_t & dStates )
@@ -265,7 +274,7 @@ bool CheckRemotesVersions ( const ClusterDesc_t & tDesc, CSphString & sUser, int
 		return true;
 
 	if ( pFilesSeqNo )
-		*pFilesSeqNo = 0;
+		*pFilesSeqNo = FILES_SEQNO_UNKNOWN;
 
 	ClusterNodeVerId_c tReply;
 	PerformRemoteTasksWrap ( dAgents, tReply, tReply, false );
@@ -303,7 +312,7 @@ bool CheckRemotesVersions ( const ClusterDesc_t & tDesc, CSphString & sUser, int
 		}
 
 		if ( pFilesSeqNo )
-			*pFilesSeqNo = tVer.m_iFilesSeqNo;
+			*pFilesSeqNo = Max ( *pFilesSeqNo, tVer.m_iFilesSeqNo ); // a node which does not know must not hide one which does
 	}
 
 	if ( !iSuccess )

@@ -14,6 +14,7 @@
 
 #include "sphinxstd.h"
 #include "sphinxint.h"
+#include "memio.h"
 #include "fileutils.h"
 #include "dict/stem/sphinxstem.h"
 #include "icu.h"
@@ -1499,6 +1500,19 @@ struct ExtFiles_t
 	CSphString	m_sListVals;			// values set from _list option
 };
 
+CSphString GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile )
+{
+	CSphString sDstFile;
+	do
+	{
+		sDstFile.SetSprintf ( "%s/%s_chunk%d_%d.txt", sDestPath.cstr(), sKeyName, iSuffix, iFile );
+		iFile++;
+
+	} while ( sphIsReadable ( sDstFile.cstr() ) );
+
+	return sDstFile;
+}
+
 class IndexSettingsContainer_c : public IndexSettingsContainer_i
 {
 public:
@@ -1516,6 +1530,8 @@ public:
 	bool			CheckPaths() override;
 	bool			CopyExternalFiles ( const CSphString & sIndexPath, int iSuffix ) override;
 	void			ResetCleanup() override;
+	void			Save ( MemoryWriter_c & tOut ) const override;
+	void			Load ( MemoryReader_c & tIn ) override;
 
 	const CSphConfigSection &	AsCfg() const override;
 	const CSphString &			GetError() const override { return m_sError; }
@@ -1530,6 +1546,10 @@ private:
 	ExtFiles_t		m_tJiebaDict;
 	StrVec_t		m_dCleanupFiles;
 
+	// in the order in which they are saved
+	static constexpr ExtFiles_t IndexSettingsContainer_c::* SAVED_EXT_FILES[EXT_FILE_SETS] = { &IndexSettingsContainer_c::m_tStopword,
+		&IndexSettingsContainer_c::m_tException, &IndexSettingsContainer_c::m_tWordform, &IndexSettingsContainer_c::m_tHitless, &IndexSettingsContainer_c::m_tJiebaDict };
+
 	CSphString		m_sError;
 	AttrEngine_e	m_eEngine = AttrEngine_e::DEFAULT;
 
@@ -1542,7 +1562,6 @@ private:
 	StrVec_t 		GetFiles();
 	bool			CopyExternalFiles ( const ExtFiles_t & tExt, const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile );
 	bool			CopyExternalFile ( const CSphString & sSrcFile, const CSphString & sDestPath, const char * sKeyName, int iSuffix, StringBuilder_c & sFilesOpt, int & iFile );
-	CSphString		GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile );
 	bool			CopyListFiles ( const ExtFiles_t & tExt, const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile, StringBuilder_c & sFilesOpt );
 };
 
@@ -1993,6 +2012,55 @@ bool IndexSettingsContainer_c::Populate ( const CreateTableSettings_t & tCreateT
 }
 
 
+static void SaveExtFiles ( const ExtFiles_t & tFiles, MemoryWriter_c & tOut )
+{
+	SaveArray ( tFiles.m_dFiles, tOut );
+	tOut.PutByte ( tFiles.m_bFilesSet );
+	tOut.PutByte ( tFiles.m_bExtCopy );
+	tOut.PutString ( tFiles.m_sListVals );
+}
+
+static void LoadExtFiles ( ExtFiles_t & tFiles, MemoryReader_c & tIn )
+{
+	GetArray ( tFiles.m_dFiles, tIn );
+	tFiles.m_bFilesSet = !!tIn.GetVal<BYTE>();
+	tFiles.m_bExtCopy = !!tIn.GetVal<BYTE>();
+	tFiles.m_sListVals = tIn.GetString();
+}
+
+void IndexSettingsContainer_c::Save ( MemoryWriter_c & tOut ) const
+{
+	// the tags keep the order in which the values were added, which is the order of the columns
+	CSphVector<std::pair<const CSphString *, const CSphVariant *>> dValues;
+	for ( const auto & tIt : m_hCfg )
+		for ( const CSphVariant * pValue = &tIt.second; pValue; pValue = pValue->m_pNext )
+			dValues.Add ( { &tIt.first, pValue } );
+
+	dValues.Sort ( Lesser ( [] ( const auto & a, const auto & b ) { return a.second->m_iTag<b.second->m_iTag; } ) );
+
+	StrVec_t dEntries;
+	for ( const auto & [pName, pValue] : dValues )
+	{
+		dEntries.Add ( *pName );
+		dEntries.Add ( pValue->strval() );
+	}
+
+	SaveArray ( dEntries, tOut );
+	for ( auto pFiles : SAVED_EXT_FILES )
+		SaveExtFiles ( this->*pFiles, tOut );
+}
+
+void IndexSettingsContainer_c::Load ( MemoryReader_c & tIn )
+{
+	StrVec_t dEntries;
+	GetArray ( dEntries, tIn );
+	for ( int i=0; i+1<dEntries.GetLength(); i+=2 )
+		Add ( dEntries[i], dEntries[i+1] );
+
+	for ( auto pFiles : SAVED_EXT_FILES )
+		LoadExtFiles ( this->*pFiles, tIn );
+}
+
 bool IndexSettingsContainer_c::Add ( const char * szName, const CSphString & sValue )
 {
 	// same behavior as an ordinary config parser
@@ -2166,19 +2234,6 @@ bool IndexSettingsContainer_c::CopyExternalFiles ( const CSphString & sIndexPath
 	}
 
 	return true;
-}
-
-CSphString IndexSettingsContainer_c::GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile )
-{
-	CSphString sDstFile;
-	do
-	{
-		sDstFile.SetSprintf ( "%s/%s_chunk%d_%d.txt", sDestPath.cstr(), sKeyName, iSuffix, iFile );
-		iFile++;
-
-	} while ( sphIsReadable ( sDstFile.cstr() ) );
-
-	return sDstFile;
 }
 
 bool IndexSettingsContainer_c::CopyExternalFile ( const CSphString & sSrcFile, const CSphString & sDestPath, const char * sKeyName, int iSuffix, StringBuilder_c & sFilesOpt, int & iFile )

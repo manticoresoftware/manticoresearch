@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+<name>user statements while the authorization is disabled</name>
+
+<requires>
+<force-rt/>
+<http/>
+</requires>
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path path="data0"/>
+}
+</config>
+
+<queries>
+<sphinxql>CREATE TABLE t ( title text )</sphinxql>
+<sphinxql>CREATE USER 'nobody' IDENTIFIED BY 'longpassword1'</sphinxql>
+<sphinxql>GRANT read ON t TO 'nobody'</sphinxql>
+<sphinxql>GRANT read ON t TO 'nobody' WITH BUDGET '{}'</sphinxql>
+<sphinxql>REVOKE read ON t FROM 'nobody'</sphinxql>
+<sphinxql>DROP USER 'nobody'</sphinxql>
+<sphinxql>DROP USER IF EXISTS 'nobody'</sphinxql>
+<sphinxql>SET PASSWORD 'longpassword1' FOR 'nobody'</sphinxql>
+<sphinxql>TOKEN 'nobody'</sphinxql>
+<sphinxql>SHOW USERS</sphinxql>
+<sphinxql>SHOW PERMISSIONS</sphinxql>
+<sphinxql>RELOAD AUTH</sphinxql>
+<sphinxql>SELECT * FROM system.auth_users</sphinxql>
+<sphinxql>DROP TABLE t</sphinxql>
+</queries>
+
+</test>

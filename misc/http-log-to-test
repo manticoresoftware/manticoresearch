@@ -31,7 +31,7 @@ function parseLogFile(string $filename): array {
 		if (preg_match('/^\[.*\] \[Request-ID: (\d+)\] - (Incoming HTTP Request|Outgoing HTTP Response):/', $line, $matches)) {
 			// Start new entry if it's a request
 			if (strpos($line, 'Incoming HTTP Request') !== false) {
-				if ($currentEntry && shouldIncludeEntry($currentEntry)) {
+				if ($currentEntry) {
 					$result[] = $currentEntry;
 				}
 				$currentEntry = [
@@ -68,7 +68,7 @@ function parseLogFile(string $filename): array {
 	}
 
 	// Process last entry from the list
-	if ($currentEntry && shouldIncludeEntry($currentEntry)) {
+	if ($currentEntry) {
 		$result[] = $currentEntry;
 	}
 
@@ -155,16 +155,6 @@ function mergeEntry(array $entry, array $newEntry): array {
 		}
 	}
 	return $entry;
-}
-
-/**
- * Check if the current entry should be included in the output
- * We are excluding all requests from Buddy that are still logged into the file
- * @param array $entry
- * @return bool
- */
-function shouldIncludeEntry(array $entry): bool {
-	return !str_starts_with($entry['request']['header:User-Agent'], 'Manticore Buddy');
 }
 
 function extractTimestamp($line) {

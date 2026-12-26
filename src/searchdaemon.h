@@ -158,7 +158,7 @@ enum SearchdCommandV_e : WORD
 	VER_COMMAND_PING		= 0x100,
 	VER_COMMAND_UVAR		= 0x100,
 	VER_COMMAND_CALLPQ		= 0x100,
-	VER_COMMAND_CLUSTER		= 0x111,
+	VER_COMMAND_CLUSTER		= 0x112,
 	VER_COMMAND_GETFIELD	= 0x100,
 	VER_COMMAND_SUGGEST		= 0x102,
 	VER_COMMAND_SHARD_WRITE	= 0x101,
@@ -656,6 +656,7 @@ struct ServedDesc_t : public ISphRefcountedMT
 	StrVec_t	m_dKilllistTargets;
 
 	CSphString	m_sCluster;
+	int64_t		m_iShardLayoutVersion = 0;	///< for a shard table, the layout version it was made for
 	MutableIndexSettings_c m_tSettings { MutableIndexSettings_c::GetDefaults() };
 
 	ServedDesc_t() = default;
@@ -665,6 +666,7 @@ struct ServedDesc_t : public ISphRefcountedMT
 		, m_sGlobalIDFPath { rhs.m_sGlobalIDFPath }
 		, m_dKilllistTargets { rhs.m_dKilllistTargets }
 		, m_sCluster { rhs.m_sCluster }
+		, m_iShardLayoutVersion { rhs.m_iShardLayoutVersion }
 		, m_tSettings { rhs.m_tSettings }
 	{}
 
@@ -675,6 +677,7 @@ struct ServedDesc_t : public ISphRefcountedMT
 		::Swap ( m_sGlobalIDFPath, rhs.m_sGlobalIDFPath );
 		::Swap ( m_dKilllistTargets, rhs.m_dKilllistTargets );
 		::Swap ( m_sCluster, rhs.m_sCluster );
+		::Swap ( m_iShardLayoutVersion, rhs.m_iShardLayoutVersion );
 		::Swap ( m_tSettings, rhs.m_tSettings );
 	}
 
@@ -803,6 +806,8 @@ public:
 	~ServedIndexWriteReservation_c();
 
 	[[nodiscard]] bool TryAcquire ( const cServedIndexRefPtr_c& pServed );
+	// refuses new writes at once and waits for the running ones to finish
+	[[nodiscard]] bool AcquireAfterWrites ( const cServedIndexRefPtr_c& pServed, int64_t tmTimeoutUs );
 	void Reset() noexcept;
 	[[nodiscard]] bool IsActive() const noexcept;
 	[[nodiscard]] bool Matches ( const cServedIndexRefPtr_c& pServed ) const noexcept;
@@ -963,7 +968,8 @@ public:
 	void SetAddOrReplaceHook ( AddOrReplaceHookFn pHook ) { m_pHook = std::move ( pHook ); }
 	bool Add ( RefCountedRefPtr_t pEntry, const CSphString & sKey );
 	void AddOrReplace ( RefCountedRefPtr_t pValue, const CSphString & sKey );
-	bool Replace ( RefCountedRefPtr_t pValue, const CSphString & sKey );
+	// with pExpected only the entry which is still that object is replaced
+	bool Replace ( RefCountedRefPtr_t pValue, const CSphString & sKey, const ISphRefcountedMT * pExpected=nullptr );
 	void Delete ( const CSphString &sKey );
 	void ReleaseAndClear ();
 	void Hook ( const CSphString & sName ) { if ( m_pHook ) m_pHook ( sName ); }
@@ -1086,7 +1092,7 @@ void ReadOnlyHash_T<T>::AddOrReplace ( RefCountedRefPtr_t pValue, const CSphStri
 }
 
 template<typename T>
-bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& sKey )
+bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& sKey, const ISphRefcountedMT * pExpected )
 {
 	if ( !Contains ( sKey ) ) // short circuit check, will also check in clone later.
 		return false;
@@ -1095,7 +1101,7 @@ bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& s
 	do {
 		tChanger.CopyOwnerHash();
 		auto* pEntry = ( *tChanger.m_pNewHash ) ( sKey );
-		if ( !pEntry )
+		if ( !pEntry || ( pExpected && pEntry->Ptr()!=pExpected ) )
 		{
 			tChanger.ResetChanges();
 			return false;
@@ -1135,7 +1141,22 @@ inline cServedIndexRefPtr_c GetServed ( const CSphString &sName )
 	return g_pLocalIndexes->Get ( sName );
 }
 
+// ask after taking the lock of pServed: RENAME or DROP may have removed the table while the statement waited for it
+// The index is compared, as ALTER CLUSTER serves the same one in a new object
+inline bool IsStillServed ( const CSphString &sName, const cServedIndexRefPtr_c &pServed )
+{
+	auto pCurrent = GetServed ( sName );
+	return pCurrent && pCurrent->m_pIndex.Ptr()==pServed->m_pIndex.Ptr();
+}
+
 void CanonicalizeIndexName ( CSphString & sName ) noexcept;
+
+struct SqlStmt_t;
+/// make one name of system.table, which the parser gives as a table and a subkey
+void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept;
+// FREEZE and UNFREEZE of one table; false if there is nothing to freeze or unfreeze
+bool FreezeServedIndex ( const cServedIndexRefPtr_c & pIndex, StrVec_t & dFiles, struct FileLock_t * pLock=nullptr );
+bool UnfreezeServedIndex ( const cServedIndexRefPtr_c & pIndex );
 
 class ServedClone_c: ISphNoncopyable
 {
@@ -1168,7 +1189,12 @@ public:
 using ResultAndIndex_t = std::pair<ESphAddIndex, ServedIndexRefPtr_c>;
 
 ESphAddIndex ConfigureAndPreloadIndex ( const CSphConfigSection & hIndex, const char * szIndexName, StrVec_t & dWarnings, CSphString & sError );
-ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError );
+/// DROP of an RT table in two parts, for a caller that must not wait for running queries in the first:
+/// take the table out of the served tables and the config to be saved, then wait and delete its files
+cServedIndexRefPtr_c DetachLocalTable ( const CSphString & sIndex, CSphString & sError );
+bool EraseDetachedTable ( cServedIndexRefPtr_c pServed, CSphString & sError );
+
+ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError, const ShardLayouts_t * pLayouts=nullptr );
 bool PreallocNewIndex ( ServedIndex_c & tIdx, const CSphConfigSection * pConfig, const char * szIndexName, StrVec_t & dWarnings, CSphString & sError );
 
 struct AttrUpdateArgs: public CSphAttrUpdateEx
@@ -1260,6 +1286,8 @@ struct AggrResult_t final: CSphQueryResultMeta
 	int						m_iCount = 0;		///< count which will be actually served (computed from total, offset and limit)
 	int						m_iSuccesses = 0;
 	bool					m_bTagsAssigned = false; // if matches in chunk(s) have assigned tags
+	bool					m_bSharedQueue = false; // the query shared its queue with others, as with facets
+	bool					m_bPartial = false; // some local table or agent gave no result, so rows may be missing
 	Debug (bool 			m_bSingle = false;) // single = only one chunk. False = many chunks
 	Debug (bool				m_bOneSchema = false;) // either chunk's schemas are valid, or single result's schema in game.
 	Debug (bool				m_bTagsCompacted = false;) // whether tags range is compact or has gaps
@@ -1309,6 +1337,8 @@ public:
 	virtual void Ok ( int iAffectedRows, const CSphString & sWarning, int64_t iLastInsertId ) = 0;
 	virtual void Ok ( int iAffectedRows, int nWarnings=0 ) = 0;
 	virtual void ErrorEx ( EMYSQL_ERR eErr, const char * sError ) = 0;
+	// a value of a row is refused, not the statement as a whole
+	virtual void ValueError ( const char * sError ) { ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError ); }
 
 	void Error ( const char * sTemplate, ... );
 
@@ -1365,6 +1395,8 @@ enum class EHTTP_ENDPOINT : BYTE
 	CLI_JSON,
 	ES_BULK,
 	TOKEN,
+	METRICS,
+	AUTOCOMPLETE,
 
 	TOTAL
 };
@@ -1373,7 +1405,18 @@ bool CheckCommandVersion ( WORD uVer, WORD uDaemonVersion, ISphOutputBuffer & tO
 bool IsMaxedOut ();
 bool IsReadOnly ();
 void sphFormatFactors ( StringBuilder_c& dOut, const unsigned int * pFactors, bool bJson );
+// makes writers which wait for a frozen table check whether they should give up
+void WakeLockWaits();
 void sphHandleMysqlInsert ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt );
+// auto schema: an insert creates its missing table
+bool IsAutoSchemaEnabled();
+bool NeedsAutoSchema ( CSphString & sIndex );
+bool CreateAutoSchemaTable ( const CSphString & sIndex, const class AutoSchema_c & tSchema, CSphString & sError );
+bool CheckAutoSchemaDocid ( const SqlStmt_t & tStmt, CSphString & sError );
+// creates the table of a JSON insert request from its "doc"
+bool AutoCreateTableForDocument ( SqlStmt_t & tStmt, Str_t sRequest, bool bElasticLike, CSphString & sError );
+// creates the table of an SQL insert from its rows; an error is reported to tOut
+bool AutoCreateTableForSql ( SqlStmt_t & tStmt, StmtErrorReporter_i & tOut );
 void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery );
 void sphHandleMysqlDelete ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery );
 void sphHandleMysqlBegin ( StmtErrorReporter_i& tOut, Str_t sQuery );
@@ -1381,6 +1424,7 @@ void sphHandleMysqlCommitRollback ( StmtErrorReporter_i& tOut, Str_t sQuery, boo
 bool sphCheckWeCanModify ();
 bool sphCheckWeCanModify ( StmtErrorReporter_i & tOut );
 bool sphCheckWeCanModify ( RowBuffer_i& tOut );
+bool sphCheckWeCanModify ( CSphString & sError );
 bool PollOptimizeRunning ( const CSphString & sIndex );
 void FixPathAbsolute ( CSphString & sPath );
 
@@ -1391,15 +1435,58 @@ void				sphHttpErrorReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, const 
 void				LoadCompatHttp ( const char * sData );
 void				SaveCompatHttp ( JsonEscapedBuilder & tOut );
 void				SetupCompatHttp();
+
+// startup settings of the Elasticsearch API
+void				SetKibanaVersion ( const CSphString & sVersion );
+void				AddEsNodeListener ( const ListenerDesc_t & tDesc );
+// Kibana's own tables: recreated at start from the stored mappings, so their names may break the usual rule
+bool				IsKbnTableName ( const CSphString & sName );
 bool				SetLogManagement ( const CSphString & sVal, CSphString & sError );
 bool				IsLogManagementEnabled ();
 int64_t				GetDocID ( const char * szID );
 
 void ExecuteApiCommand ( SearchdCommand_e eCommand, WORD uCommandVer, int iLength, InputBuffer_c & tBuf, GenericOutputBuffer_c & tOut );
-void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tReq );
+void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, int iLength, InputBuffer_c & tReq );
 void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffer_c & tReq );
 
 void BuildStatusOneline ( StringBuilder_c& sOut );
+/// rows of SHOW STATUS
+void BuildStatus ( VectorLike & dStatus );
+/// rows of SHOW TABLE ... STATUS; false if there is no such table
+bool BuildTableStatus ( VectorLike & dStatus, const CSphString & sName );
+/// rows of DESCRIBE of a local table
+void DescribeLocalSchema ( VectorLike & dOut, const CSphSchema & tSchema, bool bShowFields );
+
+struct NamedIndexType_t
+{
+	CSphString m_sName;
+	CSphString m_sCluster;
+	IndexType_e m_eType;
+
+
+	NamedIndexType_t() = default;
+	NamedIndexType_t ( NamedIndexType_t && ) noexcept = default;
+	NamedIndexType_t & operator= ( NamedIndexType_t && ) noexcept = default;
+	NamedIndexType_t ( const NamedIndexType_t & ) noexcept = default;
+	NamedIndexType_t & operator= ( const NamedIndexType_t & ) noexcept = default;
+
+
+	NamedIndexType_t ( CSphString sName, CSphString sCluster, IndexType_e eType )
+		: m_sName { std::move (sName) }
+		, m_sCluster { std::move (sCluster) }
+		, m_eType { eType }
+	{}
+
+	NamedIndexType_t ( CSphString sName, IndexType_e eType )
+		: m_sName { std::move (sName) }
+		, m_eType { eType }
+	{}
+};
+
+/// local and distributed tables, sorted by name
+CSphVector<NamedIndexType_t> GetAllServedIndexes();
+/// true for the session of the cluster user, who sees table names with the cluster prefix
+bool ClusterFlavour() noexcept;
 
 void UpdateLastMeta ( VecTraits_T<AggrResult_t> tResults, const VecTraits_T<CSphQuery> & dQueries );
 
@@ -1458,7 +1545,6 @@ void SendErrorReply ( ISphOutputBuffer & tOut, const char * sTemplate, ... );
 void LogToConsole(const char* szKind, const char* szMsg) noexcept;
 void SetLogHttpFilter ( const CSphString & sVal );
 int HttpGetStatusCodes ( EHTTP_STATUS eStatus ) noexcept;
-EHTTP_STATUS HttpGetStatusCodes ( int iStatus ) noexcept;
 
 struct HttpReplyTrait_t
 {
@@ -1790,21 +1876,6 @@ public:
 
 	virtual const CSphString & GetError() const { return m_sError; }
 	virtual bool IsError() const { return m_bError; }
-
-	void Reset()
-	{
-		m_bError = false;
-		m_sError = "";
-	}
-
-	virtual void StoreCurrentPositionState() noexcept
-	{
-	};
-
-	virtual void RestoreLastPositionState () noexcept
-	{
-		Reset();
-	}
 
 protected:
 	bool m_bError = false;

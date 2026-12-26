@@ -1,0 +1,59 @@
+––– comment –––
+A table of a cluster is not renamed; its copy is a table outside the cluster.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE CLUSTER c"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t(f text); INSERT INTO t VALUES (1,'one'); ALTER CLUSTER c ADD t"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "ALTER TABLE t RENAME t2"
+––– output –––
+ERROR 1064 (42000) at line 1: table t is part of cluster c, can not issue RENAME
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE tcopy LIKE t WITH DATA"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "ALTER TABLE tcopy RENAME tcopy2"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -N -e "SELECT COUNT(*) FROM tcopy2; SELECT COUNT(*) FROM c:t"
+––– output –––
++------+
+|    1 |
++------+
++------+
+|    1 |
++------+
+––– comment –––
+Rows inserted while the table is renamed back and forth are all in the table, also after a restart.
+––– comment –––
+––– input –––
+cat > /tmp/stress.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1"; }
+writer() { for i in $(seq 1 300); do if q "INSERT INTO a VALUES ($(($1*1000+i)),'x')" >/dev/null 2>&1; then echo >> /tmp/ok; else echo >> /tmp/failed; fi; done; }
+n() { wc -l < $1 | tr -d ' '; }
+: > /tmp/ok; : > /tmp/failed
+q "CREATE TABLE a(f text)"
+for r in 1 2 3; do
+  for c in 1 2 3 4 5 6 7 8; do writer $((r*10+c)) & done
+  renames=0
+  while [ -n "$(jobs -rp)" ]; do
+    if q "ALTER TABLE a RENAME b" >/dev/null 2>&1; then renames=$((renames+1)); until q "ALTER TABLE b RENAME a" >/dev/null 2>&1; do sleep 0.1; done; fi
+    sleep 0.2
+  done
+  wait
+  [ "$(q 'SELECT COUNT(*) FROM a')" = "$(n /tmp/ok)" ] && [ $(n /tmp/failed) -gt 0 ] && [ $renames -gt 0 ] && echo "round $r: none lost, renames overlapped the inserts"
+done
+EOF
+bash /tmp/stress.sh
+––– output –––
+round 1: none lost, renames overlapped the inserts
+round 2: none lost, renames overlapped the inserts
+round 3: none lost, renames overlapped the inserts
+––– input –––
+stdbuf -oL searchd --stopwait > /dev/null; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; sleep 5; [ "$(mysql --no-defaults -h0 -P9306 -N -B -e 'SELECT COUNT(*) FROM a')" = "$(wc -l < /tmp/ok | tr -d ' ')" ] && echo none lost
+––– output –––
+none lost

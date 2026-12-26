@@ -846,6 +846,33 @@ void ExecuteN ( int iConcurrency, Threads::Handler&& fnWorker )
 	WaitForDeffered ( std::move ( dWaiter ));
 }
 
+bool RunConcurrently ( int iJobs, int iConcurrency, const std::function<bool ( int iJob, CSphString & sError )> & fnJob, CSphString & sError )
+{
+	if ( !iJobs )
+		return true;
+
+	CSphFixedVector<CSphString> dErrors { iJobs };
+	std::atomic<int> iNextJob { 0 };
+	std::atomic<bool> bFailed { false };
+	ExecuteN ( Min ( iJobs, iConcurrency ), [&]
+	{
+		for ( int iJob = iNextJob++; iJob<iJobs && !bFailed; iJob = iNextJob++ )
+			if ( !fnJob ( iJob, dErrors[iJob] ) )
+				bFailed = true;
+	} );
+
+	if ( !bFailed )
+		return true;
+
+	for ( const auto & sJobError : dErrors )
+		if ( !sJobError.IsEmpty() )
+		{
+			sError = sJobError;
+			break;
+		}
+	return false;
+}
+
 int tmThrotleTimeQuantumMs = tmDefaultThrotleTimeQuantumMs; // how long task may work before rescheduling (in milliseconds)
 
 void SetDefaultThrottlingPeriodMS ( int tmPeriodMs )
@@ -889,10 +916,17 @@ void SleepMsec ( int iMsec )
 	if ( iMsec < 0 )
 		return;
 
-	MiniTimer_c tWait { "SleepMsec", [tWaker = Worker()->CreateWaker()] { tWaker.Wake(); } };
+	auto tWaker = Worker()->CreateWaker();
+	MiniTimer_c tWait { "SleepMsec", [tWaker] { tWaker.Wake(); } };
 
 	// suspend this fiber
-	Coro::YieldWith ( [&tWait, iMsec](){ tWait.Engage ( iMsec ); });
+	Coro::YieldWith ( [&tWait, iMsec, tWaker]()
+	{
+		// a timer which is not started never wakes: the daemon is stopping, or the period is 0.
+		// The fiber may run again as soon as it is woken, so nothing of it is touched after that
+		if ( tWait.Engage ( iMsec )<=0 )
+			tWaker.Wake();
+	});
 }
 
 Event_c::~Event_c ()
@@ -1216,6 +1250,21 @@ bool ReadTableLock_c::TryWriteAllowReaders() noexcept
 		return false;
 	m_bWriteAllowReaders = true;
 	return true;
+}
+
+bool ReadTableLock_c::TryBlockWrites() noexcept
+{
+	sph::Spinlock_lock tLock { m_tInternalMutex };
+	if ( m_uReads || m_bWriteAllowReaders || m_bFreezeTransition )
+		return false;
+	m_bWriteAllowReaders = true;
+	return true;
+}
+
+bool ReadTableLock_c::HasWrites() const noexcept
+{
+	sph::Spinlock_lock tLock { m_tInternalMutex };
+	return m_uWrites>0;
 }
 
 bool ReadTableLock_c::TryFreezeTransition() noexcept

@@ -19,6 +19,16 @@ SELECT id, price*2 AS double_price FROM products WHERE double_price > 100;
 
 String comparisons follow the [collation](../Searching/Collations.md), which is `libc_ci` (case-insensitive) by default, so `WHERE city = 'london'` also matches `London`.
 
+For MySQL clients, `WHERE COALESCE(attr, '') = ''` and `<> ''` work as the same comparison of the attribute, and `WHERE CONTAINS(field, 'NEAR((word1, word2), 3)')` searches `word1 NEAR/3 word2` in that field.
+
+`LIKE` and `NOT LIKE` work on string attributes and JSON string values. `%` matches any number of characters, `_` matches one character, and `\%` and `\_` match these characters themselves. `LIKE` follows the collation too:
+
+```sql
+SELECT * FROM products WHERE name LIKE 'apple%';
+```
+
+A numeric attribute or the document ID can be compared with a number written as a string, with `=`, `!=`, `<`, `>`, `<=`, `>=`, `IN` and `BETWEEN`, so `WHERE id = '1'` is the same as `WHERE id = 1`. A string which is not a number gives an error. This works in SQL only, and not for attributes of a joined table.
+
 ## HTTP JSON
 
 If you prefer the HTTP JSON interface, you can also apply filtering. It might seem more complex than SQL, but it is recommended for cases when you need to prepare a query programmatically, such as when a user fills out a form in your application.

@@ -114,21 +114,29 @@ MYSQL_PWD=compatwriter123 mysql -ucompatwriter -h0 -P9306 -e "SELECT 1;" 2>&1
 ––– output –––
 ERROR 1045 (42000) at line 1: Permission denied for user 'compatwriter'
 ––– comment –––
-––– 7.1.7 all logs user-facing success without internal Buddy success –––
-EXPECTED: auth_log_level=all logs real user success and skips successful system.buddy auth
+––– 7.1.7 all logs user-facing success –––
+EXPECTED: auth_log_level=all logs real user success
 ––– comment –––
 ––– input –––
-searchd --stopwait >/dev/null 2>&1 || true; sed -i '/^[[:space:]]*auth_log_level[[:space:]]*=/d' /etc/manticoresearch/manticore.conf; sed -i '/^searchd/a\    auth_log_level = all' /etc/manticoresearch/manticore.conf; rm -f /var/log/manticore/searchd.log /var/log/manticore/searchd.log.auth; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi; MYSQL_PWD=adminpass mysql -N -B -uadmin -h0 -P9306 -e "SELECT 1" >/dev/null; if timeout 5 bash -c "until grep -Eq \"\\[ALL\\] user 'admin' successfully authenticated via SphinxQL\" /var/log/manticore/searchd.log.auth 2>/dev/null; do sleep 0.2; done"; then echo "admin all success logged"; else cat /var/log/manticore/searchd.log.auth; fi; sleep 1; if grep -Fq "user 'system.buddy' successfully authenticated" /var/log/manticore/searchd.log.auth; then echo "buddy success present at all"; else echo "buddy success absent at all"; fi
+searchd --stopwait >/dev/null 2>&1 || true; sed -i '/^[[:space:]]*auth_log_level[[:space:]]*=/d' /etc/manticoresearch/manticore.conf; sed -i '/^searchd/a\    auth_log_level = all' /etc/manticoresearch/manticore.conf; rm -f /var/log/manticore/searchd.log /var/log/manticore/searchd.log.auth; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi; MYSQL_PWD=adminpass mysql -N -B -uadmin -h0 -P9306 -e "SELECT 1" >/dev/null; if timeout 5 bash -c "until grep -Eq \"\\[ALL\\] user 'admin' successfully authenticated via SphinxQL\" /var/log/manticore/searchd.log.auth 2>/dev/null; do sleep 0.2; done"; then echo "admin all success logged"; else cat /var/log/manticore/searchd.log.auth; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 admin all success logged
-buddy success absent at all
 ––– comment –––
-––– 7.1.8 trace logs internal Buddy success –––
-EXPECTED: auth_log_level=trace includes successful system.buddy auth
+––– 7.1.8 successful authentication between daemons is logged at trace only –––
+EXPECTED: a distributed table over a remote agent adds no "via API" success line with auth_log_level=all, and a [TRACE] one with auth_log_level=trace
 ––– comment –––
 ––– input –––
-searchd --stopwait >/dev/null 2>&1 || true; sed -i '/^[[:space:]]*auth_log_level[[:space:]]*=/d' /etc/manticoresearch/manticore.conf; sed -i '/^searchd/a\    auth_log_level = trace' /etc/manticoresearch/manticore.conf; rm -f /var/log/manticore/searchd.log /var/log/manticore/searchd.log.auth; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi; if timeout 10 bash -c "until grep -Eq \"\\[TRACE\\] user 'system.buddy' successfully authenticated via HTTP Bearer\" /var/log/manticore/searchd.log.auth 2>/dev/null; do sleep 0.2; done"; then echo "buddy trace success logged"; else cat /var/log/manticore/searchd.log.auth; fi
+Q() { MYSQL_PWD=adminpass mysql --skip-table -N -B -uadmin -h0 -P9306 -e "$1"; }; Q "CREATE TABLE log_remote(id bigint, title text); CREATE TABLE log_dist type='distributed' agent='127.0.0.1:9312:log_remote'; INSERT INTO log_remote VALUES (1,'through-agent')"; Q "SELECT title FROM log_dist"; sleep 1; grep -c "successfully authenticated via API" /var/log/manticore/searchd.log.auth
 ––– output –––
-Buddy started!
-buddy trace success logged
+through-agent
+0
+––– input –––
+searchd --stopwait >/dev/null 2>&1; sed -i 's/auth_log_level = all/auth_log_level = trace/' /etc/manticoresearch/manticore.conf; rm -f /var/log/manticore/searchd.log /var/log/manticore/searchd.log.auth; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); echo $?
+––– output –––
+0
+––– input –––
+MYSQL_PWD=adminpass mysql --skip-table -N -B -uadmin -h0 -P9306 -e "SELECT title FROM log_dist"; timeout 5 bash -c "until grep -Eq \"\\[TRACE\\] user 'admin' successfully authenticated via API\" /var/log/manticore/searchd.log.auth; do sleep 0.2; done"; echo $?
+––– output –––
+through-agent
+0

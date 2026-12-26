@@ -5,7 +5,6 @@
 ## Prerequisites
 1. **Download OpenSearch Dashboards**: Ensure you download an OpenSearch Dashboards version compatible with Manticore. Currently, version **3.4.0** is tested and recommended. Other versions may work but could introduce issues. Set [`kibana_version_string`](../Server_settings/Searchd.md#kibana_version_string) in Manticore to match your OpenSearch Dashboards version (see [Configuration](../Integration/Opensearch_Dashboards.md#Configuration) below).
 2. **Verify Manticore**: Ensure your Manticore instance is running and its HTTP API is reachable (default: `http://localhost:9308`).
-3. **Manticore Buddy**: Ensure [Manticore Buddy](../Installation/Manticore_Buddy.md) is installed and running. OpenSearch Dashboards integration is implemented by Buddy's **EmulateElastic** plugin, which emulates the Elasticsearch-compatible HTTP API that Dashboards expects (the same code path as [Kibana](../Integration/Kibana.md)). Buddy starts automatically with `searchd` unless you disable it via [`buddy_path`](../Server_settings/Searchd.md#buddy_path).
 
 ## Configuration
 1. Open the [OpenSearch Dashboards configuration file](https://docs.opensearch.org/3.4/install-and-configure/configuring-dashboards/) (`opensearch_dashboards.yml`; common paths include `config/opensearch_dashboards.yml` in the tarball layout or `/etc/opensearch-dashboards/opensearch_dashboards.yml` on some packages).

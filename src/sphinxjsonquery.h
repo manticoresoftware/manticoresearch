@@ -16,6 +16,9 @@
 #include "aggrexpr.h"
 #include "std/tdigest.h"
 
+#include <optional>
+#include <vector>
+
 class QueryParser_i;
 class StmtErrorReporter_i;
 class QueryProfile_c;
@@ -29,6 +32,12 @@ struct AggrComposite_t
 	CSphString m_sColumn;
 };
 
+struct AggrOrder_t
+{
+	CSphString	m_sName;	///< a column, "_key" or the name of a nested metric
+	bool		m_bAsc = true;
+};
+
 struct JsonAggr_t : public AggrSettings_t
 {
 	CSphString	m_sBucketName;
@@ -36,7 +45,7 @@ struct JsonAggr_t : public AggrSettings_t
 	int			m_iSize = 0;
 	int			m_iRequestedOffset = 0;
 	int			m_iRequestedLimit = 0;
-	CSphString	m_sSort;
+	CSphVector<AggrOrder_t> m_dOrder;
 	FacetFilterTrait_t m_tFacetFilter;
 	int				m_iResult = -1;
 	int				m_iStrictResult = -1;
@@ -52,7 +61,18 @@ struct JsonAggr_t : public AggrSettings_t
 	mutable CSphVector<MadDeviationEntry_t> m_dMadDeviationScratch;
 
 	CSphString GetAliasName () const;
+
+	CSphString	m_sCondition;			///< the query which a "filter" bucket adds, as JSON
+	bool		m_bFillEmpty = false;	///< nested "histogram" returns empty buckets too
+	std::optional<std::pair<double,double>> m_tExtendedBounds;	///< the range which it returns at least
+	std::vector<JsonAggr_t> m_dNested;	///< aggregations computed inside every bucket of this one
+	int m_iAggrId = -1;					///< unique over all levels, names the expression of a bucket key
 };
+
+/// limit on the buckets of all parents which one nested aggregation may return
+static const int MAX_NESTED_BUCKETS = 65536;
+/// "size" of a terms aggregation which has nested ones, or is nested, and sets none
+static const int DEFAULT_TERMS_SIZE = 10;
 
 struct JsonDocField_t
 {
@@ -95,12 +115,18 @@ enum class ResultSetFormat_e : bool
 	MntSearch
 };
 
+/// parses the query which a "filter" aggregation holds as JSON
+bool			ParseJsonFilterQuery ( const CSphString & sQuery, CSphQuery & tQuery, CSphString & sError );
+
 CSphString		sphEncodeResultJson ( const VecTraits_T<AggrResult_t>& dRes, const JsonQuery_c & tQuery, QueryProfile_c * pProfile, ResultSetFormat_e eFormat );
 JsonObj_c		sphEncodeInsertResultJson ( const char * szIndex, bool bReplace, DocID_t tDocId, const char * szDocId, ResultSetFormat_e eFormat );
 JsonObj_c		sphEncodeUpdateResultJson ( const char * szIndex, DocID_t tDocId, int iAffected, ResultSetFormat_e eFormat, const char * szDocId=nullptr );
 JsonObj_c 		sphEncodeDeleteResultJson ( const char * szIndex, DocID_t tDocId, int iAffected, ResultSetFormat_e eFormat, const char * szDocId=nullptr );
 JsonObj_c		sphEncodeInsertErrorJson ( const char * szIndex, const char * szError, ResultSetFormat_e eFormat );
 JsonObj_c		sphEncodeTxnResultJson ( const char* szIndex, DocID_t tDocId, const char * szDocId, int iInserts, int iDeletes, int iUpdates, ResultSetFormat_e eFormat );
+
+/// append "szCol":value of one attribute of a match
+void			JsonObjAddAttr ( JsonEscapedBuilder & tOut, ESphAttr eAttrType, const char * szCol, const CSphMatch & tMatch, const CSphAttrLocator & tLoc );
 
 bool			sphGetResultStats ( const char * szResult, int & iAffected, int & iWarnings, bool bUpdate, CSphString & sError );
 

@@ -3,28 +3,105 @@ cmake_minimum_required ( VERSION 3.20 )
 add_library ( daemon OBJECT
 		api_search.cpp
 		api_search.h
+		chat.cpp
+		chat.h
+		chat_history.cpp
+		chat_history.h
+		chat_model.cpp
+		chat_model.h
+		chat_routing.cpp
+		chat_routing.h
+		chat_search.cpp
+		chat_search.h
+		chat_tables.cpp
+		chat_tables.h
+		llm_client.cpp
+		llm_client.h
+		cli_table.cpp
+		cli_table.h
+		autocomplete.cpp
+		autocomplete.h
+		fuzzy.cpp
+		fuzzy.h
+		keyboard_layouts.inl
+		suggest.h
+		autoschema.cpp
+		autoschema.h
+		table_name_reservation.cpp
+		table_name_reservation.h
+		backup.cpp
+		backup.h
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp
+		es_compat.h
+		es_entities.cpp
+		es_meta.cpp
+		distr_maintenance.cpp
+		distr_maintenance.h
 		failures_log.cpp
 		failures_log.h
 		logger.h
 		match_iterator.cpp
 		match_iterator.h
+		metrics.cpp
+		crash_log.cpp
+		metrics.h
+		crash_log.h
 		minimize_aggr_result.cpp
 		minimize_aggr_result.h
+		replace_select.cpp
+		replace_select.h
 		http_log.cpp
+		knn_by_id.cpp
+		knn_by_id.h
 		query_log.cpp
 		search_handler.cpp
 		search_handler.h
+		sharding_cluster.cpp
+		sharding_cluster.h
+		sharding_placement.cpp
+		sharding_placement.h
+		sharding_rebalance.cpp
+		sharding_rebalance.h
+		sharding_recovery.cpp
+		sharding_recovery.h
+		sharding_show.cpp
+		sharding_show.h
+		sharding_takeover.cpp
+		sharding_takeover.h
+		sharding_takeover_plan.cpp
+		sharding_takeover_plan.h
+		sharding_ddl.cpp
+		sharding_ddl.h
 		system_tables.cpp
+		telemetry.cpp
+		telemetry.h
+		information_schema.cpp
+		information_schema.h
+		mysql_vars.cpp
+		mysql_vars.h
+		show_mysql.cpp
+		show_mysql.h
+		table_ops.cpp
+		table_ops.h
+		table_rows.cpp
+		table_rows.h
+		frozen_table.cpp
+		frozen_table.h
 		winservice.cpp
 		winservice.h
 		api_commands.h
 		notifier.h
 		notifier.cpp
+		partial_replace.cpp
+		partial_replace.h
 		daemon_ipc.cpp
 		daemon_ipc.h
+		kafka_consumer.cpp
+		kafka_values.cpp
+		kafka_source.cpp
+		kafka_source.h
 )
 target_include_directories ( daemon PRIVATE "${MANTICORE_SOURCE_DIR}/src" )
-target_link_libraries ( daemon PRIVATE lextra )
+target_link_libraries ( daemon PRIVATE lextra nlohmann_json::nlohmann_json )

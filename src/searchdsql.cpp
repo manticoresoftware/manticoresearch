@@ -12,6 +12,7 @@
 
 #include "searchdsql.h"
 #include "sphinxint.h"
+#include "sphinxjson.h"
 #include "attribute.h"
 #include "sphinxplugin.h"
 #include "searchdaemon.h"
@@ -25,6 +26,8 @@
 #include "joinsorter.h"
 #include "std/base64.h"
 #include "facetutils.h"
+#include "sphinxfilter.h"
+#include "daemon/information_schema.h"
 
 // uncomment to see everything came to parser.
 //#define DUMP_INCOMING_QUERIES
@@ -223,6 +226,119 @@ CSphString SqlParserTraits_c::ToStringUnescape ( const SqlNode_t & tNode ) const
 
 static bool RouteToUser ( const char * szMessage, const char * pLastTokenStart );
 
+static const char * SkipSpacesAndComments ( const char * s, const char * sEnd )
+{
+	while ( s<sEnd )
+	{
+		// sphIsSpace() lacks the vertical tab and the form feed
+		if ( sphIsSpace ( (BYTE)*s ) || *s=='\v' || *s=='\f' )
+			++s;
+		else if ( sEnd-s>1 && s[0]=='/' && s[1]=='*' )
+		{
+			s += 2;
+			while ( sEnd-s>1 && ( s[0]!='*' || s[1]!='/' ) )
+				++s;
+			s = Min ( s+2, sEnd );
+		} else
+			break;
+	}
+	return s;
+}
+
+// the next word of a statement, after spaces and comments
+static Str_t NextWord ( const char *& sFrom, const char * sEnd )
+{
+	sFrom = SkipSpacesAndComments ( sFrom, sEnd );
+	const char * sWord = sFrom;
+	while ( sFrom<sEnd && ( sphIsAlphaOnly ( (BYTE)*sFrom ) || *sFrom=='_' ) )
+		++sFrom;
+	return { sWord, int ( sFrom-sWord ) };
+}
+
+// whether the text begins as CREATE, DROP, DESCRIBE, DESC or SHOW CHAT MODEL(S) or CALL CHAT, whether it parses or not
+bool IsChatStatement ( Str_t sText )
+{
+	const char * sFrom = sText.first;
+	const char * sEnd = sFrom + sText.second;
+	auto fnIs = [] ( Str_t sWord, const char * szKeyword ) { return sWord.second==(int)strlen ( szKeyword ) && !strncasecmp ( sWord.first, szKeyword, sWord.second ); };
+
+	const Str_t sVerb = NextWord ( sFrom, sEnd );
+	const bool bCall = fnIs ( sVerb, "CALL" );
+	if ( !bCall && !fnIs ( sVerb, "CREATE" ) && !fnIs ( sVerb, "DROP" ) && !fnIs ( sVerb, "DESCRIBE" ) && !fnIs ( sVerb, "DESC" ) && !fnIs ( sVerb, "SHOW" ) )
+		return false;
+
+	if ( !fnIs ( NextWord ( sFrom, sEnd ), "CHAT" ) )
+		return false;
+
+	if ( bCall )
+		return true;
+
+	const Str_t sObject = NextWord ( sFrom, sEnd );
+	return fnIs ( sObject, "MODEL" ) || fnIs ( sObject, "MODELS" );
+}
+
+Str_t HideKeyedData ( Str_t sData )
+{
+	constexpr Str_t KEY { FROMS ( "api_key" ) };
+	for ( int i=0; i+KEY.second<=sData.second; ++i )
+		if ( !strncasecmp ( sData.first+i, KEY.first, KEY.second ) )
+			return { FROMS ( "(hidden: names api_key)" ) };
+
+	return sData;
+}
+
+Str_t HideApiKeys ( Str_t sText, CSphString & sBuffer )
+{
+	constexpr Str_t KEY { FROMS ( "api_key" ) };
+	const char * szText = sText.first;
+	const int iLen = sText.second;
+	auto fnSkipSpaces = [szText, iLen] ( int i ) { return int ( SkipSpacesAndComments ( szText+i, szText+iLen ) - szText ); };
+
+	const bool bChat = IsChatStatement ( sText );
+	char * szCopy = nullptr;
+	for ( int i=0; i+KEY.second<=iLen; ++i )
+	{
+		if ( strncasecmp ( szText+i, KEY.first, KEY.second ) )
+			continue;
+
+		auto fnIsSeparator = [&] ( int iAt ) { return iAt<iLen && ( szText[iAt]=='=' || szText[iAt]==':' ); };
+		int iName = i+KEY.second;
+		// the closing quote of a quoted name, as in "api_key": value
+		if ( iName<iLen && strchr ( "'\"`", szText[iName] ) && fnIsSeparator ( fnSkipSpaces ( iName+1 ) ) )
+			++iName;
+
+		int iValue = fnSkipSpaces ( iName );
+		if ( fnIsSeparator ( iValue ) )
+			iValue = fnSkipSpaces ( iValue+1 );
+		else if ( iValue==iName || iValue>=iLen || ( !bChat && szText[iValue]!='\'' && szText[iValue]!='"' ) )
+			continue; // without a separator only a quoted value is one, outside of chat statements
+
+		const char cQuote = ( iValue<iLen && ( szText[iValue]=='\'' || szText[iValue]=='"' ) ) ? szText[iValue++] : '\0';
+		int iEnd = iValue;
+		if ( cQuote )
+			// a doubled quote does not end the value
+			while ( iEnd<iLen && ( szText[iEnd]!=cQuote || ( iEnd+1<iLen && szText[iEnd+1]==cQuote ) ) )
+				iEnd += ( szText[iEnd]=='\\' || szText[iEnd]==cQuote ) ? 2 : 1;
+		else
+			while ( iEnd<iLen && !strchr ( " \t\r\n,);", szText[iEnd] ) )
+				++iEnd;
+		iEnd = Min ( iEnd, iLen );
+
+		if ( iEnd>iValue )
+		{
+			if ( !szCopy )
+			{
+				sBuffer.SetBinary ( szText, iLen );
+				szCopy = const_cast<char *> ( sBuffer.cstr() );
+			}
+			memset ( szCopy+iValue, '*', iEnd-iValue );
+		}
+		i = iEnd;
+	}
+
+	return szCopy ? Str_t { szCopy, iLen } : sText;
+}
+
 void SqlParserTraits_c::ProcessParsingError ( const char* szMessage )
 {
 	// 'wrong parser' is quite empiric - we fire it when from very beginning parser sees syntax error
@@ -231,8 +347,17 @@ void SqlParserTraits_c::ProcessParsingError ( const char* szMessage )
 		&& ( m_pBuf == m_pLastTokenStart || RouteToUser ( szMessage, m_pLastTokenStart ) ) )
 		m_bWrongParserSyntaxError = true;
 
+	// the key may start before the place of the error, so the whole query is masked, not only its tail
+	CSphString sBuffer;
+	const char * szNear = m_pLastTokenStart;
+	if ( szNear )
+	{
+		const Str_t sQuery = HideApiKeys ( FromSz ( m_pBuf ), sBuffer );
+		szNear = ( szNear>=m_pBuf && szNear<=m_pBuf+sQuery.second ) ? sQuery.first + ( szNear-m_pBuf ) : HideApiKeys ( FromSz ( szNear ), sBuffer ).first;
+	}
+
 	StringBuilder_c sError;
-	sError << m_sErrorHeader << ' ' << szMessage << " near '" << ( m_pLastTokenStart ? m_pLastTokenStart : "(null)" ) << '\'';
+	sError << m_sErrorHeader << ' ' << szMessage << " near '" << ( szNear ? szNear : "(null)" ) << '\'';
 	*m_pParseError = sError.cstr();
 
 	// fixup TOK_xxx thingies
@@ -271,9 +396,21 @@ void SqlParserTraits_c::SetIndex ( const CSphString& sIndex ) const
 	m_pStmt->m_sIndex.Unquote();
 }
 
-
-void SqlParserTraits_c::Comment ( const SqlNode_t& tNode ) const
+// one more name of a comma-separated list
+void SqlParserTraits_c::AddIndex ( const SqlNode_t& tNode ) const
 {
+	StringBuilder_c sIndexes ( "," );
+	if ( !m_pStmt->m_sIndex.IsEmpty() )
+		sIndexes << m_pStmt->m_sIndex;
+	sIndexes << GetString ( tNode );
+	sIndexes.MoveTo ( m_pStmt->m_sIndex );
+}
+
+// where the table list is in the query, to forward the statement to agents with their table names
+void SqlParserTraits_c::SetListPosition ( const SqlNode_t& tNode ) const
+{
+	m_pStmt->m_iListStart = tNode.m_iStart;
+	m_pStmt->m_iListEnd = tNode.m_iEnd;
 }
 
 
@@ -393,6 +530,8 @@ public:
 					SqlParser_c ( CSphVector<SqlStmt_t> & dStmt, ESphCollation eCollation, const char* szQuery, CSphString* pError );
 
 	void			PushQuery ();
+	void			BeginStatementText ( int iStart );
+	int				EndStatementText ( const SqlNode_t & tSemicolon );
 
 	void			AddIndexHint ( SecondaryIndexType_e eType, bool bForce, const SqlNode_t & tValue );
 	void			AddItem ( SqlNode_t * pExpr, ESphAggrFunc eFunc=SPH_AGGR_NONE, SqlNode_t * pStart=NULL, SqlNode_t * pEnd=NULL );
@@ -405,6 +544,7 @@ public:
 	void			AddOrderByItem ( const SqlNode_t & tExpr );
 	bool			AddExtendedAggrItem ( SqlNode_t * pExpr, ESphAggrFunc eFunc, SqlNode_t * pStart, SqlNode_t * pEnd, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			AddItem ( const char * pToken, SqlNode_t * pStart=NULL, SqlNode_t * pEnd=NULL );
+	void			AddStringItem ( const SqlNode_t & tValue );
 	void			SetTableAlias ( const SqlNode_t & tAlias );
 	bool			AddCount ();
 	void			AliasLastItem ( SqlNode_t * pAlias );
@@ -417,19 +557,28 @@ public:
 	/// (i think there should be a simpler way to track these though)
 	void			SetSelect ( SqlNode_t * pStart, SqlNode_t * pEnd=NULL );
 	bool			AddSchemaItem ( SqlNode_t * pNode );
+	void			AddQuotedSchemaItem ( const SqlNode_t & tNode );
+	bool			HasQuotedColumns() const { return m_bQuotedColumns; }
+	bool			SetPartialReplace ( const SqlNode_t & tSet );
+	void			RejectSet ( const SqlNode_t & tSet );
 	bool			SetMatch ( const SqlNode_t & tValue );
+	bool			HasMatchClause() const final { return m_bMatchClause || m_bJoinMatchClause; }
 	bool			AddMatch ( const SqlNode_t & tValue, const SqlNode_t & tIndex );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
+	bool			SetKNNByDocId ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tDocId, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			SetHybridMatch ( const SqlNode_t & tText, const SqlNode_t & tAttr, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			SetHybridMatch ( const SqlNode_t & tText, const CSphVector<CSphNamedVariant> * pOpts );
 	void			AliasLastWhereItem ( const SqlNode_t & tAlias );
 	void			AddConst ( int iList, const SqlNode_t& tValue );
 	void			SetLocalStatement ( const SqlNode_t & tName );
 	void			SetLocalStatement ( const SqlNode_t & tName, const SqlNode_t & tValue );
+	bool			SaveSysvarToUservar ( const SqlNode_t & tName );
 	bool			AddFloatRangeFilter ( const SqlNode_t & tAttr, float fMin, float fMax, bool bHasEqual, bool bExclude=false );
 	bool			AddFloatFilterGreater ( const SqlNode_t & tAttr, float fVal, bool bHasEqual );
 	bool			AddFloatFilterLesser ( const SqlNode_t & tAttr, float fVal, bool bHasEqual );
+	bool			AddLikeFilter ( const SqlNode_t & tCol, const SqlNode_t & tPattern, bool bExclude );
+	bool			AddStringRangeFilter ( const SqlNode_t & tCol, const SqlNode_t & tMin, const SqlNode_t & tMax, bool bExclude );
 	bool			AddIntRangeFilter ( const SqlNode_t & tAttr, int64_t iMin, int64_t iMax, bool bExclude );
 	bool			AddIntFilterGreater ( const SqlNode_t & tAttr, int64_t iVal, bool bHasEqual );
 	bool			AddIntFilterLesser ( const SqlNode_t & tAttr, int64_t iVal, bool bHasEqual );
@@ -438,6 +587,10 @@ public:
 	CSphFilterSettings * AddFilter ( const SqlNode_t & tCol, ESphFilter eType );
 	CSphFilterSettings * AddFilter ( const SqlNode_t & tCol, ESphFilter eType, int iValuesIdx );
 	bool			AddStringFilter ( const SqlNode_t & tCol, const SqlNode_t & tVal, bool bExclude );
+	bool			AddCoalesceFilter ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tDefault, const SqlNode_t & tVal, bool bExclude );
+	bool			SetContains ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tNear );
+	void			SetSelectDistinct ( const SqlNode_t & tDistinct );
+	void			RejectSelectDistinct ( int iStart );
 	bool			AddStringCmpFilter ( const SqlNode_t & tCol, const SqlNode_t & tVal, bool bExclude, EStrCmpDir eStrCmpDir );
 	CSphFilterSettings * AddValuesFilter ( const SqlNode_t & tCol ) { return AddFilter ( tCol, SPH_FILTER_VALUES ); }
 	CSphFilterSettings * AddValuesFilter ( const SqlNode_t & tCol, int iValuesIdx );
@@ -446,7 +599,7 @@ public:
 	bool			EndDocidConstList ();
 	bool			AddStringListFilter ( const SqlNode_t & tCol, SqlNode_t & tVal, StrList_e eType, bool bInverse=false );
 	bool			AddNullFilter ( const SqlNode_t & tCol, bool bEqualsNull );
-	void			AddHaving ();
+	bool			AddHaving ();
 
 	bool			SetJoin ( const SqlNode_t & tIdx );
 	void			SetJoinType ( JoinType_e eType );
@@ -500,6 +653,8 @@ public:
 	void			AddComment ( const SqlNode_t* tNode );
 
 	bool			SetupScroll ( CSphString & sError );
+	bool			StartReplaceSelect();
+	void			FinishReplaceSelect();
 
 private:
 	enum class LastWhereItem_e : BYTE
@@ -509,8 +664,13 @@ private:
 		KNN
 	};
 
+	CSphString					m_sReplaceTarget;
+	StrVec_t					m_dReplaceSubkeys;	///< the table of a target like system.t
+	CSphString					m_sReplaceCluster;
 	bool						m_bMatchClause = false;
+	bool						m_bQuotedColumns = false;
 	bool						m_bJoinMatchClause = false;
+	int							m_iTextStmt = -1;	///< the statement whose text was begun last
 	BYTE						m_uSyntaxFlags = 0;
 	bool						m_bNamedVecBusy = false;
 	CSphVector<CSphNamedVariant> m_dNamedVec;
@@ -602,7 +762,24 @@ void SqlParser_c::PushQuery ()
 	m_pQuery->m_eCollation = m_eCollation;
 
 	m_bMatchClause = false;
+	m_bQuotedColumns = false;
 	m_bCollectOrderBy = false;
+}
+
+
+// each of several statements keeps its own text; its length is known at the ';' which ends it
+void SqlParser_c::BeginStatementText ( int iStart )
+{
+	m_pQuery->m_tFuzzy.m_sStatement = { m_pBuf+iStart, 0 };
+	m_iTextStmt = m_dStmt.GetLength()-1;
+}
+
+
+int SqlParser_c::EndStatementText ( const SqlNode_t & tSemicolon )
+{
+	Str_t & sText = m_dStmt[m_iTextStmt].m_tQuery.m_tFuzzy.m_sStatement;
+	sText.second = int ( m_pBuf+tSemicolon.m_iStart - sText.first );
+	return tSemicolon.m_iEnd;
 }
 
 
@@ -713,6 +890,12 @@ enum class Option_e : BYTE
 	FACET_FILTER_MODE,
 	EMBEDDINGS_THREADS,
 	CLEAR_SESSIONS,
+	FUZZY,
+	DISTANCE,
+	PRESERVE,
+	LAYOUTS,
+	FORCE_BIGRAMS,
+	QUORUM,
 
 	INVALID_OPTION
 };
@@ -729,7 +912,7 @@ void InitParserOption()
 		"not_terms_only_allowed", "store", "accurate_aggregation", "max_matches_increase_threshold", "distinct_precision_threshold",
 		"threads_ex", "switchover", "expansion_limit", "jieba_mode", "scroll", "join_batch_size", "force", "output_words", "expand_blended",
 		"fusion_method", "rank_constant", "window_size", "fusion_weights", "topology", "facet_filter_mode",
-		"embeddings_threads", "clear_sessions" };
+		"embeddings_threads", "clear_sessions", "fuzzy", "distance", "preserve", "layouts", "force_bigrams", "quorum" };
 
 	for ( BYTE i = 0u; i<(BYTE) Option_e::INVALID_OPTION; ++i )
 		g_hParseOption.Add ( (Option_e) i, dOptions[i] );
@@ -765,7 +948,8 @@ static bool CheckOption ( SqlStmt_e eStmt, Option_e eOption )
 			Option_e::MAXMATCH_THRESH, Option_e::DISTINCT_THRESH, Option_e::THREADS_EX, Option_e::EXPANSION_LIMIT,
 			Option_e::JIEBA_MODE, Option_e::SCROLL, Option_e::JOIN_BATCH_SIZE, Option_e::EXPAND_BLENDED,
 			Option_e::FUSION_METHOD, Option_e::RANK_CONSTANT, Option_e::WINDOW_SIZE, Option_e::FUSION_WEIGHTS,
-			Option_e::FACET_FILTER_MODE, Option_e::EMBEDDINGS_THREADS };
+			Option_e::FACET_FILTER_MODE, Option_e::EMBEDDINGS_THREADS, Option_e::FUZZY, Option_e::DISTANCE, Option_e::PRESERVE,
+			Option_e::LAYOUTS, Option_e::FORCE_BIGRAMS, Option_e::QUORUM };
 
 	static Option_e dInsertOptions[] = { Option_e::TOKEN_FILTER_OPTIONS };
 
@@ -1184,6 +1368,144 @@ AddOption_e AddOptionRanker ( CSphQuery & tQuery, const CSphString & sOpt, const
 }
 
 
+static bool IsFuzzyOption ( Option_e eOption )
+{
+	return eOption>=Option_e::FUZZY && eOption<=Option_e::QUORUM;
+}
+
+
+bool ParseKeyboardLayouts ( const CSphString & sValue, StrVec_t & dLayouts, CSphString & sError )
+{
+	dLayouts.Reset();
+	if ( sValue.IsEmpty() )
+		return true;
+
+	sphSplit ( dLayouts, sValue.cstr(), "," );
+	for ( auto & sLayout : dLayouts )
+		sLayout.Trim();
+
+	if ( dLayouts.GetLength()>=2 )
+		return true;
+
+	sError = "At least two languages are required in layouts";
+	return false;
+}
+
+
+bool ParseKeyboardLayouts ( const JsonObj_c & tValue, StrVec_t & dLayouts, CSphString & sError )
+{
+	if ( tValue.IsStr() )
+		return ParseKeyboardLayouts ( tValue.StrVal(), dLayouts, sError );
+
+	dLayouts.Reset();
+	if ( tValue.IsArray() )
+	{
+		for ( const auto & tLayout : tValue )
+		{
+			if ( !tLayout.IsStr() )
+				break;
+			dLayouts.Add ( tLayout.StrVal() );
+		}
+		if ( dLayouts.GetLength()==tValue.Size() )
+			return true;
+	}
+
+	sError = "Invalid value for option 'layouts'";
+	return false;
+}
+
+
+// sVal is the value as written, without quotes
+static bool SetFuzzyOption ( FuzzySettings_t & tFuzzy, Option_e eOption, const CSphString & sOpt, const CSphString & sVal, bool bQuoted, CSphString & sError )
+{
+	const char * szVal = sVal.scstr();
+	char * pEnd = nullptr;
+	const float fValue = strtof ( szVal, &pEnd );
+	const bool bNumber = !bQuoted && *szVal && !*pEnd && std::isfinite ( fValue ) && fValue>=0.0f;
+	const bool bInteger = bNumber && strspn ( szVal, "0123456789" )==strlen ( szVal );
+
+	bool bValid = eOption==Option_e::LAYOUTS ? bQuoted : ( eOption==Option_e::QUORUM ? bNumber : bInteger );
+	if ( !bValid )
+	{
+		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );
+		return false;
+	}
+
+	if ( eOption!=Option_e::FUZZY )
+		tFuzzy.m_sDependentOption = sOpt;
+
+	switch ( eOption )
+	{
+	case Option_e::FUZZY:
+		tFuzzy.m_bRequested = true;
+		tFuzzy.m_bEnabled = fValue!=0.0f;
+		break;
+	case Option_e::DISTANCE:		tFuzzy.m_iDistance = atoi ( szVal ); break;
+	case Option_e::PRESERVE:		tFuzzy.m_bPreserve = fValue!=0.0f; break;
+	case Option_e::FORCE_BIGRAMS:	tFuzzy.m_bForceBigrams = fValue!=0.0f; break;
+	case Option_e::QUORUM:			tFuzzy.m_fQuorum = fValue; break;
+	default:						return ParseKeyboardLayouts ( sVal, tFuzzy.m_dLayouts, sError );
+	}
+	return true;
+}
+
+
+AddOption_e AddFuzzyOption ( CSphQuery & tQuery, const JsonObj_c & tOption, CSphString & sError )
+{
+	const CSphString sOpt = tOption.Name();
+	const Option_e eOption = ParseOption ( sOpt );
+	if ( !IsFuzzyOption ( eOption ) )
+		return AddOption_e::NOT_FOUND;
+
+	// null stands for "not given"
+	if ( tOption.IsNull() )
+		return AddOption_e::ADDED;
+
+	FuzzySettings_t & tFuzzy = tQuery.m_tFuzzy;
+	if ( eOption==Option_e::QUORUM )
+	{
+		sError = "The 'quorum' option is not supported for JSON requests. Please use SQL syntax instead.";
+		return AddOption_e::FAILED;
+	}
+	if ( eOption==Option_e::LAYOUTS )
+		return ParseKeyboardLayouts ( tOption, tFuzzy.m_dLayouts, sError ) ? AddOption_e::ADDED : AddOption_e::FAILED;
+
+	const char * szDigits = tOption.IsStr() ? tOption.SzVal() : "";
+	const bool bDigits = *szDigits && strspn ( szDigits, "0123456789" )==strlen ( szDigits );
+	if ( !tOption.IsInt() && !tOption.IsBool() && !bDigits )
+	{
+		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );
+		return AddOption_e::FAILED;
+	}
+
+	const int iValue = bDigits ? atoi ( szDigits ) : ( tOption.IsBool() ? (int)tOption.BoolVal() : (int)tOption.IntVal() );
+	if ( iValue<0 )
+	{
+		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );
+		return AddOption_e::FAILED;
+	}
+	switch ( eOption )
+	{
+	case Option_e::FUZZY:
+		tFuzzy.m_bRequested = true;
+		tFuzzy.m_bEnabled = iValue!=0;
+		break;
+	case Option_e::DISTANCE:	tFuzzy.m_iDistance = iValue; break;
+	case Option_e::PRESERVE:	tFuzzy.m_bPreserve = iValue!=0; break;
+	default:					tFuzzy.m_bForceBigrams = iValue!=0; break;
+	}
+	return AddOption_e::ADDED;
+}
+
+
+bool SqlParserTraits_c::TakesFraction ( const SqlNode_t & tIdent ) const
+{
+	CSphString sOpt;
+	ToString ( sOpt, tIdent ).ToLower();
+	return ParseOption ( sOpt )==Option_e::QUORUM;
+}
+
+
 bool SqlParserTraits_c::AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue )
 {
 	CSphString sOpt, sVal, sValOrig;
@@ -1199,6 +1521,23 @@ bool SqlParserTraits_c::AddOption ( const SqlNode_t & tIdent, const SqlNode_t & 
 	}
 
 	assert(m_pQueryForOptions);
+
+	if ( IsFuzzyOption ( eOpt ) )
+	{
+		// these expand the only full-text query of the statement, so can not be set for one table of a join
+		if ( m_pQueryForOptions!=m_pQuery )
+		{
+			m_pParseError->SetSprintf ( "unknown option '%s'", sOpt.cstr() );
+			return false;
+		}
+		if ( eOpt==Option_e::FUZZY && !HasMatchClause() )
+		{
+			*m_pParseError = "The 'fuzzy' option requires a full-text query. Use: MATCH('search query') or MATCH('search query', table_name)";
+			return false;
+		}
+		const bool bQuoted = m_pBuf[tValue.m_iStart]=='\'';
+		return SetFuzzyOption ( m_pQueryForOptions->m_tFuzzy, eOpt, sOpt, sValOrig, bQuoted, *m_pParseError );
+	}
 
 	AddOption_e eAddRes;
 	eAddRes = ::AddOption ( *m_pQueryForOptions, sOpt, sVal, sValOrig, [this,tValue]{ return ToStringUnescape(tValue); }, m_pStmt->m_eStmt, *m_pParseError );
@@ -1344,6 +1683,36 @@ void SqlParser_c::AliasLastItem ( SqlNode_t * pAlias )
 }
 
 
+// only REPLACE ... SET ... WHERE id=N is supported; anything else fails as if SET were not known
+bool SqlParser_c::SetPartialReplace ( const SqlNode_t & tSet )
+{
+	const CSphQuery & tQuery = m_pStmt->m_tQuery;
+	const bool bOneDocId = tQuery.m_dFilters.GetLength()==1
+		&& tQuery.m_dFilterTree.GetLength()<=1
+		&& tQuery.m_sQuery.IsEmpty()
+		&& tQuery.m_dKnnSettings.IsEmpty()
+		&& tQuery.m_dFilters[0].m_sAttrName==sphGetDocidName()
+		&& tQuery.m_dFilters[0].m_eType==SPH_FILTER_VALUES
+		&& !tQuery.m_dFilters[0].m_bExclude
+		&& tQuery.m_dFilters[0].m_dValues.GetLength()==1;
+
+	if ( m_pStmt->m_eStmt!=STMT_REPLACE || !bOneDocId )
+	{
+		RejectSet ( tSet );
+		return false;
+	}
+
+	m_pStmt->m_eStmt = STMT_REPLACE_SET;
+	return true;
+}
+
+void SqlParser_c::RejectSet ( const SqlNode_t & tSet )
+{
+	m_pLastTokenStart = m_pBuf + tSet.m_iStart;
+	yyerror ( this, "syntax error, unexpected SET, expecting VALUES" );
+}
+
+
 void SqlParser_c::AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & tNode )
 {
 	SqlInsert_t & tIns = dVec.Add();
@@ -1381,7 +1750,9 @@ void SqlParser_c::AutoAlias ( CSphQueryItem & tItem, SqlNode_t * pStart, SqlNode
 	if ( pStart && pEnd )
 	{
 		tItem.m_sAlias.SetBinary ( m_pBuf + pStart->m_iStart, pEnd->m_iEnd - pStart->m_iStart );
-		sphColumnToLowercase ( const_cast<char *>( tItem.m_sAlias.cstr() ) );
+		// MySQL clients expect "@@SESSION.name" as typed, but "@@Name" in lower case
+		if ( !tItem.m_sAlias.Begins ( "@@" ) || !strchr ( tItem.m_sAlias.cstr(), '.' ) )
+			sphColumnToLowercase ( const_cast<char *>( tItem.m_sAlias.cstr() ) );
 	} else
 	{
 		tItem.m_sAlias = tItem.m_sExpr;
@@ -1540,9 +1911,22 @@ void SqlParser_c::AddItem ( SqlNode_t * pExpr, ESphAggrFunc eAggrFunc, SqlNode_t
 	FixupLastBacktick ( pExpr );
 	tItem.m_sExpr.SetBinary ( m_pBuf + pExpr->m_iStart, pExpr->m_iEnd - pExpr->m_iStart );
 	sphColumnToLowercase ( const_cast<char *>( tItem.m_sExpr.cstr() ) );
+	if ( tItem.m_sExpr=="schema()" )	// MySQL has both names; SCHEMA is not a function name, a column may have it
+		tItem.m_sExpr = "database()";
 	tItem.m_eAggrFunc = eAggrFunc;
 	tItem.m_tAggrSettings.m_eAggrFunc = ToExtendedAggr ( eAggrFunc );
 	AutoAlias ( tItem, pStart?pStart:pExpr, pEnd?pEnd:pExpr );
+}
+
+// a string constant as a column: its value and the column name keep the case which the client typed
+void SqlParser_c::AddStringItem ( const SqlNode_t & tValue )
+{
+	CSphQueryItem & tItem = m_pQuery->m_dItems.Add();
+	ToString ( tItem.m_sExpr, tValue );
+	tItem.m_sAlias = tItem.m_sExpr;
+	tItem.m_eAggrFunc = SPH_AGGR_NONE;
+	SqlNode_t tBounds = tValue;
+	SetSelect ( &tBounds );
 }
 
 void SqlParser_c::BeginGroupConcatOrder ()
@@ -1609,54 +1993,11 @@ bool SqlParser_c::AddGroupConcatItem ( SqlNode_t * pExpr, const SqlNode_t & tLim
 	return true;
 }
 
-static bool HasTableAliasAt ( const char * sValue, int iValueLen, const char * sAlias, int iAliasLen, int iOffset )
-{
-	return iValueLen>=iOffset+iAliasLen && !strncmp ( sValue+iOffset, sAlias, iAliasLen );
-}
-
-static bool StripTableAliasPrefix ( CSphString & sValue, const CSphString & sAlias )
-{
-	if ( !sValue.Length() || !sAlias.Length() )
-		return false;
-
-	const char * sValuePtr = sValue.cstr();
-	const char * sAliasPtr = sAlias.cstr();
-	const int iValueLen = sValue.Length();
-	const int iAliasLen = sAlias.Length();
-	int iPrefixLen = 0;
-
-	if ( iValueLen>iAliasLen && sValuePtr[iAliasLen]=='.'
-		&& HasTableAliasAt ( sValuePtr, iValueLen, sAliasPtr, iAliasLen, 0 ) )
-		iPrefixLen = iAliasLen+1;
-	else if ( iValueLen>iAliasLen+2 && sValuePtr[0]=='`'
-		&& sValuePtr[iAliasLen+1]=='`' && sValuePtr[iAliasLen+2]=='.'
-		&& HasTableAliasAt ( sValuePtr, iValueLen, sAliasPtr, iAliasLen, 1 ) )
-		iPrefixLen = iAliasLen+3;
-	else if ( iValueLen>iAliasLen+1
-		&& sValuePtr[iAliasLen]=='`' && sValuePtr[iAliasLen+1]=='.'
-		&& HasTableAliasAt ( sValuePtr, iValueLen, sAliasPtr, iAliasLen, 0 ) )
-		iPrefixLen = iAliasLen+2;
-	else
-		return false;
-
-	CSphString sStripped;
-	sStripped.SetBinary ( sValuePtr+iPrefixLen, iValueLen-iPrefixLen );
-	sValue = sStripped;
-	return true;
-}
-
+// the columns are resolved once the whole statement is parsed: a FROM alias is known before the clauses that use it
 void SqlParser_c::SetTableAlias ( const SqlNode_t & tAlias )
 {
-	CSphString sAlias;
-	ToString ( sAlias, tAlias );
-	sAlias.ToLower();
-
-	for ( auto & tItem : m_pQuery->m_dItems )
-	{
-		bool bAutoAlias = tItem.m_sAlias==tItem.m_sExpr;
-		if ( StripTableAliasPrefix ( tItem.m_sExpr, sAlias ) && bAutoAlias )
-			tItem.m_sAlias = tItem.m_sExpr;
-	}
+	ToString ( m_pStmt->m_sTableAlias, tAlias );
+	m_pStmt->m_sTableAlias.ToLower();
 }
 
 bool SqlParser_c::AddExtendedAggrItem ( SqlNode_t * pExpr, ESphAggrFunc eAggrFunc, SqlNode_t * pStart, SqlNode_t * pEnd, const CSphVector<CSphNamedVariant> * pOpts )
@@ -1797,11 +2138,36 @@ bool SqlParser_c::SetGroupbyLimit ( int64_t iLimit )
 	return true;
 }
 
+static void ResolveTableAlias ( CSphString & sExpr, const CSphString & sAlias, const CSphString & sTable );
+
+// for names of one column: in alias.`column` the lexer keeps the backticks, or some of them
+static void RemoveBackticks ( CSphString & sName )
+{
+	if ( !sName.cstr() || !strchr ( sName.cstr(), '`' ) )
+		return;
+
+	StringBuilder_c sResult;
+	for ( const char * p = sName.cstr(); *p; ++p )
+		if ( *p!='`' )
+			sResult.AppendRawChunk ( { p, 1 } );
+	sName = sResult.cstr();
+}
+
+
 bool SqlParser_c::AddDistinct ( SqlNode_t * pNewExpr, SqlNode_t * pStart, SqlNode_t * pEnd )
 {
 	CSphString sDistinct;
 	ToString ( sDistinct, *pNewExpr );
-	if ( !m_pQuery->m_sGroupDistinct.IsEmpty() && m_pQuery->m_sGroupDistinct!=sDistinct )
+	RemoveBackticks ( sDistinct );
+
+	// ORDER BY may name the column with the table alias and the select list without it, or the other way round
+	CSphString sNew = sDistinct, sPrevious = m_pQuery->m_sGroupDistinct;
+	if ( !m_pStmt->m_sTableAlias.IsEmpty() )
+	{
+		ResolveTableAlias ( sNew, m_pStmt->m_sTableAlias, CSphString() );
+		ResolveTableAlias ( sPrevious, m_pStmt->m_sTableAlias, CSphString() );
+	}
+	if ( !sPrevious.IsEmpty() && sPrevious!=sNew )
 	{
 		yyerror ( this, "too many COUNT(DISTINCT) clauses" );
 		return false;
@@ -1925,6 +2291,13 @@ bool SqlParser_c::AddSchemaItem ( YYSTYPE * pNode )
 }
 
 
+void SqlParser_c::AddQuotedSchemaItem ( const SqlNode_t & tNode )
+{
+	m_bQuotedColumns = true;
+	m_pStmt->AddSchemaItem ( ToStringUnescape ( tNode ).cstr() );
+}
+
+
 bool SqlParser_c::SetMatch ( const YYSTYPE & tValue )
 {
 	if ( m_bMatchClause )
@@ -1950,6 +2323,8 @@ bool SqlParser_c::AddMatch ( const SqlNode_t & tValue, const SqlNode_t & tIndex 
 	ParseIndexList ( m_pQuery->m_sIndexes, dQueryIndexes );
 	CSphString sMatchIndex;
 	ToString ( sMatchIndex, tIndex );
+	if ( !m_pStmt->m_sTableAlias.IsEmpty() && !strcasecmp ( sMatchIndex.scstr(), m_pStmt->m_sTableAlias.cstr() ) )
+		sMatchIndex = m_pQuery->m_sIndexes;
 
 	CSphString sError;
 	if ( dQueryIndexes.any_of ( [&sMatchIndex]( const CSphString & sIndex ){ return sIndex==sMatchIndex; } ) )
@@ -2135,6 +2510,18 @@ bool SqlParser_c::SetKNN ( const SqlNode_t & tAttr, int iK, const SqlNode_t & tV
 }
 
 
+bool SqlParser_c::SetKNNByDocId ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tDocId, const CSphVector<CSphNamedVariant> * pOpts )
+{
+	SqlNode_t tNoValues;
+	tNoValues.m_iValues = -1;
+	if ( !SetKNN ( tAttr, tK, tNoValues, pOpts, false ) )
+		return false;
+
+	m_pQuery->m_dKnnSettings.Last().m_tDocId = tDocId.m_bNegative ? tDocId.GetValueInt() : (DocID_t)tDocId.GetValueUint();
+	return true;
+}
+
+
 bool SqlParser_c::SetHybridMatch ( const SqlNode_t & tText, const SqlNode_t & tAttr, const CSphVector<CSphNamedVariant> * pOpts )
 {
 	if ( !SetMatch ( tText ) )
@@ -2240,6 +2627,16 @@ void SqlParser_c::SetLocalStatement ( const YYSTYPE & tName, const YYSTYPE & tVa
 	}
 }
 
+// MySQL dumps save a system variable to a user variable, change it and restore it later; nothing to do for us
+bool SqlParser_c::SaveSysvarToUservar ( const YYSTYPE & tName )
+{
+	if ( !GetString ( tName ).Begins ( "@" ) )
+		return false;
+
+	m_pStmt->m_eStmt = STMT_DUMMY;
+	return true;
+}
+
 void SqlParser_c::SwapSubkeys ()
 {
 	m_pQuery->m_dIntSubkeys.SwapData ( m_pStmt->m_dIntSubkeys );
@@ -2264,6 +2661,33 @@ void SqlParser_c::AddComment ( const SqlNode_t* tNode )
 	}
 }
 
+
+// the SELECT which follows stores its source in place of the table to write, so keep that one aside
+bool SqlParser_c::StartReplaceSelect()
+{
+	if ( m_pStmt->m_eStmt!=STMT_REPLACE )
+		return false;
+
+	m_sReplaceTarget = std::move ( m_pStmt->m_sIndex );
+	m_pStmt->m_sIndex = "";
+	m_dReplaceSubkeys.SwapData ( m_pStmt->m_dStringSubkeys );
+	// a `cluster:` prefix of the source must not become the one written to
+	m_sReplaceCluster = std::move ( m_pStmt->m_sCluster );
+	m_pStmt->m_sCluster = "";
+	// the SELECT is parsed as one: its WHERE must not take the rules of a partial replace
+	m_pStmt->m_eStmt = STMT_SELECT;
+	// tells a SELECT without LIMIT apart
+	m_pQuery->m_iLimit = INT_MAX;
+	return true;
+}
+
+void SqlParser_c::FinishReplaceSelect()
+{
+	m_pStmt->m_eStmt = STMT_REPLACE_SELECT;
+	m_pStmt->m_sIndex = std::move ( m_sReplaceTarget );
+	m_pStmt->m_dStringSubkeys.SwapData ( m_dReplaceSubkeys );
+	m_pStmt->m_sCluster = std::move ( m_sReplaceCluster );
+}
 
 bool SqlParser_c::SetupScroll ( CSphString & sError )
 {
@@ -2405,6 +2829,7 @@ CSphFilterSettings * SqlParser_c::AddFilter ( const SqlNode_t & tCol, ESphFilter
 	pFilter->m_sAttrName = sCol;
 	pFilter->m_eType = eType;
 	sphColumnToLowercase ( const_cast<char *>( pFilter->m_sAttrName.cstr() ) );
+	pFilter->m_bNumberStrings = IsNumberStringsFilter ( *m_pQuery, pFilter->m_sAttrName );
 	return pFilter;
 }
 
@@ -2473,6 +2898,96 @@ bool SqlParser_c::AddFloatFilterLesser ( const SqlNode_t & tAttr, float fVal, bo
 	return true;
 }
 
+// SQL string literal as MySQL reads a LIKE pattern: '\%' and '\_' keep the backslash, the other escapes are resolved
+static CSphString UnescapeLikePattern ( Str_t sLiteral )
+{
+	StringBuilder_c sPattern;
+	const char * s = sLiteral.first + 1;
+	const char * sMax = sLiteral.first + sLiteral.second - 1;
+	while ( s<sMax )
+	{
+		if ( *s=='\\' && s[1]!='%' && s[1]!='_' )
+		{
+			char sEscape[] = { '\'', s[0], s[1], '\'' };
+			sPattern << SqlUnescape ( sEscape, sizeof ( sEscape ) );
+			s += 2;
+		} else
+			sPattern.AppendRawChunk ( { s++, 1 } );
+	}
+	return CSphString ( sPattern );
+}
+
+
+static CSphString LikeToRegex ( const CSphString & sPattern, bool bCaseSensitive )
+{
+	StringBuilder_c sRegex;
+	// (?s) lets '.' match a newline
+	sRegex << ( bCaseSensitive ? "(?s)^" : "(?is)^" );
+	for ( const char * s = sPattern.scstr(); *s; ++s )
+	{
+		bool bEscaped = *s=='\\' && s[1];
+		if ( bEscaped )
+			++s;
+
+		if ( *s=='%' && !bEscaped )
+			sRegex << ".*";
+		else if ( *s=='_' && !bEscaped )
+			sRegex << ".";
+		else if ( *s=='\n' )
+			sRegex << "\\n";
+		else if ( *s=='\r' )
+			sRegex << "\\r";
+		else if ( *s=='\t' )
+			sRegex << "\\t";
+		else
+		{
+			if ( strchr ( "\\.+*?()|[]{}^$", *s ) )
+				sRegex << "\\";
+			sRegex.AppendRawChunk ( { s, 1 } );
+		}
+	}
+	sRegex << "$";
+	return CSphString ( sRegex );
+}
+
+
+// col LIKE 'pattern' is the same filter as REGEX(col,'...'), so agents need nothing new to run it
+bool SqlParser_c::AddLikeFilter ( const SqlNode_t & tCol, const SqlNode_t & tPattern, bool bExclude )
+{
+	CSphFilterSettings * pFilter = AddFilter ( tCol, SPH_FILTER_EXPRESSION );
+	bool bCaseSensitive = m_eCollation==SPH_COLLATION_LIBC_CS || m_eCollation==SPH_COLLATION_BINARY;
+	CSphString sRegex = LikeToRegex ( UnescapeLikePattern ( GetStrt ( tPattern ) ), bCaseSensitive );
+
+	EscapedStringBuilder_T<BaseQuotation_T<SqlQuotator_t>> sExpr;
+	sExpr << LIKE_FILTER_PREFIX << pFilter->m_sAttrName.cstr() << ",";
+	sExpr.FixupSpacedAndAppendEscaped ( sRegex.cstr() );
+	sExpr << ")";
+	pFilter->m_sAttrName = sExpr.cstr();
+	pFilter->m_bExclude = bExclude;
+	return true;
+}
+
+
+bool SqlParser_c::AddStringRangeFilter ( const SqlNode_t & tCol, const SqlNode_t & tMin, const SqlNode_t & tMax, bool bExclude )
+{
+	FilterNumber_t tLower, tUpper;
+	auto fnParse = [this] ( const SqlNode_t & tNode, FilterNumber_t & tNumber )
+	{
+		// integer ranges are signed
+		return ParseFilterNumber ( ToStringUnescape ( tNode ).cstr(), tNumber ) && !( tNumber.m_bInteger && !tNumber.m_bNegative && tNumber.m_iValue<0 );
+	};
+	if ( !fnParse ( tMin, tLower ) || !fnParse ( tMax, tUpper ) )
+	{
+		ProcessParsingError ( "BETWEEN accepts numbers only" );
+		return false;
+	}
+
+	if ( tLower.m_bInteger && tUpper.m_bInteger )
+		return AddIntRangeFilter ( tCol, tLower.m_iValue, tUpper.m_iValue, bExclude );
+
+	return AddFloatRangeFilter ( tCol, tLower.m_fValue, tUpper.m_fValue, true, bExclude );
+}
+
 bool SqlParser_c::AddIntRangeFilter ( const SqlNode_t & sAttr, int64_t iMin, int64_t iMax, bool bExclude )
 {
 	CSphFilterSettings * pFilter = AddFilter ( sAttr, SPH_FILTER_RANGE );
@@ -2534,6 +3049,180 @@ bool SqlParser_c::AddStringFilter ( const SqlNode_t & tCol, const SqlNode_t & tV
 	sFilterString = ToStringUnescape ( tVal );
 	pFilter->m_bExclude = bExclude;
 	return true;
+}
+
+
+// documents have no NULL values, so COALESCE(attr,'') is the attribute itself
+bool SqlParser_c::AddCoalesceFilter ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tDefault, const SqlNode_t & tVal, bool bExclude )
+{
+	CSphString sName;
+	ToString ( sName, tName );
+	if ( strcasecmp ( sName.cstr(), "coalesce" ) )
+	{
+		CSphString sError;
+		sError.SetSprintf ( "unknown function %s() in WHERE", sName.cstr() );
+		yyerror ( this, sError.cstr() );
+		return false;
+	}
+
+	if ( !ToStringUnescape ( tDefault ).IsEmpty() )
+	{
+		yyerror ( this, "COALESCE() in WHERE supports only the empty string as the default: COALESCE(attr, '')" );
+		return false;
+	}
+
+	if ( !AddStringFilter ( tCol, tVal, bExclude ) )
+		return false;
+
+	// but a missing JSON key is NULL, which COALESCE() turns into ''. Columns of the joined table handle NULL themselves
+	const CSphString & sColumn = m_pQuery->m_dFilters.Last().m_sAttrName;
+	CSphString sJoined;
+	sJoined.SetSprintf ( "%s.", m_pQuery->m_sJoinIdx.scstr() );
+	if ( !strpbrk ( sColumn.cstr(), ".[" ) || sColumn.Begins ( sJoined.cstr() ) || ToStringUnescape ( tVal ).IsEmpty()==bExclude )
+		return true;
+
+	SqlNode_t tValue, tNull, tEither;
+	SetOp ( tValue );
+	if ( !AddNullFilter ( tCol, true ) )
+		return false;
+
+	SetOp ( tNull );
+	FilterOr ( tEither, tValue, tNull );
+	return true;
+}
+
+
+// reads 'NEAR((word1, word2), distance)' into the words and the distance
+static bool ParseNear ( const char * szNear, CSphString ( &dWords )[2], int & iDistance )
+{
+	auto fnSkip = [&szNear] ( const char * szToken )
+	{
+		while ( sphIsSpace ( *szNear ) )
+			++szNear;
+		const size_t iLen = strlen ( szToken );
+		if ( strncasecmp ( szNear, szToken, iLen ) )
+			return false;
+		szNear += iLen;
+		return true;
+	};
+
+	auto fnWord = [&szNear, &fnSkip] ( CSphString & sWord )
+	{
+		fnSkip ( "" );
+		const char * szStart = szNear;
+		while ( *szNear && !sphIsSpace ( *szNear ) && !strchr ( ",()", *szNear ) )
+			++szNear;
+		sWord.SetBinary ( szStart, int ( szNear-szStart ) );
+		return szNear>szStart;
+	};
+
+	if ( !fnSkip ( "near" ) || !fnSkip ( "(" ) || !fnSkip ( "(" ) || !fnWord ( dWords[0] ) || !fnSkip ( "," ) || !fnWord ( dWords[1] ) || !fnSkip ( ")" ) || !fnSkip ( "," ) )
+		return false;
+
+	fnSkip ( "" );
+	char * pEnd = nullptr;
+	iDistance = (int)strtol ( szNear, &pEnd, 10 );
+	if ( pEnd==szNear || iDistance<=0 )
+		return false;
+
+	szNear = pEnd;
+	return fnSkip ( ")" ) && fnSkip ( "" ) && !*szNear;
+}
+
+
+// a word of the document, not a part of the query syntax: operators are escaped, and keywords are recognized in upper case only
+static CSphString QueryWord ( CSphString sWord )
+{
+	sWord.ToLower();
+	StringBuilder_c sEscaped;
+	for ( const char * pChar = sWord.cstr(); *pChar; ++pChar )
+	{
+		if ( (BYTE)*pChar<0x80 && !sphIsAlphaOnly ( (BYTE)*pChar ) )
+			sEscaped.AppendRawChunk ( { "\\", 1 } );
+		sEscaped.AppendRawChunk ( { pChar, 1 } );
+	}
+	return CSphString ( sEscaped.cstr() );
+}
+
+
+bool SqlParser_c::SetContains ( const SqlNode_t & tName, const SqlNode_t & tCol, const SqlNode_t & tNear )
+{
+	CSphString sName, sColumn;
+	ToString ( sName, tName );
+	ToString ( sColumn, tCol );
+	if ( strcasecmp ( sName.cstr(), "contains" ) )
+	{
+		CSphString sError;
+		sError.SetSprintf ( "unknown function %s() in WHERE", sName.cstr() );
+		yyerror ( this, sError.cstr() );
+		return false;
+	}
+
+	CSphString dWords[2];
+	int iDistance = 0;
+	if ( !ParseNear ( ToStringUnescape ( tNear ).scstr(), dWords, iDistance ) )
+	{
+		yyerror ( this, "CONTAINS() supports only 'NEAR((word1, word2), distance)'" );
+		return false;
+	}
+
+	if ( m_bMatchClause )
+	{
+		yyerror ( this, "too many MATCH() clauses" );
+		return false;
+	}
+
+	m_bMatchClause = true;
+	sColumn.ToLower();
+	m_pQuery->m_sContainsField = sColumn;
+	m_pQuery->m_sQuery.SetSprintf ( "@%s %s NEAR/%d %s", sColumn.cstr(), QueryWord ( dWords[0] ).cstr(), iDistance, QueryWord ( dWords[1] ).cstr() );
+	m_pQuery->m_sRawQuery = m_pQuery->m_sQuery;
+	m_eLastWhereItem = LastWhereItem_e::MATCH;
+	m_iLastWhereItemKnn = -1;
+	return true;
+}
+
+
+void SqlParser_c::SetSelectDistinct ( const SqlNode_t & tDistinct )
+{
+	if ( m_pStmt->m_iSelectDistinct<0 )
+		m_pStmt->m_iSelectDistinct = tDistinct.m_iStart;
+}
+
+
+// the error is the one of a grammar without SELECT DISTINCT
+void SqlParser_c::RejectSelectDistinct ( int iStart )
+{
+	m_pLastTokenStart = m_pBuf + iStart;
+	ProcessParsingError ( "syntax error, unexpected DISTINCT" );
+}
+
+
+// MySQL clients use SELECT DISTINCT on information_schema, it is GROUP BY over the selected columns
+static void ApplySelectDistinct ( CSphQuery & tQuery )
+{
+	StringBuilder_c sGroupBy ( ", " );
+	int iColumns = 0;
+	for ( const CSphQueryItem & tItem : tQuery.m_dItems )
+		if ( tItem.m_sExpr!="count(*)" && tItem.m_eAggrFunc==SPH_AGGR_NONE )
+		{
+			sGroupBy << tItem.m_sExpr;
+			++iColumns;
+		}
+
+	// clients already rely on this column header
+	CSphQueryItem & tFirst = tQuery.m_dItems.First();
+	if ( tFirst.m_sAlias==tFirst.m_sExpr )
+	{
+		CSphString sColumn = tFirst.m_sExpr;
+		sColumn.ToUpper();
+		tFirst.m_sAlias.SetSprintf ( "DISTINCT %s", sColumn.cstr() );
+	}
+
+	tQuery.m_sGroupBy = sGroupBy.cstr();
+	tQuery.m_eGroupFunc = iColumns>1 ? SPH_GROUPBY_MULTIPLE : SPH_GROUPBY_ATTR;
+	// as for GROUP BY, the order of the result is the order of the groups
+	tQuery.m_sGroupSortBy = tQuery.m_sOrderBy;
 }
 
 
@@ -2618,9 +3307,16 @@ bool SqlParser_c::AddNullFilter ( const SqlNode_t & tCol, bool bEqualsNull )
 	return true;
 }
 
-void SqlParser_c::AddHaving ()
+bool SqlParser_c::AddHaving ()
 {
      assert ( m_pQuery->m_dFilters.GetLength() );
+
+	// COALESCE() of a JSON key makes two filters, but HAVING takes one
+	if ( m_dFilterTree.GetLength() && m_dFilterTree.Last().m_iFilterItem<0 )
+	{
+		yyerror ( this, "HAVING does not support COALESCE() of a JSON key" );
+		return false;
+	}
 
      // The filter we are about to move to HAVING has index (length-1).
      // After Pop(), GetLength() equals that index.
@@ -2639,6 +3335,7 @@ void SqlParser_c::AddHaving ()
          if ( iLastFilterItem == iExpectHavingIdx )
              m_dFilterTree.Pop();
      }
+     return true;
 }
 
 
@@ -2655,6 +3352,22 @@ bool SqlParser_c::SetJoin ( const SqlNode_t & tIdx )
 
 bool SqlParser_c::AddOnFilter ( const SqlNode_t & tAttr1, const SqlNode_t & tAttr2, int iTypeCast )
 {
+	// WHERE table_schema = DATABASE(), a common condition of MySQL clients: the right side is not a column
+	if ( !m_bJoinParseMode && iTypeCast<0 )
+	{
+		CSphString sCall;
+		ToString ( sCall, tAttr2 ).ToLower();
+		if ( sCall=="database()" || sCall=="schema()" )
+		{
+			CSphFilterSettings * pFilter = AddFilter ( tAttr1, SPH_FILTER_STRING );
+			if ( !pFilter )
+				return false;
+
+			pFilter->m_dStrings.Add ( "Manticore" );
+			return true;
+		}
+	}
+
 	if ( !m_bJoinParseMode )
 	{
 		*m_pParseError = "Unable to parse join filter outside of JOIN ON clause";
@@ -2665,6 +3378,9 @@ bool SqlParser_c::AddOnFilter ( const SqlNode_t & tAttr1, const SqlNode_t & tAtt
 	auto & tOn = m_pQuery->m_dOnFilters.Add();
 	ToString ( sAttr1, tAttr1 );
 	ToString ( sAttr2, tAttr2 );
+
+	RemoveBackticks ( sAttr1 );
+	RemoveBackticks ( sAttr2 );
 
 	if ( !SplitJoinedAttrName ( sAttr1, tOn.m_sIdx1, tOn.m_sAttr1, m_pParseError ) )
 		return false;
@@ -2736,6 +3452,7 @@ bool SqlParser_c::SetLimit ( int64_t iOffset, int64_t iLimit )
 
 	m_pQuery->m_iOffset = (int)iOffset;
 	m_pQuery->m_iLimit = (int)iLimit;
+	m_pQuery->m_bExplicitLimit = true;
 	return true;
 }
 
@@ -2958,6 +3675,155 @@ static ParseResult_e ParseNext ( Str_t sQuery, CSphVector<SqlStmt_t>& dStmt, CSp
 }
 
 
+// replaces "alias." of column references in an expression by sTable, which is empty outside of a JOIN.
+// String literals and keys of JSON paths are left as they are
+static void ResolveTableAlias ( CSphString & sExpr, const CSphString & sAlias, const CSphString & sTable )
+{
+	const char * szExpr = sExpr.cstr();
+	if ( !szExpr )
+		return;
+
+	auto fnIsName = [] ( char c ) { return sphIsAttr(c) || c=='@' || (BYTE)c>=0x80; };
+
+	StringBuilder_c sResolved;
+	const char * pCopied = szExpr;
+	const char * p = szExpr;
+	while ( *p )
+	{
+		if ( *p=='\'' || *p=='"' )
+		{
+			const char cQuote = *p++;
+			while ( *p && *p!=cQuote )
+				p += ( *p=='\\' && p[1] ) ? 2 : 1;
+			if ( *p )
+				++p;
+			continue;
+		}
+
+		const char * pName = *p=='`' ? p+1 : p;
+		const char * pNameEnd = pName;
+		while ( fnIsName ( *pNameEnd ) )
+			++pNameEnd;
+
+		if ( pNameEnd==pName )
+		{
+			++p;
+			continue;
+		}
+
+		// the closing backtick; the outer pair of a whole quoted reference is cut off by the lexer
+		const char * pDot = *pNameEnd=='`' ? pNameEnd+1 : pNameEnd;
+		if ( *pDot=='.' && ( p==szExpr || p[-1]!='.' ) && pNameEnd-pName==sAlias.Length() && !strncasecmp ( pName, sAlias.cstr(), sAlias.Length() ) )
+		{
+			sResolved.AppendRawChunk ( { pCopied, int ( p-pCopied ) } );
+			// "alias.*" stays a plain star: a JOIN has no "table.*"
+			if ( !sTable.IsEmpty() && pDot[1]!='*' )
+			{
+				sResolved.AppendRawChunk ( FromStr ( sTable ) );
+				sResolved.AppendRawChunk ( FROMS ( "." ) );
+			}
+			p = pCopied = pDot+1;
+			if ( *p!='`' )
+				continue;
+
+			// alias.`column` names the column the way a plain `column` does, whose backticks the lexer cuts
+			const char * pColumnEnd = p+1;
+			while ( fnIsName ( *pColumnEnd ) )
+				++pColumnEnd;
+			if ( *pColumnEnd=='`' || !*pColumnEnd )
+			{
+				sResolved.AppendRawChunk ( { p+1, int ( pColumnEnd-p-1 ) } );
+				p = pCopied = *pColumnEnd ? pColumnEnd+1 : pColumnEnd;
+			}
+			continue;
+		}
+
+		p = pNameEnd;
+	}
+
+	if ( pCopied==szExpr )
+		return;
+
+	sResolved.AppendRawChunk ( { pCopied, int ( p-pCopied ) } );
+	sResolved.MoveTo ( sExpr );
+}
+
+
+static void ResolveQueryAlias ( CSphQuery & tQuery, const CSphString & sAlias, const CSphString & sTable )
+{
+	auto fnResolve = [&sAlias, &sTable] ( CSphString & sExpr ) { ResolveTableAlias ( sExpr, sAlias, sTable ); };
+
+	for ( CSphQueryItem & tItem : tQuery.m_dItems )
+	{
+		// a column without its own name is named without the table alias, in a JOIN too
+		if ( tItem.m_sAlias==tItem.m_sExpr )
+		{
+			ResolveTableAlias ( tItem.m_sAlias, sAlias, CSphString() );
+		}
+		fnResolve ( tItem.m_sExpr );
+
+		fnResolve ( tItem.m_tAggrSettings.m_tGroupConcat.m_sOrderBy );
+		for ( auto & tOrder : tItem.m_tAggrSettings.m_tGroupConcat.m_dOrder )
+			fnResolve ( tOrder.m_sExpr );
+	}
+
+	for ( CSphFilterSettings & tFilter : tQuery.m_dFilters )
+		fnResolve ( tFilter.m_sAttrName );
+
+	for ( CSphFilterSettings & tFilter : tQuery.m_dOnValueFilters )
+		fnResolve ( tFilter.m_sAttrName );
+
+	for ( auto & tOn : tQuery.m_dOnFilters )
+	{
+		if ( !strcasecmp ( tOn.m_sIdx1.scstr(), sAlias.cstr() ) )
+			tOn.m_sIdx1 = sTable;
+		if ( !strcasecmp ( tOn.m_sIdx2.scstr(), sAlias.cstr() ) )
+			tOn.m_sIdx2 = sTable;
+	}
+
+	for ( auto & tKnn : tQuery.m_dKnnSettings )
+		fnResolve ( tKnn.m_sAttr );
+
+	for ( CSphString & sItem : tQuery.m_dOrderByItems )
+		fnResolve ( sItem );
+
+	fnResolve ( tQuery.m_tHaving.m_sAttrName );
+	fnResolve ( tQuery.m_sGroupBy );
+	fnResolve ( tQuery.m_sFacetBy );
+	fnResolve ( tQuery.m_sGroupDistinct );
+	fnResolve ( tQuery.m_sOrderBy );
+	fnResolve ( tQuery.m_sSortBy );
+	fnResolve ( tQuery.m_sGroupSortBy );
+	// remote agents parse the select list again
+	fnResolve ( tQuery.m_sSelect );
+}
+
+
+// FACET statements follow their SELECT and use the alias of its table
+static void ResolveTableAliases ( CSphVector<SqlStmt_t> & dStmt )
+{
+	const SqlStmt_t * pHead = nullptr;
+	for ( SqlStmt_t & tStmt : dStmt )
+	{
+		if ( tStmt.m_eStmt!=STMT_FACET )
+			pHead = &tStmt;
+
+		if ( !pHead || pHead->m_sTableAlias.IsEmpty() )
+			continue;
+
+		const CSphQuery & tHeadQuery = pHead->m_tQuery;
+		// lower case as the search makes the list of tables
+		CSphString sTable = tHeadQuery.m_sJoinIdx.IsEmpty() ? CSphString() : tHeadQuery.m_sIndexes;
+		sTable.ToLower();
+		ResolveQueryAlias ( tStmt.m_tQuery, pHead->m_sTableAlias, sTable );
+
+		if ( tStmt.m_eStmt==STMT_UPDATE )
+			for ( auto & tAttr : tStmt.AttrUpdate().m_dAttributes )
+				ResolveTableAlias ( tAttr.m_sName, pHead->m_sTableAlias, sTable );
+	}
+}
+
+
 static bool SetupFacets ( CSphVector<SqlStmt_t> & dStmt, CSphString & sError )
 {
 	bool bGotFacet = false;
@@ -2989,6 +3855,8 @@ static bool SetupFacets ( CSphVector<SqlStmt_t> & dStmt, CSphString & sError )
 			tStmt.m_tQuery.m_sIndexes	= tHeadQuery.m_sIndexes;
 			tStmt.m_tQuery.m_sSelect	= tStmt.m_tQuery.m_sFacetBy;
 			tStmt.m_tQuery.m_sQuery		= tHeadQuery.m_sQuery;
+			tStmt.m_tQuery.m_tFuzzy		= tHeadQuery.m_tFuzzy;
+			tStmt.m_tQuery.m_tFuzzy.m_sStatement = {};	// the text is logged once, for the head
 			tStmt.m_tQuery.m_iMaxMatches = tHeadQuery.m_iMaxMatches;
 			tStmt.m_tQuery.m_dKnnSettings= tHeadQuery.m_dKnnSettings;
 			tStmt.m_tQuery.m_bHybridSearch = tHeadQuery.m_bHybridSearch;
@@ -3319,6 +4187,7 @@ static bool SetupLimitedGroupConcat ( CSphVector<SqlStmt_t> & dStmt, CSphString 
 			CSphQuery & tHelper = dHelpers.Add();
 			tHelper = tHead;
 			tHelper.m_eQueryRole = QueryRole_e::GROUP_CONCAT_HELPER;
+			tHelper.m_tFuzzy.m_sStatement = {};	// the text is logged once, for the head
 			tHelper.m_iGroupbyLimit = tSettings.m_iLimit;
 			tHelper.m_sSortBy = tSettings.m_sOrderBy;
 			tHelper.m_tHaving = CSphFilterSettings();
@@ -3373,6 +4242,9 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 	yy_delete_buffer ( tLexerBuffer, tParser.m_pScanner );
 	yylex_destroy ( tParser.m_pScanner );
 
+	if ( iRes && dStmt.Last().m_iSelectDistinct>=0 )
+		tParser.RejectSelectDistinct ( dStmt.Last().m_iSelectDistinct );
+
 	dStmt.Pop(); // last query is always dummy
 
 	// cascade parsing
@@ -3408,6 +4280,29 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 		}
 
 		SetupKNNLimit(tQuery);
+
+		Str_t & sText = tQuery.m_tFuzzy.m_sStatement;
+		if ( sText.first )
+		{
+			// the last statement may end without ';'
+			if ( !sText.second )
+				sText.second = sQuery.second - int ( sText.first - sQuery.first );
+			for ( ; sText.second && sphIsSpace ( *sText.first ); --sText.second )
+				++sText.first;
+			while ( sText.second && sphIsSpace ( sText.first[sText.second-1] ) )
+				--sText.second;
+		}
+
+		if ( int iDistinct = dStmt[iStmt].m_iSelectDistinct; iDistinct>=0 )
+		{
+			// DISTINCT stands before the first column, so before the text of the select list
+			if ( iDistinct>tQuery.m_iSQLSelectStart || !IsInformationSchema ( tQuery.m_sIndexes ) || tQuery.m_dStringSubkeys.IsEmpty() || !tQuery.m_sGroupBy.IsEmpty() )
+			{
+				tParser.RejectSelectDistinct ( iDistinct );
+				return false;
+			}
+			ApplySelectDistinct ( tQuery );
+		}
 
 		// validate tablefuncs
 		// tablefuncs are searchd-level builtins rather than common expression-level functions
@@ -3471,6 +4366,9 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 	if ( !tParser.SetupScroll(sError) )
 		return false;
 
+	// only now is the text of the select list stored
+	ResolveTableAliases ( dStmt );
+
 	bool bGotFacet = SetupFacets ( dStmt, sError );
 	if ( !sError.IsEmpty() )
 		return false;
@@ -3485,6 +4383,21 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 	}
 
 	return true;
+}
+
+
+bool IsNumberStringsFilter ( const CSphQuery & tQuery, const CSphString & sAttrName )
+{
+	if ( tQuery.m_eQueryType==QUERY_JSON )
+		return false;
+
+	if ( tQuery.m_sJoinIdx.IsEmpty() )
+		return true;
+
+	// attributes of a joined table keep the type check: a string compared with a number there stays an error (test_278)
+	CSphString sJoinPrefix;
+	sJoinPrefix.SetSprintf ( "%s.", tQuery.m_sJoinIdx.cstr() );
+	return !sAttrName.Begins ( sJoinPrefix.cstr() );
 }
 
 
@@ -3674,6 +4587,7 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		return false;
 
 	bool bHaveId = false;
+	bool bStringFirst = false;
 	const CSphMatch & tMatch = dMatches.Last();
 	for ( int i = 0; i < iNumArgs; i++ )
 	{
@@ -3687,8 +4601,10 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		if ( !bWeight )
 		{
 			pAttr = &tRes.m_tSchema.GetAttr ( tState.m_dAttrs[i] );
-			bHaveId |= pAttr->m_sName=="id";
+			// a UUID id is sorted by its hidden string attribute
+			bHaveId |= pAttr->m_sName=="id" || pAttr->m_sName==sphGetUuidDocidName();
 		}
+		bStringFirst |= !i && !bWeight && pAttr->m_eAttrType==SPH_ATTR_STRINGPTR;
 
 		tAttrWithOrder.AddStr ( "attr", bWeight ? "weight()" : pAttr->m_sName );
 		tAttrWithOrder.AddBool ( "desc", tState.m_uAttrDesc & ( 1<<i ) );
@@ -3727,7 +4643,8 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		tOrderBy.AddItem(tAttrWithOrder);
 	}
 
-	if ( !bHaveId )
+	// no token where the next page can not be selected: it would be the same page again
+	if ( !bHaveId || ( tAggrRes.m_bSharedQueue && bStringFirst ) )
 		return false;
 	
 	tJson.AddItem ( "order_by", tOrderBy );
@@ -3756,13 +4673,13 @@ bool RouteToUser ( const char * szMessage, const char * pLastTokenStart )
 	// auth grammar adds CREATE/DROP USER to the main parser.
 	// CREATE/DROP TABLE then fails at TABLE with "expecting USER"
 	// (or "expecting TOK_USER"), and should be routed to DDL parser
-	// for canonical P03 diagnostics \ inportant for Buddy
+	// for canonical P03 diagnostics
 	const bool bExpectsUser = strstr ( szMessage, "expecting USER" ) || strstr ( szMessage, "expecting TOK_USER" );
 	if ( !bExpectsUser )
 		return false;
 
 	// auth grammar adds CREATE/DROP USER to the main parser.
 	// unrelated CREATE/DROP TABLE/CLUSTER should be routed to DDL parser
-	// for canonical diagnostics and Buddy fallback
+	// for canonical diagnostics
 	return AtTokenStart ( pLastTokenStart, "table" ) || AtTokenStart ( pLastTokenStart, "cluster" );
 }

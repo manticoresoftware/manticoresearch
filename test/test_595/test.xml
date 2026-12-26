@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<test>
+
+<name>Kafka sources and materialized views without a broker</name>
+
+<requires>
+	<force-rt/>
+</requires>
+
+<skip_indexer/>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path path="data0"/>
+	binlog_path =
+}
+</config>
+
+<queries>
+<sphinxql>
+SHOW SOURCES;
+SHOW MVS;
+SHOW MATERIALIZED VIEWS;
+SHOW SOURCE missing;
+SHOW MV missing;
+SHOW MATERIALIZED VIEW missing;
+DROP SOURCE missing;
+DROP MV missing;
+ALTER MATERIALIZED VIEW missing suspended=1;
+ALTER MATERIALIZED VIEW missing batch=1;
+
+<!-- options are checked before anything is created -->
+CREATE SOURCE s (id bigint, term text) type='kafka';
+CREATE SOURCE s (id bigint) broker_list='b:9092' topic_list='t';
+CREATE SOURCE s (id bigint) type='rabbitmq' broker_list='b:9092' topic_list='t';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' num_consumers='0';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' batch='x';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' partition_list='0,-1';
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' partition_list='0' num_consumers=2;
+CREATE SOURCE s (id bigint) type='kafka' broker_list='b:9092' topic_list='t' color='red';
+<!-- double quotes and commas parse: the option check is reached -->
+CREATE SOURCE s (id bigint, n "key" text) type="kafka", broker_list="b:9092", topic_list="t", color="red";
+SELECT "1";
+CREATE TABLE q (id bigint "key" );
+CREATE SOURCE invalid-source (id bigint) type='kafka';
+
+CREATE TABLE dest (id bigint, term text);
+CREATE MATERIALIZED VIEW v TO missing AS SELECT id FROM s;
+CREATE MATERIALIZED VIEW v TO dest AS SELECT id FROM missing;
+CREATE MATERIALIZED VIEW v TO dest AS SELECT id FROM missing LIMIT 5;
+CREATE MV v TO dest AS SELECT id FROM s; SELECT 1;
+
+<!-- the new keywords stay usable as names -->
+CREATE TABLE source (view int, mv int, to int, show int);
+DESC source;
+DROP TABLE source;
+SHOW TABLES;
+
+<!-- every added keyword works as a table, column and alias name -->
+CREATE TABLE source (source int);
+SELECT source AS source FROM source;
+DROP TABLE source;
+CREATE TABLE sources (sources int);
+SELECT sources AS sources FROM sources;
+DROP TABLE sources;
+CREATE TABLE view (view int);
+SELECT view AS view FROM view;
+DROP TABLE view;
+CREATE TABLE views (views int);
+SELECT views AS views FROM views;
+DROP TABLE views;
+CREATE TABLE mv (mv int);
+SELECT mv AS mv FROM mv;
+DROP TABLE mv;
+CREATE TABLE mvs (mvs int);
+SELECT mvs AS mvs FROM mvs;
+DROP TABLE mvs;
+CREATE TABLE materialized (materialized int);
+SELECT materialized AS materialized FROM materialized;
+DROP TABLE materialized;
+CREATE TABLE show (show int);
+SELECT show AS show FROM show;
+DROP TABLE show;
+CREATE TABLE to (to int);
+SELECT to AS to FROM to;
+DROP TABLE to;
+</sphinxql>
+</queries>
+
+</test>

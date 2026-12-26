@@ -14,10 +14,7 @@
 #include "auth_perms.h"
 
 // HTTP
-struct HttpProcessResult_t;
-
-bool CheckAuth ( const SmallStringHash_T<CSphString> & hOptions, HttpProcessResult_t & tRes, CSphVector<BYTE> & dReply, CSphString & sUser );
-bool CreateBuddyToken ( CSphString & sToken, CSphString & sError );
+bool CheckAuth ( const SmallStringHash_T<CSphString> & hOptions, CSphVector<BYTE> & dReply, CSphString & sUser );
 bool CreateSessionToken ( CSphString & sToken, CSphString & sError );
 
 bool HttpCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, EHTTP_STATUS & eReplyHttpCode, CSphString & sError, CSphVector<BYTE> & dReply );

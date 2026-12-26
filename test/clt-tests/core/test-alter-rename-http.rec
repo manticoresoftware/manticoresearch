@@ -1,6 +1,6 @@
 ––– comment –––
-Start Manticore Search daemon with buddy support
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search daemon
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create test tables with sample data
 ––– input –––

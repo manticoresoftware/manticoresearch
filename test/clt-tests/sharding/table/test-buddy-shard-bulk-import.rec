@@ -1,12 +1,12 @@
 ––– comment –––
-Shared bulk_import into a sharded table that Buddy created with shards='4' rf='1' on one node: the
+Shared bulk_import into a sharded table created with shards='4' rf='1' on one node: the
 physical shards live in the system database, every shard gets one child and one chunk,
 every row lands where an ordinary write routes its id. The daemon gets threads = 8 for any CPU
 count of the runner.
 ––– input –––
 sed -i '/^searchd *{/a threads = 8' /etc/manticoresearch/manticore.conf
 ––– output –––
-––– block: ../../base/start-searchd-with-buddy –––
+––– block: ../../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE bb (title TEXT, gid INT, price FLOAT, tags MULTI, j JSON) shards='4' rf='1'"; echo $?
 ––– output –––

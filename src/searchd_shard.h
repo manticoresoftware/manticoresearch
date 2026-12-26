@@ -97,7 +97,7 @@ struct ShardTxnOrderRef_t
 struct ShardTxnState_t
 {
 	CSphString						m_sShard;
-	const ShardIndex_c *			m_pShardInstance = nullptr;
+	int64_t							m_iShardInstance = 0;	// of the table object which the txn writes to
 	SqlStmt_e						m_eWriteStmt { STMT_DUMMY };
 	ShardDocStorage_t				m_tStorage;
 	CSphVector<ShardDeletePredicate_t> m_dDeletePredicates;
@@ -166,14 +166,26 @@ private:
 // the document id of an INSERT value as AttributeConverter_c::SetAttrValue takes it; 0 asks for an auto-id there
 bool ConvertInsertDocId ( const SqlInsert_t & tVal, int iRow, int iQuerySchemaIdx, uint64_t & uDocID, CSphString & sError );
 
-ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings=nullptr );
+ResultAndIndex_t AddShardIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bLoadMeta, CSphString & sError, StrVec_t * pWarnings=nullptr, const ShardLayouts_t * pLayouts=nullptr );
+
+/// give a shard table the parts named by the local= and agent= lines of hIndex. With bStored the definition was saved or
+/// sent, and may name no parts while the table has no layout
+bool SetShardParts ( ShardIndex_c & tShard, const char * szIndexName, const CSphConfigSection & hIndex, CSphString & sError, StrVec_t * pWarnings=nullptr, bool bStored=true );
+
+/// set the current layout and count its version
+void SetShardLayout ( ShardIndex_c & tShard, const ShardLayout_t & dLayout );
 
 int GetShardTargetOrdinal ( const ShardIndex_c & tShard, int64_t iDocID );
 
 bool EnsureNoPendingShardTxn ( const ClientSession_c & tSession, CSphString & sError );
 void RollbackShardTxn ( ShardTxnState_t & tShardTxn );
-bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVector<int64_t> * pCommittedDocIDs = nullptr, int * pDeletedCount = nullptr );
+bool CommitShardTxn ( ClientSession_c & tSession, CSphString & sError, CSphVector<int64_t> * pCommittedDocIDs = nullptr, int * pDeletedCount = nullptr, const ShardIndex_c * pStatement = nullptr );
 void HandleCommandShardWrite ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffer_c & tReq );
 void SendShardWriteRequestPreamble ( ISphOutputBuffer & tOut, DWORD uHeartbeatIntervalMs, const CSphString & sTargetName );
+/// a sharded table made with shards= takes statements with and without the name of its cluster
+bool ValidateShardCluster ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard );
+
+/// false when the table is only prepared, so that there is no shard to write to
+bool CheckShardWritable ( const ShardIndex_c & tShard, const CSphString & sTable, CSphString & sError );
 bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, StmtErrorReporter_i & tOut, int & iAffectedRows );
 bool DeleteDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, StmtErrorReporter_i & tOut, int & iAffectedRows );

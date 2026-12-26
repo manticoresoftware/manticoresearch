@@ -54,6 +54,10 @@ void WsrepLog ( LogLevel_e eLevel, const char* szMsg )
 		eLevelDst = SPH_LOG_RPL_DEBUG;
 	}
 	sphLogf ( eLevelDst, "%s", szMsg );
+
+	// Galera aborts the daemon right after this, and again after each restart
+	if ( strstr ( szMsg, "Reversing history" ) )
+		sphWarning ( "this node has later writes than the cluster it joins was started with: stop the node where it was started, and start the cluster from this node" );
 }
 
 const char * Wsrep::GetViewStatus ( Wsrep::ViewStatus_e eStatus ) noexcept

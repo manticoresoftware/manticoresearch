@@ -47,6 +47,12 @@ int				g_iPersistentPoolSize	= 0;
 
 static auto& g_iTFO = sphGetTFO ();
 
+/// errors in a row after which a host counts as dead
+static constexpr int AGENT_DEAD_ERRORS_A_ROW = 3;
+
+/// how long a silent host is left alone after the last error: without pings only a query finds out that it is back
+static constexpr int64_t SILENT_RETRY_US = 10000000;
+
 CSphString HostDesc_t::GetMyUrl() const
 {
 	CSphString sName;
@@ -93,7 +99,31 @@ int64_t HostDashboard_t::EngageTime () const NO_THREAD_SAFETY_ANALYSIS
 {
 	// m_dMetricsLock is essential when we read/update all metrics a time, atomically.
 	// (for just one m_iLastAnswerTime it is enough that it is atomic itself, no lock necessary)
-	return m_iLastAnswerTime + g_iPingIntervalUs;
+	// which copies are stale is asked on time also while the host answers queries: they do not say it
+	return ( m_bShardCopies ? m_iCopiesAskedTime : m_iLastAnswerTime ) + g_iPingIntervalUs;
+}
+
+void HostDashboard_t::SetStaleCopies ( std::optional<CSphVector<uint64_t>> dStale )
+{
+	ScWL_t tLock ( m_dMetricsLock );
+	m_dStaleCopies = std::move ( dStale );
+}
+
+ShardMirror_e HostDashboard_t::GetCopyState ( const CSphString & sTable ) const
+{
+	ScRL_t tLock ( m_dMetricsLock );
+	if ( m_iUnansweredARow>AGENT_DEAD_ERRORS_A_ROW && sphMicroTimer()-m_iLastAnswerTime<SILENT_RETRY_US )
+		return ShardMirror_e::SILENT;
+	// a ping which got no list: its node may be old, have pings off, or be slow
+	if ( !m_dStaleCopies )
+		return ShardMirror_e::UNKNOWN;
+	return m_dStaleCopies->Contains ( sphFNV64 ( sTable.cstr() ) ) ? ShardMirror_e::STALE : ShardMirror_e::CURRENT;
+}
+
+static FnOwnCopyStale g_fnOwnCopyStale = nullptr;
+void SetOwnCopyCheck ( FnOwnCopyStale fnCheck )
+{
+	g_fnOwnCopyStale = fnCheck;
 }
 
 DWORD HostDashboard_t::GetCurSeconds()
@@ -716,9 +746,6 @@ const AgentDesc_t &MultiAgentDesc_c::StDiscardDead ()
 	if ( !IsHA() )
 		return m_pData[0];
 
-	// threshold errors-a-row to be counted as dead
-	int iDeadThr = 3;
-
 	int iBestAgent = -1;
 	int64_t iErrARow = -1;
 	CSphVector<int> dCandidates;
@@ -741,7 +768,7 @@ const AgentDesc_t &MultiAgentDesc_c::StDiscardDead ()
 			dTimers[i] = 0;
 
 		ScRL_t tRguard ( pDash->m_dMetricsLock );
-		int64_t iThisErrARow = ( pDash->m_iErrorsARow<=iDeadThr ) ? 0 : pDash->m_iErrorsARow;
+		int64_t iThisErrARow = ( pDash->m_iErrorsARow<=AGENT_DEAD_ERRORS_A_ROW ) ? 0 : pDash->m_iErrorsARow;
 
 		if ( iErrARow < 0 )
 			iErrARow = iThisErrARow;
@@ -811,7 +838,59 @@ void MultiAgentDesc_c::CheckRecalculateWeights ( const CSphFixedVector<int64_t> 
 	m_dWeights.SwapData (dWeights);
 }
 
-const AgentDesc_t &MultiAgentDesc_c::StLowErrors ()
+void MultiAgentDesc_c::ServeShardCopies()
+{
+	m_bShardCopies = true;
+	for ( int i=0; i<GetLength(); ++i )
+		m_pData[i].m_pDash->m_bShardCopies = true;
+}
+
+OwnCopy_t MultiAgentDesc_c::AskOwnCopy() const
+{
+	if ( m_bShardCopies && g_fnOwnCopyStale )
+		for ( int i=0; i<GetLength(); ++i )
+			if ( std::optional<bool> tStale = g_fnOwnCopyStale ( m_pData[i].GetMyUrl(), m_pData[i].m_sIndexes ) )
+				return { i, *tStale };
+
+	return {};
+}
+
+const AgentDesc_t &MultiAgentDesc_c::ChooseShardCopy ( const CSphString & sUnreachable, bool bLastAttempt, OwnCopy_t tOwn )
+{
+	// One missed answer is no reason to read a copy which knows less. So the unreachable mirror counts for the best state,
+	// another mirror of this state is asked before it, and only the last attempt may go on to a worse state
+	CSphVector<int> dBest;
+	int iUnreachable = -1;
+	ShardMirror_e eBest = ShardMirror_e::SILENT;
+	for ( int i=0; i<GetLength(); ++i )
+	{
+		if ( m_pData[i].GetMyUrl()==sUnreachable )
+		{
+			if ( bLastAttempt )
+				continue;
+			iUnreachable = i;
+		}
+
+		// this node knows its own copy without asking
+		ShardMirror_e eState = i!=tOwn.m_iMirror ? m_pData[i].m_pDash->GetCopyState ( m_pData[i].m_sIndexes )
+			: tOwn.m_bStale ? ShardMirror_e::OWN_STALE : ShardMirror_e::CURRENT;
+		if ( eState<eBest )
+			dBest.Reset();
+		if ( eState<=eBest )
+		{
+			eBest = eState;
+			dBest.Add ( i );
+		}
+	}
+	if ( dBest.GetLength()>1 )
+		dBest.RemoveValue ( iUnreachable );
+
+	// a shard has two copies or more on different nodes
+	assert ( !dBest.IsEmpty() );
+	return StLowErrors ( &dBest );
+}
+
+const AgentDesc_t &MultiAgentDesc_c::StLowErrors ( const CSphVector<int> * pOnly )
 {
 	if ( !IsHA() )
 		return *m_pData;
@@ -853,6 +932,10 @@ const AgentDesc_t &MultiAgentDesc_c::StLowErrors ()
 			dTimers[i] = dMetricsSnapshot[ehTotalMsecs]/uQueries;
 		else
 			dTimers[i] = 0;
+
+		// after the timer is set, as the weights are recalculated from the timers of all mirrors
+		if ( pOnly && !pOnly->Contains(i) )
+			continue;
 
 		// 1. No successes queries last period (it includes the pings). Skip such node!
 		if ( !uSuccesses )
@@ -897,7 +980,11 @@ const AgentDesc_t &MultiAgentDesc_c::StLowErrors ()
 	if ( iBestAgent < 0 )
 	{
 		sphLogDebug ( "HA selector discarded all the candidates and just fall into simple Random" );
-		return RandAgent();
+		if ( !pOnly )
+			return RandAgent();
+
+		dCandidates = *pOnly;
+		iBestAgent = dCandidates.Pop();
 	}
 
 	// only one node with lowest error rating. Return it.
@@ -925,7 +1012,7 @@ const AgentDesc_t &MultiAgentDesc_c::StLowErrors ()
 }
 
 
-const AgentDesc_t &MultiAgentDesc_c::ChooseAgent ()
+const AgentDesc_t &MultiAgentDesc_c::ChooseAgent ( const CSphString & sUnreachable, bool bLastAttempt, OwnCopy_t tOwn )
 {
 	if ( !IsHA() )
 	{
@@ -937,12 +1024,15 @@ const AgentDesc_t &MultiAgentDesc_c::ChooseAgent ()
 		return dFakeHost;
 	}
 
+	if ( m_bShardCopies )
+		return ChooseShardCopy ( sUnreachable, bLastAttempt, tOwn );
+
 	switch ( m_eStrategy )
 	{
 	case HA_AVOIDDEAD:
 		return StDiscardDead();
 	case HA_AVOIDERRORS:
-		return StLowErrors();
+		return StLowErrors ( nullptr );
 	case HA_ROUNDROBIN:
 		return RRAgent();
 	default:
@@ -1059,6 +1149,12 @@ static void agent_stats_inc ( AgentConn_t &tAgent, AgentStats_e iCountID )
 		tIndexDash.m_iErrorsARow = 0;
 	else
 		tIndexDash.m_iErrorsARow++;
+
+	// an answer with warnings counts against a mirror, but the copies of a host which gave it are not out of reach
+	if ( iCountID==eNetworkCritical || iCountID==eNetworkNonCritical )
+		tIndexDash.m_iUnansweredARow = 0;
+	else
+		tIndexDash.m_iUnansweredARow++;
 
 	tAgent.m_iEndQuery = sphMicroTimer ();
 	tIndexDash.m_iLastQueryTime = tAgent.m_iStartQuery;
@@ -1741,7 +1837,9 @@ bool AgentConn_t::StartNextRetry ()
 
 	if ( m_pMultiAgent && !IsBlackhole () && m_iRetries>=0 )
 	{
-		m_tDesc.CloneFrom ( m_pMultiAgent->ChooseAgent () );
+		// an attempt which got no reply at all: its mirror is not the one to try again
+		bool bNoReply = StateIs ( Agent_e::RETRY ) && IsReplyHeader();
+		m_tDesc.CloneFrom ( m_pMultiAgent->ChooseAgent ( bNoReply ? m_tDesc.GetMyUrl() : CSphString(), m_iRetries==0, m_tOwnCopy ) );
 		SwitchBlackhole ();
 	}
 
@@ -1958,9 +2056,15 @@ void AgentConn_t::LeakSendTo ( CSphVector <ISphOutputBuffer* >& dOut, CSphVector
 #if _WIN32
 inline SSIZE_T AgentConn_t::RecvChunk ()
 {
-	assert ( !m_pPollerTask->m_dRead.m_bInUse );
 	if ( !m_pPollerTask )
 		ScheduleCallbacks ();
+	// no task: the poller has stopped and the connection has given up. The caller sees a read which is on its way
+	if ( !m_pPollerTask )
+	{
+		WSASetLastError ( ERROR_IO_PENDING );
+		return -1;
+	}
+	assert ( !m_pPollerTask->m_dRead.m_bInUse );
 	WSABUF dBuf;
 	dBuf.buf = (CHAR*) m_pReplyCur;
 	dBuf.len = (ULONG) ReplyBufPlace ();
@@ -1974,10 +2078,16 @@ inline SSIZE_T AgentConn_t::RecvChunk ()
 
 inline SSIZE_T AgentConn_t::SendChunk ()
 {
-	assert ( !m_pPollerTask->m_dWrite.m_bInUse );
 	SendingState ();
 	if ( !m_pPollerTask )
 		ScheduleCallbacks ();
+	// the same as in RecvChunk
+	if ( !m_pPollerTask )
+	{
+		WSASetLastError ( ERROR_IO_PENDING );
+		return -1;
+	}
+	assert ( !m_pPollerTask->m_dWrite.m_bInUse );
 	m_pPollerTask->m_dWrite.Zero ();
 	sphLogDebugA ( "%d overlaped WSASend called for %d chunks", m_iStoreTag, m_dIOVec.IOSize () );
 	m_pPollerTask->m_dWrite.m_bInUse = true;
@@ -2037,6 +2147,8 @@ int AgentConn_t::DoTFO ( struct sockaddr * pSs, int iLen )
 
 	if ( !m_pPollerTask )
 		ScheduleCallbacks ();
+	if ( !m_pPollerTask ) // the poller has stopped and the connection has given up: nothing is left to send
+		return 1;
 	sphLogDebugA ( "%d overlaped ConnectEx called", m_iStoreTag );
 	m_pPollerTask->m_dWrite.Zero();
 	// let us also send first chunk of the buff
@@ -2720,6 +2832,7 @@ void AgentConn_t::SetMultiAgent ( MultiAgentDescRefPtr_c pAgent )
 	assert ( pAgent );
 	m_iMirrorsCount = pAgent->GetLength ();
 	m_iRetries = pAgent->GetRetryLimit ();
+	m_tOwnCopy = pAgent->AskOwnCopy();
 	m_pMultiAgent = std::move ( pAgent );
 	m_bManyTries = m_iRetries>0;
 }
@@ -3386,6 +3499,7 @@ class LazyNetEvents_c : ISphNoncopyable, protected NetEventsFlavour_c
 	VectorTask_c	m_dInternalTasks; // internal queue where we add our tasks without mutex
 	CSphMutex	m_dActiveLock;
 	TimeoutQueue_c m_dTimeouts;
+	bool m_bStopped GUARDED_BY (m_dActiveLock) = false; // the loop has ended: a task queued from now on is never finished
 	SphThread_t m_dWorkingThread;
 	int			m_iLastReportedErrno = -1;
 	volatile int	m_iTickNo = 1;
@@ -3622,6 +3736,12 @@ private:
 
 		if ( sphInterrupted() )
 		{
+			{
+				ScopedMutex_t tLock ( m_dActiveLock );
+				m_bStopped = true;
+			}
+			// what is queued still has no timeout, and only what has one is aborted
+			ProcessEnqueuedTasks ();
 			AbortScheduled();
 			sphLogDebugL ( "EventTick() exit because of shutdown=%d", sphInterrupted() );
 			return false;
@@ -3722,11 +3842,16 @@ private:
 		} else
 		{
 			ScopedMutex_t tLock ( m_dActiveLock );
-			sphLogDebugL ( "- AddToQueue, ext=%d", m_pEnqueuedTasks ? m_pEnqueuedTasks->GetLength () + 1 : 1 );
-			if ( !m_pEnqueuedTasks )
-				m_pEnqueuedTasks = new VectorTask_c;
-			m_pEnqueuedTasks->Add ( pTask );
+			AddToExternalQueue ( pTask );
 		}
+	}
+
+	void AddToExternalQueue ( TaskNet_t * pTask ) REQUIRES ( m_dActiveLock )
+	{
+		sphLogDebugL ( "- AddToQueue, ext=%d", m_pEnqueuedTasks ? m_pEnqueuedTasks->GetLength () + 1 : 1 );
+		if ( !m_pEnqueuedTasks )
+			m_pEnqueuedTasks = new VectorTask_c;
+		m_pEnqueuedTasks->Add ( pTask );
 	}
 
 public:
@@ -3750,9 +3875,15 @@ public:
 	}
 
 	/// New task (only applied to fresh connections; skip already enqueued)
+	/// \return false when the loop has ended and takes no more tasks
 	bool EnqueueNewTask ( AgentConn_t * pConnection, int64_t iTimeoutUS, int64_t iTimeoutPeriodUS, BYTE uActivateIO )
 	{
 		if ( pConnection->m_pPollerTask )
+			return true;
+
+		// held until the task is queued: the loop which ends then either finds it or has refused it
+		ScopedMutex_t tLock ( m_dActiveLock );
+		if ( m_bStopped )
 			return false;
 
 		TaskNet_t * pTask = CreateNewTask ( pConnection );
@@ -3774,7 +3905,10 @@ public:
 #endif
 
 		sphLogDebugv ( "- %d EnqueueNewTask %p (%p) " INT64_FMT " Us, IO(%d->%d), sock %d", pConnection->m_iStoreTag, pTask, pConnection, iTimeoutUS, pTask->m_uIOActive, pTask->m_uIOChanged, pConnection->m_iSock );
-		AddToQueue ( pTask, pConnection->InNetLoop () );
+		if ( pConnection->InNetLoop () )
+			AddToQueue ( pTask, true );
+		else
+			AddToExternalQueue ( pTask );
 
 		return true;
 	}
@@ -3847,7 +3981,15 @@ void AgentConn_t::LazyTask ( int64_t iTimeoutUS, int64_t iTimeoutPeriodUS, bool 
 
 	m_bNeedKick = !InNetLoop();
 	m_eTimeoutKind = bHardTimeout ? TIMEOUT_HARD : TIMEOUT_RETRY;
-	LazyPoller ().EnqueueNewTask ( this, iTimeoutUS, iTimeoutPeriodUS, uActivateIO );
+	if ( LazyPoller ().EnqueueNewTask ( this, iTimeoutUS, iTimeoutPeriodUS, uActivateIO ) )
+		return;
+
+	// the daemon stops, and nothing would ever wake the connection: it gives up now. The report may release it
+	AddRef ();
+	CSphRefcountedPtr<AgentConn_t> pKeepConn { this };
+	Finish ( true );
+	AbortCallback ();
+	m_pReporter = nullptr; // what the caller still does with the connection is not reported again
 }
 
 void AgentConn_t::LazyDeleteOrChange ( int64_t iTimeoutMS, int64_t iTimeoutPeriodUS )

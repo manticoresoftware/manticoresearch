@@ -1,0 +1,215 @@
+––– comment –––
+Statements which MySQL clients send while they connect and read the list of tables and columns.
+The daemon answers them itself.
+––– block: ../base/start-searchd –––
+––– comment –––
+The tables and the start-up statements of DBeaver
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE products (title text, price float, qty int); CREATE TABLE users (name string)"
+––– output –––
+––– input –––
+mysql --comments -h0 -P9306 -e "/* ApplicationName=DBeaver */ SELECT @@session.auto_increment_increment, @@character_set_client, @@max_allowed_packet, @@sql_mode"
+––– output –––
++------------------------------------+------------------------+----------------------+-----------------------------------------------------------------------------------------------------------------------+
+| @@session.auto_increment_increment | @@character_set_client | @@max_allowed_packet | @@sql_mode                                                                                                            |
++------------------------------------+------------------------+----------------------+-----------------------------------------------------------------------------------------------------------------------+
+|                                  1 | utf8                   |            134217728 | ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION |
++------------------------------------+------------------------+----------------------+-----------------------------------------------------------------------------------------------------------------------+
+––– input –––
+mysql --comments -h0 -P9306 -e "/* ApplicationName=DBeaver */ SHOW ENGINES; /* ApplicationName=DBeaver */ SHOW CHARSET; /* ApplicationName=DBeaver */ SHOW COLLATION"
+––– output –––
++--------+---------+-----------------------+--------------+------+------------+
+| Engine | Support | Comment               | Transactions | XA   | Savepoints |
++--------+---------+-----------------------+--------------+------+------------+
+| MyISAM | DEFAULT | MyISAM storage engine | NO           | NO   | NO         |
++--------+---------+-----------------------+--------------+------+------------+
++---------+---------------+--------------------+--------+
+| Charset | Description   | Default collation  | Maxlen |
++---------+---------------+--------------------+--------+
+| utf8mb4 | UTF-8 Unicode | utf8mb4_0900_ai_ci |      4 |
++---------+---------------+--------------------+--------+
++-----------------+---------+------+---------+----------+---------+
+| Collation       | Charset | Id   | Default | Compiled | Sortlen |
++-----------------+---------+------+---------+----------+---------+
+| utf8_general_ci | utf8    |   33 | Yes     | Yes      | 1       |
++-----------------+---------+------+---------+----------+---------+
+––– input –––
+mysql --comments -h0 -P9306 -e "/* ApplicationName=DBeaver */ SHOW FULL TABLES; SELECT DATABASE()"
+––– output –––
++---------------------+------------+
+| Tables_in_Manticore | Table_type |
++---------------------+------------+
+| products            | BASE TABLE |
+| users               | BASE TABLE |
++---------------------+------------+
++------------+
+| database() |
++------------+
+| Manticore  |
++------------+
+––– comment –––
+MySQL Workbench
+––– input –––
+mysql -h0 -P9306 -e "SET CHARACTER SET utf8; SET NAMES utf8mb4; SET SQL_SAFE_UPDATES=1; SET SQL_SELECT_LIMIT=1000; SET @@SESSION.sql_mode=CONCAT(@@sql_mode,',ANSI_QUOTES')"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SHOW SESSION STATUS LIKE 'Ssl_cipher'; SHOW GLOBAL STATUS; SELECT CONNECTION_ID() > 0"
+––– output –––
++---------------------+
+| connection_id() > 0 |
++---------------------+
+|                   1 |
++---------------------+
+––– input –––
+mysql -h0 -P9306 -e "SHOW SESSION VARIABLES WHERE Variable_name='autocommit'; SHOW VARIABLES LIKE 'character_set%'"
+––– output –––
++---------------+-------+
+| Variable_name | Value |
++---------------+-------+
+| autocommit    | 1     |
++---------------+-------+
++--------------------------+-------+
+| Variable_name            | Value |
++--------------------------+-------+
+| character_set_client     | utf8  |
+| character_set_connection | utf8  |
++--------------------------+-------+
+––– input –––
+mysql -h0 -P9306 -e "SHOW SCHEMAS; SHOW FULL TABLES FROM Manticore; SHOW FUNCTION STATUS WHERE Db='Manticore'; SHOW PROCEDURE STATUS WHERE Db='Manticore'; SHOW TRIGGERS FROM Manticore; SHOW EVENTS FROM Manticore"
+––– output –––
++--------------------+
+| Database           |
++--------------------+
+| information_schema |
+| Manticore          |
++--------------------+
++---------------------+------------+
+| Tables_in_Manticore | Table_type |
++---------------------+------------+
+| products            | BASE TABLE |
+| users               | BASE TABLE |
++---------------------+------------+
+––– comment –––
+MySQL Connector/J (JDBC) and mysql-connector
+––– input –––
+mysql --comments -h0 -P9306 -e "/* mysql-connector-java-8.0.30 */SELECT @@session.auto_increment_increment AS auto_increment_increment, @@character_set_client AS character_set_client, @@character_set_connection AS character_set_connection, @@character_set_results AS character_set_results, @@collation_server AS collation_server, @@lower_case_table_names AS lower_case_table_names, @@max_allowed_packet AS max_allowed_packet, @@performance_schema AS performance_schema, @@system_time_zone AS system_time_zone, @@time_zone AS time_zone, @@wait_timeout AS wait_timeout"
+––– output –––
++--------------------------+----------------------+--------------------------+-----------------------+--------------------+------------------------+--------------------+--------------------+------------------+-----------+--------------+
+| auto_increment_increment | character_set_client | character_set_connection | character_set_results | collation_server   | lower_case_table_names | max_allowed_packet | performance_schema | system_time_zone | time_zone | wait_timeout |
++--------------------------+----------------------+--------------------------+-----------------------+--------------------+------------------------+--------------------+--------------------+------------------+-----------+--------------+
+|                        1 | utf8                 | utf8                     | utf8mb4               | utf8mb4_0900_ai_ci |                      1 |          134217728 | 1                  | UTC              | SYSTEM    |        28800 |
++--------------------------+----------------------+--------------------------+-----------------------+--------------------+------------------------+--------------------+--------------------+------------------+-----------+--------------+
+––– input –––
+mysql -h0 -P9306 -e "SET character_set_results = NULL; SET autocommit=1; SET sql_mode='STRICT_TRANS_TABLES'; SET @@session.a='', @@session.b=1; SHOW WARNINGS"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "SELECT @@session.transaction_isolation, @@session.transaction_read_only"
+––– output –––
++---------------------------------+---------------------------------+
+| @@session.transaction_isolation | @@session.transaction_read_only |
++---------------------------------+---------------------------------+
+| REPEATABLE-READ                 | 0                               |
++---------------------------------+---------------------------------+
+––– comment –––
+Metadata calls of JDBC and ODBC
+––– input –––
+mysql -h0 -P9306 -e "SHOW FULL TABLES FROM \`Manticore\` LIKE '%'; SHOW FULL COLUMNS FROM \`products\` FROM \`Manticore\` LIKE '%'; SHOW KEYS FROM \`products\` FROM \`Manticore\`"
+––– output –––
++---------------------+------------+
+| Tables_in_Manticore | Table_type |
++---------------------+------------+
+| products            | BASE TABLE |
+| users               | BASE TABLE |
++---------------------+------------+
++-------+--------+-----------+------+------+---------+-------+------------+---------+
+| Field | Type   | Collation | Null | Key  | Default | Extra | Privileges | Comment |
++-------+--------+-----------+------+------+---------+-------+------------+---------+
+| id    | bigint |           | NO   |      | NULL    |       |            |         |
+| title | text   |           | NO   |      | NULL    |       |            |         |
+| price | float  |           | NO   |      | NULL    |       |            |         |
+| qty   | uint   |           | NO   |      | NULL    |       |            |         |
++-------+--------+-----------+------+------+---------+-------+------------+---------+
+––– input –––
+mysql -h0 -P9306 -e "SELECT table_schema, table_name, table_type, engine, table_comment FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name ASC"
+––– output –––
++--------------+------------+------------+--------+---------------+
+| TABLE_SCHEMA | TABLE_NAME | TABLE_TYPE | ENGINE | TABLE_COMMENT |
++--------------+------------+------------+--------+---------------+
+| Manticore    | products   | BASE TABLE | MyISAM |               |
+| Manticore    | users      | BASE TABLE | MyISAM |               |
++--------------+------------+------------+--------+---------------+
+––– input –––
+mysql -h0 -P9306 -e "SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, column_default FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'products' ORDER BY ordinal_position ASC"
+––– output –––
++-------------+--------------+-------------+--------------------------+-------------------+----------------+
+| COLUMN_NAME | DATA_TYPE    | IS_NULLABLE | CHARACTER_MAXIMUM_LENGTH | NUMERIC_PRECISION | COLUMN_DEFAULT |
++-------------+--------------+-------------+--------------------------+-------------------+----------------+
+| id          | bigint       | YES         | NULL                     | NULL              | NULL           |
+| title       | text         | YES         | NULL                     | NULL              | NULL           |
+| price       | float        | YES         | NULL                     | NULL              | NULL           |
+| qty         | int unsigned | YES         | NULL                     | NULL              | NULL           |
++-------------+--------------+-------------+--------------------------+-------------------+----------------+
+––– comment –––
+The same statements over HTTP, with a trailing semicolon
+––– input –––
+curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW FULL TABLES;'; echo
+––– output –––
+[{
+"columns":[{"Tables_in_Manticore":{"type":"string"}},{"Table_type":{"type":"string"}}],
+"data":[
+{"Tables_in_Manticore":"products","Table_type":"BASE TABLE"},
+{"Tables_in_Manticore":"users","Table_type":"BASE TABLE"}
+],
+"total":2,
+"error":"",
+"warning":""
+}]
+––– input –––
+curl -s 'localhost:9308/cli' -d '/* x */ SHOW CHARSET;'
+––– output –––
++---------+---------------+--------------------+--------+
+| Charset | Description   | Default collation  | Maxlen |
++---------+---------------+--------------------+--------+
+| utf8mb4 | UTF-8 Unicode | utf8mb4_0900_ai_ci | 4      |
++---------+---------------+--------------------+--------+
+1 row in set (0.000 sec)
+––– input –––
+curl -s 'localhost:9308/cli_json' -d 'SHOW ENGINES;'; echo
+––– output –––
+[{
+"columns":[{"Engine":{"type":"string"}},{"Support":{"type":"string"}},{"Comment":{"type":"string"}},{"Transactions":{"type":"string"}},{"XA":{"type":"string"}},{"Savepoints":{"type":"string"}}],
+"data":[
+{"Engine":"MyISAM","Support":"DEFAULT","Comment":"MyISAM storage engine","Transactions":"NO","XA":"NO","Savepoints":"NO"}
+],
+"total":1,
+"error":"",
+"warning":""
+}]
+––– comment –––
+Id and Maxlen are numbers in JSON
+––– input –––
+curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW CHARSET'; echo
+––– output –––
+[{
+"columns":[{"Charset":{"type":"string"}},{"Description":{"type":"string"}},{"Default collation":{"type":"string"}},{"Maxlen":{"type":"long long"}}],
+"data":[
+{"Charset":"utf8mb4","Description":"UTF-8 Unicode","Default collation":"utf8mb4_0900_ai_ci","Maxlen":4}
+],
+"total":1,
+"error":"",
+"warning":""
+}]
+––– input –––
+curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW COLLATION'; echo
+––– output –––
+[{
+"columns":[{"Collation":{"type":"string"}},{"Charset":{"type":"string"}},{"Id":{"type":"long long"}},{"Default":{"type":"string"}},{"Compiled":{"type":"string"}},{"Sortlen":{"type":"string"}}],
+"data":[
+{"Collation":"utf8_general_ci","Charset":"utf8","Id":33,"Default":"Yes","Compiled":"Yes","Sortlen":"1"}
+],
+"total":1,
+"error":"",
+"warning":""
+}]

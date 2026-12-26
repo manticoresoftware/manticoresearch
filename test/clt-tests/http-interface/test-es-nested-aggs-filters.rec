@@ -1,0 +1,153 @@
+"filter", "filters", "date_histogram" with a time zone and histograms with empty buckets below other
+aggregations, on a local and on a distributed table.
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE sales (brand string, color string, price int, ts timestamp, title text); INSERT INTO sales (id,brand,color,price,ts,title) VALUES (1,'a','red',10,1704103200,'one apple'),(2,'a','blue',20,1704139200,'two pear'),(3,'a','red',55,1704330000,'apple tree'),(4,'b','red',70,1704238200,'plum'); CREATE TABLE sdist type='distributed' local='sales' agent='127.0.0.1:9312:sales'"
+––– output –––
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"filters":{"filters":{"cheap":{"bool":{"must":[],"filter":[{"range":{"price":{"lt":30}}}],"should":[],"must_not":[]}},"red":{"bool":{"must":[],"filter":[{"match_phrase":{"color":"red"}}],"should":[],"must_not":[]}}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":{"cheap":{"doc_count":2},"red":{"doc_count":2}}}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"buckets":{"cheap":{"doc_count":0},"red":{"doc_count":1}}}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"filters":{"filters":{"cheap":{"bool":{"must":[],"filter":[{"range":{"price":{"lt":30}}}],"should":[],"must_not":[]}}}},"aggs":{"1":{"sum":{"field":"price"}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":{"cheap":{"doc_count":2,"1":{"value":30}}}}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"buckets":{"cheap":{"doc_count":0,"1":{"value":0}}}}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"2":{"filters":{"filters":{"cheap":{"bool":{"must":[],"filter":[{"range":{"price":{"lt":30}}}],"should":[],"must_not":[]}},"apple":{"bool":{"must":[],"filter":[{"query_string":{"query":"apple"}}],"should":[],"must_not":[]}}}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"2":{"buckets":{"apple":{"doc_count":2,"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":2}]}},"cheap":{"doc_count":2,"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":2}]}}}}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"filter":{"bool":{"must":[],"filter":[{"range":{"price":{"lt":30}}}],"should":[],"must_not":[]}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"doc_count":2}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"doc_count":0}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"filter":{"bool":{"must":[],"filter":[{"range":{"price":{"lt":30}}}],"should":[],"must_not":[]}},"aggs":{"1":{"sum":{"field":"price"}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"doc_count":2,"1":{"value":30}}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"doc_count":0,"1":{"value":0}}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"date_histogram":{"field":"ts","fixed_interval":"1d","time_zone":"Asia/Novosibirsk","min_doc_count":1}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":[{"key":1704042000000,"key_as_string":"2024-01-01T00:00:00.000+07:00","doc_count":1},{"key":1704128400000,"key_as_string":"2024-01-02T00:00:00.000+07:00","doc_count":1},{"key":1704301200000,"key_as_string":"2024-01-04T00:00:00.000+07:00","doc_count":1}]}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"buckets":[{"key":1704214800000,"key_as_string":"2024-01-03T00:00:00.000+07:00","doc_count":1}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"date_histogram":{"field":"ts","fixed_interval":"30s","time_zone":"Europe/Berlin","min_doc_count":1}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"ts\" time_zone and offset are only supported with calendar_interval"},"status":400}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"date_histogram":{"field":"ts","calendar_interval":"1d","time_zone":"Asia/Kolkata","min_doc_count":1}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":[{"key":1704047400000,"key_as_string":"2024-01-01T00:00:00.000+05:30","doc_count":1},{"key":1704133800000,"key_as_string":"2024-01-02T00:00:00.000+05:30","doc_count":1},{"key":1704306600000,"key_as_string":"2024-01-04T00:00:00.000+05:30","doc_count":1}]}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"buckets":[{"key":1704220200000,"key_as_string":"2024-01-03T00:00:00.000+05:30","doc_count":1}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"histogram":{"field":"price","interval":20,"min_doc_count":0,"extended_bounds":{"min":0,"max":100}},"aggs":{"1":{"sum":{"field":"price"}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":[{"key":0,"key_as_string":"0","doc_count":1,"1":{"value":10}},{"key":20,"key_as_string":"20","doc_count":1,"1":{"value":20}},{"key":40,"key_as_string":"40","doc_count":1,"1":{"value":55}},{"key":60,"key_as_string":"60","doc_count":0,"1":{"value":0}},{"key":80,"key_as_string":"80","doc_count":0,"1":{"value":0}},{"key":100,"key_as_string":"100","doc_count":0,"1":{"value":0}}]}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"buckets":[{"key":0,"key_as_string":"0","doc_count":0,"1":{"value":0}},{"key":20,"key_as_string":"20","doc_count":0,"1":{"value":0}},{"key":40,"key_as_string":"40","doc_count":0,"1":{"value":0}},{"key":60,"key_as_string":"60","doc_count":1,"1":{"value":70}},{"key":80,"key_as_string":"80","doc_count":0,"1":{"value":0}},{"key":100,"key_as_string":"100","doc_count":0,"1":{"value":0}}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"2":{"histogram":{"field":"price","interval":20,"min_doc_count":0,"extended_bounds":{"min":0,"max":100}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"2":{"buckets":[{"key":0,"key_as_string":"0","doc_count":1,"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":1}]}},{"key":20,"key_as_string":"20","doc_count":1,"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":1}]}},{"key":40,"key_as_string":"40","doc_count":1,"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":1}]}},{"key":60,"key_as_string":"60","doc_count":1,"3":{"buckets":[{"key":"b","key_as_string":"b","doc_count":1}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"2":{"filter":{"bool":{"must":[],"filter":[{"match_phrase":{"color":"red"}}],"should":[],"must_not":[]}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"2":{"doc_count":3}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"2":{"filter":{"bool":{"must":[],"filter":[{"query_string":{"query":"apple"}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand"}},"4":{"filter":{"bool":{"must_not":[{"range":{"price":{"gte":50}}}]}},"aggs":{"5":{"max":{"field":"price"}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"2":{"doc_count":2,"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":2}]},"4":{"doc_count":1,"5":{"value":10}}}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"histogram":{"field":"price","interval":10,"min_doc_count":0,"extended_bounds":{"min":0,"max":30}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":[{"key":0,"key_as_string":"0","doc_count":0},{"key":10,"key_as_string":"10","doc_count":1},{"key":20,"key_as_string":"20","doc_count":1},{"key":30,"key_as_string":"30","doc_count":0},{"key":40,"key_as_string":"40","doc_count":0},{"key":50,"key_as_string":"50","doc_count":1}]}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"buckets":[{"key":0,"key_as_string":"0","doc_count":0},{"key":10,"key_as_string":"10","doc_count":0},{"key":20,"key_as_string":"20","doc_count":0},{"key":30,"key_as_string":"30","doc_count":0},{"key":40,"key_as_string":"40","doc_count":0},{"key":50,"key_as_string":"50","doc_count":0},{"key":60,"key_as_string":"60","doc_count":0},{"key":70,"key_as_string":"70","doc_count":1}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"2":{"date_histogram":{"field":"ts","fixed_interval":"1d","time_zone":"Europe/Berlin","keyed":true},"aggs":{"1":{"sum":{"field":"price"}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"2":{"buckets":{"2024-01-01T00:00:00.000+01:00":{"key":1704063600000,"key_as_string":"2024-01-01T00:00:00.000+01:00","doc_count":2,"1":{"value":30}},"2024-01-03T00:00:00.000+01:00":{"key":1704236400000,"key_as_string":"2024-01-03T00:00:00.000+01:00","doc_count":1,"1":{"value":70}},"2024-01-04T00:00:00.000+01:00":{"key":1704322800000,"key_as_string":"2024-01-04T00:00:00.000+01:00","doc_count":1,"1":{"value":55}}}}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/sdist/_search -d '{"size":0,"query":{"bool":{"must":[],"filter":[{"match_all":{}}],"should":[],"must_not":[]}},"aggs":{"3":{"terms":{"field":"brand","size":10,"order":{"_count":"desc"}},"aggs":{"2":{"filters":{"filters":{"cheap":{"bool":{"must":[],"filter":[{"range":{"price":{"lt":30}}}],"should":[],"must_not":[]}},"red":{"bool":{"must":[],"filter":[{"equals":{"color":"red"}}],"should":[],"must_not":[]}}}},"aggs":{"1":{"sum":{"field":"price"}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":7,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":6,"2":{"buckets":{"cheap":{"doc_count":4,"1":{"value":60}},"red":{"doc_count":4,"1":{"value":130}}}}},{"key":"b","key_as_string":"b","doc_count":2,"2":{"buckets":{"cheap":{"doc_count":0,"1":{"value":0}},"red":{"doc_count":2,"1":{"value":140}}}}}]}},"status": 200}
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE neg (brand string, v bigint); INSERT INTO neg (id,brand,v) VALUES (1,'a',-5),(2,'a',15),(3,'a',-25)"
+––– output –––
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/neg/_search -d '{"size":0,"aggs":{"3":{"terms":{"field":"brand"},"aggs":{"2":{"histogram":{"field":"v","interval":10,"min_doc_count":0}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":3,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":[{"key":-30,"key_as_string":"-30","doc_count":1},{"key":-20,"key_as_string":"-20","doc_count":0},{"key":-10,"key_as_string":"-10","doc_count":1},{"key":0,"key_as_string":"0","doc_count":0},{"key":10,"key_as_string":"10","doc_count":1}]}}]}},"status": 200}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"3":{"terms":{"field":"brand"},"aggs":{"2":{"histogram":{"field":"price","interval":-10,"min_doc_count":0}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"price\" interval should be above 0"},"status":400}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"3":{"terms":{"field":"brand"},"aggs":{"2":{"histogram":{"field":"price","interval":0}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"price\" interval should be above 0"},"status":400}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"3":{"terms":{"field":"brand"},"aggs":{"2":{"histogram":{"field":"price","interval":-0.5}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"price\" interval should be above 0"},"status":400}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"3":{"terms":{"field":"brand"},"aggs":{"2":{"histogram":{"field":"price","interval":10,"offset":9223372036854775807}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"price\" offset is out of range"},"status":400}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"2":{"date_histogram":{"field":"ts","fixed_interval":"0d"}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"ts\" interval should be above 0"},"status":400}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"2":{"date_histogram":{"field":"ts","fixed_interval":"4294967296d"}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"interval [4294967296d] is out of range"},"status":400}
+––– input –––
+mysql -h0 -P9306 -e "SELECT HISTOGRAM(price, {hist_interval=0}) h, count(*) FROM sales GROUP BY h" 2>&1 | grep -o 'histogram interval must be above 0'
+––– output –––
+histogram interval must be above 0
+––– input –––
+mysql -h0 -P9306 -e "SELECT DATE_HISTOGRAM(ts, {fixed_interval='0d'}) h, count(*) FROM sales GROUP BY h" 2>&1 | grep -o 'date_histogram interval \[0d\] must be above 0'
+––– output –––
+date_histogram interval [0d] must be above 0
+––– input –––
+cat > /tmp/fan.py <<'PY'
+import json, sys
+def level(depth):
+    filters = {"filters": {"filters": {str(i): {"match_all": {}} for i in range(100)}}}
+    if depth > 1:
+        filters["aggs"] = {"a": level(depth - 1)}
+    return filters
+shapes = {
+    "deep": {"a": level(5)},
+    "wide": {"a": {"filters": {"filters": {str(i): {"match_all": {}} for i in range(2000)}}}},
+    "flat": {str(i): {"terms": {"field": "brand"}} for i in range(2000)},
+}
+print(json.dumps({"size": 0, "aggs": shapes[sys.argv[1]]}))
+PY
+––– output –––
+––– input –––
+python3 /tmp/fan.py deep | curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search --data-binary @- | grep -o '"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"aggs\" need more than 1024 queries"},"status":400}
+––– input –––
+python3 /tmp/fan.py wide | curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search --data-binary @- | grep -o '"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"aggs\" need more than 1024 queries"},"status":400}
+––– input –––
+python3 /tmp/fan.py flat | curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search --data-binary @- | grep -o '"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"aggs\" need more than 1024 queries"},"status":400}
+––– input –––
+for p in $(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null); do awk '/VmHWM/{print ($2<1048576 ? "memory below 1 GB" : $0)}' ${p%comm}status; done | sort -u
+––– output –––
+memory below 1 GB
+––– input –––
+ids=$(seq -s, 1000 1299); curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"2":{"filter":{"in":{"id":[1,3,'$ids']}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"2":{"doc_count":2}},"status": 200}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"3":{"terms":{"field":"brand"},"aggs":{"2":{"histogram":{"field":"price","interval":20,"min_doc_count":0,"extended_bounds":{"min":-20,"max":60}},"aggs":{"1":{"sum":{"field":"price"}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"hits":{"total":4,"total_relation":"eq","max_score": null,"hits":[]},"aggregations":{"3":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"2":{"buckets":[{"key":-20,"key_as_string":"-20","doc_count":0,"1":{"value":0}},{"key":0,"key_as_string":"0","doc_count":1,"1":{"value":10}},{"key":20,"key_as_string":"20","doc_count":1,"1":{"value":20}},{"key":40,"key_as_string":"40","doc_count":1,"1":{"value":55}},{"key":60,"key_as_string":"60","doc_count":0,"1":{"value":0}}]}},{"key":"b","key_as_string":"b","doc_count":1,"2":{"buckets":[{"key":-20,"key_as_string":"-20","doc_count":0,"1":{"value":0}},{"key":0,"key_as_string":"0","doc_count":0,"1":{"value":0}},{"key":20,"key_as_string":"20","doc_count":0,"1":{"value":0}},{"key":40,"key_as_string":"40","doc_count":0,"1":{"value":0}},{"key":60,"key_as_string":"60","doc_count":1,"1":{"value":70}}]}}]}},"status": 200}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"knn":{"field":"v","k":1,"query_vector":[1,2]},"aggs":{"2":{"filter":{"range":{"price":{"lt":30}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"filter\" and \"filters\" aggregations are not supported with \"knn\" and \"hybrid\""},"status":400}
+––– input –––
+curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"hybrid":{"query":"apple"},"aggs":{"2":{"filters":{"filters":{"cheap":{"range":{"price":{"lt":30}}}}}}}}' | grep -o '"hits".*\|"error".*'
+––– output –––
+"error":{"type":"parse_exception","reason":"\"filter\" and \"filters\" aggregations are not supported with \"knn\" and \"hybrid\""},"status":400}

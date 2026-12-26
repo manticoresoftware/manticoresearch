@@ -1,0 +1,53 @@
+––– comment –––
+helpers: run a statement, start, stop and kill -9 the daemon
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+D=/var/log/manticore-1; q() { mysql --no-defaults -h0 -P1306 -N -B -e "$1" 2>&1; }
+––– output –––
+––– input –––
+up() { stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; for i in $(seq 300); do q 'select 1' >/dev/null && return; sleep 0.1; done; echo START FAILED; }
+––– output –––
+––– input –––
+down() { kill $(cat $D/searchd.pid); timeout 60 sh -c "while [ -e $D/searchd.pid ]; do sleep 0.1; done" || echo STOP FAILED; }
+––– output –––
+––– input –––
+dirs() { ls $D | grep -cE "^$1$|$(printf 'system.%s_s' "$1" | od -An -tx1 | tr -d ' \n')"; }
+––– output –––
+––– input –––
+marks() { ls $D | grep -c shard_change$; }
+––– output –––
+––– comment –––
+a shard dropped on its own is not reported as healthy
+––– input –––
+q "create table t(a text) shards='2' rf='1'; drop table system.t_s0"; q "show sharding status" | cut -f1,2,4,8
+––– output –––
+t	0	inactive	broken
+t	1	active	ok
+––– input –––
+q "drop table t"; echo "rc:$? dirs:$(dirs t)"
+––– output –––
+rc:0 dirs:0
+––– comment –––
+a cluster takes the table only after its shards, as any distributed table
+––– input –––
+q "create cluster c; create table u(a text) shards='2' rf='1'"; q "alter cluster c add u"
+––– output –––
+ERROR 1064 (42000) at line 1: can not add distributed table 'u' into cluster 'c';has tables not in the cluster: system.u_s0,system.u_s1
+––– input –––
+for n in system.u_s0 system.u_s1 u; do q "alter cluster c add $n"; done; q "show status like 'cluster_c_indexes'" | cut -f2
+––– output –––
+system.u_s0,system.u_s1,u
+––– input –––
+q "drop table u"
+––– output –––
+ERROR 1064 (42000) at line 1: can not drop table 'u' because it contains system table
+––– input –––
+for n in u system.u_s0 system.u_s1; do q "alter cluster c drop $n"; done; q "drop table u"; echo "rc:$? dirs:$(dirs u)"
+––– output –––
+rc:0 dirs:0
+––– input –––
+q "delete cluster c"
+––– output –––

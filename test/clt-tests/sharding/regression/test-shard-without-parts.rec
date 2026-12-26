@@ -1,0 +1,20 @@
+––– comment –––
+A sharded table which names no parts loads only when it was saved or sent that way. CREATE TABLE refuses it, and a table
+whose parts fail to load at start is refused
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+mysql -h0 -P1306 -e "create table d(id bigint) type='shard'" 2>&1 | grep -o "no valid local/remote tables in shard table"
+––– output –––
+no valid local/remote tables in shard table
+––– input –––
+mysql -h0 -P1306 -e "create table s0(id bigint); create table s1(id bigint); create table d(id bigint) type='shard' local='s0' local='s1'"; echo $?
+––– output –––
+0
+––– input –––
+searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null; rm -rf /var/log/manticore-1/s0 /var/log/manticore-1/s1; : > /var/log/manticore-1/searchd.log; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; timeout 60 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-1/searchd.log); grep -q "table 'd': .*no such local table 's0' - NOT SERVING" /var/log/manticore-1/searchd.log; echo $?
+––– output –––
+0

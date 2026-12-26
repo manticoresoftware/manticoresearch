@@ -1,0 +1,38 @@
+––– comment –––
+/metrics counts crash dumps of the log, reading only what was added since the last request.
+A truncated log is read from the start again.
+––– comment –––
+––– input –––
+export TELEMETRY=0; echo $TELEMETRY
+––– output –––
+0
+––– block: ../base/start-searchd –––
+––– input –––
+crashes() { curl -s localhost:9308/metrics | grep '^manticore_searchd_crashes_total'; }; crashes
+––– output –––
+manticore_searchd_crashes_total 0
+––– input –––
+echo 'FATAL: CRASH DUMP' >> /var/log/manticore/searchd.log; crashes; crashes
+––– output –––
+manticore_searchd_crashes_total 1
+manticore_searchd_crashes_total 1
+––– input –––
+echo 'FATAL: CRASH DUMP' >> /var/log/manticore/searchd.log; crashes
+––– output –––
+manticore_searchd_crashes_total 2
+––– input –––
+: > /var/log/manticore/searchd.log; crashes
+––– output –––
+manticore_searchd_crashes_total 0
+––– input –––
+echo 'FATAL: CRASH DUMP' >> /var/log/manticore/searchd.log; crashes
+––– output –––
+manticore_searchd_crashes_total 1
+––– comment –––
+A POST with a body leaves the connection usable for the next request: no new connection is made for it
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code} %{num_connects}\n' -d 'some=body' localhost:9308/metrics --next -s -o /dev/null -w '%{http_code} %{num_connects}\n' -d 'select 1' localhost:9308/cli
+––– output –––
+200 1
+200 0

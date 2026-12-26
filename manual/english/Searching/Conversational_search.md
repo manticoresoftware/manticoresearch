@@ -1,6 +1,6 @@
 # Conversational search
 
-Conversational search lets Manticore Buddy answer questions over an existing vectorized table. Buddy retrieves relevant rows and sends them to an LLM along with the conversation history. We recommend hybrid retrieval for conversational search because it combines keyword matching with vector similarity. Buddy uses `knn` when you omit `search_strategy`.
+Conversational search lets Manticore answer questions over an existing vectorized table. Manticore retrieves relevant rows and sends them to an LLM along with the conversation history. We recommend hybrid retrieval for conversational search because it combines keyword matching with vector similarity. Manticore uses `knn` when you omit `search_strategy`.
 
 It is managed from SQL with:
 
@@ -14,25 +14,65 @@ Conversation calls are also available through the HTTP JSON `/search` endpoint. 
 
 ## Before you start
 
-You need a vectorized table and an LLM provider. The table requirements are covered below. Provider credentials can be set in `CREATE CHAT MODEL` with `api_key`, or supplied through the matching environment variable, such as `OPENAI_API_KEY`.
+You need a vectorized table and an LLM provider (see [Supported providers](#Supported-providers)). The table requirements are covered below. Provider credentials can be set in `CREATE CHAT MODEL` with `api_key`, or supplied through the provider's environment variable of `searchd`. Chat models are stored in `system` tables, so `searchd` must run with `data_dir`.
+
+### Supported providers
+
+A model is written as `provider:model`. The provider name is not case sensitive. `searchd` reads the key and the address from its environment variables; `base_url` of a model overrides the address.
+
+| Provider | Key variable | Address variable |
+| --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | `OPENAI_API_URL` |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_API_URL` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `ANTHROPIC_API_URL` |
+| `alibaba` | `ALIBABA_API_KEY` | `ALIBABA_API_URL` |
+| `byteplus` | `BYTEPLUS_API_KEY` | `BYTEPLUS_API_URL` |
+| `cerebras` | `CEREBRAS_API_KEY` | `CEREBRAS_API_URL` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `DEEPSEEK_API_URL` |
+| `featherless` | `FEATHERLESS_API_KEY` | `FEATHERLESS_API_URL` |
+| `fireworks` | `FIREWORKS_API_KEY` | `FIREWORKS_API_URL` |
+| `google-studio` | `GOOGLE_STUDIO_API_KEY` | `GOOGLE_STUDIO_API_URL` |
+| `groq` | `GROQ_API_KEY` | `GROQ_API_URL` |
+| `hetzner` | `HETZNER_API_KEY` | `HETZNER_API_URL` |
+| `inception` | `INCEPTION_API_KEY` | `INCEPTION_API_URL` |
+| `isoquant` | `ISOQUANT_API_KEY` | `ISOQUANT_API_URL` |
+| `local` | `LOCAL_API_KEY` (optional) | `LOCAL_API_URL` |
+| `meta` | `META_API_KEY` or `MODEL_API_KEY` | `META_API_URL` |
+| `minimax` | `MINIMAX_API_KEY` | `MINIMAX_API_URL` |
+| `moonshot` or `kimi` | `MOONSHOT_API_KEY` | `MOONSHOT_API_URL` |
+| `nvidia` | `NVIDIA_API_KEY` | `NVIDIA_API_URL` |
+| `ollama` | `OLLAMA_API_KEY` (optional) | `OLLAMA_API_URL` |
+| `opencode-go` | `OPENCODE_API_KEY` | `OPENCODE_GO_API_URL` |
+| `opencode-zen` | `OPENCODE_API_KEY` | `OPENCODE_ZEN_API_URL` |
+| `reflection` | `REFLECTION_API_KEY` | `REFLECTION_API_URL` |
+| `tinker` | `TINKER_API_KEY` | `TINKER_API_URL` |
+| `together` | `TOGETHER_API_KEY` | `TOGETHER_API_URL` |
+| `webwright` | `WEBWRIGHT_API_KEY` | `WEBWRIGHT_API_URL` |
+| `xai` | `XAI_API_KEY` | `XAI_API_URL` |
+| `xiaomi` | `XIAOMI_API_KEY` | `XIAOMI_API_URL` |
+| `zai` | `ZAI_API_KEY` | `ZAI_API_URL` |
+
+Requests to `anthropic` and `minimax` use the Anthropic Messages format, requests to `openai` and `xai` the OpenAI Responses format, and all others the Chat Completions format. `local` asks `http://localhost:11434/v1/chat/completions` unless another address is set. Providers that need request signing or a login, such as `amazon`, `google-vertex`, `cloudflare` and `chatgpt`, are not supported.
+
+Sampling settings are not sent to models which refuse them, such as `openai:gpt-5*` and the `o1`-`o4` series. A reply with status 429 or 5xx is retried up to 3 times with growing pauses, within the `timeout` of the model.
 
 ## How it works
 
-When `CALL CHAT` runs, Buddy builds a retrieval-augmented answer in this order:
+When `CALL CHAT` runs, Manticore builds a retrieval-augmented answer in this order:
 
-1. Buddy loads the chat model.
-2. Buddy loads the conversation history for the supplied conversation UUID. If no UUID is supplied, it creates one.
+1. Manticore loads the chat model.
+2. Manticore loads the conversation history for the supplied conversation UUID. If no UUID is supplied, it creates one.
 3. The LLM uses the message and conversation history to decide whether to search. For a search request, it rewrites the message into a standalone question.
-4. When retrieval is needed, Buddy selects a `FLOAT_VECTOR` field and runs the requested search strategy.
-5. Buddy builds the LLM context from the retrieved rows using the vector field’s `from='...'` source fields.
+4. When retrieval is needed, Manticore selects a `FLOAT_VECTOR` field and runs the requested search strategy.
+5. Manticore builds the LLM context from the retrieved rows using the vector field’s `from='...'` source fields.
 6. The configured LLM generates the answer using the conversation history, any retrieved context, and any `custom_prompt` instructions.
-7. Buddy saves the user message and the assistant reply in the conversation history.
+7. Manticore saves the user message and the assistant reply in the conversation history.
 
-The fifth argument of `CALL CHAT` is called `fields` internally, but for conversational search it means the vector field used by `knn(...)`. It is not a list of fields to return. Buddy selects rows with `SELECT *`, then removes vector columns from the `sources` payload so the response does not include large embedding values.
+The fifth argument of `CALL CHAT` is called `fields` internally, but for conversational search it means the vector field used by `knn(...)`. It is not a list of fields to return. Manticore selects all columns of the found rows, then removes vector columns from the `sources` payload so the response does not include large embedding values.
 
 ## Table requirements
 
-The table must have at least one `FLOAT_VECTOR` field configured for [auto embeddings](../Searching/KNN.md#Auto-Embeddings-%28Recommended%29). The vector field must include `from='...'`, because Buddy uses those source fields as LLM context.
+The table must have at least one `FLOAT_VECTOR` field configured for [auto embeddings](../Searching/KNN.md#Auto-Embeddings-%28Recommended%29). The vector field must include `from='...'`, because Manticore uses those source fields as LLM context.
 
 The examples below use `onnx-models/all-MiniLM-L12-v2-onnx`, which runs through the recommended ONNX path and does not require an embedding API key.
 
@@ -62,7 +102,7 @@ INSERT INTO docs(id, title, content) VALUES
 
 <!-- end -->
 
-If `CALL CHAT` does not specify a vector field, Buddy uses the first `FLOAT_VECTOR` field found in the table definition.
+If `CALL CHAT` does not specify a vector field, Manticore uses the first `FLOAT_VECTOR` field of the table.
 
 ## Creating a chat model
 
@@ -136,13 +176,13 @@ Common options:
 | `model` | Yes | LLM model id in `provider:model` format. |
 | `description` | No | Stored description. |
 | `custom_prompt` | No | Prompt instructions used to build the answer from the retrieved context and conversation history. If set, it must be non-empty and at most 32768 bytes. |
-| `api_key` | No | Provider API key passed to the `llm` extension. |
-| `base_url` | No | Provider or proxy base URL. |
-| `timeout` | No | LLM request timeout, `1..65536`. |
+| `api_key` | No | Provider API key. It is shown as `HIDDEN` and masked in the logged statement. |
+| `base_url` | No | The full address that requests are sent to. The default is the value of the provider's address variable, or else the public address of the provider. |
+| `timeout` | No | LLM request timeout in seconds, `1..65536` (default `60`). |
 | `retrieval_limit` | No | Maximum number of retrieved documents, `1..50` (default `5`). |
 | `max_document_length` | No | Per-document context limit. `0` disables truncation; `100..65536` truncates; default is `2000`. |
 
-Chat model names may contain only letters, numbers, and underscores.
+Chat model names may contain only letters, numbers, and underscores, must not start with a digit, and are case-insensitive. String values are written in single quotes.
 
 The `model` option must use `provider:model` format:
 
@@ -150,7 +190,7 @@ The `model` option must use `provider:model` format:
 model='openai:gpt-4o-mini'
 ```
 
-Provider `api_key` is optional if the provider key is already available in Buddy's environment. For example, a Docker Compose service can pass provider keys like this:
+Provider `api_key` is optional if the provider key is already available in the environment of `searchd`. For example, a Docker Compose service can pass provider keys like this:
 
 ```yaml
 environment:
@@ -158,11 +198,15 @@ environment:
   - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
 ```
 
-If `api_key` is not set in `CREATE CHAT MODEL`, the `llm` extension can use the matching provider environment variable. Set `api_key` in the chat model only when you need this model to use a different key.
+If `api_key` is not set in `CREATE CHAT MODEL`, Manticore uses the matching provider environment variable. Set `api_key` in the chat model only when you need this model to use a different key. Without `base_url` a key is required: if neither is set, `CALL CHAT` fails and sends nothing to the provider.
+
+A key set with `api_key` is stored as readable text in the table `system.chat_model_<model name>`. Without authentication, anyone who can connect to `searchd` can read it with a `SELECT`. With authentication enabled, only users with the `admin` permission can access that table directly, while users with `read` permission on the model can still use it in `CALL CHAT`, `SHOW CHAT MODELS` and `DESCRIBE CHAT MODEL`. To keep the key out of the table, leave `api_key` unset and pass it in the environment variable.
+
+The key from the environment belongs to the server. With authentication enabled, `CREATE CHAT MODEL` with its own `base_url` and without `api_key` therefore needs the `admin` permission: a model with its own `base_url` needs its own `api_key`.
 
 ## Local OpenAI-compatible models
 
-LM Studio can run local models with Conversational Search. For a local model identifier that is not in the `openai:*` catalog, use the `openrouter:*` transport with LM Studio's Chat Completions endpoint. When Buddy runs in Docker, use `host.docker.internal` to reach the server on the host.
+LM Studio can run local models with Conversational Search. For a local model identifier that is not in the `openai:*` catalog, use the `openrouter:*` transport with LM Studio's Chat Completions endpoint. When Manticore runs in Docker, use `host.docker.internal` to reach the server on the host.
 
 <!-- example conversational_search_create_local_model -->
 
@@ -183,7 +227,7 @@ CREATE CHAT MODEL local_assistant (
 
 <!-- end -->
 
-`api_key` is a non-secret placeholder accepted by LM Studio; do not use a real provider key for a local server. The `llm` extension validates the model portion of `openai:*` against its supported OpenAI model names, so `openai:google_gemma-4-e4b-it` is rejected even when LM Studio has that model loaded. The `openrouter:*` transport accepts the local identifier and can target an OpenAI-compatible Chat Completions server through `base_url`. Conversational Search requires the local model to reliably return an OpenAI function call for Buddy's routing schema. Test it with `CALL CHAT`; basic text completion or a simple tool-call test alone is not sufficient.
+`api_key` is a non-secret placeholder accepted by LM Studio; do not use a real provider key for a local server. `openai:*` sends requests in the format of the OpenAI Responses API, while `openrouter:*` sends Chat Completions requests, which OpenAI-compatible servers accept through `base_url`. Conversational Search requires the local model to reliably return an OpenAI function call for the routing schema. Test it with `CALL CHAT`; basic text completion or a simple tool-call test alone is not sufficient.
 
 ## CALL CHAT syntax
 
@@ -213,7 +257,7 @@ The table argument must be a plain table identifier, optionally qualified as `da
 
 ## Customizing answers and citations
 
-When Buddy sends a request to the LLM, it combines answer instructions with data sections containing the current conversation history, retrieved context, and user query. By default, Buddy provides the answer instructions. Set `custom_prompt` in `CREATE CHAT MODEL` to replace those default instructions with your own. The value must contain non-whitespace text and must not exceed 32768 bytes. Buddy still appends the history, context, and query sections after your custom instructions, so write the prompt to explain how the LLM should use those sections.
+When Manticore sends a request to the LLM, it combines answer instructions with data sections containing the current conversation history, retrieved context, and user query. By default, Manticore provides the answer instructions. Set `custom_prompt` in `CREATE CHAT MODEL` to replace those default instructions with your own. The value must contain non-whitespace text and must not exceed 32768 bytes. Manticore still appends the history, context, and query sections after your custom instructions, so write the prompt to explain how the LLM should use those sections.
 
 For example, to make every response item cite the source row that supports it, create a model with a prompt like this:
 
@@ -357,7 +401,7 @@ curl -s -X POST http://localhost:9308/search \
 
 <!-- end -->
 
-When the fifth argument is present, Buddy checks that the field exists and is a `FLOAT_VECTOR`. If the argument is omitted, Buddy detects the first `FLOAT_VECTOR` field from `SHOW CREATE TABLE`.
+When the fifth argument is present, Manticore checks that the field exists and is a `FLOAT_VECTOR`. If the argument is omitted, Manticore takes the first `FLOAT_VECTOR` field of the table.
 
 
 ## HTTP JSON syntax
@@ -397,7 +441,7 @@ HTTP JSON conversation responses contain the same logical columns as `CALL CHAT`
 
 ## Hybrid retrieval
 
-Pass `hybrid` as the sixth SQL argument or set `"search_strategy": "hybrid"` inside the HTTP `chat` object. In SQL, pass empty strings for the fourth and fifth arguments to start a new conversation and let Buddy select the vector field.
+Pass `hybrid` as the sixth SQL argument or set `"search_strategy": "hybrid"` inside the HTTP `chat` object. In SQL, pass empty strings for the fourth and fifth arguments to start a new conversation and let Manticore select the vector field.
 
 <!-- example conversational_search_hybrid -->
 
@@ -430,13 +474,13 @@ curl -s -X POST http://localhost:9308/search \
 
 <!-- end -->
 
-In hybrid mode, the LLM generates a standalone question for KNN and up to four terms or phrases for full-text matching. The first term is required for a full-text match. Additional terms can improve the full-text rank. Buddy searches the table’s indexed text fields and combines the full-text and KNN candidates using [Reciprocal Rank Fusion (RRF)](../Searching/Hybrid_search.md). Hybrid retrieval skips the KNN distance threshold, so documents found through full-text matching alone can contribute to the answer.
+In hybrid mode, the LLM generates a standalone question for KNN and up to four terms or phrases for full-text matching. The first term is required for a full-text match. Additional terms can improve the full-text rank. Manticore searches the table’s indexed text fields and combines the full-text and KNN candidates using [Reciprocal Rank Fusion (RRF)](../Searching/Hybrid_search.md). Hybrid retrieval skips the KNN distance threshold, so documents found through full-text matching alone can contribute to the answer.
 
 ## Search and context details
 
 Both strategies return up to `retrieval_limit` rows. KNN applies a distance threshold of `0.8` to the main search and includes `knn_dist` in each source row. Hybrid search includes `hybrid_score`.
 
-Buddy uses the retrieved rows as LLM context and returns them in `sources` with `FLOAT_VECTOR` columns removed. For messages that require no retrieval, such as greetings, `search_query` is empty and `sources` contains the JSON string `[]`.
+Manticore uses the retrieved rows as LLM context and returns them in `sources` with `FLOAT_VECTOR` columns removed. For messages that require no retrieval, such as greetings, `search_query` is empty and `sources` contains the JSON string `[]`.
 
 `max_document_length` limits how much text from each source row can be sent to the LLM. Use `0` to disable truncation; otherwise use a value from `100` to `65536`.
 

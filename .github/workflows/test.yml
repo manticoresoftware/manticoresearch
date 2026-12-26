@@ -19,7 +19,7 @@ on:
       - 'cmake/GetGALERA.cmake'
       - 'galera_packaging/**'
   pull_request:
-    branches: [ main, update-buddy-version ]
+    branches: [ main ]
     paths-ignore:
       - 'manual/**'
       - '!manual/References.md'
@@ -33,8 +33,6 @@ concurrency:
   group: test_${{ github.ref }}
   cancel-in-progress: true
 
-# Note: Many build jobs skip execution for PRs targeting 'update-buddy-version' branch
-# as these PRs only update dependency versions and don't require full builds/tests
 jobs:
   meta:
     name: Meta
@@ -64,7 +62,6 @@ jobs:
       run_image_build: ${{ steps.calc.outputs.run_image_build }} # build test-kit image
       run_clt: ${{ steps.calc.outputs.run_clt }} # run CLT workflow
       run_image_push: ${{ steps.calc.outputs.run_image_push }} # push test-kit image tags
-      skip_clt_reason: ${{ steps.related_prs.outputs.skip_clt_reason }} # explanation for CLT skip
     steps:
       - uses: actions/checkout@v5
         with:
@@ -265,33 +262,8 @@ jobs:
           fi
           echo "mcl=$mcl_needed" >> "$GITHUB_OUTPUT"
 
-      - name: Check related PRs for branch
-        id: related_prs
-        env:
-          OWNER: ${{ github.repository_owner }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          reason=""
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            # URL-encode the head filter: a branch name may contain characters that are
-            # meaningful in a query string (#, &, ?, spaces) as well as in the shell.
-            head_filter="$(jq -rn --arg v "${OWNER}:${HEAD_REF}" '$v|@uri')"
-            for repo in manticoresearch-buddy; do
-              response="$( (curl -sSL -H "Accept: application/vnd.github+json" -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${OWNER}/${repo}/pulls?state=open&head=${head_filter}&per_page=1" || true) | tr -d '[:space:]')"
-              if [[ "$response" != "[]" && "$response" != "" ]]; then
-                reason+="$repo: open PR for ${OWNER}:${HEAD_REF} | "
-              fi
-            done
-
-            reason="${reason%% | }"
-          fi
-          echo "skip_clt_reason=$reason" >> "$GITHUB_OUTPUT"
       - name: Calculate gating
         id: calc
-        env:
-          SKIP_CLT_REASON: ${{ steps.related_prs.outputs.skip_clt_reason }}
         run: |
           set -euo pipefail
           changes_detected=false
@@ -305,17 +277,12 @@ jobs:
           fi
 
           run_builds=false
-          if [[ "$changes_detected" == "true"              && "${{ github.event_name }}" == "pull_request"              && "${{ github.event.pull_request.base.ref }}" == "update-buddy-version" ]]; then
-            run_builds=false
-          elif [[ "$changes_detected" == "true" && "$skip_builds" == "false" ]]; then
+          if [[ "$changes_detected" == "true" && "$skip_builds" == "false" ]]; then
             run_builds=true
           fi
 
           run_image_build="$changes_detected"
           run_clt="$changes_detected"
-          if [[ -n "$SKIP_CLT_REASON" ]]; then
-            run_clt=false
-          fi
           skip_clt_tag=false
           if git tag --points-at HEAD | grep -qx "skip_clt"; then
             skip_clt_tag=true
@@ -334,11 +301,6 @@ jobs:
           echo "run_image_push=$run_image_push" >> "$GITHUB_OUTPUT"
           echo "skip_clt_tag=$skip_clt_tag" >> "$GITHUB_OUTPUT"
       - name: Summarize gating
-        env:
-          # skip_clt_reason embeds the PR head ref (a contributor-controlled branch
-          # name); read it from the environment instead of interpolating it into the
-          # script so it cannot contribute shell syntax.
-          SKIP_CLT_REASON: ${{ steps.related_prs.outputs.skip_clt_reason }}
         run: |
           {
             echo "### Gate decisions"
@@ -351,13 +313,9 @@ jobs:
             if [[ "${{ steps.calc.outputs.skip_clt_tag }}" == "true" ]]; then
               echo "* CLT skip reason: skip_clt tag on commit"
             fi
-            if [[ -n "$SKIP_CLT_REASON" ]]; then
-              echo "* CLT skip reason: $SKIP_CLT_REASON"
-            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   win_bundle:
-    # Skip build jobs for PRs targeting 'update-buddy-version' branch (buddy version updates don't need full builds)
     if: needs.meta.outputs.run_builds == 'true'
     needs: [meta]
     name: Windows supplementary files preparation
@@ -407,7 +365,7 @@ jobs:
         ctest -VV -S misc/ctest/gltest.cmake --no-compress-output
 
   test_linux_debug:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_linux_debug.result == 'success' && (needs.mcl_runtime_linux_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_debug.result == 'success')
+    if: always() && needs.build_linux_debug.result == 'success' && (needs.mcl_runtime_linux_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_debug.result == 'success')
     name: Linux debug mode tests
     needs: [build_linux_debug, mcl_runtime_linux_debug_cached, mcl_runtime_linux_debug, meta]
     permissions:
@@ -425,7 +383,7 @@ jobs:
       MCL_RUNTIME_ARTIFACT_NAME: mcl_runtime_linux_debug_x86_64
 
   test_linux_debug_rt_indexer:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_linux_debug.result == 'success' && (needs.mcl_runtime_linux_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_debug.result == 'success')
+    if: always() && needs.build_linux_debug.result == 'success' && (needs.mcl_runtime_linux_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_debug.result == 'success')
     name: Linux debug mode tests (rt-indexer)
     needs: [build_linux_debug, mcl_runtime_linux_debug_cached, mcl_runtime_linux_debug, meta]
     permissions:
@@ -443,7 +401,7 @@ jobs:
       MCL_RUNTIME_ARTIFACT_NAME: mcl_runtime_linux_debug_x86_64
 
   test_linux_debug_mcl:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_linux_debug.result == 'success' && (needs.mcl_runtime_linux_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_debug.result == 'success')
+    if: always() && needs.build_linux_debug.result == 'success' && (needs.mcl_runtime_linux_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_debug.result == 'success')
     name: Linux debug mode tests (MCL)
     needs: [build_linux_debug, mcl_runtime_linux_debug_cached, mcl_runtime_linux_debug, meta]
     permissions:
@@ -813,7 +771,7 @@ jobs:
       embeddings_artifact: embeddings_windows_x86_64
 
   test_linux_release_plain:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_linux_release_tests.result == 'success' && (needs.mcl_runtime_linux_release_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_release.result == 'success')
+    if: always() && needs.build_linux_release_tests.result == 'success' && (needs.mcl_runtime_linux_release_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_release.result == 'success')
     name: Linux release mode tests (plain)
     needs: [build_linux_release_tests, mcl_runtime_linux_release_cached, mcl_runtime_linux_release, meta]
     permissions:
@@ -831,7 +789,7 @@ jobs:
       MCL_RUNTIME_ARTIFACT_NAME: mcl_runtime_linux_release_x86_64
 
   test_linux_release_rt:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_linux_release_tests.result == 'success' && (needs.mcl_runtime_linux_release_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_release.result == 'success')
+    if: always() && needs.build_linux_release_tests.result == 'success' && (needs.mcl_runtime_linux_release_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_release.result == 'success')
     name: Linux release mode tests (rt)
     needs: [build_linux_release_tests, mcl_runtime_linux_release_cached, mcl_runtime_linux_release, meta]
     permissions:
@@ -849,7 +807,7 @@ jobs:
       MCL_RUNTIME_ARTIFACT_NAME: mcl_runtime_linux_release_x86_64
 
   test_linux_release_mcl:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_linux_release_tests.result == 'success' && (needs.mcl_runtime_linux_release_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_release.result == 'success')
+    if: always() && needs.build_linux_release_tests.result == 'success' && (needs.mcl_runtime_linux_release_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_linux_release.result == 'success')
     name: Linux release mode tests (MCL)
     needs: [build_linux_release_tests, mcl_runtime_linux_release_cached, mcl_runtime_linux_release, meta]
     permissions:
@@ -1168,7 +1126,7 @@ jobs:
         ctest -VV -S misc/ctest/gltest.cmake --no-compress-output
 
   test_windows_plain:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_windows.result == 'success' && (needs.mcl_runtime_windows_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_windows_debug.result == 'success')
+    if: always() && needs.build_windows.result == 'success' && (needs.mcl_runtime_windows_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_windows_debug.result == 'success')
     name: Windows tests (plain)
     needs: [build_windows, mcl_runtime_windows_debug_cached, mcl_runtime_windows_debug, win_bundle, meta]
     permissions:
@@ -1186,7 +1144,7 @@ jobs:
       MCL_RUNTIME_ARTIFACT_NAME: mcl_runtime_windows_debug_x64
 
   test_windows_rt:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_windows.result == 'success' && (needs.mcl_runtime_windows_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_windows_debug.result == 'success')
+    if: always() && needs.build_windows.result == 'success' && (needs.mcl_runtime_windows_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_windows_debug.result == 'success')
     name: Windows tests (rt)
     needs: [build_windows, mcl_runtime_windows_debug_cached, mcl_runtime_windows_debug, win_bundle, meta]
     permissions:
@@ -1204,7 +1162,7 @@ jobs:
       MCL_RUNTIME_ARTIFACT_NAME: mcl_runtime_windows_debug_x64
 
   test_windows_mcl:
-    if: always() && (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'update-buddy-version') != true && needs.build_windows.result == 'success' && (needs.mcl_runtime_windows_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_windows_debug.result == 'success')
+    if: always() && needs.build_windows.result == 'success' && (needs.mcl_runtime_windows_debug_cached.outputs.cache_hit == 'true' || needs.mcl_runtime_windows_debug.result == 'success')
     name: Windows tests (MCL)
     needs: [build_windows, mcl_runtime_windows_debug_cached, mcl_runtime_windows_debug, win_bundle, meta]
     permissions:

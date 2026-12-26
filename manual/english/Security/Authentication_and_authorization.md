@@ -146,6 +146,8 @@ No permission means default deny. The `admin` and `backup` actions must target `
 
 Targets are plain names or wildcards. Common examples are `products`, `logs_*`, `posts`, and `*`.
 
+The shard tables of a [sharded table](../Creating_a_table/Creating_a_sharded_table/Creating_a_sharded_table.md), such as `system.products_s0`, are read and written with the rights on the sharded table: a grant or a deny on `products` covers them, and a grant on `system.products_s0` alone gives no access.
+
 ```sql
 GRANT read ON 'products' TO 'app_read';
 GRANT read ON 'logs_*' TO 'analytics';
@@ -188,6 +190,16 @@ In this example, `auditor` cannot read `logs_public` or any other table matching
 ```sql
 REVOKE read ON 'private_logs' FROM 'analyst';
 ```
+
+Kafka sources, materialized views, and chat models are stored in system tables. Permissions on them can be granted by resource name, written as `source/<name>`, `materialized view/<name>` (or `mva/<name>`), or `chat model/<name>` (or `chat_model/<name>`). A chat model grant also covers its history table. `*` in place of the name covers all resources of that kind. The `mysql` command-line client may treat `/*` as the start of a comment and cut the statement there; run it with `--comments` to grant on all resources of a kind.
+
+```sql
+GRANT read ON source/orders TO 'app_read';
+GRANT schema ON materialized view/orders_view TO 'maintainer';
+REVOKE read ON source/orders FROM 'app_read';
+```
+
+Creating a materialized view requires `schema` on the view, `read` on its source, and `write` on the destination table.
 
 `GRANT` can also store a budget JSON value:
 
@@ -243,7 +255,7 @@ The [auth_log_level](../Server_settings/Searchd.md#auth_log_level) setting contr
 * `warning` - log errors and failed authentication attempts.
 * `info` - log warnings and successful authentication management changes.
 * `all` - log `info` events and successful user-facing authentication events.
-* `trace` - log `all` events plus successful internal transport authentication, such as Manticore Buddy and daemon-to-daemon API authentication.
+* `trace` - log `all` events plus successful internal transport authentication, such as daemon-to-daemon API authentication.
 
 Successful authorization allow checks are not logged at any level. Permission denials are logged, but allow checks can happen for every query and would make the authentication log noisy even in `trace` mode.
 

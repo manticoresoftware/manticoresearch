@@ -162,6 +162,7 @@ enum SqlStmt_e : BYTE
 	STMT_CLUSTER_ALTER_UPDATE,
 	STMT_EXPLAIN,
 	STMT_IMPORT_TABLE,
+	STMT_RENAME_TABLE,
 	STMT_FREEZE,
 	STMT_UNFREEZE,
 	STMT_SHOW_SETTINGS,
@@ -187,6 +188,30 @@ enum SqlStmt_e : BYTE
 	STMT_REVOKE,
 	STMT_BACKUP,
 	STMT_PURGE,
+	STMT_REPLACE_SET,
+	STMT_REPLACE_SELECT,
+	STMT_SHOW_SHARDING_STATUS,
+	STMT_SHOW_SHARDING_MASTER,
+	STMT_SHOW_QUERIES,
+	STMT_SHOW_VERSION,
+	STMT_SHOW_ENGINES,
+	STMT_SHOW_CHARSET,
+	STMT_SHOW_FULL_TABLES,
+	STMT_SHOW_OPEN_TABLES,
+	STMT_SHOW_TABLE_STATUS,
+	STMT_CREATE_CHAT_MODEL,
+	STMT_SHOW_CHAT_MODELS,
+	STMT_DESCRIBE_CHAT_MODEL,
+	STMT_DROP_CHAT_MODEL,
+	STMT_CREATE_SOURCE,
+	STMT_CREATE_VIEW,
+	STMT_SHOW_SOURCES,
+	STMT_SHOW_VIEWS,
+	STMT_SHOW_SOURCE,
+	STMT_SHOW_VIEW,
+	STMT_ALTER_VIEW,
+	STMT_DROP_SOURCE,
+	STMT_DROP_VIEW,
 
 	STMT_TOTAL
 };
@@ -205,9 +230,9 @@ constexpr const char* SqlStmt2Str(SqlStmt_e eStmt)
 	"facet", "alter_reconfigure", "show_index_settings", "flush_index", "reload_plugins", "reload_index",
 	"flush_hostnames", "flush_logs", "reload_indexes", "sysfilters", "debug", "alter_killlist_target",
 	"alter_index_settings", "alter_embeddings_api_key", "alter_embeddings_api_url", "alter_embeddings_api_timeout", "alter_embeddings_max_input_tokens", "join_cluster", "cluster_create", "cluster_delete", "cluster_exit", "cluster_index_add",
-	"cluster_index_delete", "cluster_update", "explain", "import_table", "freeze_indexes", "unfreeze_indexes",
+	"cluster_index_delete", "cluster_update", "explain", "import_table", "rename_table", "freeze_indexes", "unfreeze_indexes",
 	"show_settings", "alter_rebuild_si", "kill", "show_locks", "show_scroll", "show_table_indexes", "alter_rebuild_knn", "alter_rebuild_embeddings", "lock_tables", "unlock_tables",
-	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge"
+	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge", "replace_set", "replace_select", "show_sharding_status", "show_sharding_master", "show_queries", "show_version", "show_engines", "show_charset", "show_full_tables", "show_open_tables", "show_table_status", "create_chat_model", "show_chat_models", "describe_chat_model", "drop_chat_model", "create_source", "create_view", "show_sources", "show_views", "show_source", "show_view", "alter_view", "drop_source", "drop_view"
 			};
 	return dNames[eStmt];
 }
@@ -272,6 +297,17 @@ private:
 
 namespace DebugCmd { struct DebugCommand_t; }
 
+/// comparisons of the columns of a SHOW reply; IN and NOT IN are EQ and NE with several values
+enum class ShowOp_e { EQ, NE, LT, GT, LTE, GTE, LIKE, NOT_LIKE };
+
+struct ShowCondition_t
+{
+	CSphString	m_sColumn;
+	ShowOp_e	m_eOp = ShowOp_e::EQ;
+	bool		m_bOr = false;	///< joined to the conditions before it by OR, not AND
+	StrVec_t	m_dValues;
+};
+
 /// parsing result
 /// one day, we will start subclassing this
 struct SqlStmt_t
@@ -282,10 +318,12 @@ struct SqlStmt_t
 
 											   // SELECT specific
 	CSphQuery				m_tQuery;
+	bool					m_bNegativeDocId = false; // of a partial replace, whose id filter keeps the bits only
 	std::unique_ptr<ISphTableFunc> m_pTableFunc;
 
 	CSphString				m_sTableFunc;
 	StrVec_t				m_dTableFuncArgs;
+	CSphString				m_sTableAlias; // alias of the table in FROM or UPDATE
 
 	// used by INSERT, DELETE, CALL, DESC, ATTACH, ALTER, RELOAD INDEX
 	CSphString				m_sIndex;
@@ -350,8 +388,18 @@ public:
 	// DROP TABLE specific
 	bool					m_bIfExists = false;
 
+	// BACKUP specific
+	bool					m_bBackupAsync = false;
+	bool					m_bBackupCompress = false;
+
 	// PURGE specific
 	PurgeTarget_e			m_ePurgeTarget = PurgeTarget_e::NONE;
+
+	int						m_iSelectDistinct = -1;	///< position of DISTINCT of SELECT DISTINCT in the query
+
+	// SHOW ... [FROM db] [WHERE ...]
+	CSphString				m_sShowDb;
+	CSphVector<ShowCondition_t>	m_dShowWhere;
 
 	// SHOW THREADS specific
 	int						m_iThreadsCols = -1;
@@ -414,6 +462,16 @@ public:
 
 enum class Option_e : BYTE;
 
+/// the text with every value after 'api_key=' replaced by '*', for error texts and logs.
+/// The length stays; sBuffer holds the copy which is made only when there is something to hide
+Str_t HideApiKeys ( Str_t sText, CSphString & sBuffer );
+
+/// whether the text begins as CREATE, DROP, DESCRIBE, DESC or SHOW CHAT MODEL(S) or CALL CHAT, whether it parses or not
+bool IsChatStatement ( Str_t sText );
+
+/// for debug logs of raw requests, where a key may be encoded in any way: a text which names api_key is left out
+Str_t HideKeyedData ( Str_t sData );
+
 class SqlParserTraits_c : ISphNoncopyable
 {
 public:
@@ -433,14 +491,17 @@ public:
 	float			ToFloat ( const SqlNode_t & tNode ) const { return (float) strtod ( m_pBuf+tNode.m_iStart, nullptr ); }
 	void			ProcessParsingError ( const char* szMessage );
 	bool 			IsWrongSyntaxError() const noexcept;
+	virtual bool	HasMatchClause() const { return false; }
 
+	bool			TakesFraction ( const SqlNode_t & tIdent ) const;
 	bool			AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue );
 	bool			AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue, const SqlNode_t & sArg );
 	bool			AddOption ( const SqlNode_t & tIdent, CSphVector<CSphNamedVariant> & dNamed );
 	void			DefaultOk ( std::initializer_list<const char*> sList = {} );
 	void			SetIndex ( const SqlNode_t& tNode ) const;
 	void			SetIndex ( const CSphString& sIndex ) const;
-	void 			Comment ( const SqlNode_t& tNode ) const;
+	void			AddIndex ( const SqlNode_t& tNode ) const;
+	void			SetListPosition ( const SqlNode_t& tNode ) const;
 	int				AddMvaVec () noexcept;
 	AttrValueVec_t&	GetMvaVec (int iIdx) const noexcept;
 	AttrValues_p	CloneMvaVecPtr ( int iIdx ) const noexcept;
@@ -472,6 +533,8 @@ private:
 bool	sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString & sError, ESphCollation eCollation );
 bool	PercolateParseFilters ( const char * sFilters, ESphCollation eCollation, const CSphSchema & tSchema, CSphVector<CSphFilterSettings> & dFilters, CSphVector<FilterTreeItem_t> & dFilterTree, CSphString & sError );
 void	SqlParser_SplitClusterIndex ( CSphString & sIndex, CSphString * pCluster );
+/// whether strings of a filter on this attribute compare with numeric attributes as numbers
+bool	IsNumberStringsFilter ( const CSphQuery & tQuery, const CSphString & sAttrName );
 void	InitParserOption();
 bool	FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQuery, CSphString & sSettings );
 
@@ -481,6 +544,13 @@ enum class AddOption_e
 	ADDED,
 	FAILED
 };
+
+class JsonObj_c;
+
+/// comma separated codes of at least two keyboard layouts, or nothing
+bool ParseKeyboardLayouts ( const CSphString & sValue, StrVec_t & dLayouts, CSphString & sError );
+bool ParseKeyboardLayouts ( const JsonObj_c & tValue, StrVec_t & dLayouts, CSphString & sError );
+AddOption_e AddFuzzyOption ( CSphQuery & tQuery, const JsonObj_c & tOption, CSphString & sError );
 
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sVal, const CSphString & sValOrig, const std::function<CSphString ()> & fnGetUnescaped, SqlStmt_e eStmt, CSphString & sError );
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sValue, int64_t iValue, SqlStmt_e eStmt, CSphString & sError );

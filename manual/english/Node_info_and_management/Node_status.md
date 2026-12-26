@@ -76,7 +76,7 @@ SHOW STATUS;
 | uptime                        | 182                                                                                                                                            |
 | connections                   | 368                                                                                                                                            |
 | maxed_out                     | 0                                                                                                                                              |
-| version                       | 6.3.7 b10359434@24100213 dev (columnar 2.3.1 bd59d08@24093015) (secondary 2.3.1 bd59d08@24093015) (knn 2.3.1 bd59d08@24093015) (buddy v2.3.13) |
+| version                       | 6.3.7 b10359434@24100213 dev (columnar 2.3.1 bd59d08@24093015) (secondary 2.3.1 bd59d08@24093015) (knn 2.3.1 bd59d08@24093015) |
 | mysql_version                 | 6.3.7 b10359434@24100213 dev (columnar 2.3.1 bd59d08@24093015) (secondary 2.3.1 bd59d08@24093015) (knn 2.3.1 bd59d08@24093015)                 |
 | command_search                | 4                                                                                                                                              |
 | command_excerpt               | 0                                                                                                                                              |
@@ -121,7 +121,6 @@ SHOW STATUS;
 | workers_active                | 3                                                                                                                                              |
 | workers_clients               | 1                                                                                                                                              |
 | workers_clients_vip           | 0                                                                                                                                              |
-| workers_clients_buddy         | 1                                                                                                                                              |
 | work_queue_length             | 6                                                                                                                                              |
 | load                          | 0.03 0.03 0.03                                                                                                                                 |
 | load_primary                  | 0.00 0.00 0.00                                                                                                                                 |
@@ -190,7 +189,7 @@ POST /sql?mode=raw -d "SHOW STATUS"
       },
       {
         "Counter": "version",
-        "Value": "13.13.4 0bc5a9641@25101507 dev (columnar 8.1.0 e1522a2@25100213) (secondary 8.1.0 e1522a2@25100213) (knn 8.1.0 e1522a2@25100213) (embeddings 1.0.1) (buddy v3.35.1+25090418-41d9811f-dev)"
+        "Value": "13.13.4 0bc5a9641@25101507 dev (columnar 8.1.0 e1522a2@25100213) (secondary 8.1.0 e1522a2@25100213) (knn 8.1.0 e1522a2@25100213) (embeddings 1.0.1)"
       },
       {
         "Counter": "mysql_version",
@@ -369,10 +368,6 @@ POST /sql?mode=raw -d "SHOW STATUS"
         "Value": "0"
       },
       {
-        "Counter": "workers_clients_buddy",
-        "Value": "1"
-      },
-      {
         "Counter": "work_queue_length",
         "Value": "8"
       },
@@ -477,7 +472,7 @@ POST /sql?mode=raw -d "SHOW STATUS"
         "Value": "0"
       }
     ],
-    "total": 75,
+    "total": 74,
     "error": "",
     "warning": ""
   }
@@ -2752,7 +2747,7 @@ apiClient.UtilsAPI.Sql(context.Background()).Body("SHOW AGENT \"192.168.0.202:67
 Manticore Search has a built-in Prometheus exporter.
 To request metrics, make sure the HTTP port is exposed and simply call the /metrics endpoint.
 
-**Note:** The exporter requires **Buddy** to be enabled.
+If [authentication](../Security/Authentication_and_authorization.md) is enabled, the request needs the same permission as `SHOW STATUS`, and tables the user can not read are left out of the reply.
 
 <!-- intro -->
 ##### HTTP:
@@ -2776,7 +2771,7 @@ manticore_connections_count 55
 manticore_maxed_out_error_count 0
 # HELP manticore_version Manticore Search version
 # TYPE manticore_version gauge
-manticore_version {version="0.0.0 c88e811b2@25060409 (columnar 5.0.1 59c7092@25060304) (secondary 5.0.1 59c7092@25060304) (knn 5.0.1 59c7092@25060304) (embeddings 1.0.0) (buddy v3.28.6-7-g14ee10)"} 1
+manticore_version {version="0.0.0 c88e811b2@25060409 (columnar 5.0.1 59c7092@25060304) (secondary 5.0.1 59c7092@25060304) (knn 5.0.1 59c7092@25060304) (embeddings 1.0.0)"} 1
 # HELP manticore_mysql_version Manticore Search version
 # TYPE manticore_mysql_version gauge
 manticore_mysql_version {version="0.0.0 c88e811b2@25060409 (columnar 5.0.1 59c7092@25060304) (secondary 5.0.1 59c7092@25060304) (knn 5.0.1 59c7092@25060304) (embeddings 1.0.0)"} 1

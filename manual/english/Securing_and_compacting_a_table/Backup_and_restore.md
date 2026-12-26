@@ -221,8 +221,6 @@ You can also back up your data through SQL by running the simple command `BACKUP
 
 > NOTE: `BACKUP` is not supported in Windows. Consider using [mysqldump](../Securing_and_compacting_a_table/Backup_and_restore.md#Backup-and-restore-with-mysqldump) instead.
 
-> NOTE: `BACKUP` requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 When authentication is enabled, `BACKUP` requires the global `backup` permission plus access to the data being backed up. `BACKUP TABLE <tables>` requires `backup` on `*` and `read` on every named table. `BACKUP` without an explicit table list requires `backup` on `*` and unrestricted `read` on `*`; any `read` deny rule prevents the full backup. The `admin`, `schema`, or `read` permission alone does not authorize `BACKUP`. See [Permissions](../Security/Authentication_and_authorization.md#Permissions) for grant and deny semantics.
 
 ### General syntax of BACKUP
@@ -260,7 +258,8 @@ When using `async = 1` (or `yes`, `on`, `true`), the backup operation runs in a 
 
 * The command returns immediately with the backup path
 * You can continue running other queries while the backup is in progress
-* The backup task runs in a separate thread managed by Manticore Buddy
+* The backup task runs in separate threads of the Manticore daemon
+* If it fails, the error is written to the daemon log, and the backup directory is left without `manifest.json`
 * While running, the backup task will appear in `SHOW QUERIES` output and will be removed automatically when complete
 
 **Example of async backup:**
@@ -283,12 +282,14 @@ You can check if the backup is still running by using `SHOW QUERIES`. Once compl
 ### Important considerations
 
 1. The backup path can contain spaces if enclosed in single quotes, e.g., `BACKUP TO '/path/with spaces'`
-2. Paths without spaces don't require quotes: `BACKUP TO /tmp/backup`
+2. Paths without spaces don't require quotes: `BACKUP TO /tmp/backup`. A path in which `options` stands as a separate word, such as `/backups/options`, needs quotes too, or the statement is a syntax error
 3. Windows paths are supported: `BACKUP TO 'C:\path'` or `BACKUP TO C:\windows\backup`
-4. Ensure that Manticore Buddy is launched (it is by default)
+4. Only one backup per second can be created in the same directory, as its name holds the time of the start
 5. The backup directory must exist and be writable by the Manticore process
 
 ### How backup maintains consistency of tables
+
+A backup without the file `manifest.json` is incomplete. A full backup, or a backup which names a sharded table, also stores the definition of that table and those of its shards which are located on this node. With authentication enabled, `auth.json` is not copied.
 
 To ensure consistency of tables during backup, Manticore Search's backup tools use the innovative [FREEZE and UNFREEZE](../Securing_and_compacting_a_table/Freezing_and_locking_a_table.md) commands. Unlike the traditional lock and unlock tables feature of e.g. MySQL, `FREEZE` stops flushing data to disk while still permitting writing (to some extent) and selecting updated data from the table.
 
@@ -297,6 +298,8 @@ However, if your RAM chunk size grows beyond the `rt_mem_limit` threshold during
 When you use `manticore-backup` or the SQL `BACKUP` command, the `FREEZE` command is executed once and freezes all tables you are backing up simultaneously. The backup process subsequently backs up each table one by one, releasing the freeze after successfully backing up each table.
 
 If backup fails or gets interrupted, the tool tries to unfreeze all the tables.
+
+The SQL `BACKUP` command fails, and writes no `manifest.json`, in these cases: a table which you froze yourself has been written to since, so its files do not hold all rows (run `UNFREEZE` first); a table is unfrozen, dropped or altered while it is copied; the server shuts down during the backup. A shutdown waits for the backup to stop, so that the tables are saved.
 
 ## Restore by using manticore-backup tool
 
@@ -368,8 +371,6 @@ Manticore config
 Manticore supports the `mysqldump` client from MySQL up to 26.10 and the `mariadb-dump` client from MariaDB up to 13.1.
 
 <!-- example mysqldump_backup -->
-
-> NOTE: some versions of `mysqldump` / `mariadb-dump` require [Manticore Buddy](../Installation/Manticore_Buddy.md). If the dump isn't working, make sure Buddy is installed.
 
 To create a backup of your Manticore Search database, you can use the `mysqldump` command. We will use the default port and host in the examples.
 

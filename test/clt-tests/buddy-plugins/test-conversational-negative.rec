@@ -4,7 +4,7 @@ It tests various invalid scenarios to ensure proper validation and error message
 ––– input –––
 export SEARCHD_FLAGS="--iostats --cpustats"
 ––– output –––
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Setup: Create a test table with auto-embeddings for negative tests
 ––– input –––

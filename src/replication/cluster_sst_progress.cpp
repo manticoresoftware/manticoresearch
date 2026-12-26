@@ -79,7 +79,7 @@ public:
 
 	void SetDonor4Joiner ( int iFilesCount, SstProgressContext_t & tCtx ) override;
 	void StopPushUpdates ();
-	bool IsPushUpdateDone() override { return m_bDonePushUpdates.load(); }
+	bool IsPushUpdateDone ( DWORD uRun ) override { return m_bDonePushUpdates.load() || m_uPushRun.load()!=uRun; }
 
 private:
 	CSphString m_sTable;
@@ -94,10 +94,18 @@ private:
 	uint64_t m_uLocalCompleted = 0;
 
 	std::atomic<bool> m_bDonePushUpdates = true;
+	// counts StartPushUpdates(). A push loop sleeps on the scheduler of its caller, which for a donation is the Galera
+	// receive thread, so it may wake only at a later donation, when the updates are on again
+	std::atomic<DWORD> m_uPushRun { 0 };
+
+	// The donor's progress is written by the transfer and read by the push to the joiners, a joiner's is written by the
+	// pushes of the donor; SHOW STATUS and the watcher of a join read either. Not held over a yield, nor over LogProgress()
+	mutable CSphMutex m_tLock;
 
 	CSphFixedVector<SstStageProgress_t> m_dProgress { 0 };
 	CSphFixedVector<TableStat_t> m_dTables { 0 };
 
+	void InitLocked ( Role_e eRole ) REQUIRES ( m_tLock );
 	void FinishPhase();
 	SstStageProgress_t & GetStage() const;
 	SstStageProgress_t * GetTableStage ( int iTable ) const;
@@ -139,8 +147,9 @@ void SstProgress_c::CollectFilesStats ( const VecTraits_T<CSphString> & dIndexes
 
 		RIdx_T<RtIndex_i*> pIndex { pServed };
 		StrVec_t dFiles;
-		pIndex->LockFileState ( dFiles );
-		pIndex->EnableSave();
+		// a table which RENAME takes away is not locked and must not be released
+		if ( pIndex->LockFileState ( dFiles ).m_bLocked )
+			pIndex->EnableSave();
 
 		tStat.m_uFiles = dFiles.GetLength();
 
@@ -152,6 +161,7 @@ void SstProgress_c::CollectFilesStats ( const VecTraits_T<CSphString> & dIndexes
 		}
 	}
 
+	ScopedMutex_t tLock ( m_tLock );
 	SetTables ( dStats, iAttempt, iAgents );
 }
 
@@ -165,19 +175,23 @@ SstProgress_c::~SstProgress_c()
 
 void SstProgress_c::AddComplete ( uint64_t uBytes )
 {
-	if ( m_eStage==SstStage_e::TOTAL || m_iTable==-1 )
-		return;
+	{
+		ScopedMutex_t tLock ( m_tLock );
+		if ( m_eStage==SstStage_e::TOTAL || m_iTable==-1 )
+			return;
 
-	if ( m_eRole==Role_e::DONOR )
-		GetStage().m_uCompletedUnits += uBytes;
-	else
-		m_uLocalCompleted += uBytes;
+		if ( m_eRole==Role_e::DONOR )
+			GetStage().m_uCompletedUnits += uBytes;
+		else
+			m_uLocalCompleted += uBytes;
+	}
 
 	LogProgress ( false );
 }
 
 void SstProgress_c::UpdateTotal ( uint64_t uBytes )
 {
+	ScopedMutex_t tLock ( m_tLock );
 	assert( m_eRole==Role_e::DONOR );
 
 	if ( m_eStage==SstStage_e::TOTAL || m_iTable==-1 )
@@ -190,23 +204,33 @@ void SstProgress_c::UpdateTotal ( uint64_t uBytes )
 
 void SstProgress_c::StageBegin ( SstStage_e eStage )
 {
-	assert( m_eRole==Role_e::DONOR );
-	FinishPhase();
-	m_eStage = eStage;
-
-	if ( LOG_LEVEL_SST_DBG && m_iTable!=-1 )
+	CSphString sTable;
 	{
-		SST_DBG << "[SST] start stage: " << SstGetStageName ( m_eStage ) << " for table '" << m_sTable << "'";
+		ScopedMutex_t tLock ( m_tLock );
+		assert( m_eRole==Role_e::DONOR );
+		FinishPhase();
+		m_eStage = eStage;
+		if ( m_iTable==-1 )
+			return;
+		sTable = m_sTable;
+	}
+
+	if ( LOG_LEVEL_SST_DBG )
+	{
+		SST_DBG << "[SST] start stage: " << SstGetStageName ( eStage ) << " for table '" << sTable << "'";
 		LogProgress ( true );
 	}
 }
 
 void SstProgress_c::Finish()
 {
-	FinishPhase();
-	m_eStage = SstStage_e::TOTAL;
-	m_eRole = Role_e::NONE;
-	StopPushUpdates();
+	{
+		ScopedMutex_t tLock ( m_tLock );
+		FinishPhase();
+		m_eStage = SstStage_e::TOTAL;
+		m_eRole = Role_e::NONE;
+		StopPushUpdates();
+	}
 
 	// log the final 100% progress
 	if ( LOG_LEVEL_SST_DBG )
@@ -218,13 +242,18 @@ void SstProgress_c::Finish()
 
 void SstProgress_c::SetTable ( const CSphString & sName )
 {
-	FinishPhase();
-	
-	m_sTable = sName;
-	m_iTable = m_dTables.GetFirst( [&] ( const auto & tItem ) { return tItem.m_sName==m_sTable; } );
+	{
+		ScopedMutex_t tLock ( m_tLock );
+		FinishPhase();
 
-	if ( LOG_LEVEL_SST_DBG && m_iTable!=-1 )
-		SST_DBG << "[SST] processing table '" << m_sTable << "'";
+		m_sTable = sName;
+		m_iTable = m_dTables.GetFirst( [&] ( const auto & tItem ) { return tItem.m_sName==sName; } );
+		if ( m_iTable==-1 )
+			return;
+	}
+
+	if ( LOG_LEVEL_SST_DBG )
+		SST_DBG << "[SST] processing table '" << sName << "'";
 }
 
 void SstProgress_c::FinishPhase()
@@ -376,6 +405,7 @@ float SstProgress_c::GetCurrentStageTotal() const
 
 void SstProgress_c::GetStatus( SstProgressStatus_t & tStatus ) const
 {
+	ScopedMutex_t tLock ( m_tLock );
 	tStatus = SstProgressStatus_t();
 	if ( m_eRole==Role_e::DONOR )
 	{
@@ -448,27 +478,39 @@ void PrepareSendStage ( const SyncSrc_t & tSigSrc, const VecTraits_T<AgentConn_t
 
 void SstProgress_c::UpdateFromRemote ( const SstProgressStatus_t & tStatus )
 {
-	if ( m_eRole!=Role_e::JOINER )
-		Init ( Role_e::JOINER );
+	bool bNewStage = false;
+	{
+		ScopedMutex_t tLock ( m_tLock );
+		// a push which is late for an earlier donation of its sender may reach a node which donates by now: the tables
+		// and the stages of that donation have to stay
+		if ( m_eRole==Role_e::DONOR )
+			return;
+		if ( m_eRole!=Role_e::JOINER )
+			InitLocked ( Role_e::JOINER );
 
-	if ( LOG_LEVEL_SST_DBG && m_tRemoteStatus.m_eCurrentStage!=tStatus.m_eCurrentStage )
+		bNewStage = m_tRemoteStatus.m_eCurrentStage!=tStatus.m_eCurrentStage;
+		m_tRemoteStatus = tStatus;
+	}
+
+	if ( LOG_LEVEL_SST_DBG && bNewStage )
 	{
 		SST_DBG << "[SST] received new stage from donor: " << SstGetStageName ( tStatus.m_eCurrentStage );
 		LogProgress ( true );
 	}
-
-	m_tRemoteStatus = tStatus;
 }
 
 void SstProgress_c::StartLocalStage ( const SstProgressContext_t & tCtx, SstStage_e eStage )
 {
-	if ( m_eRole!=Role_e::JOINER )
-		Init ( Role_e::JOINER );
+	{
+		ScopedMutex_t tLock ( m_tLock );
+		if ( m_eRole!=Role_e::JOINER )
+			InitLocked ( Role_e::JOINER );
 
-	m_tLocalCtx = tCtx;
-	m_eStage = eStage;
-	// reset the counter for the new stage
-	m_uLocalCompleted = 0;
+		m_tLocalCtx = tCtx;
+		m_eStage = eStage;
+		// reset the counter for the new stage
+		m_uLocalCompleted = 0;
+	}
 
 	if ( LOG_LEVEL_SST_DBG )
 	{
@@ -487,11 +529,18 @@ void SstProgress_c::FinishLocalStage()
 		SST_DBG << "[SST] finished local stage: " << SstGetStageName ( m_eStage );
 	}
 
+	ScopedMutex_t tLock ( m_tLock );
 	m_eStage = SstStage_e::TOTAL;
 	m_uLocalCompleted = 0;
 }
 
 void SstProgress_c::Init ( Role_e eRole )
+{
+	ScopedMutex_t tLock ( m_tLock );
+	InitLocked ( eRole );
+}
+
+void SstProgress_c::InitLocked ( Role_e eRole )
 {
 	m_eRole = eRole;
 
@@ -513,13 +562,10 @@ void SstProgress_c::Init ( Role_e eRole )
 
 void SstProgress_c::SetDonor4Joiner ( int iFilesCount, SstProgressContext_t & tCtx )
 {
+	ScopedMutex_t tLock ( m_tLock );
 	assert ( m_eRole==Role_e::DONOR );
-	
-	// donor state
-	SstProgressStatus_t tStatus;
-	GetStatus ( tStatus );
 
-	tCtx.m_fTotalBefore = tStatus.m_fTotal;
+	tCtx.m_fTotalBefore = GetTotal();
 
 	// m_pSstProgress is shared per-cluster and reporting-only. During a chaotic rejoin a concurrent
 	// Galera SST Init() can clear m_iTable (->-1) and empty m_dProgress/m_dTables between this donor's
@@ -630,9 +676,9 @@ void ReceiveSstProgress ( ISphOutputBuffer & tOut, InputBuffer_c & tBuf, CSphStr
 	}
 }
 
-static void CoPushSstProgress(  const CSphString & sCluster, const CSphString & sUser, const CSphVector<AgentDesc_t> & dDesc, CSphRefcountedPtr<SstProgress_i> pProgress )
+static void CoPushSstProgress(  const CSphString & sCluster, const CSphString & sUser, const CSphVector<AgentDesc_t> & dDesc, CSphRefcountedPtr<SstProgress_i> pProgress, DWORD uRun )
 {
-	while ( !pProgress->IsPushUpdateDone() )
+	while ( !pProgress->IsPushUpdateDone ( uRun ) )
 	{
 		SstProgressStatus_t tStatus;
 		pProgress->GetStatus ( tStatus );
@@ -642,7 +688,7 @@ static void CoPushSstProgress(  const CSphString & sCluster, const CSphString & 
 			break;
 
 		SendSstProgress ( sCluster, sUser, dDesc, tStatus );
-		if ( pProgress->IsPushUpdateDone() )
+		if ( pProgress->IsPushUpdateDone ( uRun ) )
 			break;
 
 		Threads::Coro::SleepMsec ( g_iSstPushIntervalMs );
@@ -653,12 +699,14 @@ void SstProgress_i::StartPushUpdates ( const CSphString & sCluster, const CSphSt
 {
 	SstProgress_c * pProgressImpl = static_cast<SstProgress_c *> ( pProgress.Ptr() );
 	assert( pProgressImpl->m_eRole==Role_e::DONOR );
+	// the run goes up first: a loop of an earlier start must not see the updates on with its own number
+	const DWORD uRun = ++pProgressImpl->m_uPushRun;
 	pProgressImpl->m_bDonePushUpdates = false;
 
 	CSphVector<AgentDesc_t> dDescCopy;
 	dDescCopy.Append ( dDesc );
 
-	Threads::Coro::Go ( [sCluster, sUser, dDesc = std::move ( dDescCopy ), pProgress] { CoPushSstProgress( sCluster, sUser, dDesc, pProgress ); }, Threads::Coro::CurrentScheduler() );
+	Threads::Coro::Go ( [sCluster, sUser, dDesc = std::move ( dDescCopy ), pProgress, uRun] { CoPushSstProgress( sCluster, sUser, dDesc, pProgress, uRun ); }, Threads::Coro::CurrentScheduler() );
 }
 
 void SstProgress_c::StopPushUpdates ()
@@ -690,10 +738,13 @@ void SstProgress_c::LogProgress ( bool bForce )
 	if ( !LOG_LEVEL_SST_DBG )
 		return;
 
-	if ( !bForce && !sph::TimeExceeded ( m_tmLastLog + LOG_SST_PROGRESS_INTERVAL_MS * 1000 ) )
-		return;
+	{
+		ScopedMutex_t tLock ( m_tLock );
+		if ( !bForce && !sph::TimeExceeded ( m_tmLastLog + LOG_SST_PROGRESS_INTERVAL_MS * 1000 ) )
+			return;
 
-	m_tmLastLog = sph::LastTimestamp();
+		m_tmLastLog = sph::LastTimestamp();
+	}
 
 	SstProgressStatus_t tStatus;
 	GetStatus ( tStatus );
@@ -701,7 +752,10 @@ void SstProgress_c::LogProgress ( bool bForce )
 		return;
 
 	SstStageProgress_t tStageStatus;
-	GetCurrentStageStats ( tStageStatus );
+	{
+		ScopedMutex_t tLock ( m_tLock );
+		GetCurrentStageStats ( tStageStatus );
+	}
 
 	SST_DBG << "[SST] overall: " << (int)( tStatus.m_fTotal * 100.0f ) << ", stage (" << SstGetStageName ( tStatus.m_eCurrentStage ) << "): " << (int)( tStatus.m_fCurrentStageTotal * 100.0f ) << " (" << tStageStatus.m_uCompletedUnits << " / " << tStageStatus.m_uTotalUnits << ")";
 }

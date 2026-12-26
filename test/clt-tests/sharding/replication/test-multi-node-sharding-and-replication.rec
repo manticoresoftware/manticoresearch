@@ -30,7 +30,7 @@ export CLUSTER_NAME=c
 mysql -h0 -P1306 -e "create table c:t(id bigint) shards='5' rf='3' timeout='300'" >/dev/null
 ––– output –––
 ––– input –––
-grep 'started v' /var/log/manticore-{1,2,3,4,5}/searchd.log | cut -d\' -f3 | cut -d: -f3 | wc -l
+grep -l 'accepting connections' /var/log/manticore-{1,2,3,4,5}/searchd.log | wc -l
 ––– output –––
 5
 ––– input –––

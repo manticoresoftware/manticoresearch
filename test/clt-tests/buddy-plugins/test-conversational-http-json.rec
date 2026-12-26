@@ -3,7 +3,7 @@ This test verifies HTTP access for ConversationalSearch model management and con
 ––– input –––
 export SEARCHD_FLAGS="--iostats --cpustats"
 ––– output –––
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create a chat model via HTTP
 ––– input –––

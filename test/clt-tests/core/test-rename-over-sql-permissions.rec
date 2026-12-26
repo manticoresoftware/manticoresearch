@@ -1,0 +1,31 @@
+––– comment –––
+RENAME through /sql needs the SCHEMA permission on both table names.
+––– comment –––
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE src(f text)"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'reader' IDENTIFIED BY 'readerpass1'" > /dev/null
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON src TO 'reader'"
+––– output –––
+––– input –––
+curl -s -u reader:readerpass1 -w '\n%{http_code}\n' "http://localhost:9308/sql" --data-urlencode "query=ALTER TABLE src RENAME dst"
+––– output –––
+{"error":"Permission denied for user 'reader'"}
+403
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "SHOW TABLES"
+––– output –––
++-------+------+
+| Table | Type |
++-------+------+
+| src   | rt   |
++-------+------+
+––– input –––
+curl -s -u admin:adminpass -w '\n%{http_code}\n' "http://localhost:9308/sql" --data-urlencode "query=ALTER TABLE src RENAME dst"
+––– output –––
+[{"total":0,"error":"","warning":""}]
+200

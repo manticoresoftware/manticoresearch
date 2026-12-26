@@ -1,7 +1,5 @@
 # Integration with DBeaver
 
-> NOTE: The integration with DBeaver requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 [DBeaver](https://dbeaver.io/) is a SQL client software application and a database administration tool. For MySQL databases, it applies the JDBC application programming interface to interact with them via a JDBC driver.
 
 Manticore allows you to use DBeaver for working with data stored in Manticore tables the same way as if it was stored in a MySQL database. Currently, version 25.2.0 is tested and recommended. Other versions may work but could introduce issues.
@@ -34,23 +32,32 @@ You will not be able to:
 
 ## Data type handling
 
-Some MySQL data types are not currently supported by Manticore and, therefore, cannot be used when creating a new table with DBeaver. Also, a few of the supported data types are converted to the most similar Manticore types with type precision being ignored in such conversion. Below is the list of supported MySQL data types as well as the Manticore types they are mapped to:
+In `information_schema.columns` the columns `data_type` and `column_type` hold MySQL type names (a multi-value or vector attribute is `text`, a UUID is `varchar`), while `DESCRIBE` and `SHOW COLUMNS` show Manticore's own names.
 
-- `BIGINT UNSIGNED` => `bigint`
-- `BOOL` => `boolean`
-- `DATE`, `DATETIME`, `TIMESTAMP`  => `timestamp`
-- `FLOAT` => `float`
-- `INT` => `int`
-- `INT UNSIGNED`, `SMALLINT UNSIGNED`, `TINYINT UNSIGNED`, `BIT` => `uint`
-- `JSON` => `json`
-- `TEXT`, `LONGTEXT`, `MEDIUMTEXT`, `TINYTEXT`, `BLOB`, `LONGBLOB`, `MEDIUMBLOB`, `TINYBLOB`  => `text`
-- `VARCHAR`, `LONG VARCHAR`, `BINARY`, `CHAR`, `VARBINARY`, `LONG VARBINARY`  => `string`
+`SELECT DISTINCT` of one or more columns works on `information_schema` tables only; it is the same as `GROUP BY` over those columns. `SELECT * FROM mysql.user` returns an empty result, so the users of Manticore are never listed there.
+
+MySQL clients can also use the usual forms of their statements: comments, `WHERE table_schema = DATABASE()`, `LIKE` and `WHERE` in `SHOW` statements (for example `SHOW COLUMNS FROM t WHERE Field='a'`), and `SET @@session.name = value`, which is accepted and changes nothing. A `SELECT` from `information_schema` without `LIMIT` returns all rows.
+
+`CREATE TABLE` does not accept every MySQL data type, so a column of a new table created with DBeaver has to use a Manticore type. Where the two names differ, `CREATE TABLE` does not accept the MySQL one. Use:
+
+| MySQL type | Type to use in Manticore |
+|---|---|
+| `BIGINT`, `BIGINT UNSIGNED` | `bigint` |
+| `INT`, `TINYINT`, `SMALLINT`, `MEDIUMINT` | `int` |
+| `INT UNSIGNED`, `SMALLINT UNSIGNED`, `TINYINT UNSIGNED` | `uint` |
+| `BIT` | `bit(n)`, where `n` is the number of bits |
+| `BOOL`, `BOOLEAN` | `bool` |
+| `FLOAT`, `DOUBLE`, `REAL`, `DECIMAL`, `NUMERIC` | `float` |
+| `DATE`, `DATETIME`, `TIMESTAMP` | `timestamp` |
+| `JSON` | `json` |
+| `TEXT`, `LONGTEXT`, `MEDIUMTEXT`, `TINYTEXT`, `BLOB`, `LONGBLOB`, `MEDIUMBLOB`, `TINYBLOB` | `text` |
+| `VARCHAR`, `LONG VARCHAR`, `CHAR`, `BINARY`, `VARBINARY`, `LONG VARBINARY` | `string` |
 
 You can find more details about Manticore data types [here](../Creating_a_table/Data_types.md#Data-types).
 
 ### About date types
 
-Manticore is able to handle the `DATE`, `DATETIME` and `TIMESTAMP` data types, however, this reqiures Manticore's [Buddy](../Starting_the_server/Docker.md#Manticore-Columnar-Library-and-Manticore-Buddy) enabled. Otherwise, an attempt to operate with one of these types will result in an error.
+Manticore has the [`TIMESTAMP`](../Creating_a_table/Data_types.md#Timestamps) data type. `CREATE TABLE` does not accept `DATE` or `DATETIME` columns: it returns an error which tells you to use `TIMESTAMP`.
 
 Note that the `TIME` type is not supported.
 

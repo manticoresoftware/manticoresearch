@@ -143,7 +143,7 @@ This release adds chunked and multi-vector auto-embeddings, safe UTF-8 identifie
 * 🪲 [v29.3.9](https://github.com/manticoresoftware/manticoresearch/tree/29.3.9) [Issue #4639](https://github.com/manticoresoftware/manticoresearch/issues/4639) Fixed [hybrid search](Searching/Hybrid_search.md) with `GROUP BY` returning empty or missing buckets, including MVA groups; grouped results now retain all buckets and honor final `ORDER BY` and `WITHIN GROUP ORDER BY`.
 * 🪲 [v29.3.8](https://github.com/manticoresoftware/manticoresearch/tree/29.3.8) [Issue #4774](https://github.com/manticoresoftware/manticoresearch/issues/4774) Fixed equality, `IN`, and range filters on [document IDs](Creating_a_table/Data_types.md#Document-ID) whose signed representation is negative returning no rows when the document-ID lookup index was used; lookup filtering now follows the index’s unsigned ID order.
 * 🪲 [v29.3.7](https://github.com/manticoresoftware/manticoresearch/tree/29.3.7) [Issue #4856](https://github.com/manticoresoftware/manticoresearch/issues/4856) Fixed multi-chunk RT-table [GROUP BY](Searching/Grouping.md) queries with more groups than `max_matches` potentially returning duplicate groups and incorrect split counts, or hanging `searchd` when `COUNT(DISTINCT ...)` was ordered by that count and the select list included an expression.
-* 🪲 [v29.3.6](https://github.com/manticoresoftware/manticoresearch/tree/29.3.6) [Issue #4826](https://github.com/manticoresoftware/manticoresearch/issues/4826) Updated [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) to 4.4.2, fixing [Kafka materialized-view](Integration/Kafka.md#Materialized-view) workers permanently stopping with `Invalid JSON found` when internal `SELECT ...; SHOW META` responses contained large integer IDs or long numeric-looking strings; response values are now preserved losslessly and ingestion continues.
+* 🪲 [v29.3.6](https://github.com/manticoresoftware/manticoresearch/tree/29.3.6) [Issue #4826](https://github.com/manticoresoftware/manticoresearch/issues/4826) Updated Buddy to 4.4.2, fixing [Kafka materialized-view](Integration/Kafka.md#Materialized-view) workers permanently stopping with `Invalid JSON found` when internal `SELECT ...; SHOW META` responses contained large integer IDs or long numeric-looking strings; response values are now preserved losslessly and ingestion continues.
 * 🪲 [v29.3.5](https://github.com/manticoresoftware/manticoresearch/tree/29.3.5) [Issue #4822](https://github.com/manticoresoftware/manticoresearch/issues/4822) Fixed `searchd` intermittently crashing on JSON `/search` queries to distributed tables when sorting by a string attribute and aggregating a JSON field across multiple local tables.
 * 🪲 [v29.3.3](https://github.com/manticoresoftware/manticoresearch/tree/29.3.3) [Issue #4860](https://github.com/manticoresoftware/manticoresearch/issues/4860) Fixed `searchd` crashing when `DROP TABLE` raced with an in-flight `/bulk` insert into an RT table using [auto-embeddings](Searching/KNN.md#Auto-Embeddings-%28Recommended%29); the transaction now completes against the live table or fails safely if the table is dropped or replaced.
 * 🪲 [v29.3.2](https://github.com/manticoresoftware/manticoresearch/tree/29.3.2) [Issue #4791](https://github.com/manticoresoftware/manticoresearch/issues/4791) Fixed HTTP [KNN queries](Searching/KNN.md#KNN-vector-search) on distributed and sharded tables with a local shard potentially crashing the coordinator or returning the wrong nearest neighbor when 1-bit quantization triggered rescoring; merged shard results are no longer rescored a second time.
@@ -289,7 +289,7 @@ This release brings built-in authentication and authorization, sharded tables, c
 ### Bug Fixes
 * 🪲 [v27.1.5](https://github.com/manticoresoftware/manticoresearch/releases/tag/27.1.5) [ PR #4648](https://github.com/manticoresoftware/manticoresearch/pull/4648) Fixed a crash when fetching columnar `float_vector` attributes, preventing failures when vector columns are materialized from columnar tables.
 * 🪲 [v27.1.4](https://github.com/manticoresoftware/manticoresearch/releases/tag/27.1.4) [ Issue #4655](https://github.com/manticoresoftware/manticoresearch/issues/4655) [ PR #4657](https://github.com/manticoresoftware/manticoresearch/pull/4657) Fixed `ALTER TABLE ... RECONFIGURE` and `SHOW CREATE TABLE` for tables promoted from `dict='keywords'` to [dict=keywords_32k](Creating_a_table/NLP_and_tokenization/Low-level_tokenization.md#dict), so the one-way dictionary upgrade now works and is reflected correctly in the table definition.
-* 🪲 [v27.1.3](https://github.com/manticoresoftware/manticoresearch/releases/tag/27.1.3) [ PR #4652](https://github.com/manticoresoftware/manticoresearch/pull/4652) Updated [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) to 4.0.1, fixing Queue-plugin mutation permission handling under auth so read-only grants on `source/<name>` and `mva/<name>` no longer allow `DROP SOURCE` or `ALTER MATERIALIZED VIEW` side effects.
+* 🪲 [v27.1.3](https://github.com/manticoresoftware/manticoresearch/releases/tag/27.1.3) [ PR #4652](https://github.com/manticoresoftware/manticoresearch/pull/4652) Updated Buddy to 4.0.1, fixing Queue-plugin mutation permission handling under auth so read-only grants on `source/<name>` and `mva/<name>` no longer allow `DROP SOURCE` or `ALTER MATERIALIZED VIEW` side effects.
 * 🪲 [v27.1.2](https://github.com/manticoresoftware/manticoresearch/releases/tag/27.1.2) [ PR #4600](https://github.com/manticoresoftware/manticoresearch/pull/4600) Fixed `sql_attr_multi` query MVA collection for plain indexes built from multiple `source` blocks, so multi-source indexes no longer fail during indexing with a null error.
 * 🪲 [v27.1.0](https://github.com/manticoresoftware/manticoresearch/releases/tag/27.1.0) [ PR #4635](https://github.com/manticoresoftware/manticoresearch/pull/4635) Updated [MCL](https://github.com/manticoresoftware/columnar) to 13.6.1, preventing the embeddings library from crashing on emulated x86 CPUs.
 * 🪲 [v26.3.2](https://github.com/manticoresoftware/manticoresearch/releases/tag/26.3.2) [ PR #4620](https://github.com/manticoresoftware/manticoresearch/pull/4620) Updated [MCL](https://github.com/manticoresoftware/columnar) to 13.5.3, bringing in a quantizer type-mismatch fix from the bundled columnar library.
@@ -426,7 +426,7 @@ This release brings a broader packaging overhaul, new `API_URL` and `API_TIMEOUT
 
 ### Recommended Libraries
 - Recommended [MCL](https://github.com/manticoresoftware/columnar) version: 10.2.0
-- Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.41.0
+- Recommended Buddy version: 3.41.0
 
 If you follow the [official installation guide](https://manticoresearch.com/install/), you don't need to worry about this.
 
@@ -500,7 +500,7 @@ If you follow the [official installation guide](https://manticoresearch.com/inst
 
 ### Recommended Libraries
 - Recommended [MCL](https://github.com/manticoresoftware/columnar) version: 9.0.0
-- Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.40.2
+- Recommended Buddy version: 3.40.2
 
 If you follow the [official installation guide](https://manticoresearch.com/install/), you don't need to worry about this.
 
@@ -555,7 +555,7 @@ Your efforts help make the project stronger — many thanks!
 
 ### Recommended libraries
 - Recommended [MCL](https://github.com/manticoresoftware/columnar) version: 8.1.0
-- Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.37.0
+- Recommended Buddy version: 3.37.0
 
 If you follow the [official installation guide](https://manticoresearch.com/install/), you don't need to worry about this.
 
@@ -603,7 +603,7 @@ Version [v14.0.0](https://github.com/manticoresoftware/manticoresearch/releases/
 
 ### Recommended libraries
 - Recommended [MCL](https://github.com/manticoresoftware/columnar) version: 8.1.0
-- Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.35.1
+- Recommended Buddy version: 3.35.1
 
 If you follow the [official installation guide](https://manticoresearch.com/install/), you don't need to worry about this.
 
@@ -646,12 +646,12 @@ No need for external services or complex pipelines: just insert text and search 
 
 ### Recommended libraries
 - Recommended [MCL](https://github.com/manticoresoftware/columnar) version: 8.0.3
-- Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.35.1
+- Recommended Buddy version: 3.35.1
 
 If you follow the [official installation guide](https://manticoresearch.com/install/), you don't need to worry about this.
 
 Recommended [MCL](https://github.com/manticoresoftware/columnar) version: 8.0.1
-Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.34.2
+Recommended Buddy version: 3.34.2
 
 ### New Features and Improvements
 * 🆕 [v13.11.0](https://github.com/manticoresoftware/manticoresearch/releases/tag/13.11.0) [ PR #3746](https://github.com/manticoresoftware/manticoresearch/pull/3746) Added "query" support in JSON queries for embeddings generation.
@@ -683,7 +683,7 @@ Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.
 **Released**: August 8th 2025
 
 Recommended [MCL](https://github.com/manticoresoftware/columnar) version: 8.0.1
-Recommended [Buddy](Installation/Manticore_Buddy.md#Manticore-Buddy) version: 3.34.2
+Recommended Buddy version: 3.34.2
 
 If you follow the [official installation guide](https://manticoresearch.com/install/), you don't need to worry about this.
 

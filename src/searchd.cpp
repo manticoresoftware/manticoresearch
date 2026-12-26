@@ -11190,7 +11190,7 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQ
 	SearchFailuresLog_c dFailures;
 	RemoteOptimizeRequestBuilder_c tRequest ( CalcRemoteHeartbeatIntervalMs ( pRouted->GetAgentQueryTimeoutMs () ), iCutoff );
 	RemoteOptimizeReplyParser_c tParser;
-	RunOnDistributedParts ( sIndex, pRouted->m_dLocal, dAgents, tRequest, tParser, fnOptimizeLocal, dFailures );
+	RunOnDistributedParts ( sIndex, pRouted->m_dLocal, dAgents, tRequest, tParser, fnOptimizeLocal, MAINTENANCE_CONCURRENCY, dFailures );
 	SendDistributedResult ( tOut, dFailures );
 }
 

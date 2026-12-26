@@ -11,6 +11,7 @@
 #include "distr_maintenance.h"
 
 #include "auth/auth.h"
+#include "coroutine.h"
 #include "searchd_shard.h"
 #include "searchd_shard_bulk.h"
 #include "searchdreplication.h"
@@ -18,7 +19,7 @@
 // these statements have no heartbeats over SEARCHD_COMMAND_SPHINXQL and on a big table outlast agent_query_timeout
 static constexpr int MAINTENANCE_QUERY_TIMEOUT_MS = 3600000;
 
-void RunOnDistributedParts ( const CSphString & sDistr, const StrVec_t & dLocal, VecRefPtrsAgentConn_t & dAgents, RequestBuilder_i & tRequest, ReplyParser_i & tParser, const LocalTableAction_fn & fnLocal, SearchFailuresLog_c & dFailures )
+void RunOnDistributedParts ( const CSphString & sDistr, const StrVec_t & dLocal, VecRefPtrsAgentConn_t & dAgents, RequestBuilder_i & tRequest, ReplyParser_i & tParser, const LocalTableAction_fn & fnLocal, int iConcurrency, SearchFailuresLog_c & dFailures )
 {
 	CSphRefcountedPtr<RemoteAgentsObserver_i> pAgentsDone { GetObserver() };
 	const bool bHasAgents = !dAgents.IsEmpty();
@@ -28,12 +29,22 @@ void RunOnDistributedParts ( const CSphString & sDistr, const StrVec_t & dLocal,
 		ScheduleDistrJobs ( dAgents, &tRequest, &tParser, pAgentsDone, 0 );
 	}
 
-	ARRAY_FOREACH ( i, dLocal )
+	struct LocalResult_t
 	{
-		CSphString sError;
-		if ( !fnLocal ( i, sError ) )
-			dFailures.Submit ( dLocal[i], sDistr.cstr(), sError.cstr() );
-	}
+		bool		m_bOk = false;
+		CSphString	m_sError;
+	};
+	CSphFixedVector<LocalResult_t> dResults { dLocal.GetLength() };
+	CSphString sUnused;
+	Threads::Coro::RunConcurrently ( dLocal.GetLength(), iConcurrency, [&] ( int i, CSphString & )
+	{
+		dResults[i].m_bOk = fnLocal ( i, dResults[i].m_sError );
+		return true; // a failure must not stop the work on the other tables
+	}, sUnused );
+
+	ARRAY_FOREACH ( i, dLocal )
+		if ( !dResults[i].m_bOk )
+			dFailures.Submit ( dLocal[i], sDistr.cstr(), dResults[i].m_sError.cstr() );
 
 	if ( bHasAgents )
 		pAgentsDone->Finish();
@@ -89,7 +100,7 @@ static void SplitByTables ( const VecRefPtrsAgentConn_t & dAgents, VecRefPtrsAge
 	}
 }
 
-static void ForwardMaintenance ( const SqlStmt_t & tStmt, Str_t sQuery, const VecRefPtrsAgentConn_t & dAgents, bool bShardPhysical, const LocalTableAction_fn & fnLocal, const StrVec_t & dLocal, int & iWarnings, CSphString & sWarning, SearchFailuresLog_c & dFailures )
+static void ForwardMaintenance ( const SqlStmt_t & tStmt, Str_t sQuery, const VecRefPtrsAgentConn_t & dAgents, bool bShardPhysical, const LocalTableAction_fn & fnLocal, const StrVec_t & dLocal, int iConcurrency, int & iWarnings, CSphString & sWarning, SearchFailuresLog_c & dFailures )
 {
 	VecRefPtrsAgentConn_t dPerTable;
 	SplitByTables ( dAgents, dPerTable );
@@ -97,7 +108,7 @@ static void ForwardMaintenance ( const SqlStmt_t & tStmt, Str_t sQuery, const Ve
 	int iUpdated = 0;
 	auto pRequest = CreateRequestBuilder ( sQuery, tStmt, bShardPhysical );
 	auto pParser = CreateReplyParser ( false, iUpdated, iWarnings, dFailures, &sWarning );
-	RunOnDistributedParts ( tStmt.m_sIndex, dLocal, dPerTable, *pRequest, *pParser, fnLocal, dFailures );
+	RunOnDistributedParts ( tStmt.m_sIndex, dLocal, dPerTable, *pRequest, *pParser, fnLocal, iConcurrency, dFailures );
 }
 
 void TruncateDistributed ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, const DistributedIndex_t & tDistr, const LocalTableAction_fn & fnLocal, StrVec_t & dWarnings )
@@ -126,7 +137,8 @@ void TruncateDistributed ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQ
 	SearchFailuresLog_c dFailures;
 	CSphString sAgentWarning;
 	int iAgentWarnings = 0;
-	ForwardMaintenance ( tStmt, sQuery, dAgents, bShard, fnLocal, tDistr.m_dLocal, iAgentWarnings, sAgentWarning, dFailures );
+	// one by one: every local table is truncated through the accumulator of the session
+	ForwardMaintenance ( tStmt, sQuery, dAgents, bShard, fnLocal, tDistr.m_dLocal, 1, iAgentWarnings, sAgentWarning, dFailures );
 
 	const int iWarnings = dWarnings.GetLength() + iAgentWarnings;
 	if ( !sAgentWarning.IsEmpty() )
@@ -143,6 +155,6 @@ void ForwardToAllMirrors ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQ
 	SearchFailuresLog_c dFailures;
 	CSphString sWarning;
 	int iWarnings = 0;
-	ForwardMaintenance ( tStmt, sQuery, dAgents, false, fnLocal, tDistr.m_dLocal, iWarnings, sWarning, dFailures );
+	ForwardMaintenance ( tStmt, sQuery, dAgents, false, fnLocal, tDistr.m_dLocal, MAINTENANCE_CONCURRENCY, iWarnings, sWarning, dFailures );
 	SendDistributedResult ( tOut, dFailures );
 }

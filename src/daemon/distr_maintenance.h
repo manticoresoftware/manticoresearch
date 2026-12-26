@@ -18,8 +18,12 @@
 /// run a statement on the local table number iLocal of a distributed or shard table
 using LocalTableAction_fn = std::function<bool ( int iLocal, CSphString & sError )>;
 
-/// run fnLocal for every local table of sDistr while the agents execute the request. Every failure goes to dFailures
-void RunOnDistributedParts ( const CSphString & sDistr, const StrVec_t & dLocal, VecRefPtrsAgentConn_t & dAgents, RequestBuilder_i & tRequest, ReplyParser_i & tParser, const LocalTableAction_fn & fnLocal, SearchFailuresLog_c & dFailures );
+/// local tables which are flushed or optimized at the same time
+static constexpr int MAINTENANCE_CONCURRENCY = 8;
+
+/// run fnLocal for every local table of sDistr, up to iConcurrency at a time, while the agents execute the request.
+/// Every failure goes to dFailures
+void RunOnDistributedParts ( const CSphString & sDistr, const StrVec_t & dLocal, VecRefPtrsAgentConn_t & dAgents, RequestBuilder_i & tRequest, ReplyParser_i & tParser, const LocalTableAction_fn & fnLocal, int iConcurrency, SearchFailuresLog_c & dFailures );
 
 /// answer OK, or report all the failures as one error
 void SendDistributedResult ( RowBuffer_i & tOut, SearchFailuresLog_c & dFailures, int iWarnings=0 );

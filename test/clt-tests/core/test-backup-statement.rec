@@ -52,6 +52,17 @@ for i in $(seq 1200); do [ -f /tmp/truncate/*/manifest.json ] && break; sleep 0.
 mysql --no-defaults -h0 -P9306 -N -B -e "UNFREEZE t; SHOW LOCKS; SELECT COUNT(*) FROM t" 2>&1
 ––– output –––
 3
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TO /dev/null" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: Backup directory is not accessible: /dev/null is not a directory
+––– comment –––
+the name of a backup has the time in seconds, and a backup in the same second waits for the next one
+––– input –––
+mkdir -p /tmp/row; for i in 1 2 3; do mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE t TO /tmp/row" 2>&1; done | grep -c '^/tmp/row/backup-[0-9]*$'; ls /tmp/row | wc -l
+––– output –––
+3
+3
 ––– comment –––
 a dropped table is not silently missing
 ––– input –––

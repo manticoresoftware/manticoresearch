@@ -38,6 +38,8 @@ using namespace Threads;
 
 static constexpr int BACKUP_COPY_THREADS = 4;
 static constexpr int BACKUP_DIR_MODE = 0755;
+static constexpr int BACKUP_DIR_POLL_MS = 100;
+static constexpr int64_t BACKUP_DIR_WAIT_US = 10 * 1000000LL;
 // manticore-backup restores only backups of its own major version
 static const char * BACKUP_FORMAT_VERSION = "1.0.0";
 static const char * SHARD_TABLE_PREFIX = "system.";
@@ -207,6 +209,19 @@ bool Backup_c::Prepare ( const CSphString & sPath, const StrVec_t & dNames, CSph
 	return false;
 }
 
+static CSphString GetNewDirName ( const CSphString & sRoot )
+{
+	const time_t tNow = time ( nullptr );
+	struct tm tUtc;
+	gmtime_r ( &tNow, &tUtc );
+	char sStamp[32];
+	strftime ( sStamp, sizeof(sStamp), "%Y%m%d%H%M%S", &tUtc );
+
+	CSphString sDir;
+	sDir.SetSprintf ( "%s/backup-%s", sRoot.cstr(), sStamp );
+	return sDir;
+}
+
 bool Backup_c::CreateDir ( const CSphString & sPath, CSphString & sError )
 {
 	CSphString sReason;
@@ -216,20 +231,26 @@ bool Backup_c::CreateDir ( const CSphString & sPath, CSphString & sError )
 		return false;
 	}
 
-	const time_t tNow = time ( nullptr );
-	struct tm tUtc;
-	gmtime_r ( &tNow, &tUtc );
-	char sStamp[32];
-	strftime ( sStamp, sizeof(sStamp), "%Y%m%d%H%M%S", &tUtc );
-
-	m_sDir.SetSprintf ( "%s/backup-%s", RealPath ( sPath ).cstr(), sStamp );
-	if ( !MkNewDir ( m_sDir.cstr(), BACKUP_DIR_MODE ) )
+	// the name has the time in seconds, so a backup right after another one gets its name in the next second
+	const CSphString sRoot = RealPath ( sPath );
+	const int64_t tmGiveUp = sphMicroTimer() + BACKUP_DIR_WAIT_US;
+	m_sDir = GetNewDirName ( sRoot );
+	while ( !MkNewDir ( m_sDir.cstr(), BACKUP_DIR_MODE ) )
 	{
-		if ( errno==EEXIST )
-			sError.SetSprintf ( "Failed to create backup directory for the backup, the dir already exists: %s", m_sDir.cstr() );
-		else
+		if ( errno!=EEXIST )
+		{
 			sError.SetSprintf ( "Failed to create directory '%s': %s", m_sDir.cstr(), strerrorm(errno) );
-		return false;
+			return false;
+		}
+
+		if ( sphMicroTimer()>=tmGiveUp )
+		{
+			sError.SetSprintf ( "Failed to create backup directory for the backup, the dir already exists: %s", m_sDir.cstr() );
+			return false;
+		}
+
+		Coro::SleepMsec ( BACKUP_DIR_POLL_MS );
+		m_sDir = GetNewDirName ( sRoot );
 	}
 
 	// restore expects all three of them, even when empty

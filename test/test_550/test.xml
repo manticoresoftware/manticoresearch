@@ -5,6 +5,8 @@
 <requires>
 <force-rt/>
 <http/>
+<knn/>
+<columnar/>
 </requires>
 <skip_indexer/>
 
@@ -13,7 +15,7 @@ searchd
 {
 	<searchd_settings/>
 	auto_optimize = 0
-	data_dir = <data_path/>
+	data_dir = <data_path path="data0"/>
 }
 </config>
 
@@ -166,22 +168,6 @@ searchd
 <query endpoint="sql" method="post">query=CREATE TABLE copy5 LIKE viahttp WITH DATA</query>
 <query endpoint="sql" method="post">query=SHOW TABLES</query>
 <sphinxql>SHOW TABLES LIKE 'viahttp'</sphinxql>
-<!-- the data directory is shared with later tests, which make tables of the same names -->
-<sphinxql>DROP TABLE dist</sphinxql>
-<sphinxql>DROP TABLE big</sphinxql>
-<sphinxql>DROP TABLE bigmoved</sphinxql>
-<sphinxql>DROP TABLE copy1</sphinxql>
-<sphinxql>DROP TABLE copy4</sphinxql>
-<sphinxql>DROP TABLE copy5</sphinxql>
-<sphinxql>DROP TABLE groups</sphinxql>
-<sphinxql>DROP TABLE l2</sphinxql>
-<sphinxql>DROP TABLE pq1</sphinxql>
-<sphinxql>DROP TABLE pq2</sphinxql>
-<sphinxql>DROP TABLE products</sphinxql>
-<sphinxql>DROP TABLE txn2</sphinxql>
-<sphinxql>DROP TABLE viahttp</sphinxql>
-<sphinxql>DROP TABLE with</sphinxql>
-<sphinxql>SHOW TABLES</sphinxql>
 </queries>
 
 </test>

@@ -567,22 +567,6 @@ void CollectTableStatusMetrics ( Metrics_c & tMetrics, const CSphString & sTable
 		tMetrics.Add ( "disk_mapped_cached_ratio_percent", Min ( 100.0 * iMappedCached / iMapped, 100.0 ), sLabels.cstr() );
 }
 
-/// a table of SHOW TABLES: the listed name has the cluster prefix, the plain one is to look the table up
-struct MetricsTable_t
-{
-	CSphString m_sListedName;
-	CSphString m_sName;
-	bool m_bDistributed = false;
-};
-
-CSphVector<MetricsTable_t> GetMetricsTables()
-{
-	CSphVector<MetricsTable_t> dTables;
-	for ( const VisibleTable_t & tVisible : GetVisibleTables ( false ) )
-		dTables.Add ( { tVisible.m_sShownName, tVisible.m_sName, tVisible.m_eType==IndexType_e::DISTR || tVisible.m_eType==IndexType_e::SHARD } );
-	return dTables;
-}
-
 // tables present in manticore.json which are not served
 void CollectSchemaMetrics ( Metrics_c & tMetrics )
 {
@@ -636,7 +620,7 @@ struct MetricsFiles_t
 	}
 };
 
-void CollectFileMetrics ( Metrics_c & tMetrics, const VecTraits_T<MetricsTable_t> & dTables )
+void CollectFileMetrics ( Metrics_c & tMetrics, const VecTraits_T<VisibleTable_t> & dTables )
 {
 	CSphString sBinlog = Binlog::GetPath();
 	if ( !sBinlog.IsEmpty() )
@@ -648,11 +632,8 @@ void CollectFileMetrics ( Metrics_c & tMetrics, const VecTraits_T<MetricsTable_t
 	}
 
 	MetricsFiles_t tTotal;
-	for ( const MetricsTable_t & tTable : dTables )
+	for ( const VisibleTable_t & tTable : dTables )
 	{
-		if ( tTable.m_bDistributed )
-			continue;
-
 		auto pServed = GetServed ( tTable.m_sName );
 		if ( !pServed )
 			continue;
@@ -666,7 +647,7 @@ void CollectFileMetrics ( Metrics_c & tMetrics, const VecTraits_T<MetricsTable_t
 		tTotal.m_iBytes += tFiles.m_iBytes;
 
 		StringBuilder_c sLabels;
-		AddMetricLabel ( sLabels, "table", tTable.m_sListedName.cstr() );
+		AddMetricLabel ( sLabels, "table", tTable.m_sShownName.cstr() );
 		tMetrics.Add ( "table_files_count", tFiles.m_iCount, sLabels.cstr() );
 		tMetrics.Add ( "table_files_bytes", tFiles.m_iBytes, sLabels.cstr() );
 	}
@@ -705,10 +686,10 @@ void BuildMetrics ( StringBuilder_c & sReply )
 	CollectStatusMetrics ( tMetrics );
 	AddThreadMetrics ( tMetrics, tThreads );
 
-	CSphVector<MetricsTable_t> dTables = GetMetricsTables();
+	const auto dTables = GetVisibleTables ( false );
 	tMetrics.Add ( "tables_count", (int64_t)dTables.GetLength() );
-	for ( const MetricsTable_t & tTable : dTables )
-		CollectTableStatusMetrics ( tMetrics, tTable.m_sName, tTable.m_sListedName.cstr() );
+	for ( const VisibleTable_t & tTable : dTables )
+		CollectTableStatusMetrics ( tMetrics, tTable.m_sName, tTable.m_sShownName.cstr() );
 
 	CollectSchemaMetrics ( tMetrics );
 	CollectFileMetrics ( tMetrics, dTables );

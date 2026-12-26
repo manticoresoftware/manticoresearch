@@ -186,9 +186,7 @@ static bool RecoverShardedTable ( const CSphString & sTable, const ShardingMark_
 		return false;
 	}
 
-	StrVec_t dRemove;
-	for ( int i=0; i<tMark.m_iShards; ++i )
-		dRemove.Add ( ShardName ( sTable, i ) );
+	StrVec_t dRemove = ShardNames ( sTable, tMark.m_iShards );
 
 	auto pDist = GetDistr ( sTable );
 	bool bWrapper = false;
@@ -210,7 +208,7 @@ static bool RecoverShardedTable ( const CSphString & sTable, const ShardingMark_
 
 	if ( !RemoveTables ( dRemove, sError ) )
 	{
-		sError.SetSprintf ( "failed to remove the remains of an interrupted change: %s", CSphString ( sError ).cstr() );
+		sError.SetSprintf ( "failed to remove the remains of an interrupted change: %s", sError.cstr() );
 		return false;
 	}
 
@@ -246,6 +244,9 @@ void RecoverShardedTables()
 
 bool FinishShardingChange ( const CSphString & sTable, TableNameReservation_c & tName, CSphString & sError )
 {
+	if ( IndexIsServed ( sTable ) )
+		return true;
+
 	std::optional<ShardingMark_t> tMark = ReadShardingMark ( sTable );
 	if ( !tMark )
 		return true;
@@ -265,9 +266,7 @@ bool FinishShardingChange ( const CSphString & sTable, TableNameReservation_c & 
 		return false;
 	}
 
-	StrVec_t dShards;
-	for ( int i=0; i<tMark->m_iShards; ++i )
-		dShards.Add ( ShardName ( sTable, i ) );
+	StrVec_t dShards = ShardNames ( sTable, tMark->m_iShards );
 
 	if ( !tName.Reserve ( dShards, NameUse_e::DROP, sError ) )
 		return false;

@@ -2865,13 +2865,21 @@ static int GetGroupWeight ( Wsrep::Provider_i & tProvider )
 	return iWeight;
 }
 
-static constexpr const char * JOIN_STALL_DONOR_GONE = "no news of the state transfer and its donor is gone";
-static constexpr const char * JOIN_STALL_NO_MAJORITY = "no news of the state transfer and no primary view";
-static constexpr const char * JOIN_STALL_NOBODY = "no news of the state transfer and no member has the state to give";
+struct JoinStall_t
+{
+	const char * m_szLog;
+	const char * m_szError;
+};
+
+static constexpr JoinStall_t JOIN_STALL_DONOR_GONE { "no news of the state transfer and its donor is gone", "the donor went away during the state transfer" };
+static constexpr JoinStall_t JOIN_STALL_NO_MAJORITY { "no news of the state transfer and no primary view", "the cluster lost its majority during the state transfer" };
+static constexpr JoinStall_t JOIN_STALL_NOBODY { "no news of the state transfer and no member has the state to give", "no member of the cluster has the state to give" };
+static constexpr JoinStall_t JOIN_STALL_NO_IST { "no event of the state by IST", "the donor went away during the state transfer" };
+static constexpr JoinStall_t JOIN_STALL_BEFORE_TRANSFER { "no majority before the state transfer", "the cluster lost its majority before the state transfer" };
 
 // why a state transfer which has brought no news for long can not end by itself, nullptr when it still can.
 // bWasLost: the node was out of every primary view at some moment of this join
-static const char * FindJoinStall ( const ReplicationCluster_t & tCluster, bool bWasLost )
+static const JoinStall_t * FindJoinStall ( const ReplicationCluster_t & tCluster, bool bWasLost )
 {
 	const int iWeight = GetGroupWeight ( *tCluster.m_pProvider );
 	// the thread of the views waits for the state, so a node which has lost the majority may still take itself for a member of it
@@ -2885,17 +2893,17 @@ static const char * FindJoinStall ( const ReplicationCluster_t & tCluster, bool 
 		return nullptr;
 	// every other member is here to ask, and none of them has the state to give: waiting changes nothing
 	if ( dStates.GetLength()>=iOthers && ( iWeight==0 || !dStates.any_of ( [] ( const auto & tState ) { return tState.m_eState==ClusterState_e::SYNCED; } ) ) )
-		return iWeight==0 ? JOIN_STALL_NO_MAJORITY : JOIN_STALL_NOBODY;
+		return iWeight==0 ? &JOIN_STALL_NO_MAJORITY : &JOIN_STALL_NOBODY;
 	// The donor may have been one half of the group. Its return makes the group again, so only a statement does not wait
 	// for that: it holds the lock of all cluster operations
 	if ( iWeight==0 )
-		return tCluster.m_bStatementWaits ? JOIN_STALL_NO_MAJORITY : nullptr;
+		return tCluster.m_bStatementWaits ? &JOIN_STALL_NO_MAJORITY : nullptr;
 	// Alone in the view: everyone else left. Otherwise a member must have left or come since the join began, as a donor
 	// which still applies what came before is not in the donor state yet
 	// A group which was lost and is there again cannot finish the old transfer, whatever its view numbers are now
 	if ( iWeight==ONE_NODE_WEIGHT
 		|| dStates.any_of ( [&tCluster,bWasLost] ( const auto & tState ) { return tState.m_eState==ClusterState_e::SYNCED && ( bWasLost || tState.m_iConfID>tCluster.m_iConfID ); } ) )
-		return JOIN_STALL_DONOR_GONE;
+		return &JOIN_STALL_DONOR_GONE;
 	return nullptr;
 }
 
@@ -2903,12 +2911,12 @@ static constexpr int64_t JOIN_WATCH_MS = 1000;
 static constexpr int64_t JOIN_STALL_US = 30000000;
 
 // ends a join which can not end by itself: a statement which waits for it fails, any other join is asked for again
-static void EndStalledJoin ( ReplicationCluster_t & tCluster, const char * szStall, const char * szStatementError )
+static void EndStalledJoin ( ReplicationCluster_t & tCluster, const JoinStall_t & tStall )
 {
-	sphWarning ( "cluster '%s': %s for " INT64_FMT " seconds, ending the join", tCluster.m_sName.cstr(), szStall, JOIN_STALL_US/1000000 );
+	sphWarning ( "cluster '%s': %s for " INT64_FMT " seconds, ending the join", tCluster.m_sName.cstr(), tStall.m_szLog, JOIN_STALL_US/1000000 );
 	// the end of the receiver starts the rejoin
 	if ( tCluster.m_bStatementWaits )
-		AppendClusterError ( tCluster, FromSz ( szStatementError ) );
+		AppendClusterError ( tCluster, FromSz ( tStall.m_szError ) );
 	else
 		tCluster.m_bRejoinNeeded = true;
 	tCluster.m_bJoinStalled = true;
@@ -2929,9 +2937,9 @@ static void CoWatchJoin ( const CSphString & sCluster, uint64_t uObject, uint64_
 		return !sphInterrupted() && pCluster && pCluster->m_uObject==uObject && !pCluster->IsExiting() && pCluster->m_uJoinId==uJoinId
 			&& pCluster->GetState()==ClusterState_e::JOINING;
 	};
-	const char * szStall = nullptr;
+	const JoinStall_t * pStall = nullptr;
 	bool bWasLost = false;
-	while ( !szStall )
+	while ( !pStall )
 	{
 		pCluster = nullptr; // a rejoin waits for the old object to die
 		Threads::Coro::SleepMsec ( JOIN_WATCH_MS );
@@ -2948,7 +2956,7 @@ static void CoWatchJoin ( const CSphString & sCluster, uint64_t uObject, uint64_
 				return;
 			// nothing is lost by a new join then, whatever the reason is
 			if ( sphMicroTimer()-tmAnswered>=JOIN_STALL_US )
-				szStall = "no event of the state by IST";
+				pStall = &JOIN_STALL_NO_IST;
 			continue;
 		}
 
@@ -2963,18 +2971,17 @@ static void CoWatchJoin ( const CSphString & sCluster, uint64_t uObject, uint64_
 		}
 		if ( sphMicroTimer()-tmSeen<JOIN_STALL_US )
 			continue;
-		const char * szFound = FindJoinStall ( *pCluster, bWasLost );
+		const JoinStall_t * pFound = FindJoinStall ( *pCluster, bWasLost );
 		tmSeen = sphMicroTimer(); // ask again later
 		// the others were asked meanwhile, which takes time: the donor may have answered and the join may be over. No
 		// other coroutine may run between this check and the disconnect below
 		if ( !fnStillJoining() )
 			return;
 		if ( !pCluster->m_tmStateAnswered )
-			szStall = szFound;
+			pStall = pFound;
 	}
 
-	EndStalledJoin ( *pCluster, szStall, szStall==JOIN_STALL_NO_MAJORITY ? "the cluster lost its majority during the state transfer"
-		: szStall==JOIN_STALL_NOBODY ? "no member of the cluster has the state to give" : "the donor went away during the state transfer" );
+	EndStalledJoin ( *pCluster, *pStall );
 }
 
 // the join of a statement until it asks for its state, CoWatchJoin takes over there. A node which is left without a
@@ -2998,7 +3005,7 @@ static void CoWatchStatementJoin ( const CSphString & sCluster, uint64_t uObject
 			return;
 	}
 
-	EndStalledJoin ( *pCluster, "no majority before the state transfer", "the cluster lost its majority before the state transfer" );
+	EndStalledJoin ( *pCluster, JOIN_STALL_BEFORE_TRANSFER );
 }
 
 static void StartJoinWatch ( const CSphString & sCluster, uint64_t uObject, uint64_t uJoinId )

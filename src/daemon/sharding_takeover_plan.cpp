@@ -83,18 +83,6 @@ void PlanTakeOver ( const CSphVector<StrVec_t> & dRouted, const CSphVector<StrVe
 }
 
 
-// shard by shard, one which a routing does not name differs
-bool IsSameRouting ( const CSphVector<StrVec_t> & dFirst, const CSphVector<StrVec_t> & dSecond )
-{
-	const StrVec_t dNone;
-	for ( int i=0; i<Max ( dFirst.GetLength(), dSecond.GetLength() ); ++i )
-		if ( !SameNodes ( i<dFirst.GetLength() ? dFirst[i] : dNone, i<dSecond.GetLength() ? dSecond[i] : dNone ) )
-			return false;
-
-	return true;
-}
-
-
 // every node which the routing names has its copy, and none of them was still receiving it
 static bool IsRoutingComplete ( const CSphVector<StrVec_t> & dRouting, const CSphVector<StrVec_t> & dListed, const CSphVector<ShardNodeState_t> & dNodes )
 {

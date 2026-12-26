@@ -284,7 +284,7 @@ void HandleShowFullTables ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	}
 
 	CheckLike tLike ( tStmt.m_sStringParam.cstr() );
-	tOut.HeadTuplet ( sNameColumn.cstr(), "Table_type" );
+	tOut.HeadOfStrings ( dColumns );
 	for ( const auto & tTable : GetVisibleTables ( false ) )
 	{
 		if ( !tLike.Match ( tTable.m_sShownName.cstr() ) || !MatchShowRow ( tStmt, dColumns, ShowColumns ( { tTable.m_sShownName.cstr(), "BASE TABLE" } ) ) )
@@ -399,7 +399,7 @@ bool SendFullColumns ( RowBuffer_i & tOut, const VectorLike & dFields, const Sql
 	if ( !CheckShowWhere ( tStmt, dColumns, "SHOW COLUMNS", sError ) )
 		return false;
 
-	tOut.HeadOfStrings ( { "Field", "Type", "Collation", "Null", "Key", "Default", "Extra", "Privileges", "Comment" } );
+	tOut.HeadOfStrings ( dColumns );
 
 	const int iStride = dFields.Header().GetLength();
 	for ( int i = 0; i<dFields.GetLength(); i+=iStride )

@@ -11,12 +11,14 @@
 #include "telemetry.h"
 
 #include "binlog.h"
+#include "columnarlib.h"
 #include "compressed_http.h"
 #include "crash_log.h"
 #include "daemon/logger.h"
 #include "daemon/metrics.h"
 #include "digest_sha256.h"
 #include "fileutils.h"
+#include "knnlib.h"
 #include "netfetch.h"
 #include "searchdaemon.h"
 #include "searchdconfig.h"
@@ -191,29 +193,14 @@ void AddHostLabels ( TelemetryLabels_c & tLabels )
 	tLabels.Add ( "official_docker", szDaemonUrl && strstr ( szDaemonUrl, "manticore" ) );
 }
 
-// "1.2.3 hash@date (columnar 4.5.6 ...) (knn ...)" gives manticore_version, columnar_version, knn_version
 void AddVersionLabels ( TelemetryLabels_c & tLabels )
 {
-	StrVec_t dParts;
-	sphSplit ( dParts, szStatusVersion(), "()" );
-	ARRAY_FOREACH ( i, dParts )
-	{
-		CSphString sPart = dParts[i];
-		sPart.Trim();
-		if ( !i )
-		{
-			tLabels.Add ( "manticore_version", sPart.cstr() );
-			continue;
-		}
-
-		const char * szSpace = strchr ( sPart.scstr(), ' ' );
-		if ( !szSpace )
-			continue;
-
-		CSphString sComponent = sPart.SubString ( 0, int ( szSpace-sPart.cstr() ) );
-		sComponent.ToLower();
-		tLabels.Add ( SphSprintf ( "%s_version", sComponent.cstr() ).cstr(), szSpace+1 );
-	}
+	tLabels.Add ( "manticore_version", szMANTICORE_VERSION );
+	// a component which is not loaded has no version; an empty label is left out
+	tLabels.Add ( "columnar_version", GetColumnarVersionStr() );
+	tLabels.Add ( "secondary_version", GetSecondaryVersionStr() );
+	tLabels.Add ( "knn_version", GetKNNVersionStr() );
+	tLabels.Add ( "embeddings_version", GetKNNEmbeddingsVersionStr() );
 }
 
 void AddSettingsLabels ( TelemetryLabels_c & tLabels )

@@ -288,6 +288,7 @@ struct SqlInsert_t
 	int64_t					GetValueInt() const;
 	uint64_t				GetValueUint() const;
 	bool					IsNegativeInt() const { return m_bNegative; }
+	CSphString				IntText() const;
 	void					CopyValueInt ( const SqlNode_t & tRhs );
 
 private:

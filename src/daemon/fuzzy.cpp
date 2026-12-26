@@ -336,16 +336,14 @@ static bool FetchWordGroups ( const CSphString & sPhrase, const StrVec_t & dTabl
 // backslash every operator character, keeping the ones which already have it
 static void AppendEscapedWord ( StringBuilder_c & sOut, const CSphString & sWord )
 {
-	StringBuilder_c sEscaped;
 	for ( const char * p = sWord.cstr(); p && *p; ++p )
 	{
 		if ( *p=='\\' && p[1] && strchr ( FUZZY_ESCAPED_CHARS, p[1] ) )
 			++p;
 		if ( strchr ( FUZZY_ESCAPED_CHARS, *p ) )
-			sEscaped.AppendRawChunk ( { "\\", 1 } );
-		sEscaped.AppendRawChunk ( { p, 1 } );
+			sOut.AppendRawChunk ( { "\\", 1 } );
+		sOut.AppendRawChunk ( { p, 1 } );
 	}
-	sOut << sEscaped.cstr();
 }
 
 

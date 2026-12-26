@@ -115,6 +115,9 @@ enum class ResultSetFormat_e : bool
 	MntSearch
 };
 
+/// min, max, sum or avg: the aggregations which can be nested and give a number
+bool			IsMetricAggr ( Aggr_e eFunc );
+
 /// parses the query which a "filter" aggregation holds as JSON
 bool			ParseJsonFilterQuery ( const CSphString & sQuery, CSphQuery & tQuery, CSphString & sError );
 

@@ -14,7 +14,6 @@
 #include "embeddingutils.h"
 #include "searchdha.h"
 #include "sphinxjson.h"
-#include "sphinxquery/xqparser.h"
 
 static constexpr int CHAT_EXCLUSION_K = 15;
 static constexpr float CHAT_EXCLUSION_DISTANCE = 0.70f;

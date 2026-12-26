@@ -659,13 +659,13 @@ EsReply_t CreateEsMappingTable ( const CSphString & sName, Str_t sBody )
 	if ( !IsConfigless() )
 		return EsError ( EHTTP_STATUS::_400, "Creating tables requires RT mode" );
 
-	if ( !sphCheckWeCanModify() )
-		return EsError ( EHTTP_STATUS::_400, "connection is read-only" );
+	if ( !sphCheckWeCanModify ( sError ) )
+		return EsError ( EHTTP_STATUS::_400, sError.cstr() );
 
 	// not CreateLocalTable(): CREATE TABLE refuses names such as 'good.name-1', which this request accepts
 	TableNameReservation_c tName;
 	StrVec_t dWarnings;
-	if ( !tName.Reserve ( sName, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sName ) && !FinishShardingChange ( sName, tName, sError ) )
+	if ( !tName.Reserve ( sName, NameUse_e::CREATE, sError ) || !FinishShardingChange ( sName, tName, sError )
 		|| !CreateNewIndexConfigless ( sName, tSettings, dWarnings, sError ) )
 		return EsError ( EHTTP_STATUS::_400, sError.cstr() );
 

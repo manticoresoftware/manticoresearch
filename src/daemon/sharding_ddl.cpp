@@ -120,6 +120,16 @@ CSphString ShardName ( const CSphString & sTable, int iShard )
 }
 
 
+StrVec_t ShardNames ( const CSphString & sTable, int iShards )
+{
+	StrVec_t dNames;
+	for ( int i=0; i<iShards; ++i )
+		dNames.Add ( ShardName ( sTable, i ) );
+
+	return dNames;
+}
+
+
 bool ParseShardName ( const CSphString & sName, CSphString & sTable, int & iShard )
 {
 	if ( !sName.Begins ( SHARD_NAME_PREFIX ) )

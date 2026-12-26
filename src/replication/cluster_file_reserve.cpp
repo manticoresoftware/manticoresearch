@@ -22,24 +22,6 @@
 #include "api_reply_stream.h"
 #include "cluster_bulk_chunk.h"
 
-void GetArray ( StrVec_t& dBuf, InputBuffer_c& tIn )
-{
-	int iCount = tIn.GetInt();
-	if ( !iCount )
-		return;
-
-	// no list is longer than what is left of the packet. Asking for that many bytes is what marks the buffer as broken
-	if ( iCount<0 || iCount>tIn.HasBytes() )
-	{
-		tIn.GetRawString ( iCount );
-		return;
-	}
-
-	dBuf.Resize ( iCount );
-	for ( CSphString& sVal : dBuf )
-		sVal = tIn.GetString();
-}
-
 void GetArray ( FixedStrVec_t& dBuf, InputBuffer_c& tIn )
 {
 	int iCount = tIn.GetInt();
@@ -82,7 +64,7 @@ void SendArray ( const VecTraits_T<T>& dBuf, ISphOutputBuffer& tOut )
 		tOut.SendBytes ( dBuf.Begin(), dBuf.GetLengthBytes() );
 }
 
-void SendArray ( const VecTraits_T<CSphString>& dBuf, ISphOutputBuffer& tOut )
+static void SendArray ( const VecTraits_T<CSphString>& dBuf, ISphOutputBuffer& tOut )
 {
 	tOut.SendInt ( dBuf.GetLength() );
 	for ( const CSphString& sVal : dBuf )
@@ -150,7 +132,7 @@ void operator<< ( ISphOutputBuffer& tOut, const FileReserveReply_t& tReq )
 {
 	tOut.SendByte ( tReq.m_bIndexActive );
 	tOut.SendByte ( tReq.m_bOutOfDate );
-	SendArray ( tReq.m_dRemotePaths, tOut );
+	tOut << tReq.m_dRemotePaths;
 	tOut.SendInt ( tReq.m_dNodeChunksMask.GetSize() );
 	tOut.SendBytes ( tReq.m_dNodeChunksMask.Begin(), tReq.m_dNodeChunksMask.GetSizeBytes() );
 }
@@ -167,7 +149,7 @@ void operator>> ( InputBuffer_c& tIn, FileReserveReply_t& tReq )
 {
 	tReq.m_bIndexActive = !!tIn.GetByte();
 	tReq.m_bOutOfDate = !!tIn.GetByte();
-	GetArray ( tReq.m_dRemotePaths, tIn );
+	tIn >> tReq.m_dRemotePaths;
 	int iBits = tIn.GetInt();
 	tReq.m_dNodeChunksMask.Init ( iBits );
 	tIn.GetBytes ( tReq.m_dNodeChunksMask.Begin(), tReq.m_dNodeChunksMask.GetSizeBytes() );

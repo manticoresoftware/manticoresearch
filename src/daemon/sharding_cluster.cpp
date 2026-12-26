@@ -20,7 +20,6 @@
 #include "searchdsql.h"
 #include "searchd_shard.h"
 #include "replication/api_command_cluster.h"
-#include "replication/cluster_file_reserve.h"
 #include "replication/common.h"
 #include "replication/configuration.h"
 #include "replication/nodes.h"
@@ -1105,8 +1104,8 @@ static void operator<< ( ISphOutputBuffer & tOut, const ShardJobReply_t & tReply
 		tOut.SendByte ( tCluster.m_bSynced );
 		tOut.SendByte ( tCluster.m_bStarting );
 		tOut.SendUint64 ( tCluster.m_iSeqNo );
-		SendArray ( tCluster.m_dView, tOut );
-		SendArray ( tCluster.m_dPrimaryView, tOut );
+		tOut << tCluster.m_dView;
+		tOut << tCluster.m_dPrimaryView;
 		tOut.SendByte ( tCluster.m_bUsed );
 		tOut.SendByte ( tCluster.m_bStale );
 		tOut.SendByte ( tCluster.m_bLastToLeave );
@@ -1126,7 +1125,7 @@ static void operator<< ( ISphOutputBuffer & tOut, const ShardJobReply_t & tReply
 
 	tOut.SendInt ( tReply.m_tState.m_dRouted.GetLength() );
 	for ( const auto & dNodes : tReply.m_tState.m_dRouted )
-		SendArray ( dNodes, tOut );
+		tOut << dNodes;
 	tOut.SendString ( tReply.m_sMeta.cstr() );
 }
 
@@ -1146,8 +1145,8 @@ static void operator>> ( InputBuffer_c & tIn, ShardJobReply_t & tReply )
 		tCluster.m_bSynced = !!tIn.GetByte();
 		tCluster.m_bStarting = !!tIn.GetByte();
 		tCluster.m_iSeqNo = (int64_t)tIn.GetUint64();
-		GetArray ( tCluster.m_dView, tIn );
-		GetArray ( tCluster.m_dPrimaryView, tIn );
+		tIn >> tCluster.m_dView;
+		tIn >> tCluster.m_dPrimaryView;
 		tCluster.m_bUsed = !!tIn.GetByte();
 		tCluster.m_bStale = !!tIn.GetByte();
 		tCluster.m_bLastToLeave = !!tIn.GetByte();
@@ -1167,7 +1166,7 @@ static void operator>> ( InputBuffer_c & tIn, ShardJobReply_t & tReply )
 
 	tReply.m_tState.m_dRouted.Resize ( GetCount ( tIn ) );
 	for ( auto & dNodes : tReply.m_tState.m_dRouted )
-		GetArray ( dNodes, tIn );
+		tIn >> dNodes;
 	tReply.m_sMeta = tIn.GetString();
 }
 
@@ -1258,7 +1257,7 @@ static bool LoadJob ( const VecTraits_T<BYTE> & dIn, ShardJob_t & tJob )
 		return false;
 
 	// the steps which are about the cluster name no table
-	bool bNoTable = tJob.m_eStep==ShardJobStep_e::CLEAN || tJob.m_eStep==ShardJobStep_e::KICK || tJob.m_eStep==ShardJobStep_e::FORGET;
+	bool bNoTable = tJob.m_eStep==ShardJobStep_e::KICK || tJob.m_eStep==ShardJobStep_e::FORGET;
 	if ( !bNoTable && !IsValidShardedName ( tJob.m_sTable ) )
 		return false;
 
@@ -1468,9 +1467,7 @@ static bool DeleteShards ( const StrVec_t & dShards )
 
 static bool RemoveDroppedShards ( const CSphString & sTable, int iShards )
 {
-	StrVec_t dShards;
-	for ( int i=0; i<iShards; ++i )
-		dShards.Add ( ShardName ( sTable, i ) );
+	StrVec_t dShards = ShardNames ( sTable, iShards );
 
 	if ( !DeleteShards ( dShards ) )
 		return false;
@@ -2124,7 +2121,7 @@ StrVec_t GetRoutedNodes ( const DistributedIndex_t & tTable, const CSphString & 
 	for ( const auto & pAgent : tTable.m_dAgents )
 		for ( const AgentDesc_t & tDesc : *pAgent )
 			if ( tDesc.m_sIndexes==sShard )
-				dNodes.Add ( SphSprintf ( "%s:%d", tDesc.m_sAddr.cstr(), tDesc.m_iPort ) );
+				dNodes.Add ( tDesc.GetMyUrl() );
 
 	return dNodes;
 }

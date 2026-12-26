@@ -646,7 +646,29 @@ static ESphAddIndex ConfiglessPreloadIndex ( const IndexDesc_t & tIndex, StrVec_
 }
 
 
-static CSphString GetDiscardMarker ( const CSphString & sDir );
+// a directory with this file is thrown away if the daemon dies before it has removed the file or the directory itself:
+// the next table of that name may delete its files, unless the config has such a table
+static CSphString GetDiscardMarker ( const CSphString & sDir )
+{
+	return SphSprintf ( "%s/discard.marker", sDir.cstr() );
+}
+
+
+static bool MarkForDiscard ( const CSphString & sDir, CSphString & sError )
+{
+	CSphAutofile tMarker;
+	if ( tMarker.Open ( GetDiscardMarker ( sDir ), SPH_O_NEW, sError )<0 )
+		return false;
+
+	tMarker.SetPersistent();
+	return true;
+}
+
+
+static void UnmarkForDiscard ( const CSphString & sDir )
+{
+	::unlink ( GetDiscardMarker ( sDir ).cstr() );
+}
 
 
 // what a RENAME or a copy left when the daemon died. The config says which directories are tables
@@ -675,7 +697,7 @@ static void RemoveUnfinishedTableDirs () REQUIRES_SHARED ( g_tCfgIndexesLock )
 		StripPath ( sDirName );
 		if ( hTableDirs[sDirName] )
 		{
-			::unlink ( GetDiscardMarker ( sDir ).cstr() );
+			UnmarkForDiscard ( sDir );
 			continue;
 		}
 
@@ -931,31 +953,6 @@ bool SaveConfigInt ( CSphString & sError )
 }
 
 //////////////////////////////////////////////////////////////////////////
-
-// a directory with this file is thrown away if the daemon dies before it has removed the file or the directory itself:
-// the next table of that name may delete its files, unless the config has such a table
-static CSphString GetDiscardMarker ( const CSphString & sDir )
-{
-	return SphSprintf ( "%s/discard.marker", sDir.cstr() );
-}
-
-
-static bool MarkForDiscard ( const CSphString & sDir, CSphString & sError )
-{
-	CSphAutofile tMarker;
-	if ( tMarker.Open ( GetDiscardMarker ( sDir ), SPH_O_NEW, sError )<0 )
-		return false;
-
-	tMarker.SetPersistent();
-	return true;
-}
-
-
-static void UnmarkForDiscard ( const CSphString & sDir )
-{
-	::unlink ( GetDiscardMarker ( sDir ).cstr() );
-}
-
 
 void KeepTableDir ( const CSphString & sIndex )
 {

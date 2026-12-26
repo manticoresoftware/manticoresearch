@@ -82,7 +82,6 @@ bool LoadModel ( const CSphString & sName, ChatModel_t & tModel, CSphString & sE
 	return true;
 }
 
-// a repeated option of CREATE CHAT MODEL keeps the last value
 static const CSphString * FindOption ( const ChatOptions_t & dOptions, const char * szName )
 {
 	for ( const auto & tOption : dOptions )
@@ -145,14 +144,14 @@ static bool CheckModelOptions ( const ChatOptions_t & dOptions, int & iDocumentL
 	const CSphString * pTimeout = FindOption ( dOptions, "timeout" );
 	if ( pTimeout && !ParseIntInRange ( pTimeout->scstr(), false, 1, CHAT_MAX_TIMEOUT_S, iValue ) )
 	{
-		sError = "timeout must be an integer between 1 and 65536";
+		sError.SetSprintf ( "timeout must be an integer between 1 and %d", CHAT_MAX_TIMEOUT_S );
 		return false;
 	}
 
 	const CSphString * pLimit = FindOption ( dOptions, "retrieval_limit" );
 	if ( pLimit && !ParseIntInRange ( pLimit->scstr(), false, 1, CHAT_MAX_RETRIEVAL_LIMIT, iValue ) )
 	{
-		sError = "retrieval_limit must be an integer between 1 and 50";
+		sError.SetSprintf ( "retrieval_limit must be an integer between 1 and %d", CHAT_MAX_RETRIEVAL_LIMIT );
 		return false;
 	}
 
@@ -161,7 +160,7 @@ static bool CheckModelOptions ( const ChatOptions_t & dOptions, int & iDocumentL
 	if ( pLength && ( !ParseIntInRange ( pLength->scstr(), true, 0, CHAT_MAX_DOCUMENT_LENGTH, iDocumentLength )
 		|| ( iDocumentLength && iDocumentLength<CHAT_MIN_DOCUMENT_LENGTH ) ) )
 	{
-		sError = "max_document_length must be 0 or an integer between 100 and 65536";
+		sError.SetSprintf ( "max_document_length must be 0 or an integer between %d and %d", CHAT_MIN_DOCUMENT_LENGTH, CHAT_MAX_DOCUMENT_LENGTH );
 		return false;
 	}
 
@@ -242,6 +241,7 @@ static void DropNewTable ( const CSphString & sTable )
 
 bool CreateModel ( const SqlStmt_t & tStmt, CSphString & sError )
 {
+	// a repeated option of CREATE CHAT MODEL keeps the last value
 	ChatOptions_t dOptions;
 	ARRAY_FOREACH ( i, tStmt.m_dCallOptNames )
 	{

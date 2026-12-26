@@ -7017,15 +7017,14 @@ bool CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bN
 	return true;
 }
 
-static void CheckShardIntOpt ( const char * sName, const CSphString & sIndex, const CSphVector<NameValueStr_t> & dOpts, CSphString & sError )
+static bool CheckShardIntOpt ( const char * sName, const CSphString & sIndex, const CSphVector<NameValueStr_t> & dOpts, CSphString & sError )
 {
 	int iPos = dOpts.GetFirst ( [&]( const auto & tItem ) { return tItem.m_sName==sName; } );
-	if ( iPos==-1 )
-		return;
+	if ( iPos==-1 || CSphVariant ( dOpts[iPos].m_sValue.cstr() ).int64val()>=0 )
+		return true;
 
-	CSphVariant tVal ( dOpts[iPos].m_sValue.cstr() );
-	if ( tVal.int64val()<0 )
-		sError.SetSprintf ( "table '%s': CREATE TABLE failed: negative '%s' option is not allowed", sIndex.cstr(), sName );
+	sError.SetSprintf ( "table '%s': CREATE TABLE failed: negative '%s' option is not allowed", sIndex.cstr(), sName );
+	return false;
 }
 
 bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
@@ -7077,18 +7076,8 @@ bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t &
 				return false;
 			}
 
-	const CSphVector<NameValueStr_t> & dOpts = tCreateTable.m_dOpts;
-	if ( dOpts.GetLength() )
-	{
-		CheckShardIntOpt ( "shards", sIndex, dOpts, sError );
-		if ( !sError.IsEmpty() )
-			return false;
-		CheckShardIntOpt ( "rf", sIndex, dOpts, sError );
-		if ( !sError.IsEmpty() )
-			return false;
-	}
-
-	return true;
+	return CheckShardIntOpt ( "shards", sIndex, tCreateTable.m_dOpts, sError )
+		&& CheckShardIntOpt ( "rf", sIndex, tCreateTable.m_dOpts, sError );
 }
 
 bool IsAutoSchemaEnabled()
@@ -7129,7 +7118,7 @@ static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt
 	}
 
 	// a sharded table of this name whose CREATE or DROP did not finish: its mark must not be overwritten
-	if ( !IndexIsServed ( tStmt.m_sIndex ) && !FinishShardingChange ( tStmt.m_sIndex, tName, sError ) )
+	if ( !FinishShardingChange ( tStmt.m_sIndex, tName, sError ) )
 	{
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
 		tOut.Error ( sError.cstr() );
@@ -7310,15 +7299,8 @@ static void HandleMysqlDropTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, 
 	if ( DropClusterShardedTable ( tOut, tStmt ) )
 		return;
 
-	// a sharded table is several tables, which CREATE TABLE must not see half dropped. A name that is
-	// not served may be what is left of one. Other tables must not wait here: IMPORT TABLE holds the lock for long
-	auto pDist = GetDistr ( tStmt.m_sIndex );
-	if ( pDist ? AsShard ( pDist.Ptr() )!=nullptr : !GetServed ( tStmt.m_sIndex ) )
-	{
-		pDist = nullptr;
-		if ( DropShardedTable ( tOut, tStmt.m_sIndex, sWarning ) )
-			return;
-	}
+	if ( DropShardedTable ( tOut, tStmt.m_sIndex, sWarning ) )
+		return;
 
 	bool bDropped = DropIndexInt ( tStmt.m_sIndex.cstr(), tStmt.m_bIfExists, tStmt.m_bForce, sError, &sWarning );
 	sphLogDebug ( "dropped table %s, ok %d, error %s", tStmt.m_sIndex.cstr(), (int)bDropped, sError.scstr() ); // FIXME!!! remove

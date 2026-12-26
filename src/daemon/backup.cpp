@@ -42,7 +42,7 @@ static constexpr int BACKUP_DIR_POLL_MS = 100;
 static constexpr int64_t BACKUP_DIR_WAIT_US = 10 * 1000000LL;
 // manticore-backup restores only backups of its own major version
 static const char * BACKUP_FORMAT_VERSION = "1.0.0";
-static const char * SHARD_TABLE_PREFIX = "system.";
+static const char * SYSTEM_TABLE_PREFIX = "system.";
 static const char * BACKUP_DATA_DIR = "data/";
 static constexpr int BACKUP_SHUTDOWN_POLL_MS = 50;
 
@@ -154,7 +154,7 @@ static StrVec_t GetUserTables()
 	StrVec_t dNames;
 	ServedSnap_t hLocals = g_pLocalIndexes->GetHash();
 	for ( const auto & tIt : *hLocals )
-		if ( !tIt.first.Begins ( SHARD_TABLE_PREFIX ) )
+		if ( !tIt.first.Begins ( SYSTEM_TABLE_PREFIX ) )
 			dNames.Add ( tIt.first );
 
 	auto hDists = g_pDistIndexes->GetHash();
@@ -180,7 +180,7 @@ static StrVec_t GetLocalShards ( const DistributedIndex_t & tDist )
 
 	StrVec_t dShards;
 	for ( const CSphString & sName : dNames )
-		if ( sName.Begins ( SHARD_TABLE_PREFIX ) )
+		if ( sName.Begins ( SYSTEM_TABLE_PREFIX ) )
 			dShards.Add ( sName );
 	return dShards;
 }
@@ -282,7 +282,7 @@ bool Backup_c::SelectTables ( const StrVec_t & dNames, CSphString & sError )
 
 	sph::StringSet hSelected;
 	StrVec_t dLocals;
-	StringBuilder_c sMissing ( ", " );
+	StringBuilder_c sMissing ( ", ", "Can't find some of the tables: " );
 	for ( const CSphString & sName : dWanted )
 	{
 		if ( auto pDist = GetDistr ( sName ) )
@@ -295,7 +295,7 @@ bool Backup_c::SelectTables ( const StrVec_t & dNames, CSphString & sError )
 			for ( const CSphString & sShard : GetLocalShards ( *pDist ) )
 				if ( hSelected.Add ( sShard ) )
 					dLocals.Add ( sShard );
-		} else if ( !sName.Begins ( SHARD_TABLE_PREFIX ) && GetServed ( sName ) )
+		} else if ( !sName.Begins ( SYSTEM_TABLE_PREFIX ) && GetServed ( sName ) )
 		{
 			if ( hSelected.Add ( sName ) )
 				dLocals.Add ( sName );
@@ -305,7 +305,7 @@ bool Backup_c::SelectTables ( const StrVec_t & dNames, CSphString & sError )
 
 	if ( !sMissing.IsEmpty() )
 	{
-		sError.SetSprintf ( "Can't find some of the tables: %s", sMissing.cstr() );
+		sMissing.MoveTo ( sError );
 		return false;
 	}
 

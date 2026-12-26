@@ -62,7 +62,6 @@ private:
 	bool CheckIndexPerms ( AuthAction_e eAction, const CSphString & sIndex );
 	bool ProcessPartialReplace();
 	bool ProcessEsRequest ( bool & bOk );
-	bool SendEsReply ( const EsReply_t & tReply );
 
 	void ReportMissedIndex ( const CSphString & sIndex );
 	void ReportExistingIndex ( const CSphString & sIndex );
@@ -2367,12 +2366,6 @@ bool HttpCompatHandler_c::CheckIndexPerms ( AuthAction_e eAction, const CSphStri
 	return HttpCheckPerms ( session::GetUser(), eAction, sIndex, m_eHttpCode, m_sError, GetResult() );
 }
 
-bool HttpCompatHandler_c::SendEsReply ( const EsReply_t & tReply )
-{
-	BuildReplyHead ( FromStd ( tReply.m_sBody ), tReply.m_eStatus );
-	return true;
-}
-
 // names which es_compat has loaded keep their stored replies
 static bool IsStoredKbnName ( const CSphString & sName )
 {
@@ -2397,7 +2390,7 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 	const CSphString & sLast = dUrl.Last();
 	const bool bKibana = sFirst==".kibana" || sFirst==".kibana_task_manager";
 
-	auto Reply = [this, &bOk] ( const EsReply_t & tReply ) { bOk = SendEsReply ( tReply ); return true; };
+	auto Reply = [this, &bOk] ( const EsReply_t & tReply ) { BuildReplyHead ( FromStd ( tReply.m_sBody ), tReply.m_eStatus ); bOk = true; return true; };
 	auto Refused = [&bOk] { bOk = false; return true; };
 
 	if ( bKibana && iParts==3 && !GetServed ( sFirst ) )

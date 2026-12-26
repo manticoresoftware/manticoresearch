@@ -13,7 +13,6 @@
 
 #include "sharding_takeover.h"
 
-#include "coroutine.h"
 #include "replication/configuration.h"
 #include "searchdaemon.h"
 #include "searchdconfig.h"

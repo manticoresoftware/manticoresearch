@@ -2742,11 +2742,6 @@ static void AddAggrItem ( const JsonAggr_t & tBucket, int iAggrId, CSphVector<CS
 	hAttrs.Add ( tItem.m_sAlias );
 }
 
-static bool IsMetricAggr ( Aggr_e eFunc )
-{
-	return eFunc==Aggr_e::MIN || eFunc==Aggr_e::MAX || eFunc==Aggr_e::SUM || eFunc==Aggr_e::AVG;
-}
-
 // the column of the key of a bucket in the result of its own query
 static CSphString GetBucketKeyName ( const JsonAggr_t & tBucket, int iAggrId )
 {
@@ -3123,14 +3118,11 @@ SearchHandler_c CreateMsearchHandler ( std::unique_ptr<QueryParser_i> pQueryPars
 			tQuery.m_iLimit = iRefLimit;
 			tQuery.m_iOffset = iRefOffset;
 		}
-		if ( !tBucket.m_dNested.empty() )
+		if ( !tBucket.m_dNested.empty() && tBucket.m_eAggrFunc==Aggr_e::NONE )
 		{
-			if ( tBucket.m_eAggrFunc==Aggr_e::NONE )
-			{
-				if ( !tBucket.m_iSize )
-					tQuery.m_iLimit = DEFAULT_TERMS_SIZE;
-				tQuery.m_sGroupSortBy = TermsSort ( tBucket, i, tBucket.m_sCol );
-			}
+			if ( !tBucket.m_iSize )
+				tQuery.m_iLimit = DEFAULT_TERMS_SIZE;
+			tQuery.m_sGroupSortBy = TermsSort ( tBucket, i, tBucket.m_sCol );
 		}
 		if ( tBucket.m_iZeroesResult>=0 )
 			facet::DeferFacetResultPaging ( tQuery );

@@ -515,9 +515,11 @@ bool AskLlm ( const LlmModel_t & tModel, const LlmRequest_t & tRequest, LlmReply
 		const CSphString sApiError = GetLlmError ( tRoot );
 		if ( iStatus>=HTTP_FIRST_NOT_SUCCESS || !sApiError.IsEmpty() )
 		{
-			sError.SetSprintf ( "%s API error %d", szProvider, (int)iStatus );
+			StringBuilder_c sReason ( ": " );
+			sReason.Sprintf ( "%s API error %d", szProvider, (int)iStatus );
 			if ( !sApiError.IsEmpty() )
-				sError.SetSprintf ( "%s: %s", CSphString ( sError ).cstr(), HideKey ( sApiError, sKey ).cstr() );
+				sReason << HideKey ( sApiError, sKey ).cstr();
+			sReason.MoveTo ( sError );
 			return false;
 		}
 

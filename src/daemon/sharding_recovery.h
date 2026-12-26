@@ -50,7 +50,8 @@ ShardLayout_t ReadStoredLayout ( const CSphString & sTable );
 /// whether the directory of a table that is not served is what is left of a sharded table, or holds nothing
 bool IsUnservedWrapper ( const CSphString & sTable );
 
-/// finish the CREATE or DROP that left a mark for the table; true when there is nothing to do
+/// finish the CREATE or DROP that left a mark for the table; true when there is nothing to do, also for a served table.
+/// False, with the error, when what is left could not be removed: the next start would take a new table for a part of it
 bool FinishShardingChange ( const CSphString & sTable, TableNameReservation_c & tName, CSphString & sError );
 
 /// remove the tables, served or not, with their directories; the daemon config is not saved

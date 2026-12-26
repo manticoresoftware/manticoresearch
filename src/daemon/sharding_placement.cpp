@@ -17,7 +17,7 @@ static constexpr int MD5_HEX_LENGTH = 32;
 
 void SortNodes ( StrVec_t & dNodes )
 {
-	dNodes.Sort ( Lesser ( [] ( const CSphString & a, const CSphString & b ) { return strcmp ( a.cstr(), b.cstr() )<0; } ) );
+	dNodes.Sort();
 }
 
 
@@ -158,6 +158,18 @@ bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond )
 }
 
 
+// shard by shard, one which a routing does not name differs
+bool IsSameRouting ( const CSphVector<StrVec_t> & dFirst, const CSphVector<StrVec_t> & dSecond )
+{
+	const StrVec_t dNone;
+	for ( int i=0; i<Max ( dFirst.GetLength(), dSecond.GetLength() ); ++i )
+		if ( !SameNodes ( i<dFirst.GetLength() ? dFirst[i] : dNone, i<dSecond.GetLength() ? dSecond[i] : dNone ) )
+			return false;
+
+	return true;
+}
+
+
 static StrVec_t GetLayoutNodes ( const ShardLayout_t & dLayout )
 {
 	StrVec_t dNodes;
@@ -183,9 +195,8 @@ void UpdateShardVersions ( const ShardLayout_t & dOld, const ShardLayout_t & dNe
 static int GetShardReplicaCount ( const ShardLayout_t & dLayout )
 {
 	int iReplicas = 1;
-	for ( const auto & tNode : dLayout )
-		for ( int iShard : tNode.m_dShards )
-			iReplicas = Max ( iReplicas, (int)dLayout.count_of ( [iShard] ( const ShardNode_t & tOther ) { return tOther.m_dShards.Contains ( iShard ); } ) );
+	for ( const auto & dNodes : GetShardHolders ( dLayout ) )
+		iReplicas = Max ( iReplicas, dNodes.GetLength() );
 
 	return iReplicas;
 }
@@ -403,10 +414,7 @@ ShardPlan_e PlanShardLayout ( const ShardLayout_t & dLayout, const StrVec_t & dA
 		SetShardHolders ( dWanted, iShard, dAfter );
 	}
 
-	CSphVector<StrVec_t> dAfterAll = GetShardHolders ( dWanted );
-	bool bSame = SameNodes ( dNodes, GetLayoutNodes ( dWanted ) ) && dAfterAll.GetLength()==dBefore.GetLength();
-	for ( int i=0; bSame && i<dBefore.GetLength(); ++i )
-		bSame = SameNodes ( dBefore[i], dAfterAll[i] );
+	bool bSame = SameNodes ( dNodes, GetLayoutNodes ( dWanted ) ) && IsSameRouting ( dBefore, GetShardHolders ( dWanted ) );
 
 	return bSame ? ShardPlan_e::SAME : ShardPlan_e::CHANGE;
 }

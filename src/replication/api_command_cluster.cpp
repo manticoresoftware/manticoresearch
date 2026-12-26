@@ -58,7 +58,16 @@ StringBuilder_c& operator<< ( StringBuilder_c& tOut, const StrVec_t& dStrings )
 
 void operator>> ( InputBuffer_c& tIn, StrVec_t& dStrings )
 {
-	dStrings.Resize ( tIn.GetInt() );
+	int iCount = tIn.GetInt();
+
+	// no list is longer than what is left of the packet. Asking for that many bytes is what marks the buffer as broken
+	if ( iCount<0 || iCount>tIn.HasBytes() )
+	{
+		tIn.GetRawString ( iCount );
+		return;
+	}
+
+	dStrings.Resize ( iCount );
 	for ( auto& sVal : dStrings )
 		sVal = tIn.GetString();
 }

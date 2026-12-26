@@ -92,11 +92,8 @@ static bool CreateEsSystemTable ( const char * szTable, const VecTraits_T<const 
 		return false;
 	}
 
-	if ( !sphCheckWeCanModify() )
-	{
-		sError = "connection is read-only";
+	if ( !sphCheckWeCanModify ( sError ) )
 		return false;
-	}
 
 	CreateTableSettings_t tSettings;
 	tSettings.m_bIfNotExists = true;
@@ -370,7 +367,7 @@ bool EsEntity_t::Load ( CSphString & sError )
 	if ( !SelectEsRows ( ES_ENTITY_TABLE, tFilter, m_dRows, sError ) )
 		return false;
 
-	// its bulk import left rows without "_index" which a later update of the object supersedes
+	// rows which older versions stored by /_bulk have an empty "_index"; a row which has one supersedes them
 	std::stable_partition ( m_dRows.begin(), m_dRows.end(), [] ( const EsJson_t & tRow ) { return *EsString ( tRow["_source"], "_index" )!='\0'; } );
 
 	const auto fnHasIndex = [this] ( const EsJson_t & tRow ) { return m_sIndex==EsString ( tRow["_source"], "_index" ); };

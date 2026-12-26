@@ -83,7 +83,7 @@ static LlmTool_t MakeRouteTool ( bool bHybrid, bool bSearchOnly )
 	sSchema << R"({"type":"object","properties":{)"
 		<< R"("exclude_query":{"type":"string","description":"Explicit item or topic to exclude from SEARCH results, empty otherwise."},)";
 	if ( bHybrid )
-		sSchema << R"("lexical_terms":{"type":"array","items":{"type":"string"},"maxItems":4,)"
+		sSchema << R"("lexical_terms":{"type":"array","items":{"type":"string"},"maxItems":)" << CHAT_MAX_LEXICAL_TERMS << ","
 			<< ( bSearchOnly ? R"("minItems":1,)" : "" )
 			<< R"("description":"SEARCH requires 1 to 4 non-empty strings: primary anchor followed by up to 3 stated identity or constraint terms; CHAT requires []."},)";
 	sSchema << R"("reason":{"type":"string","description":"Short routing explanation for logs."},)"
@@ -245,8 +245,11 @@ bool RouteConversation ( const LlmModel_t & tModel, const CSphString & sQuery, c
 	{
 		LlmReply_t tReply;
 		if ( !AskLlm ( tModel, tRequest, tReply, sError ) )
-			sError.SetSprintf ( "Conversation routing failed: LLM request failed: %s", CSphString ( sError ).scstr() );
-		else
+		{
+			StringBuilder_c sFull;
+			sFull << "Conversation routing failed: LLM request failed: " << sError.cstr();
+			sFull.MoveTo ( sError );
+		} else
 		{
 			sError = "";
 			tRoute = ChatRoute_t();

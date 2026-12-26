@@ -388,11 +388,7 @@ static bool ConvertToString ( SqlInsert_t & tValue )
 		if ( !tValue.m_sVal.IsEmpty() )
 			break;
 
-		if ( tValue.IsNegativeInt() )
-			snprintf ( sNumber, sizeof(sNumber), INT64_FMT, tValue.GetValueInt() );
-		else
-			snprintf ( sNumber, sizeof(sNumber), UINT64_FMT, tValue.GetValueUint() );
-		tValue.m_sVal = sNumber;
+		tValue.m_sVal = tValue.IntText();
 		break;
 
 	case SqlInsert_t::CONST_FLOAT:

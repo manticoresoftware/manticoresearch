@@ -207,12 +207,7 @@ void PrepareChatStmt ( SqlStmt_t & tStmt )
 	for ( SqlInsert_t & tValue : tStmt.m_dInsertValues )
 	{
 		if ( tValue.m_iType==SqlInsert_t::CONST_INT )
-		{
-			if ( tValue.IsNegativeInt() )
-				tValue.m_sVal.SetSprintf ( INT64_FMT, tValue.GetValueInt() );
-			else
-				tValue.m_sVal.SetSprintf ( UINT64_FMT, tValue.GetValueUint() );
-		}
+			tValue.m_sVal = tValue.IntText();
 		else if ( tValue.m_iType==SqlInsert_t::CONST_FLOAT )
 			tValue.m_sVal.SetSprintf ( "%g", tValue.m_fVal );
 		else
@@ -292,7 +287,9 @@ static bool Converse ( ChatRequest_t & tRequest, ChatAnswer_t & tAnswer, CSphStr
 		SetSearch ( tSelect, tField, tRoute.m_sQuestion, sMatch, dExcluded, GetIntSetting ( dSettings, "retrieval_limit", CHAT_DEFAULT_RETRIEVAL_LIMIT ) );
 		if ( !tSelect.Run ( sError ) )
 		{
-			sError.SetSprintf ( "Vector search failed: %s", CSphString ( sError ).scstr() );
+			StringBuilder_c sFull;
+			sFull << "Vector search failed: " << sError.cstr();
+			sFull.MoveTo ( sError );
 			return false;
 		}
 
@@ -309,7 +306,9 @@ static bool Converse ( ChatRequest_t & tRequest, ChatAnswer_t & tAnswer, CSphStr
 	LlmReply_t tReply;
 	if ( !AskLlm ( tLlm, tAsk, tReply, sError ) )
 	{
-		sError.SetSprintf ( "LLM response generation failed: LLM request failed: %s", CSphString ( sError ).scstr() );
+		StringBuilder_c sFull;
+		sFull << "LLM response generation failed: LLM request failed: " << sError.cstr();
+		sFull.MoveTo ( sError );
 		return false;
 	}
 	tAnswer.m_sResponse = tReply.m_sContent;

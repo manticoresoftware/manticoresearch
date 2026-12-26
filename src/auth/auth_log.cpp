@@ -46,11 +46,6 @@ static CSphString FormatBearerForLog ( const CSphString & sBearer )
 	return sRes;
 }
 
-static bool IsInternalAuthSuccess ( AccessMethod_e eMethod )
-{
-	return eMethod==AccessMethod_e::API;
-}
-
 class AuthLogger_c : public AuthLogger_i
 {
 public:
@@ -186,7 +181,7 @@ void AuthLogger_c::PermissionRevoked ( const AuthActionContext_t & tCtx, const C
 
 void AuthLogger_c::AuthSuccess ( const CSphString & sUser, AccessMethod_e eMethod, const char * sRemoteAddr )
 {
-	const AuthLogLevel_e eLevel = ( IsInternalAuthSuccess ( eMethod ) ? AuthLogLevel_e::TRACE : AuthLogLevel_e::ALL );
+	const AuthLogLevel_e eLevel = ( eMethod==AccessMethod_e::API ? AuthLogLevel_e::TRACE : AuthLogLevel_e::ALL );
 	LogVA ( eLevel, "user '%s' successfully authenticated via %s from %s", sUser.cstr(), GetMethodName ( eMethod ), sRemoteAddr );
 }
 

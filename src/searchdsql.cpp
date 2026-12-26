@@ -135,6 +135,12 @@ uint64_t SqlInsert_t::GetValueUint() const
 }
 
 
+CSphString SqlInsert_t::IntText() const
+{
+	return m_bNegative ? SphSprintf ( INT64_FMT, GetValueInt() ) : SphSprintf ( UINT64_FMT, GetValueUint() );
+}
+
+
 void SqlInsert_t::CopyValueInt ( const SqlNode_t & tRhs )
 {
 	m_uValue = tRhs.m_uValue;

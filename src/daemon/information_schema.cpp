@@ -253,7 +253,7 @@ static void PrepareSchemaQuery ( CSphQuery & tQuery, const SchemaTable_t & tTabl
 	if ( tQuery.m_sGroupBy.IsEmpty() && tQuery.m_dItems.any_of ( [] ( const CSphQueryItem & tItem ) { return tItem.m_sExpr=="@distinct"; } ) )
 		tQuery.m_sGroupSortBy = tQuery.m_sOrderBy;
 
-	// 'FROM information_schema.tables t WHERE t.table_schema=...': no column has a dot in its name
+	// 'WHERE tables.table_schema=...', a qualifier which is not the alias of the table: no column has a dot in its name
 	for ( CSphFilterSettings & tFilter : tQuery.m_dFilters )
 	{
 		// LIKE is the expression regex(column,'pattern'): only the column can have an alias, the pattern has its own dots
@@ -267,9 +267,10 @@ static void PrepareSchemaQuery ( CSphQuery & tQuery, const SchemaTable_t & tTabl
 
 		if ( iDot>=iColumn )
 		{
-			CSphString sName;
-			sName.SetSprintf ( "%.*s%s", iColumn, szName, szName+iDot+1 );
-			tFilter.m_sAttrName = std::move ( sName );
+			StringBuilder_c sName;
+			sName.AppendRawChunk ( { szName, iColumn } );
+			sName << szName+iDot+1;
+			sName.MoveTo ( tFilter.m_sAttrName );
 		}
 	}
 }
@@ -381,7 +382,7 @@ void HandleShowSchemaTables ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	}
 
 	CheckLike tLike ( tStmt.m_sStringParam.cstr() );
-	tOut.HeadOfStrings ( { "Tables_in_information_schema" } );
+	tOut.HeadOfStrings ( dColumns );
 	for ( const auto & tTable : GetSchemaTables() )
 	{
 		CSphString sName ( tTable.m_szName );

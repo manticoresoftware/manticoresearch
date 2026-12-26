@@ -14,11 +14,12 @@
 #include "indexsettings.h"
 #include "table_name_reservation.h"
 
-/// CREATE TABLE and DROP TABLE of sharded tables that live on one node
+/// CREATE TABLE of sharded tables, and DROP TABLE of those which live on one node
 
 static constexpr int MAX_SHARDS = 3000;
 
 CSphString ShardName ( const CSphString & sTable, int iShard );
+StrVec_t ShardNames ( const CSphString & sTable, int iShards );
 
 /// false when sName is not what ShardName() makes
 bool ParseShardName ( const CSphString & sName, CSphString & sTable, int & iShard );

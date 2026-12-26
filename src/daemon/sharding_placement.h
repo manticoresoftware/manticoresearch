@@ -197,6 +197,9 @@ CSphVector<ShardAction_t> PlanClusterRestarts ( const ShardLayout_t & dLayout, c
 /// the same set of nodes, in whatever order
 bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond );
 
+/// shard by shard
+bool IsSameRouting ( const CSphVector<StrVec_t> & dFirst, const CSphVector<StrVec_t> & dSecond );
+
 /// null when the node did not answer or does not have the cluster
 const ShardClusterState_t * FindClusterState ( const CSphVector<ShardNodeState_t> & dNodes, const CSphString & sNode, const CSphString & sCluster );
 

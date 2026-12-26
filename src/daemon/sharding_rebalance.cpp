@@ -175,14 +175,8 @@ static bool IsChangeLost ( const ShardTarget_t & tTarget, const StrVec_t & dView
 
 static bool IsSameTarget ( const ShardTarget_t & tFirst, const ShardTarget_t & tSecond )
 {
-	CSphVector<StrVec_t> dFirst = GetShardHolders ( tFirst.m_dLayout );
-	CSphVector<StrVec_t> dSecond = GetShardHolders ( tSecond.m_dLayout );
-	if ( dFirst.GetLength()!=dSecond.GetLength() || tFirst.m_dSources.GetLength()!=tSecond.m_dSources.GetLength() )
+	if ( !IsSameRouting ( GetShardHolders ( tFirst.m_dLayout ), GetShardHolders ( tSecond.m_dLayout ) ) || tFirst.m_dSources.GetLength()!=tSecond.m_dSources.GetLength() )
 		return false;
-
-	ARRAY_FOREACH ( i, dFirst )
-		if ( dFirst[i].GetLength()!=dSecond[i].GetLength() || !dFirst[i].all_of ( [&] ( const CSphString & sNode ) { return dSecond[i].Contains ( sNode ); } ) )
-			return false;
 
 	ARRAY_FOREACH ( i, tFirst.m_dSources )
 		if ( tFirst.m_dSources[i]!=tSecond.m_dSources[i] )

@@ -21,7 +21,7 @@
 bool CreateLocalTable ( const CSphString & sTable, const CreateTableSettings_t & tSettings, CSphString & sError )
 {
 	TableNameReservation_c tName;
-	if ( !tName.Reserve ( sTable, NameUse_e::CREATE, sError ) || ( !IndexIsServed ( sTable ) && !FinishShardingChange ( sTable, tName, sError ) ) )
+	if ( !tName.Reserve ( sTable, NameUse_e::CREATE, sError ) || !FinishShardingChange ( sTable, tName, sError ) )
 		return false;
 
 	StrVec_t dWarnings;
@@ -159,14 +159,6 @@ static bool CheckRenameSource ( const CSphString & sFrom, const cServedIndexRefP
 }
 
 
-// false, with the error, when what is left of a sharded table of this name could not be removed: the next start
-// would take the new table for a part of it
-static bool ClearTargetName ( const CSphString & sTo, TableNameReservation_c & tName, CSphString & sError )
-{
-	return IndexIsServed ( sTo ) || FinishShardingChange ( sTo, tName, sError );
-}
-
-
 static bool RenameTable ( const CSphString & sFrom, const CSphString & sTo, bool bToQuoted, StrVec_t & dWarnings, CSphString & sError )
 {
 	// both names to the end, so that nothing is created in the directory which is being emptied. Other names go on
@@ -178,7 +170,7 @@ static bool RenameTable ( const CSphString & sFrom, const CSphString & sTo, bool
 		return false;
 
 	cServedIndexRefPtr_c pFrom = GetServed ( sFrom );
-	if ( !CheckRenameSource ( sFrom, pFrom, sError ) || !ClearTargetName ( sTo, tNames, sError ) )
+	if ( !CheckRenameSource ( sFrom, pFrom, sError ) || !FinishShardingChange ( sTo, tNames, sError ) )
 		return false;
 
 	if ( IndexIsServed ( sTo ) )
@@ -261,7 +253,7 @@ void HandleMysqlCopyTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStr
 	if ( fnTargetExists() )
 		return;
 
-	if ( !ClearTargetName ( sTo, tName, sError ) || !CheckExistingTables ( sTo, false, tStmt.m_tCreateTable.m_bNameQuoted, sError ) )
+	if ( !FinishShardingChange ( sTo, tName, sError ) || !CheckExistingTables ( sTo, false, tStmt.m_tCreateTable.m_bNameQuoted, sError ) )
 	{
 		tOut.Error ( sError.cstr() );
 		return;

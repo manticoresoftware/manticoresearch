@@ -3262,7 +3262,7 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const VecTrait
 	const CSphSchema & tRawSchema = tRes.m_dResults.First().m_tSchema;
 	AggrKeyTrait_t tKey;
 	bool bHasKey = GetAggrKey ( tAggr, tRes.m_tSchema, tRawSchema, iAggrItem, iNow, tKey );
-	// Elasticsearch clients read this form; requests with nested aggregations over "_search" of a table had it before
+	// Elasticsearch clients read this form; only nested aggregations and their parents get it
 	tKey.m_bZoneKeys = eFormat==ResultSetFormat_e::ES && tAggr.m_eAggrFunc==Aggr_e::DATE_HISTOGRAM && !tAggr.m_tDateHist.m_sTimeZone.IsEmpty() && ( pParent || !tAggr.m_dNested.empty() );
 	const CSphColumnInfo * pDistinct = nullptr;
 	if ( !sDistinctName.IsEmpty() )
@@ -3347,8 +3347,8 @@ static void EncodeAggr ( const JsonAggr_t & tAggr, int iAggrItem, const VecTrait
 			JsonEscapedBuilder tPrefixBucketBlock;
 			JsonEscapedBuilder tBufMatch;
 
-			// only where nested requests had empty buckets before: not above a "terms" aggregation, and not in a
-			// plain histogram. A custom order leaves no place for them
+			// empty buckets are added for nested requests only: not above a "terms" aggregation, and not in a plain
+			// histogram. A custom order leaves no place for them
 			std::vector<const CSphMatch *> dFilled;
 			int64_t iFirstKey = 0;
 			if ( tAggr.m_bFillEmpty && ( pParent || !tAggr.m_dNested.empty() ) && !HasTermsBelow ( tAggr ) && tAggr.m_dOrder.IsEmpty() && !tAggr.m_tHist.m_bFloat )
@@ -5653,6 +5653,11 @@ static bool IsBucketAggr ( Aggr_e eFunc )
 	return eFunc==Aggr_e::NONE || eFunc==Aggr_e::FILTER || eFunc==Aggr_e::FILTERS || eFunc==Aggr_e::HISTOGRAM || eFunc==Aggr_e::DATE_HISTOGRAM || eFunc==Aggr_e::RANGE || eFunc==Aggr_e::DATE_RANGE;
 }
 
+bool IsMetricAggr ( Aggr_e eFunc )
+{
+	return eFunc==Aggr_e::MIN || eFunc==Aggr_e::MAX || eFunc==Aggr_e::SUM || eFunc==Aggr_e::AVG;
+}
+
 static bool CheckNestedAggr ( const JsonAggr_t & tParent, const JsonAggr_t & tNested, CSphString & sError )
 {
 	if ( !IsBucketAggr ( tParent.m_eAggrFunc ) )
@@ -5661,7 +5666,7 @@ static bool CheckNestedAggr ( const JsonAggr_t & tParent, const JsonAggr_t & tNe
 		return false;
 	}
 
-	const bool bMetric = tNested.m_eAggrFunc==Aggr_e::MIN || tNested.m_eAggrFunc==Aggr_e::MAX || tNested.m_eAggrFunc==Aggr_e::SUM || tNested.m_eAggrFunc==Aggr_e::AVG;
+	const bool bMetric = IsMetricAggr ( tNested.m_eAggrFunc );
 	if ( !bMetric && !IsBucketAggr ( tNested.m_eAggrFunc ) )
 	{
 		sError.SetSprintf ( R"(aggregation '%s' cannot be nested)", tNested.m_sBucketName.cstr() );

@@ -41,9 +41,6 @@ void AddPendingTables ( StrVec_t & dTables, const StrVec_t & dStateKeys, const S
 /// a shard which the rows do not name is listed by the pending layout
 void ListByPending ( CSphVector<StrVec_t> & dListed, const CSphVector<StrVec_t> & dPending );
 
-/// shard by shard
-bool IsSameRouting ( const CSphVector<StrVec_t> & dFirst, const CSphVector<StrVec_t> & dSecond );
-
 /// Which of the routings of the nodes names where the shards are. A table of a node may be behind, as Buddy makes it
 /// again by its queue. dListed are the rows of Buddy, dPending is where it was about to move the shards. Empty dRouting
 /// when no node has the table. False when the nodes differ and nothing tells which of them to believe

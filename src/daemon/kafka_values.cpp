@@ -163,10 +163,7 @@ static CSphString InsertValueText ( const SqlInsert_t & tValue )
 	switch ( tValue.m_iType )
 	{
 	case SqlInsert_t::CONST_INT:
-		if ( tValue.IsNegativeInt() )
-			sText.SetSprintf ( INT64_FMT, tValue.GetValueInt() );
-		else
-			sText.SetSprintf ( UINT64_FMT, tValue.GetValueUint() );
+		sText = tValue.IntText();
 		break;
 
 	case SqlInsert_t::CONST_FLOAT:

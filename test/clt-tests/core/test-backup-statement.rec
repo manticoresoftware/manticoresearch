@@ -48,6 +48,12 @@ ERROR 1064 (42000) at line 1: failed to save metadata for table 't': ; keeping b
 for i in $(seq 1200); do [ -f /tmp/truncate/*/manifest.json ] && break; sleep 0.1; done; ls /tmp/truncate/*/manifest.json | wc -l
 ––– output –––
 1
+––– comment –––
+the end of the backup does not release the freeze of the user
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SHOW LOCKS" 2>&1
+––– output –––
+rt	t	freeze	Count: 1
 ––– input –––
 mysql --no-defaults -h0 -P9306 -N -B -e "UNFREEZE t; SHOW LOCKS; SELECT COUNT(*) FROM t" 2>&1
 ––– output –––
@@ -69,6 +75,16 @@ a dropped table is not silently missing
 mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLES t, nope TO /tmp/truncate" 2>&1
 ––– output –––
 ERROR 1064 (42000) at line 1: Can't find some of the tables: nope
+––– comment –––
+a table dropped while the backup runs: either the backup is complete, or it fails and has no manifest
+––– input –––
+for i in $(seq 1 1000); do echo "($i,'some text of the row $i',$i)"; done | paste -sd, > /tmp/rows.txt; for n in $(seq 20); do mysql --no-defaults -h0 -P9306 -e "CREATE TABLE gone$n(f text, a int); INSERT INTO gone$n VALUES $(cat /tmp/rows.txt); FLUSH RAMCHUNK gone$n"; mkdir -p /tmp/gone/$n; (mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLES t, gone$n TO /tmp/gone/$n" > /tmp/gone/$n.txt 2>&1) & sleep 0.0$((n%10)); mysql --no-defaults -h0 -P9306 -e "DROP TABLE gone$n"; wait; done; echo done
+––– output –––
+done
+––– input –––
+for n in $(seq 20); do m=$(ls /tmp/gone/$n/*/manifest.json 2>/dev/null); if grep -q '^/tmp/gone' /tmp/gone/$n.txt; then [ -n "$m" ] || echo "$n: success without a manifest"; d=$(cat /tmp/gone/$n.txt); mysql --no-defaults -h0 -P9306 -e "IMPORT TABLE back$n FROM '$d/data/gone$n/gone$n'"; [ "$(mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*) FROM back$n")" = 1000 ] || echo "$n: rows are missing"; elif grep -q "gone$n" /tmp/gone/$n.txt; then [ -z "$m" ] || echo "$n: failure with a manifest"; else echo "$n: $(cat /tmp/gone/$n.txt)"; fi; done; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW LOCKS; SELECT COUNT(*) FROM t"
+––– output –––
+3
 ––– comment –––
 several missing tables, with options
 ––– input –––
@@ -242,6 +258,11 @@ same
 1
 5
 s	shard
+––– input –––
+mkdir -p /tmp/manticore.bak; mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE p1(f text); CREATE TABLE p2(f text); BACKUP TABLES p1, manticore.p2 TO /tmp/manticore.bak" > /dev/null 2>&1; ls /tmp/manticore.bak/*/data
+––– output –––
+p1
+p2
 ––– input –––
 searchd --stopwait > /dev/null 2>&1; echo $?
 ––– output –––

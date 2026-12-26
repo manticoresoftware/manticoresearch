@@ -111,6 +111,20 @@ docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -
 docker exec manticore grep -oE "kafka source 'g': (topic|row) .*" /var/log/manticore/searchd.log | sed -E 's/row [0-9]+ of/row N of/' | sort
 ––– output –––
 kafka source 'g': row N of the batch which starts at topic 't3', partition 0, offset 0: Negative document ids are not allowed; the row is skipped
+––– comment –––
+While the destination can not be written, the messages wait: the batch is stored once the table is there again
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "DROP TABLE dg"; echo $?
+––– output –––
+0
+––– input –––
+printf '%s\n' '{"id":5,"cat":7}' '{"id":6,"cat":7}' | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t3 --bootstrap-server localhost:9092; for i in $(seq 90); do docker exec manticore grep -q "kafka source 'g': .*; the batch will be retried" /var/log/manticore/searchd.log && break; sleep 2; done; docker exec manticore grep -q "kafka source 'g': .*; the batch will be retried" /var/log/manticore/searchd.log && echo 'retried'
+––– output –––
+retried
+––– input –––
+docker exec manticore mysql -h0 -P9306 -e "CREATE TABLE dg (id bigint, c int)"; for i in $(seq 90); do [ "$(docker exec manticore mysql --skip-table --batch --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dg")" = 1 ] && break; sleep 2; done; docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT id, c FROM dg" | tr '\t' '|'
+––– output –––
+7|2
 ––– input –––
 docker exec manticore mysql -h0 -P9306 -e "CREATE CLUSTER bn"; echo $?
 ––– output –––

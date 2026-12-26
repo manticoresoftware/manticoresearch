@@ -706,7 +706,7 @@ void SstProgress_i::StartPushUpdates ( const CSphString & sCluster, const CSphSt
 	CSphVector<AgentDesc_t> dDescCopy;
 	dDescCopy.Append ( dDesc );
 
-	Threads::Coro::Go ( [sCluster, sUser, dDesc = std::move ( dDescCopy ), pProgress, uRun] { CoPushSstProgress( sCluster, sUser, dDesc, pProgress, uRun ); }, Threads::Coro::CurrentScheduler() );
+	Threads::Coro::Go ( [sCluster, sUser, dDesc = std::move ( dDescCopy ), pProgress, uRun] { CoPushSstProgress( sCluster, sUser, dDesc, pProgress, uRun ); }, GlobalWorkPool() );
 }
 
 void SstProgress_c::StopPushUpdates ()

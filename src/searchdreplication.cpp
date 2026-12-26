@@ -87,6 +87,11 @@ public:
 	// serializer for replicator - guards for only one replication Op a time
 	Threads::Coro::Mutex_c m_tReplicationMutex;
 
+	// Inside Galera a write waits until the earlier ones of all nodes are committed, and one of another node needs a worker
+	// of the daemon for that. So a write waits on a thread of its cluster: when writes of several clusters take all
+	// workers, none of them ever ends
+	Threads::WorkerSharedPtr_t m_pWriteThread = Threads::MakeListedThreadPool ( 1, "repl_write" );
+
 	// receiver thread
 	Threads::Coro::Waitable_T<bool> m_bWorkerActive { false };
 
@@ -951,7 +956,7 @@ static Threads::Coro::Waitable_T<int> g_tCommittingWrites { 0 };
 
 // repl version
 // replicate serialized data into cluster and call commit monitor along
-static bool Replicate ( const CSphString & sCluster, const CSphString & sTable, const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& dQueries, Wsrep::Writeset_i& tWriteSet, CommitMonitor_c&& tMonitor, const AttrUpdateSharedPtr_t & pUpdate, bool bUpdate, bool bSharedKeys )
+static bool Replicate ( ReplicationCluster_t & tCluster, const CSphString & sTable, const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE>& dQueries, Wsrep::Writeset_i& tWriteSet, CommitMonitor_c&& tMonitor, const AttrUpdateSharedPtr_t & pUpdate, bool bUpdate, bool bSharedKeys )
 {
 	TRACE_CONN ( "conn", "Replicate" );
 
@@ -975,17 +980,20 @@ static bool Replicate ( const CSphString & sCluster, const CSphString & sTable, 
 	} );
 
 	TRACE_CONN ( "conn", "pProvider->replicate" );
-	if ( !tWriteSet.Replicate() )
 	{
-		RPL_TNX << "replicating seq " << tWriteSet.LastSeqno() << ", commands " << tKeys.m_dKeys.GetLength();
-		return false;
+		Threads::ScopedScheduler_c tWaiting ( tCluster.m_pWriteThread );
+		if ( !tWriteSet.Replicate() )
+		{
+			RPL_TNX << "replicating seq " << tWriteSet.LastSeqno() << ", commands " << tKeys.m_dKeys.GetLength();
+			return false;
+		}
+
+		if ( !tWriteSet.PreCommit() )
+			return false;
 	}
 
 	// the other nodes apply a certified write whatever happens here: DROP or ALTER of its own session must not end its wait
 	session::IgnoreStopLockWait_c tIgnoreStop;
-
-	if ( !tWriteSet.PreCommit() )
-		return false;
 
 	bool bOk = false;
 	// in case only commit failed
@@ -1007,9 +1015,9 @@ static bool Replicate ( const CSphString & sCluster, const CSphString & sTable, 
 		{
 			CSphString sWhat;
 			sWhat.SetSprintf ( "a write which the other nodes apply was not committed here (%s)", sError.cstr() );
-			MarkClusterLacksRows ( sCluster, sWhat.cstr(), tWriteSet.LastSeqno() );
+			MarkClusterLacksRows ( tCluster.m_sName, sWhat.cstr(), tWriteSet.LastSeqno() );
 		} else
-			sphWarning ( "cluster '%s': update of table '%s' failed: %s", sCluster.cstr(), sTable.cstr(), sError.cstr() );
+			sphWarning ( "cluster '%s': update of table '%s' failed: %s", tCluster.m_sName.cstr(), sTable.cstr(), sError.cstr() );
 	}
 	tWriteSet.InterimCommit();
 	tWriteSet.PostCommit();
@@ -1018,9 +1026,13 @@ static bool Replicate ( const CSphString & sCluster, const CSphString & sTable, 
 }
 
 // replicate serialized data into cluster in TotalOrderIsolation mode and call commit monitor along
-static bool ReplicateTOI ( const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE> & tQueries, Wsrep::Writeset_i & tWriteSet, CommitMonitor_c && tMonitor, ReplicationCommand_t & tCmd )
+static bool ReplicateTOI ( ReplicationCluster_t & tCluster, const ReplicateKeys_t & tKeys, const VecTraits_T<BYTE> & tQueries, Wsrep::Writeset_i & tWriteSet, CommitMonitor_c && tMonitor, ReplicationCommand_t & tCmd )
 {
-	bool bOk = tWriteSet.ToExecuteStart ( tKeys.m_dHashes, tQueries );
+	bool bOk = false;
+	{
+		Threads::ScopedScheduler_c tWaiting ( tCluster.m_pWriteThread );
+		bOk = tWriteSet.ToExecuteStart ( tKeys.m_dHashes, tQueries );
+	}
 	sphLogDebugRpl ( "replicating TOI %d, seq " INT64_FMT, (int)bOk, tWriteSet.LastSeqno() );
 	if ( !bOk )
 		return false;
@@ -1849,12 +1861,12 @@ static bool HandleRealCmdReplicate ( RtAccum_t & tAcc, CommitMonitor_c && tMonit
 	bool bReplicated = false;
 	if ( bTOI )
 	{
-		bReplicated = ReplicateTOI ( tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), *tAcc.m_dCmd[0] );
+		bReplicated = ReplicateTOI ( *pCluster, tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), *tAcc.m_dCmd[0] );
 	} else
 	{
 		const AttrUpdateSharedPtr_t pUpdate = tAcc.m_dCmd[0]->m_pUpdateAPI; // the commit drops the command
 		const CSphString sTable = tAcc.m_dCmd[0]->m_sIndex;
-		bReplicated = Replicate ( pCluster->m_sName, sTable, tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), pUpdate, bUpdate, tAcc.IsReplace () );
+		bReplicated = Replicate ( *pCluster, sTable, tKeys, dBufQueries, *pWriteSet, std::move ( tMonitor ), pUpdate, bUpdate, tAcc.IsReplace () );
 	}
 	if ( bReplicated )
 		pCluster->OnSeqnoCommited ( tAcc.m_tCmdReplicated, pWriteSet->LastSeqno() );

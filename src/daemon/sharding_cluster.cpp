@@ -2174,6 +2174,25 @@ static void ReportShards ( const CSphString & sCluster, const ShardJob_t & tJob,
 }
 
 
+static bool ChangeShardCopies ( const ShardJob_t & tJob ) REQUIRES ( g_tShardClusterLock )
+{
+	switch ( tJob.m_eStep )
+	{
+	case ShardJobStep_e::BUILD:		return CheckPrepared ( tJob ) && RemoveEarlierCopies ( tJob ) && BuildShards ( tJob );
+	case ShardJobStep_e::JOIN:		return CheckPrepared ( tJob ) && RemoveEarlierCopies ( tJob ) && JoinShardClusters ( tJob );
+	case ShardJobStep_e::DETACH:	return DetachShards ( tJob );
+	case ShardJobStep_e::REMOVE:	return RemoveShards ( tJob );
+	case ShardJobStep_e::ACTION:	return RunShardAction ( tJob );
+	case ShardJobStep_e::FORGET:
+	{
+		CSphString sError;
+		return RemoveBuddyTablesHere ( sError ) || TlsMsg::Err ( "%s", sError.cstr() );
+	}
+	default:						return TlsMsg::Err ( "unknown step of a shard job" );
+	}
+}
+
+
 static bool RunShardJob ( const CSphString & sCluster, const ShardJob_t & tJob, ShardJobReply_t & tReply )
 {
 	switch ( tJob.m_eStep )
@@ -2211,20 +2230,11 @@ static bool RunShardJob ( const CSphString & sCluster, const ShardJob_t & tJob, 
 	}
 
 	Threads::ScopedCoroMutex_t tLock { g_tShardClusterLock };
-	switch ( tJob.m_eStep )
-	{
-	case ShardJobStep_e::BUILD:		return CheckPrepared ( tJob ) && RemoveEarlierCopies ( tJob ) && BuildShards ( tJob );
-	case ShardJobStep_e::JOIN:		return CheckPrepared ( tJob ) && RemoveEarlierCopies ( tJob ) && JoinShardClusters ( tJob );
-	case ShardJobStep_e::DETACH:	return DetachShards ( tJob );
-	case ShardJobStep_e::REMOVE:	return RemoveShards ( tJob );
-	case ShardJobStep_e::ACTION:	return RunShardAction ( tJob );
-	case ShardJobStep_e::FORGET:
-	{
-		CSphString sError;
-		return RemoveBuddyTablesHere ( sError ) || TlsMsg::Err ( "%s", sError.cstr() );
-	}
-	default:						return TlsMsg::Err ( "unknown step of a shard job" );
-	}
+	// Galera blocks the thread while a node joins or leaves. All nodes do that at the same time and ask each other,
+	// so it must not occupy the threads which serve requests: there may be only one
+	Threads::WorkerSharedPtr_t pPool = Threads::MakeListedThreadPool ( 1, "sharding" );
+	Threads::ScopedScheduler_c tBlocking ( pPool );
+	return ChangeShardCopies ( tJob );
 }
 
 

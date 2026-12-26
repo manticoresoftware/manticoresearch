@@ -3196,7 +3196,8 @@ void sphBacktrace ( int iFD, bool bSafe )
 #endif // !HAVE_BACKTRACE
 
 	sphSafeInfo ( iFD, "Trying boost backtrace:" );
-	sphSafeInfo ( iFD, to_string ( boost::stacktrace::stacktrace() ).c_str() );
+	std::string sBoostTrace = to_string ( boost::stacktrace::stacktrace() ) + "\n";
+	sphSafeInfoWrite ( iFD, sBoostTrace.c_str(), (int)sBoostTrace.length() ); // longer than the buffer of sphSafeInfo
 
 	sphSafeInfo ( iFD, "-------------- backtrace ends here ---------------" );
 

@@ -14182,6 +14182,9 @@ void session::SaveLastProfile ()
 	pSession->m_tLastProfile = pSession->m_tProfile;
 }
 
+// the SQL parser writes that many bytes after the text
+constexpr int PARSER_GAP = 2;
+
 /// sphinxql command over API
 void HandleCommandSphinxql ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffer_c & tReq ) REQUIRES (HandlerThread)
 {
@@ -14191,13 +14194,14 @@ void HandleCommandSphinxql ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 	auto tReply = APIAnswer ( tOut, VER_COMMAND_SPHINXQL );
 
 	// parse and run request
-	CSphVector<BYTE> dString;
-	tReq.GetString ( dString );
+	CSphVector<BYTE> dCommand;
+	tReq.GetString ( dCommand );
+	dCommand.ReserveGap ( PARSER_GAP );
 	DWORD uApiFlags = ( uVer>=0x101 ) ? tReq.GetDword() : 0;
 
 	session::GetClientSession()->m_bShardPhysicalUpdate = ( uApiFlags & API_FLAG_SHARD_PHYSICAL_UPDATE )!=0;
 
-	RunSingleSphinxqlCommand ( dString, tOut );
+	RunSingleSphinxqlCommand ( dCommand, tOut );
 	session::GetClientSession()->m_bShardPhysicalUpdate = false;
 }
 

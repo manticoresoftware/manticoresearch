@@ -45,6 +45,17 @@ MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT write ON 'd' TO 'u'" 2>&1
 MYSQL_PWD=userpass1 mysql -uu -h0 -P9306 -e "CREATE MATERIALIZED VIEW v TO d AS SELECT id, term FROM s" 2>&1; echo $?
 ––– output –––
 0
+––– comment –––
+The source may not be read
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'x' IDENTIFIED BY 'userpass3'; GRANT schema ON mva/vx TO 'x'; GRANT write ON 'd' TO 'x'" 2>&1 | grep -c ERROR
+––– output –––
+0
+––– input –––
+MYSQL_PWD=userpass3 mysql -ux -h0 -P9306 -e "CREATE MATERIALIZED VIEW vx TO d AS SELECT id, term FROM s" 2>&1; echo $?
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'x'
+1
 ––– input –––
 MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'w' IDENTIFIED BY 'userpass2'" 2>&1 | wc -l >/dev/null; echo $?
 ––– output –––

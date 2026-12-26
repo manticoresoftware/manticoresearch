@@ -624,7 +624,7 @@ static bool CreateSource ( const CSphString & sName, const SqlStmt_t & tStmt, co
 	return RestartSource ( sName, sError );
 }
 
-static bool CreateView ( const CSphString & sName, const SqlStmt_t & tStmt, const CSphString & sSelect, const CSphString & sQuery, CSphString & sError ) REQUIRES ( g_tKafkaLock )
+static bool CreateView ( const CSphString & sName, const SqlStmt_t & tStmt, const CSphString & sSelect, const CSphString & sQuery, EMYSQL_ERR & eError, CSphString & sError ) REQUIRES ( g_tKafkaLock )
 {
 	if ( GetServed ( tStmt.m_sIndex ) )
 	{
@@ -669,7 +669,10 @@ static bool CreateView ( const CSphString & sName, const SqlStmt_t & tStmt, cons
 	tSelect.m_sIndexes = sSourceTable;
 	dStmt[0].m_sIndex = sSourceTable;
 	if ( !SqlCheckPerms ( session::GetUser(), dStmt, sError ) )
+	{
+		eError = EMYSQL_ERR::ACCESS_DENIED_ERROR;
 		return false;
+	}
 
 	CSphVector<KafkaSource_t> dSources;
 	if ( !ReadSource ( tView.m_sSource, dSources, sError ) || !CreateLocalTable ( tStmt.m_sIndex, ViewTableSettings(), sError ) )
@@ -930,6 +933,7 @@ static CSphString TrimStatement ( Str_t sQuery )
 static void ModifyKafka ( RowBuffer_i & tOut, const CSphString & sName, const SqlStmt_t & tStmt, const CSphString & sQuery )
 {
 	CSphString sError;
+	EMYSQL_ERR eError = EMYSQL_ERR::PARSE_ERROR;
 	int iAffected = 0;
 	bool bOk = false;
 
@@ -946,7 +950,7 @@ static void ModifyKafka ( RowBuffer_i & tOut, const CSphString & sName, const Sq
 		int iSelect = tStmt.m_iListStart + (int)strlen ( "AS" );
 		CSphString sSelect = sQuery.SubString ( iSelect, sQuery.Length()-iSelect );
 		sSelect.Trim();
-		bOk = CreateView ( sName, tStmt, sSelect, sQuery, sError );
+		bOk = CreateView ( sName, tStmt, sSelect, sQuery, eError, sError );
 		break;
 	}
 
@@ -970,7 +974,7 @@ static void ModifyKafka ( RowBuffer_i & tOut, const CSphString & sName, const Sq
 	if ( bOk )
 		tOut.Ok ( iAffected );
 	else
-		tOut.Error ( sError.cstr() );
+		tOut.Error ( sError.cstr(), eError );
 }
 
 void HandleMysqlKafka ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery )

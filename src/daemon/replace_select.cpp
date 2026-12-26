@@ -117,6 +117,13 @@ static bool CheckStatement ( const SqlStmt_t & tStmt, CSphString & sError )
 		return false;
 	}
 
+	// a page which ran out of time looks like the last one, so the copy would end without the other rows
+	if ( tStmt.m_tQuery.m_uMaxQueryMsec )
+	{
+		sError = "max_query_time is not supported in REPLACE SELECT";
+		return false;
+	}
+
 	StrVec_t dTarget;
 	CollectLocalTables ( tStmt.m_sIndex, dTarget );
 	for ( const CSphString & sSource : sphSplit ( tStmt.m_tQuery.m_sIndexes.cstr(), "," ) )

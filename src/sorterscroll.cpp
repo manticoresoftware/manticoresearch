@@ -16,6 +16,8 @@
 #include "hybridexecutor.h"
 #include "sphinxfilter.h"
 
+#include <cfloat>
+
 template <typename COMP>
 class ScrollSorter_T : public ISphMatchSorter 
 {
@@ -330,24 +332,26 @@ ISphMatchSorter * CreateScrollSorter ( ISphMatchSorter * pSorter, const ISphSche
 
 CSphFilterSettings CreateScrollRangeFilter ( const ScrollAttr_t & tFirst, bool bOnlyId, const CSphString & sAttrName )
 {
+	// the same as a comparison in a statement: open at the other end. A secondary index skips rows
+	// when that end is the largest number instead
 	CSphFilterSettings tFilter;
-	tFilter.m_eType = tFirst.m_eType==SPH_ATTR_FLOAT ? SPH_FILTER_FLOATRANGE : SPH_FILTER_RANGE;
 	tFilter.m_sAttrName = sAttrName;
-	tFilter.m_bHasEqualMin = tFilter.m_bHasEqualMax = !bOnlyId;
+	tFilter.m_bOpenLeft = tFirst.m_bDesc;
+	tFilter.m_bOpenRight = !tFirst.m_bDesc;
+
+	// the next page may start with the same value, but not with the same id
+	( tFirst.m_bDesc ? tFilter.m_bHasEqualMax : tFilter.m_bHasEqualMin ) = !bOnlyId;
 
 	if ( tFirst.m_eType==SPH_ATTR_FLOAT )
 	{
-		if ( tFirst.m_bDesc )
-			tFilter.m_fMaxValue = tFirst.m_fValue;
-		else
-			tFilter.m_fMinValue = tFirst.m_fValue;
+		tFilter.m_eType = SPH_FILTER_FLOATRANGE;
+		tFilter.m_fMinValue = tFirst.m_bDesc ? -FLT_MAX : tFirst.m_fValue;
+		tFilter.m_fMaxValue = tFirst.m_bDesc ? tFirst.m_fValue : FLT_MAX;
 	}
 	else
 	{
-		if ( tFirst.m_bDesc )
-			tFilter.m_iMaxValue = tFirst.m_tValue;
-		else
-			tFilter.m_iMinValue = tFirst.m_tValue;
+		tFilter.m_eType = SPH_FILTER_RANGE;
+		( tFirst.m_bDesc ? tFilter.m_iMaxValue : tFilter.m_iMinValue ) = tFirst.m_tValue;
 	}
 
 	return tFilter;

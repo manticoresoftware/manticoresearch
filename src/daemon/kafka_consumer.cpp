@@ -58,6 +58,11 @@ static constexpr int KAFKA_ASSIGN_PARTITIONS = -175;	// RD_KAFKA_RESP_ERR__ASSIG
 static constexpr int KAFKA_ANY_PARTITION = -1;			// RD_KAFKA_PARTITION_UA
 static constexpr int KAFKA_NO_CONSUMER_CLOSE = 0x8;		// RD_KAFKA_DESTROY_F_NO_CONSUMER_CLOSE
 
+// librdkafka 0.9.5, the first whose rd_kafka_conf_set takes an option of topics, such as auto.offset.reset
+static constexpr int KAFKA_MIN_VERSION = 0x00090500;
+
+static int (*sph_rd_kafka_version) () = nullptr;
+
 static rd_kafka_conf_s * (*sph_rd_kafka_conf_new) () = nullptr;
 static void (*sph_rd_kafka_conf_destroy) ( rd_kafka_conf_s * ) = nullptr;
 static int (*sph_rd_kafka_conf_set) ( rd_kafka_conf_s *, const char *, const char *, char *, size_t ) = nullptr;
@@ -65,6 +70,7 @@ static rd_kafka_s * (*sph_rd_kafka_new) ( int, rd_kafka_conf_s *, char *, size_t
 static void (*sph_rd_kafka_destroy) ( rd_kafka_s * ) = nullptr;
 static void (*sph_rd_kafka_destroy_flags) ( rd_kafka_s *, int ) = nullptr;
 static int (*sph_rd_kafka_poll_set_consumer) ( rd_kafka_s * ) = nullptr;
+static int (*sph_rd_kafka_consumer_close) ( rd_kafka_s * ) = nullptr;
 static rd_kafka_topic_partition_list_s * (*sph_rd_kafka_topic_partition_list_new) ( int ) = nullptr;
 static void * (*sph_rd_kafka_topic_partition_list_add) ( rd_kafka_topic_partition_list_s *, const char *, int32_t ) = nullptr;
 static void (*sph_rd_kafka_topic_partition_list_destroy) ( rd_kafka_topic_partition_list_s * ) = nullptr;
@@ -92,20 +98,22 @@ static int (*sph_rd_kafka_topic_partition_list_set_offset) ( rd_kafka_topic_part
 bool LoadKafkaLibrary ( CSphString & sError )
 {
 #if __APPLE__
-	static CSphDynamicLibrary dLib ( "librdkafka.1.dylib" );
+	const char * szLibrary = "librdkafka.1.dylib";
 #elif _WIN32
-	static CSphDynamicLibrary dLib ( "rdkafka.dll" );
+	const char * szLibrary = "rdkafka.dll";
 #else
-	static CSphDynamicLibrary dLib ( "librdkafka.so.1" );
+	const char * szLibrary = "librdkafka.so.1";
 #endif
+	static CSphDynamicLibrary dLib ( szLibrary );
 	const char * dNames[] = {
+		"rd_kafka_version",
 		"rd_kafka_conf_new",
 		"rd_kafka_conf_destroy",
 		"rd_kafka_conf_set",
 		"rd_kafka_new",
 		"rd_kafka_destroy",
-		"rd_kafka_destroy_flags",
 		"rd_kafka_poll_set_consumer",
+		"rd_kafka_consumer_close",
 		"rd_kafka_topic_partition_list_new",
 		"rd_kafka_topic_partition_list_add",
 		"rd_kafka_topic_partition_list_destroy",
@@ -114,13 +122,6 @@ bool LoadKafkaLibrary ( CSphString & sError )
 		"rd_kafka_consumer_poll",
 		"rd_kafka_message_destroy",
 		"rd_kafka_commit",
-		"rd_kafka_queue_new",
-		"rd_kafka_queue_poll",
-		"rd_kafka_queue_destroy",
-		"rd_kafka_event_destroy",
-		"rd_kafka_consumer_close_queue",
-		"rd_kafka_consumer_closed",
-		"rd_kafka_error_destroy",
 		"rd_kafka_err2str",
 		"rd_kafka_conf_set_rebalance_cb",
 		"rd_kafka_conf_set_opaque",
@@ -131,13 +132,14 @@ bool LoadKafkaLibrary ( CSphString & sError )
 		"rd_kafka_topic_partition_list_set_offset",
 	};
 	void ** dFuncs[] = {
+		(void**)&sph_rd_kafka_version,
 		(void**)&sph_rd_kafka_conf_new,
 		(void**)&sph_rd_kafka_conf_destroy,
 		(void**)&sph_rd_kafka_conf_set,
 		(void**)&sph_rd_kafka_new,
 		(void**)&sph_rd_kafka_destroy,
-		(void**)&sph_rd_kafka_destroy_flags,
 		(void**)&sph_rd_kafka_poll_set_consumer,
+		(void**)&sph_rd_kafka_consumer_close,
 		(void**)&sph_rd_kafka_topic_partition_list_new,
 		(void**)&sph_rd_kafka_topic_partition_list_add,
 		(void**)&sph_rd_kafka_topic_partition_list_destroy,
@@ -146,13 +148,6 @@ bool LoadKafkaLibrary ( CSphString & sError )
 		(void**)&sph_rd_kafka_consumer_poll,
 		(void**)&sph_rd_kafka_message_destroy,
 		(void**)&sph_rd_kafka_commit,
-		(void**)&sph_rd_kafka_queue_new,
-		(void**)&sph_rd_kafka_queue_poll,
-		(void**)&sph_rd_kafka_queue_destroy,
-		(void**)&sph_rd_kafka_event_destroy,
-		(void**)&sph_rd_kafka_consumer_close_queue,
-		(void**)&sph_rd_kafka_consumer_closed,
-		(void**)&sph_rd_kafka_error_destroy,
 		(void**)&sph_rd_kafka_err2str,
 		(void**)&sph_rd_kafka_conf_set_rebalance_cb,
 		(void**)&sph_rd_kafka_conf_set_opaque,
@@ -164,11 +159,45 @@ bool LoadKafkaLibrary ( CSphString & sError )
 	};
 	static_assert ( sizeof(dNames)/sizeof(dNames[0])==sizeof(dFuncs)/sizeof(dFuncs[0]), "names and functions of librdkafka differ" );
 
-	if ( dLib.LoadSymbols ( dNames, dFuncs, sizeof(dNames)/sizeof(dNames[0]) ) )
-		return true;
+	bool bLoaded = dLib.LoadSymbols ( dNames, dFuncs, sizeof(dNames)/sizeof(dNames[0]) );
+	if ( !dLib.GetLib() )
+	{
+		sError = "Kafka sources require librdkafka, which can't be loaded";
+		return false;
+	}
 
-	sError = "Kafka sources require librdkafka, which can't be loaded";
-	return false;
+	if ( !bLoaded || sph_rd_kafka_version()<KAFKA_MIN_VERSION )
+	{
+		sError = "Kafka sources require librdkafka 0.9.5 or newer, the installed one is older";
+		return false;
+	}
+
+	// a close with a time limit needs librdkafka 1.9, which not every supported distribution ships. These are
+	// loaded apart, as a missing one is not an error; rd_kafka_consumer_closed goes last and tells that all are there
+	static CSphDynamicLibrary dBoundedClose ( szLibrary );
+	const char * dCloseNames[] = {
+		"rd_kafka_destroy_flags",
+		"rd_kafka_queue_new",
+		"rd_kafka_queue_poll",
+		"rd_kafka_queue_destroy",
+		"rd_kafka_event_destroy",
+		"rd_kafka_error_destroy",
+		"rd_kafka_consumer_close_queue",
+		"rd_kafka_consumer_closed",
+	};
+	void ** dCloseFuncs[] = {
+		(void**)&sph_rd_kafka_destroy_flags,
+		(void**)&sph_rd_kafka_queue_new,
+		(void**)&sph_rd_kafka_queue_poll,
+		(void**)&sph_rd_kafka_queue_destroy,
+		(void**)&sph_rd_kafka_event_destroy,
+		(void**)&sph_rd_kafka_error_destroy,
+		(void**)&sph_rd_kafka_consumer_close_queue,
+		(void**)&sph_rd_kafka_consumer_closed,
+	};
+	static_assert ( sizeof(dCloseNames)/sizeof(dCloseNames[0])==sizeof(dCloseFuncs)/sizeof(dCloseFuncs[0]), "names and functions of librdkafka differ" );
+	dBoundedClose.LoadSymbols ( dCloseNames, dCloseFuncs, sizeof(dCloseNames)/sizeof(dCloseNames[0]) );
+	return true;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -388,6 +417,25 @@ bool TruncateTable ( const CSphString & sTable, CSphString & sError )
 	return false;
 }
 
+bool DeleteRows ( const CSphString & sTable, const VecTraits_T<int64_t> & dIds, CSphString & sError )
+{
+	CSphFilterSettings tFilter = MakeDocIdFilter ( dIds[0], false );
+	tFilter.m_dValues.Append ( dIds.Slice(1) );
+	tFilter.m_dValues.Sort();
+
+	SqlStmt_t tStmt;
+	tStmt.m_eStmt = STMT_DELETE;
+	tStmt.m_sIndex = sTable;
+	tStmt.m_tQuery.m_sIndexes = sTable;
+	tStmt.m_tQuery.m_dFilters.Add ( std::move ( tFilter ) );
+
+	DaemonSession_c tSession;
+	KafkaErrorReporter_c tOut;
+	sphHandleMysqlDelete ( tOut, tStmt, Str_t() );
+	sError = tOut.m_sError;
+	return sError.IsEmpty();
+}
+
 //////////////////////////////////////////////////////////////////////////
 
 static void SetBufferValue ( SqlInsert_t & tValue, const JsonObj_c & tMessage, const KafkaColumn_t & tColumn )
@@ -589,6 +637,14 @@ void KafkaConsumer_c::Consume()
 // leaves the consumer group, but does not wait for a broker which does not answer
 void KafkaConsumer_c::Close()
 {
+	// librdkafka before 1.9 has only the close which may wait for such a broker
+	if ( !sph_rd_kafka_consumer_closed )
+	{
+		sph_rd_kafka_consumer_close ( m_pKafka );
+		sph_rd_kafka_destroy ( m_pKafka );
+		return;
+	}
+
 	rd_kafka_queue_s * pQueue = sph_rd_kafka_queue_new ( m_pKafka );
 	rd_kafka_error_s * pError = sph_rd_kafka_consumer_close_queue ( m_pKafka, pQueue );
 	if ( pError )

@@ -69,7 +69,10 @@ set ( CPACK_RPM_PACKAGE_GROUP "Applications/Internet" )
 set ( CPACK_RPM_PACKAGE_ARCHITECTURE ${CMAKE_SYSTEM_PROCESSOR} )
 
 set ( CPACK_RPM_SEARCHD_PACKAGE_NAME "manticore-server-core" )
-set ( CPACK_RPM_SEARCHD_PACKAGE_REQUIRES "manticore-common = ${MYVER}, manticore-tzdata => ${DEP_TZDATA_VERSION}, manticore-tzdata < ${TZDATA_VERNUM_MAX}" )
+# searchd loads curl and librdkafka at run time, so rpmbuild does not see them; librdkafka serves only Kafka sources,
+# and Suggests is the only weak dependency which CPack of the CMake that builds the packages can write
+set ( CPACK_RPM_SEARCHD_PACKAGE_REQUIRES "manticore-common = ${MYVER}, manticore-tzdata => ${DEP_TZDATA_VERSION}, manticore-tzdata < ${TZDATA_VERNUM_MAX}, libcurl >= 7.29.0" )
+set ( CPACK_RPM_SEARCHD_PACKAGE_SUGGESTS "librdkafka" )
 set ( CPACK_RPM_SEARCHD_INSTALL_WITH_EXEC ON )
 set ( CPACK_RPM_SEARCHD_PACKAGE_OBSOLETES "sphinx" )
 

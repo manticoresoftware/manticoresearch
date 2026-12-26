@@ -19,6 +19,7 @@
 #include "show_mysql.h"
 #include "sphinxrt.h"
 #include "sphinxutils.h"
+#include "table_ops.h"
 #include "table_rows.h"
 
 static constexpr const char * KAFKA_DEFAULT_GROUP = "manticore";
@@ -160,8 +161,7 @@ static CSphVector<KafkaViewRecord_t> ReadViewsOfSource ( const CSphString & sSou
 static bool WriteViewRows ( const KafkaViewRecord_t & tView, int iConsumers, CSphString & sError )
 {
 	JsonObj_c tRows ( true );
-	// after a source is created anew with fewer consumers, the rows over are kept equal to the others
-	for ( int i = 0; i<Max ( iConsumers, tView.m_dIds.GetLength() ); ++i )
+	for ( int i = 0; i<iConsumers; ++i )
 	{
 		JsonObj_c tRow;
 		tRow.AddInt ( "id", i<tView.m_dIds.GetLength() ? tView.m_dIds[i] : 0 );
@@ -176,7 +176,11 @@ static bool WriteViewRows ( const KafkaViewRecord_t & tView, int iConsumers, CSp
 
 	CSphString sTable = KafkaTable ( KAFKA_VIEW_PREFIX, tView.m_sName );
 	// one REPLACE over the ids of the old rows, so the view keeps its definition if the daemon dies here
-	return ReplaceDocs ( sTable, tRows, sError );
+	if ( !ReplaceDocs ( sTable, tRows, sError ) )
+		return false;
+
+	// rows of consumers which the source, created anew, no longer has
+	return iConsumers>=tView.m_dIds.GetLength() || DeleteRows ( sTable, tView.m_dIds.Slice ( iConsumers ), sError );
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -456,12 +460,6 @@ static bool ParseSourceOptions ( const CSphVector<NameValueStr_t> & dOptions, Ka
 	return true;
 }
 
-static bool CreateKafkaTable ( const CSphString & sTable, const CreateTableSettings_t & tSettings, CSphString & sError )
-{
-	StrVec_t dWarnings;
-	return CreateNewIndexConfigless ( sTable, tSettings, dWarnings, sError );
-}
-
 static bool DropKafkaTable ( const CSphString & sTable, CSphString & sError )
 {
 	return DropIndexInt ( sTable, true, false, sError );
@@ -536,7 +534,7 @@ static bool CreateSourceTables ( const CSphString & sName, const SqlStmt_t & tSt
 	ARRAY_FOREACH ( i, tStmt.m_dCallOptNames )
 		tMapping.AddStr ( tStmt.m_dCallOptNames[i].cstr(), tStmt.m_dCallStrings[i] );
 
-	if ( !CreateKafkaTable ( tStmt.m_sIndex, SourceTableSettings(), sError ) )
+	if ( !CreateLocalTable ( tStmt.m_sIndex, SourceTableSettings(), sError ) )
 		return false;
 
 	JsonObj_c tAttrs = SourceAttrs ( tOptions );
@@ -545,7 +543,7 @@ static bool CreateSourceTables ( const CSphString & sName, const SqlStmt_t & tSt
 	{
 		CSphString sFullName = ConsumerName ( sName, i );
 		CSphString sBuffer = BufferTable ( sName, i );
-		if ( !CreateKafkaTable ( sBuffer, tBufferSettings, sError ) )
+		if ( !CreateLocalTable ( sBuffer, tBufferSettings, sError ) )
 			return false;
 
 		JsonObj_c tRow;
@@ -674,7 +672,7 @@ static bool CreateView ( const CSphString & sName, const SqlStmt_t & tStmt, cons
 		return false;
 
 	CSphVector<KafkaSource_t> dSources;
-	if ( !ReadSource ( tView.m_sSource, dSources, sError ) || !CreateKafkaTable ( tStmt.m_sIndex, ViewTableSettings(), sError ) )
+	if ( !ReadSource ( tView.m_sSource, dSources, sError ) || !CreateLocalTable ( tStmt.m_sIndex, ViewTableSettings(), sError ) )
 		return false;
 
 	if ( WriteViewRows ( tView, dSources.GetLength(), sError ) && RestartSource ( tView.m_sSource, sError ) )

@@ -204,7 +204,7 @@ docker exec manticore-test-kit bash -c 'ls -la /build/'
 
 # Install packages from Manticore Repo
 docker exec manticore-test-kit bash -c \
-	'echo "apt list before update" && apt list --installed|grep manticore && apt-get -y update && echo "apt list after update" && apt list --installed|grep manticore && apt-get -y install manticore-galera && apt-get -y remove manticore-repo && apt-get update -y && rm -f /build/manticore_*.deb && dpkg -i --force-confnew /build/*.deb && apt-get install -y libxml2 libcurl4 libonig5 libzip4 librdkafka1 curl neovim git apache2-utils iproute2 bash && apt-get clean -y'
+	'echo "apt list before update" && apt list --installed|grep manticore && apt-get -y update && echo "apt list after update" && apt list --installed|grep manticore && apt-get -y install manticore-galera && apt-get -y remove manticore-repo && apt-get update -y && rm -f /build/manticore_*.deb && apt-get install -y libxml2 libcurl4 libonig5 libzip4 librdkafka1 curl neovim git apache2-utils iproute2 bash && dpkg -i --force-confnew /build/*.deb && apt-get clean -y'
 
 # Use the packaged Executor as PHP for tests.
 docker exec manticore-test-kit bash -ec 'test -x /usr/bin/manticore-executor && ln -sf /usr/bin/manticore-executor /usr/bin/php && php -v && php -m'

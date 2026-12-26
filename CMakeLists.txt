@@ -98,12 +98,13 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 	# so the resulting bundle package still declares system-level dependencies.
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_depends.deb" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_depends.deb" _bundle_deb_dep_lines )
-		if ( _bundle_deb_dep_lines )
-			list ( JOIN _bundle_deb_dep_lines ", " _bundle_deb_depends )
-			set ( CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS "${_bundle_deb_depends}" )
-			message ( STATUS "PACK_BUNDLE: DEB bundle depends: ${CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS}" )
-		endif ()
 	endif ()
+	# the bundle has its own searchd, which needs what manticore-server-core asks for in CommonDeb and CommonRpm
+	list ( APPEND _bundle_deb_dep_lines "libcurl4 (>= 7.29.0)" )
+	list ( JOIN _bundle_deb_dep_lines ", " _bundle_deb_depends )
+	set ( CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS "${_bundle_deb_depends}" )
+	set ( CPACK_DEBIAN_BUNDLE_PACKAGE_RECOMMENDS "librdkafka1" )
+	message ( STATUS "PACK_BUNDLE: DEB bundle depends: ${CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS}" )
 	# manticore-buddy is no longer bundled, so the download script does not list it. It is named here by hand,
 	# so that the bundle still replaces a manticore-buddy package left from an older version.
 	set ( _bundle_deb_replaces
@@ -131,12 +132,12 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 	message ( STATUS "PACK_BUNDLE: DEB bundle replaces/breaks: ${_bundle_deb_replaces_joined}" )
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_requires.rpm" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_requires.rpm" _bundle_rpm_req_lines )
-		if ( _bundle_rpm_req_lines )
-			list ( JOIN _bundle_rpm_req_lines ", " _bundle_rpm_requires )
-			set ( CPACK_RPM_BUNDLE_PACKAGE_REQUIRES "${_bundle_rpm_requires}" )
-			message ( STATUS "PACK_BUNDLE: RPM bundle requires: ${CPACK_RPM_BUNDLE_PACKAGE_REQUIRES}" )
-		endif ()
 	endif ()
+	list ( APPEND _bundle_rpm_req_lines "libcurl >= 7.29.0" )
+	list ( JOIN _bundle_rpm_req_lines ", " _bundle_rpm_requires )
+	set ( CPACK_RPM_BUNDLE_PACKAGE_REQUIRES "${_bundle_rpm_requires}" )
+	set ( CPACK_RPM_BUNDLE_PACKAGE_SUGGESTS "librdkafka" )
+	message ( STATUS "PACK_BUNDLE: RPM bundle requires: ${CPACK_RPM_BUNDLE_PACKAGE_REQUIRES}" )
 	# manticore-buddy: named by hand for the same reason as in the DEB list above; it is not in the provides list
 	set ( _bundle_rpm_obsoletes
 		"manticore-common"

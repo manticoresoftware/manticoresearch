@@ -128,3 +128,4 @@ void ConvertKafkaValue ( SqlInsert_t & tValue, ESphAttr eType );
 // writes rows given as a JSON array of documents
 bool ReplaceDocs ( const CSphString & sTable, const JsonObj_c & tDocs, CSphString & sError );
 bool TruncateTable ( const CSphString & sTable, CSphString & sError );
+bool DeleteRows ( const CSphString & sTable, const VecTraits_T<int64_t> & dIds, CSphString & sError ); // by document ids, at least one

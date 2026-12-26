@@ -1,6 +1,13 @@
 # Syncing from Kafka
 
-> NOTE: Kafka sources require the [librdkafka](https://github.com/confluentinc/librdkafka) library (`librdkafka.so.1`, version 1.9 or newer) on the server. Manticore loads it when a source needs it.
+> NOTE: Kafka sources require the [librdkafka](https://github.com/confluentinc/librdkafka) library, version 0.9.5 or newer, on the server. Manticore loads it when a source needs it. Newer Kafka brokers may require a newer librdkafka than your system ships, see [KIP-896](https://cwiki.apache.org/confluence/display/KAFKA/KIP-896%3A+Remove+old+client+protocol+API+versions+in+Kafka+4.0).
+>
+> * Debian and Ubuntu: the package is `librdkafka1`. The Manticore packages recommend it, so `apt` installs it by default.
+> * RHEL and compatible systems: run `dnf install librdkafka`. The Manticore packages only suggest it, so it is not installed by default.
+> * macOS: run `brew install librdkafka`. If Manticore reports that the library can't be loaded, start `searchd` with `DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix)/lib"`.
+> * Windows: `rdkafka.dll` is not part of the Manticore package. Build it, for example with `vcpkg install librdkafka`, and put it, together with the DLLs built with it, next to `searchd.exe`.
+>
+> With librdkafka older than 1.9, stopping a source may wait for a broker which does not answer.
 
 Manticore supports integration with [Apache Kafka](https://kafka.apache.org/) real-time data ingestion through Kafka sources and materialized views, allowing for real-time data indexing and search. Currently, **apache/kafka versions 3.7.0-4.1.0** are tested and supported.
 

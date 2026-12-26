@@ -237,7 +237,7 @@ bool ClusterFileReserve ( const FileReserveRequest_t & tCmd, FileReserveReply_t 
 		{
 			tRes.m_bIndexActive = true;
 			sLocalIndexPath = pServed->m_sIndexPath;
-			RIdx_T<RtIndex_i*> ( pServed )->ProhibitSave();
+			ProhibitSave ( *pServed );
 			RecvState::GetState ( uKey )->NoteProhibitSave ( tCmd.m_sCluster, tCmd.m_uJoinId, tCmd.m_sIndex, pServed.Ptr() );
 		}
 	}

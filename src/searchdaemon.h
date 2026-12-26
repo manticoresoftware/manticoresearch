@@ -889,6 +889,13 @@ inline CSphIndex* UnlockedHazardIdxFromServed ( const ServedIndex_c& tServed )
 	return tServed.GetInternalIndexAvoidingLocks();
 }
 
+/// Stops the saves of an RT or percolate table. Call it without a lock of that table: it waits for running updates,
+/// and an update keeps the saves enabled while it waits for the lock
+inline void ProhibitSave ( const ServedIndex_c& tServed )
+{
+	static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( tServed ) )->ProhibitSave();
+}
+
 void LightClone ( ServedIndexRefPtr_c& pTarget, const cServedIndexRefPtr_c& pSource );
 void FullClone ( ServedIndexRefPtr_c& pTarget, const cServedIndexRefPtr_c& pSource );
 
@@ -1228,11 +1235,13 @@ struct DocstoreAndTag_t
 		const DocstoreReader_i *	m_pDocstore = nullptr;
 		const AgentConn_t *			m_pAgent;
 	};
+	cServedIndexRefPtr_c		m_pServed;		// the local table of the docstore; its read lock is needed to read the docstore
 	int							m_iTag = 0;		// real tag, but high bit is never set.
 	bool						m_bTag = false;	// boolean tag for remotes
 
 	inline void Assign ( const DocstoreAndTag_t& rhs )
 	{
+		m_pServed = rhs.m_pServed;
 		m_iTag = rhs.m_iTag;
 		m_bTag = rhs.m_bTag;
 		if ( m_bTag )
@@ -1272,6 +1281,7 @@ inline void Swap ( OneResultset_t & a, OneResultset_t & b )
 	a.m_dMatches.SwapData ( b.m_dMatches );
 	Swap ( a.m_bTagsAssigned, b.m_bTagsAssigned );
 	Swap ( a.m_pDocstore, b.m_pDocstore );
+	a.m_pServed.Swap ( b.m_pServed );
 	Swap ( a.m_iTag, b.m_iTag );
 	Swap ( a.m_bTag, b.m_bTag );
 }
@@ -1296,8 +1306,8 @@ struct AggrResult_t final: CSphQueryResultMeta
 
 	int				GetLength() const;
 	bool			IsEmpty() const { return GetLength()==0; }
-	bool			AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff );
-	void			AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema );
+	bool			AddResultset ( ISphMatchSorter * pQueue, const DocstoreAndTag_t & tSource, int iCutoff );
+	void			AddEmptyResultset ( const DocstoreAndTag_t & tSource, const ISphSchema & tSchema );
 	void			ClampMatches ( int iLimit );
 	void			ClampAllMatches();
 };

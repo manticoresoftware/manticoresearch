@@ -162,18 +162,17 @@ static bool LoadAndReplaceIndex ( const CSphString& sIndexPath, IndexType_e eInd
 
 // load index into daemon
 // in case index already exists prohibit it to save on index delete as disk files has fresh data received from remote node
-static bool LoadIndex ( const CSphString & sIndexPath, IndexType_e eIndexType, const CSphString & sIndexName, int64_t iShardLayoutVersion, FilesTrait_t & tIndexFiles,
-	const ClusterIndexAddLocalRequest_t & tAddCmd, RecvState_c & tState )
+static bool LoadIndex ( const CSphString & sIndexPath, const ClusterIndexAddLocalRequest_t & tAddCmd, FilesTrait_t & tIndexFiles, RecvState_c & tState )
 {
-	cServedIndexRefPtr_c pOldIndex = GetServed ( sIndexName );
+	cServedIndexRefPtr_c pOldIndex = GetServed ( tAddCmd.m_sIndex );
 	if ( !ServedDesc_t::IsMutable ( pOldIndex ) )
-		return LoadAndReplaceIndex ( sIndexPath, eIndexType, sIndexName.cstr(), iShardLayoutVersion, tIndexFiles );
+		return LoadAndReplaceIndex ( sIndexPath, tAddCmd.m_eIndex, tAddCmd.m_sIndex, tAddCmd.m_iShardLayoutVersion, tIndexFiles );
 
+	ProhibitSave ( *pOldIndex );
+	tState.NoteProhibitSave ( tAddCmd.m_sCluster, tAddCmd.m_uJoinId, tAddCmd.m_sIndex, pOldIndex.Ptr() );
 	WIdx_T<RtIndex_i*> pIndex { pOldIndex };
-	pIndex->ProhibitSave();
-	tState.NoteProhibitSave ( tAddCmd.m_sCluster, tAddCmd.m_uJoinId, sIndexName, pOldIndex.Ptr() );
 	pIndex->GetIndexFiles ( tIndexFiles.m_dOld, tIndexFiles.m_dOld );
-	return LoadAndReplaceIndex ( sIndexPath, eIndexType, sIndexName.cstr(), iShardLayoutVersion, tIndexFiles );
+	return LoadAndReplaceIndex ( sIndexPath, tAddCmd.m_eIndex, tAddCmd.m_sIndex, tAddCmd.m_iShardLayoutVersion, tIndexFiles );
 }
 
 
@@ -279,7 +278,7 @@ static bool AddReceivedIndex ( const ClusterIndexAddLocalRequest_t& tAddCmd, Clu
 
 	FilesTrait_t tIndexFiles;
 
-	if ( !LoadIndex ( pMerge->m_sIndexPath, tAddCmd.m_eIndex, tAddCmd.m_sIndex, tAddCmd.m_iShardLayoutVersion, tIndexFiles, tAddCmd, *pState.Ptr() ) )
+	if ( !LoadIndex ( pMerge->m_sIndexPath, tAddCmd, tIndexFiles, *pState.Ptr() ) )
 		return TlsMsg::Err ( "failed to load index '%s'", tAddCmd.m_sIndex.cstr() );
 
 	if ( !AddLoadedIndexIntoCluster ( tAddCmd.m_sCluster, tAddCmd.m_sIndex ) )

@@ -2091,13 +2091,6 @@ static bool ReportEmptyDir ( const CSphString & sIndexName, CSphString * pMsg )
 	return false;
 }
 
-static void ProhibitSave ( const cServedIndexRefPtr_c & pServed )
-{
-	RIdx_T<RtIndex_i*> pRt ( pServed );
-	pRt->ProhibitSave();
-}
-
-
 // the caller has the table locked for writing; its files go when the last reference to it does
 static bool EraseRtIndex ( RtIndex_i * pRt, CSphString & sError, Handler fnOnDestroy )
 {
@@ -2137,7 +2130,7 @@ cServedIndexRefPtr_c DetachLocalTable ( const CSphString & sIndex, CSphString & 
 	if ( !RemoveIndexerRtBulkRoot ( sIndex, sRoot, sError ) )
 		return {};
 
-	ProhibitSave ( pServed );
+	ProhibitSave ( *pServed );
 	RemoveConfigIndex ( sIndex );
 	return pServed;
 }
@@ -2186,7 +2179,7 @@ static bool DropLocalIndexWithCb ( const CSphString & sIndex, CSphString & sErro
 	}
 
 	// need to stop all long time write operation at the index as it will be dropped anyway
-	ProhibitSave ( pServed );
+	ProhibitSave ( *pServed );
 
 	// scope for index removal on exit
 	{
@@ -2407,7 +2400,7 @@ static bool SwitchToNewName ( const CSphString & sFrom, const RtIndex_i & tFrom,
 	UnmarkForDiscard ( sOldDir );
 
 	if ( pTo )
-		static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( *pTo ) )->ProhibitSave();
+		ProhibitSave ( *pTo );
 	pTo = nullptr;
 	DeleteUnservedTableDir ( sTo );
 	return false;

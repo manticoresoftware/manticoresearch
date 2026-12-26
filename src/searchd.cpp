@@ -1121,7 +1121,7 @@ int AggrResult_t::GetLength () const
 	return iCount;
 }
 
-bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff )
+bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreAndTag_t & tSource, int iCutoff )
 {
 	assert ( pQueue );
 
@@ -1133,8 +1133,7 @@ bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader
 
 	// extract matches from sorter
 	auto & tOneRes = m_dResults.Add ();
-	tOneRes.m_pDocstore = pDocstore;
-	tOneRes.m_iTag = iTag;
+	tOneRes.Assign ( tSource );
 	tOneRes.FillFromSorter ( pQueue );
 
 	// in MT case each thread has its own cutoff, so we have to enforce it again on the result set
@@ -1147,11 +1146,10 @@ bool AggrResult_t::AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader
 	return true;
 }
 
-void AggrResult_t::AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema )
+void AggrResult_t::AddEmptyResultset ( const DocstoreAndTag_t & tSource, const ISphSchema & tSchema )
 {
 	auto & tOneRes = m_dResults.Add();
-	tOneRes.m_pDocstore = pDocstore;
-	tOneRes.m_iTag = iTag;
+	tOneRes.Assign ( tSource );
 	tOneRes.m_tSchema = tSchema;
 }
 

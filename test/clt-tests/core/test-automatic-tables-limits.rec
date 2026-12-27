@@ -1,0 +1,58 @@
+––– comment –––
+Inserts which create their table: a JSON column keeps 50 nested levels and is empty for a much deeper document, which does no other harm. Tables of the daemon itself are never made this way.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+h() { curl -s -o /tmp/reply -w '%{http_code} ' -H 'Content-Type: application/x-ndjson' "localhost:9308/$1" --data-binary "$2"; grep -oE "table '[a-z_.]+' absent" /tmp/reply | sort -u; }
+nested() { printf '{"a":%.0s' $(seq $1); printf 1; printf '}%.0s' $(seq $1); }
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; pid=$(cat /var/run/manticore/searchd.pid); for n in 1 50 700 998; do echo "INSERT INTO t$n(id,j) VALUES (1,'$(nested $n)')" > /tmp/in.sql; mysql --no-defaults -h0 -P9306 < /tmp/in.sql; echo "$n: $(q "SELECT length(to_string(j)) FROM t$n; DESC t$n" | tr '\t' ' ' | xargs)"; done; [ $pid = $(cat /var/run/manticore/searchd.pid) ] && grep -c 'CRASH DUMP' /var/log/manticore/searchd.log
+––– output –––
+1: 7 id bigint j json
+50: 301 id bigint j json
+700: 0 id bigint j json
+998: 0 id bigint j json
+0
+––– input –––
+. /tmp/lib.sh; q "INSERT INTO system.source_k(id,a) VALUES (1,2)"; q "REPLACE INTO System.Other(id,a) VALUES (1,2)"; h insert '{"table":"system.source_k","id":1,"doc":{"a":2}}'; h replace '{"table":"SYSTEM.source_k","id":1,"doc":{"a":2}}'; h system.source_k/_doc/1 '{"a":2}'; h _bulk '{"index":{"_index":"system.source_k","_id":"1"}}
+{"a":2}
+'; q "SHOW TABLES FROM system"
+––– output –––
+ERROR 1064 (42000) at line 1: table 'system.source_k' absent
+ERROR 1064 (42000) at line 1: table 'system.other' absent
+409 table 'system.source_k' absent
+409 table 'system.source_k' absent
+409 table 'system.source_k' absent
+200 table 'system.source_k' absent
+––– comment –––
+a number above the range of bigint: JSON stores its bits as in a table made by hand, SQL makes a float column
+––– comment –––
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE byhand(a bigint)"; for t in byhand auto; do h insert '{"table":"'$t'","id":1,"doc":{"a":18446744073709551614}}'; h insert '{"table":"'$t'","id":2,"doc":{"a":9223372036854775807}}'; done; q "INSERT INTO sql(id,a) VALUES (1,9223372036854775808); DESC sql; SELECT * FROM sql; DESC auto; SELECT * FROM byhand ORDER BY id ASC; SELECT * FROM auto ORDER BY id ASC"; h search '{"table":"auto","query":{"equals":{"a":18446744073709551614}}}'; grep -oE '"_id":[0-9]+' /tmp/reply
+––– output –––
+200 200 200 200 id	bigint
+a	float
+1	9223372036854775808.000000
+id	bigint
+a	bigint
+1	-2
+2	9223372036854775807
+1	-2
+2	9223372036854775807
+200 "_id":1
+––– comment –––
+nested vectors fit no column of an automatic table, so no table is left behind
+––– comment –––
+––– input –––
+. /tmp/lib.sh; q "INSERT INTO nest(id,v) VALUES (1,[[1,2],[3,4]])"; for d in '[[1],[2]]' '[[]]' '[]' '{"m":[[1],[2]]}'; do h insert '{"table":"nest","id":1,"doc":{"v":'"$d"'}}'; q "SHOW TABLES LIKE 'nest'; DROP TABLE IF EXISTS nest"; done; h _bulk '{"index":{"_index":"nest","_id":"1"}}
+{"v":[[1],[2]]}
+'; grep -o 'nested vectors need[a-z_ ]*' /tmp/reply; q "SHOW TABLES LIKE 'nest'"
+––– output –––
+ERROR 1064 (42000) at line 1: column 'v': nested vectors need a table with a float_vector_array attribute
+409 409 200 nest	rt
+200 nest	rt
+200 nested vectors need a table with a float_vector_array attribute

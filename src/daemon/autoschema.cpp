@@ -462,7 +462,8 @@ bool NeedsAutoSchema ( CSphString & sIndex )
 		return false;
 
 	sIndex.ToLower();
-	return !IndexIsServed ( sIndex );
+	// the daemon makes its own tables with the columns it reads, so an insert must not make one with other columns
+	return !sIndex.Begins ( "system." ) && !IndexIsServed ( sIndex );
 }
 
 bool CreateAutoSchemaTable ( const CSphString & sIndex, const AutoSchema_c & tSchema, CSphString & sError )

@@ -36,7 +36,7 @@ SideSession_c::~SideSession_c()
 CSphString TableRow_t::GetStr ( const char * szName ) const
 {
 	const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
-	if ( !pColumn )
+	if ( !pColumn || pColumn->m_eAttrType!=SPH_ATTR_STRINGPTR )
 		return "";
 
 	ByteBlob_t dValue = m_tMatch.FetchAttrData ( pColumn->m_tLocator, nullptr );
@@ -49,7 +49,7 @@ CSphString TableRow_t::GetStr ( const char * szName ) const
 int64_t TableRow_t::GetInt ( const char * szName ) const
 {
 	const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
-	return pColumn ? m_tMatch.GetAttr ( pColumn->m_tLocator ) : 0;
+	return pColumn && !pColumn->IsDataPtr() ? m_tMatch.GetAttr ( pColumn->m_tLocator ) : 0;
 }
 
 
@@ -57,7 +57,7 @@ CSphString TableRow_t::GetJsonText ( const char * szName ) const
 {
 	JsonEscapedBuilder sJson;
 	const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
-	if ( pColumn )
+	if ( pColumn && pColumn->m_eAttrType==SPH_ATTR_JSON_PTR )
 	{
 		ByteBlob_t dValue = m_tMatch.FetchAttrData ( pColumn->m_tLocator, nullptr );
 		if ( dValue.second )

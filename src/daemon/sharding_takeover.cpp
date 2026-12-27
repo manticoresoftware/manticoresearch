@@ -66,7 +66,7 @@ static bool ReadBuddyRows ( CSphVector<BuddyRow_t> & dRows, CSphString & sError 
 			tRow.m_sCluster = tFound.GetStr ( "cluster" );
 			tRow.m_sNode = tFound.GetStr ( "node" );
 			tRow.m_sTable = tFound.GetStr ( "table" );
-			if ( !pShards )
+			if ( !pShards || pShards->m_eAttrType!=SPH_ATTR_UINT32SET_PTR )
 				continue;
 
 			ByteBlob_t dShards = sphUnpackPtrAttr ( (const BYTE *)tMatch.GetAttr ( pShards->m_tLocator ) );

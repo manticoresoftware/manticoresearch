@@ -50,7 +50,7 @@ private:
 	Str_t								m_dCrashIndex;	///< the write sets its table there
 };
 
-/// a found row, read by the names of its columns; a column which is not there gives an empty value
+/// a found row, read by the names of its columns; a column which is not there or has another type gives an empty value
 struct TableRow_t
 {
 	const ISphSchema &	m_tSchema;

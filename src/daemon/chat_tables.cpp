@@ -121,11 +121,8 @@ VecTraits_T<CSphMatch> ChatSelect_c::Matches()
 CSphString ChatSelect_c::GetString ( const CSphMatch & tMatch, const char * szColumn ) const
 {
 	const CSphColumnInfo * pColumn = Result().m_tSchema.GetAttr ( szColumn );
-	if ( !pColumn || ( pColumn->m_eAttrType!=SPH_ATTR_STRINGPTR && pColumn->m_eAttrType!=SPH_ATTR_JSON_PTR ) )
-		return {};
-
 	const TableRow_t tRow { Result().m_tSchema, tMatch };
-	return pColumn->m_eAttrType==SPH_ATTR_STRINGPTR ? tRow.GetStr ( szColumn ) : tRow.GetJsonText ( szColumn );
+	return pColumn && pColumn->m_eAttrType==SPH_ATTR_JSON_PTR ? tRow.GetJsonText ( szColumn ) : tRow.GetStr ( szColumn );
 }
 
 bool CreateChatTable ( const CSphString & sTable, std::initializer_list<ChatColumn_t> dColumns, CSphString & sError )

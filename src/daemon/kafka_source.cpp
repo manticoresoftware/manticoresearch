@@ -83,15 +83,13 @@ static CSphString BufferTable ( const CSphString & sName, int iConsumer )
 }
 
 // the rows of a system table; there must be some
-static bool ReadRows ( const CSphString & sTable, const std::function<void ( const TableRow_t & )> & fnRow, CSphString & sError )
+static bool ReadRows ( const CSphString & sTable, const std::function<bool ( const TableRow_t & )> & fnRow, CSphString & sError )
 {
 	int iRows = 0;
 	bool bOk = SelectRows ( AllRowsQuery ( sTable, DEFAULT_MAX_MATCHES ), [&] ( const AggrResult_t & tRes, const VecTraits_T<CSphMatch> & dMatches )
 	{
-		for ( const CSphMatch & tMatch : dMatches )
-			fnRow ( { tRes.m_tSchema, tMatch } );
 		iRows = dMatches.GetLength();
-		return true;
+		return dMatches.all_of ( [&] ( const CSphMatch & tMatch ) { return fnRow ( { tRes.m_tSchema, tMatch } ); } );
 	}, sError );
 
 	if ( bOk && !iRows )
@@ -99,31 +97,37 @@ static bool ReadRows ( const CSphString & sTable, const std::function<void ( con
 	return bOk && iRows;
 }
 
-static KafkaSource_t ReadSourceRow ( const TableRow_t & tRow )
+static bool ReadSourceRow ( const TableRow_t & tRow, KafkaSource_t & tSource, CSphString & sError )
 {
-	KafkaSource_t tSource;
 	tSource.m_sFullName = tRow.GetStr ( "full_name" );
 	tSource.m_sBuffer = tRow.GetStr ( "buffer_table" );
 	tSource.m_sQuery = tRow.GetStr ( "original_query" );
 
 	JsonObj_c tAttrs = tRow.GetJson ( "attrs" );
-	tSource.m_sBrokers = tAttrs.GetItem ( "broker" ).StrVal();
-	tSource.m_sTopics = tAttrs.GetItem ( "topic" ).StrVal();
-	tSource.m_sGroup = tAttrs.GetItem ( "group" ).StrVal();
+	JsonObj_c tBatch = tAttrs ? tAttrs.GetItem ( "batch" ) : JsonNull;
+	if ( !tBatch )
+	{
+		sError = "the source has no readable settings";
+		return false;
+	}
+
+	if ( !tAttrs.FetchStrItem ( tSource.m_sBrokers, "broker", sError ) || !tAttrs.FetchStrItem ( tSource.m_sTopics, "topic", sError )
+		|| !tAttrs.FetchStrItem ( tSource.m_sGroup, "group", sError ) )
+		return false;
+
 	for ( const auto & tPartition : tAttrs.GetItem ( "partitions" ) )
 		tSource.m_dPartitions.Add ( (int)tPartition.IntVal() );
-	JsonObj_c tBatch = tAttrs.GetItem ( "batch" );
 	tSource.m_iBatch = tBatch.IsStr() ? atoi ( tBatch.SzVal() ) : (int)tBatch.IntVal(); // a stored source may keep it as a string
 
 	for ( const auto & tKey : tRow.GetJson ( "custom_mapping" ) )
 		if ( tKey.IsStr() )
 			tSource.m_hKeys.Add ( tKey.StrVal(), tKey.Name() );
-	return tSource;
+	return true;
 }
 
 static bool ReadSource ( const CSphString & sName, CSphVector<KafkaSource_t> & dSources, CSphString & sError )
 {
-	return ReadRows ( KafkaTable ( KAFKA_SOURCE_PREFIX, sName ), [&] ( const TableRow_t & tRow ) { dSources.Add ( ReadSourceRow ( tRow ) ); }, sError );
+	return ReadRows ( KafkaTable ( KAFKA_SOURCE_PREFIX, sName ), [&] ( const TableRow_t & tRow ) { return ReadSourceRow ( tRow, dSources.Add(), sError ); }, sError );
 }
 
 static bool ReadView ( const CSphString & sName, KafkaViewRecord_t & tView, CSphString & sError )
@@ -140,6 +144,7 @@ static bool ReadView ( const CSphString & sName, KafkaViewRecord_t & tView, CSph
 		tView.m_sQuery = tRow.GetStr ( "original_query" );
 		tView.m_bSuspended = tRow.GetInt ( "suspended" )!=0;
 		tView.m_dIds.Add ( tRow.GetInt ( sphGetDocidName() ) );
+		return true;
 	}, sError );
 }
 
@@ -151,7 +156,9 @@ static CSphVector<KafkaViewRecord_t> ReadViewsOfSource ( const CSphString & sSou
 		KafkaViewRecord_t tView;
 		CSphString sError;
 		if ( !ReadView ( sName, tView, sError ) )
-			sphWarning ( "kafka: %s", sError.cstr() );
+			sphWarning ( "kafka view '%s': %s", sName.cstr(), sError.cstr() );
+		else if ( tView.m_sSource.IsEmpty() )
+			sphWarning ( "kafka view '%s': the view has no readable settings", sName.cstr() );
 		else if ( tView.m_sSource==sSource )
 			dViews.Add ( std::move ( tView ) );
 	}
@@ -316,11 +323,15 @@ static bool RestartSource ( const CSphString & sName, CSphString & sError ) REQU
 		return true;
 
 	CSphVector<KafkaSource_t> dSources;
-	if ( !ReadSource ( sName, dSources, sError ) )
-		return false;
+	CSphString sReadError;
+	// not a failure of the statement: it has to succeed for the DROP or ALTER which repairs the source
+	if ( !ReadSource ( sName, dSources, sReadError ) )
+	{
+		sphWarning ( "kafka source '%s' is not started: %s", sName.cstr(), sReadError.cstr() );
+		return true;
+	}
 
 	CSphVector<KafkaViewRecord_t> dViews = ReadViewsOfSource ( sName );
-	// not a failure of the statement: it has to succeed for the DROP or ALTER which repairs the source
 	if ( !CanRunViews ( sName, dViews ) )
 		return true;
 
@@ -777,15 +788,17 @@ static bool DropSource ( const CSphString & sName, const SqlStmt_t & tStmt, int 
 		return DropSourceTables ( sName, iBuffers, sError );
 	}
 
-	CSphVector<KafkaSource_t> dSources;
-	if ( !ReadSource ( sName, dSources, sError ) || !CheckSourceWritable ( sName, dSources.GetLength(), sError ) )
+	// only the number of rows matters, so a source whose settings can't be read is dropped too
+	int iConsumers = 0;
+	auto fnCount = [&iConsumers] ( const TableRow_t & ) { ++iConsumers; return true; };
+	if ( !ReadRows ( tStmt.m_sIndex, fnCount, sError ) || !CheckSourceWritable ( sName, iConsumers, sError ) )
 		return false;
 
 	StopSource ( sName );
-	if ( !SuspendViews ( sName, dSources.GetLength(), sError ) || !DropSourceTables ( sName, dSources.GetLength(), sError ) )
+	if ( !SuspendViews ( sName, iConsumers, sError ) || !DropSourceTables ( sName, iConsumers, sError ) )
 		return ResumeSource ( sName, false, sError );
 
-	iAffected = dSources.GetLength();
+	iAffected = iConsumers;
 	return true;
 }
 

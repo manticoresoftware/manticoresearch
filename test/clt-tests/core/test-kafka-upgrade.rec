@@ -25,7 +25,7 @@ searchd --stopwait > /dev/null; searchd > /dev/null; for i in $(seq 100); do mys
 ––– output –––
 0
 ––– input –––
-cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
 ––– output –––
 0
 ––– input –––
@@ -72,7 +72,7 @@ mysql -h0 -P9306 -vv -e "ALTER MV plain suspended=1" 2>&1 | grep -E "ERROR|^Quer
 ––– output –––
 Query OK, 2 rows affected
 ––– input –––
-cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
 ––– output –––
 0
 ––– input –––
@@ -80,7 +80,7 @@ mysql -h0 -P9306 -vv -e "ALTER MV plain suspended=0" 2>&1 | grep -E "ERROR|^Quer
 ––– output –––
 Query OK, 2 rows affected
 ––– input –––
-cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
 ––– output –––
 0
 ––– input –––
@@ -96,7 +96,7 @@ mysql -h0 -P9306 -vv -e "ALTER MV broken suspended=1" 2>&1 | grep -E "ERROR|^Que
 ––– output –––
 Query OK, 2 rows affected
 ––– input –––
-cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
 ––– output –––
 2
 ––– input –––
@@ -113,7 +113,7 @@ mysql -h0 -P9306 -vv -e "DROP SOURCE old" 2>&1 | grep -E "ERROR|^Query OK"; true
 ––– output –––
 Query OK, 2 rows affected
 ––– input –––
-cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm | grep -c '^rdk:main'; true
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
 ––– output –––
 0
 ––– input –––
@@ -137,4 +137,35 @@ Query OK, 2 rows affected
 ––– input –––
 mysql -h0 -P9306 -e "SHOW TABLES FROM system" 2>&1 | grep -cE "source_|buffer_|materialized_view_"; true
 ––– output –––
+0
+––– comment –––
+tables with the names of sources and views but with other columns do not keep the server from starting
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; q "CREATE TABLE system.source_bad(a int); INSERT INTO system.source_bad VALUES (1,2); CREATE TABLE system.source_half(attrs json); INSERT INTO system.source_half VALUES (1,'{\"broker\":\"b\",\"batch\":1}'); CREATE TABLE system.source_flat(attrs string); INSERT INTO system.source_flat VALUES (1,'x'); CREATE TABLE system.materialized_view_bad(source_name int, attrs int); INSERT INTO system.materialized_view_bad VALUES (1,2,3)"; stdbuf -oL searchd --stopwait >/dev/null; stdbuf -oL searchd >/dev/null; q "SHOW SOURCES; SHOW MVS"; grep -oE "kafka source '(bad|flat|half)' is not started: .*" /var/log/manticore/searchd.log | sort
+––– output –––
+bad
+flat
+half
+bad
+kafka source 'bad' is not started: the source has no readable settings
+kafka source 'flat' is not started: the source has no readable settings
+kafka source 'half' is not started: "topic" property missing
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; for s in bad half flat; do q "SHOW SOURCE $s"; q "DROP SOURCE $s"; done; q "DROP MV bad"; q "SHOW SOURCES; SHOW MVS; SHOW TABLES FROM system"; grep -c 'CRASH DUMP' /var/log/manticore/searchd.log
+––– output –––
+ERROR 1064 (42000) at line 1: the source has no readable settings
+ERROR 1064 (42000) at line 1: "topic" property missing
+ERROR 1064 (42000) at line 1: the source has no readable settings
+0
+––– comment –––
+the settings of a source are damaged after its start: the statements which remove it still work
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; q "CREATE TABLE dst(id bigint, a int); CREATE SOURCE s (id bigint, a int) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'; CREATE MV v TO dst AS SELECT id, a FROM s; CREATE MV v2 TO dst AS SELECT id, a FROM s; UPDATE system.source_s SET attrs='{}' WHERE id>0"; q "ALTER MV v suspended=1"; q "CREATE MV v3 TO dst AS SELECT id, a FROM s"; q "DROP MV v; SHOW MVS; DROP SOURCE s; SHOW SOURCES; SHOW MVS; DROP MV v2; SHOW TABLES FROM system; DROP TABLE dst"; grep -c 'CRASH DUMP' /var/log/manticore/searchd.log
+––– output –––
+ERROR 1064 (42000) at line 1: the source has no readable settings
+ERROR 1064 (42000) at line 1: the source has no readable settings
+v2
+v2
 0

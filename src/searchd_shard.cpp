@@ -1563,7 +1563,7 @@ static bool ValidateShardDeleteStatement ( const SqlStmt_t & tStmt, CSphString &
 	return true;
 }
 
-static bool TryExtractShardDeleteDocids ( const SqlStmt_t & tStmt, CSphVector<int64_t> & dDocids )
+static bool TryExtractShardDocids ( const SqlStmt_t & tStmt, CSphVector<int64_t> & dDocids )
 {
 	dDocids.Resize ( 0 );
 
@@ -1818,7 +1818,7 @@ bool DeleteDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard,
 		return false;
 	}
 
-	const bool bExactDocids = TryExtractShardDeleteDocids ( tStmt, dDocids );
+	const bool bExactDocids = TryExtractShardDocids ( tStmt, dDocids );
 	ShardDeletePredicate_t tPredicate;
 	if ( !bExactDocids )
 		ExtractShardDeletePredicate ( tStmt, tPredicate );
@@ -1940,6 +1940,38 @@ bool DeleteDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard,
 		tOut.Ok ( 0 );
 
 	return true;
+}
+
+void GetShardUpdateTargets ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, StrVec_t & dLocal, VecRefPtrsAgentConn_t & dAgents )
+{
+	CSphVector<int> dOrdinals;
+	CSphVector<int64_t> dDocids;
+	if ( TryExtractShardDocids ( tStmt, dDocids ) && !dDocids.IsEmpty() )
+	{
+		for ( int64_t iDocid : dDocids )
+			dOrdinals.Add ( GetShardTargetOrdinal ( tShard, iDocid ) );
+		dOrdinals.Uniq();
+	} else
+	{
+		dOrdinals.Resize ( tShard.m_dRouteTargets.GetLength() );
+		dOrdinals.FillSeq();
+	}
+
+	for ( int iOrdinal : dOrdinals )
+	{
+		const auto & tTarget = tShard.m_dRouteTargets[iOrdinal];
+		if ( tTarget.IsLocal() )
+		{
+			dLocal.Add ( tTarget.m_sName );
+			continue;
+		}
+
+		auto * pConn = new AgentConn_t;
+		pConn->SetMultiAgent ( tTarget.m_pAgent );
+		pConn->m_iMyConnectTimeoutMs = tShard.GetAgentConnectTimeoutMs();
+		pConn->m_iMyQueryTimeoutMs = tShard.GetAgentQueryTimeoutMs();
+		dAgents.Add ( pConn );
+	}
 }
 
 static void AddWarning ( StrVec_t * pWarnings, const char * szIndexName, CSphString & sWarning )

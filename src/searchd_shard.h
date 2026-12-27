@@ -189,3 +189,7 @@ bool ValidateShardCluster ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard
 bool CheckShardWritable ( const ShardIndex_c & tShard, const CSphString & sTable, CSphString & sError );
 bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, StmtErrorReporter_i & tOut, int & iAffectedRows );
 bool DeleteDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, StmtErrorReporter_i & tOut, int & iAffectedRows );
+
+/// where an UPDATE goes: to the shards of the ids it names, or to all of them. A shard which is not on this node gets it on
+/// one of its nodes, and replication brings it to the others
+void GetShardUpdateTargets ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, StrVec_t & dLocal, VecRefPtrsAgentConn_t & dAgents );

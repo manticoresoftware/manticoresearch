@@ -8160,6 +8160,11 @@ void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt,
 		}
 	}
 
+	StrVec_t dShardLocal;
+	VecRefPtrsAgentConn_t dShardAgents;
+	if ( bShardUpdate )
+		GetShardUpdateTargets ( tStmt, *AsShard ( dDistributed[0] ), dShardLocal, dShardAgents );
+
 	const bool bShardPhysicalUpdate = tStmt.m_bShardPhysicalUpdate || bShardUpdate;
 
 	// do update
@@ -8201,7 +8206,7 @@ void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt,
 		} else if ( dDistributed[iIdx] )
 		{
 			assert ( !dDistributed[iIdx]->IsEmpty() );
-			const StrVec_t & dLocal = dDistributed[iIdx]->m_dLocal;
+			const StrVec_t & dLocal = bShardUpdate ? dShardLocal : dDistributed[iIdx]->m_dLocal;
 
 			ARRAY_FOREACH ( i, dLocal )
 			{
@@ -8225,7 +8230,10 @@ void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt,
 			const DistributedIndex_t * pDist = dDistributed[iIdx];
 
 			VecRefPtrs_t<AgentConn_t *> dAgents;
-			pDist->GetAllHosts ( dAgents );
+			if ( bShardUpdate )
+				dAgents.SwapData ( dShardAgents );
+			else
+				pDist->GetAllHosts ( dAgents );
 			SetSessionAuth ( dAgents );
 
 			// connect to remote agents and query them
@@ -8274,7 +8282,8 @@ void sphHandleMysqlUpdate ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt,
 	dFails.BuildReport ( sReport );
 
 	gStats().AddDetailed ( SearchdStats_t::eUpdate, iUpdated, tmStart );
-	if ( !iSuccesses )
+	// the rows of a shard which failed keep their old values, so the client has to know
+	if ( !iSuccesses || ( bShardUpdate && !dFails.IsEmpty() ) )
 	{
 		tOut.Error ( "%s", sReport.cstr() );
 		return;

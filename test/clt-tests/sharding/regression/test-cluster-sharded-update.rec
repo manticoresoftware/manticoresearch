@@ -1,0 +1,83 @@
+––– comment –––
+A row of a sharded table is updated once, in the shard of its id. An UPDATE whose shard cannot be reached fails, so no
+change is lost silently, and the rows of the other shards can still be updated by id
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+affected() { timeout 60 mysql --no-defaults -h0 -P${1}306 -vv -e "$2" 2>&1 | grep -oE 'Query OK, [0-9]+|ERROR.*' | sort | uniq -c | sed -E 's/^ +//'; }
+shard_of() { q 1 "show sharding status u" | grep -F ":${1}312" | cut -f2; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint, v int) shards='6' rf='2' timeout='120'"; q 1 "insert into t(id,v) values $(seq -s, -f '(%.0f,0)' 60)"; echo $?
+––– output –––
+0
+––– input –––
+for p in 1 2 3; do affected $p "$(seq -f "update t set v=$p where id=%.0f;" 60)"; q $p "select v, count(*) from t group by v"; done
+––– output –––
+60 Query OK, 1
+1	60
+60 Query OK, 1
+2	60
+60 Query OK, 1
+3	60
+––– input –––
+affected 1 "update t set v=4 where id>0"; affected 2 "update t set v=5 where id in (1,2,3,4,5,6,7,8,9,10,1000)"; affected 3 "update t set v=6 where id=1000"; for p in 1 2 3; do q $p "select v, count(*) from t group by v order by v asc"; done
+––– output –––
+1 Query OK, 60
+1 Query OK, 10
+1 Query OK, 0
+4	50
+5	10
+4	50
+5	10
+4	50
+5	10
+––– input –––
+printf '%s\n' '{"update":{"_index":"t","_id":"1"}}' '{"doc":{"v":7}}' '{"update":{"_index":"t","_id":"2"}}' '{"doc":{"v":7}}' '{"update":{"_index":"t","_id":"3"}}' '{"doc":{"v":7}}' '{"delete":{"_index":"t","_id":"4"}}' '{"delete":{"_index":"t","_id":"5"}}' | curl -s 127.0.0.1:2308/_bulk -H 'Content-Type: application/x-ndjson' --data-binary @- | grep -oE '"errors":[a-z]+'; for p in 1 2 3; do q $p "select id, v from t where id<9 order by id asc" | paste -sd' ' -; done
+––– output –––
+"errors":false
+1	7 2	7 3	7 6	5 7	5 8	5
+1	7 2	7 3	7 6	5 7	5 8	5
+1	7 2	7 3	7 6	5 7	5 8	5
+––– comment –––
+One copy of each shard, and the node of one of them is gone
+––– input –––
+q 1 "create table c:u(id bigint, v int) shards='3' rf='1' timeout='120'"; q 1 "insert into u(id,v) values $(seq -s, -f '(%.0f,0)' 30)"; live=$(q 1 "select id from system.u_s$(shard_of 1) order by id asc limit 1"); dead=$(q 3 "select id from system.u_s$(shard_of 3) order by id asc limit 1"); all=$(q 1 "select count(*) from system.u_s$(shard_of 1)"); [ -n "$live" ] && [ -n "$dead" ] && [ "$all" -gt 0 ]; echo $?
+––– output –––
+0
+––– input –––
+p3=$(cat /var/log/manticore-3/searchd.pid); kill -9 $p3; timeout 30 tail --pid=$p3 -f /dev/null; echo killed
+––– output –––
+killed
+––– input –––
+{ affected 1 "update u set v=1 where id=$live"; affected 1 "update u set v=1 where id=$dead"; affected 1 "update u set v=2 where id>0"; } | sed -E 's/u_s[0-9]/u_sN/'
+––– output –––
+1 Query OK, 1
+1 ERROR 1064 (42000) at line 1: table system.u_sN: receiving failure (errno=111, msg=Connection refused)
+1 ERROR 1064 (42000) at line 1: table system.u_sN: receiving failure (errno=111, msg=Connection refused)
+––– input –––
+for id in $live $dead; do curl -s -w ' %{http_code}\n' 127.0.0.1:1308/update -d "{\"table\":\"u\",\"id\":$id,\"doc\":{\"v\":3}}" | sed "s/\"id\":$id,/\"id\":ID,/; s/u_s[0-9]/u_sN/"; done
+––– output –––
+{"table":"u","id":ID,"result":"updated"} 200
+{"error":{"type":"action_request_validation_exception","reason":"table system.u_sN: receiving failure (errno=111, msg=Connection refused)","table":"u"},"status":409} 409
+––– input –––
+grep -h "FATAL: CRASH DUMP" /var/log/manticore-[123]/searchd.log | wc -l
+––– output –––
+0

@@ -100,7 +100,12 @@
 
 statement:
 	statement_body
-	| statement_body ';'		// HTTP requests keep it
+	| statement_body semicolons		// HTTP requests keep them
+	;
+
+semicolons:
+	';'
+	| semicolons ';'
 	;
 
 statement_body:

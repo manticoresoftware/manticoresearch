@@ -107,6 +107,16 @@
 
 
 statement:
+	statement_body
+	| statement_body semicolons		// HTTP requests keep them
+	;
+
+semicolons:
+	';'
+	| semicolons ';'
+	;
+
+statement_body:
 	set_global_stmt
 	| set_transaction
 	| attach_index
@@ -128,11 +138,11 @@ statement:
   	| kill_connid
 	| reload_auth
 	| purge
-	| create_chat_model opt_chat_semicolon
-	| show_chat_models opt_chat_semicolon
-	| describe_chat_model opt_chat_semicolon
-	| drop_chat_model opt_chat_semicolon
-	| call_chat opt_chat_semicolon
+	| create_chat_model
+	| show_chat_models
+	| describe_chat_model
+	| drop_chat_model
+	| call_chat
 	;
 
 //////////////////////////////////////////////////////////////////////////
@@ -710,11 +720,6 @@ chat_model_keywords:
 
 chat_call_keyword:
 	TOK_CHAT				{ pParser->StartChatCall(); }
-	;
-
-opt_chat_semicolon:
-	// empty
-	| ';'
 	;
 
 // the daemon's main parser takes CALL CHAT with plain strings, this one takes the other forms

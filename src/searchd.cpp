@@ -9358,15 +9358,32 @@ static facet::FacetStatusSources_t CollectFacetSelectedStatus ( const CSphQuery 
 	return tStatus;
 }
 
+// HandleMysqlMultiStmt() ignores other statements
+static bool HasResultInMultiStmt ( const SqlStmt_t & tStmt )
+{
+	switch ( tStmt.m_eStmt )
+	{
+	case STMT_SELECT:
+		return !tStmt.m_tQuery.IsInternalQuery();
+	case STMT_SHOW_WARNINGS:
+	case STMT_SHOW_STATUS:
+	case STMT_SHOW_AGENT_STATUS:
+	case STMT_SHOW_META:
+	case STMT_SET:
+	case STMT_SHOW_PROFILE:
+	case STMT_SHOW_PLAN:
+	case STMT_SHOW_SCROLL:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static bool MysqlStmtHasVisibleResultAfter ( const CSphVector<SqlStmt_t> & dStmt, int iStmt )
 {
 	for ( int iNext=iStmt+1; iNext<dStmt.GetLength(); ++iNext )
-	{
-		if ( dStmt[iNext].m_eStmt!=STMT_SELECT )
+		if ( HasResultInMultiStmt ( dStmt[iNext] ) )
 			return true;
-		if ( !dStmt[iNext].m_tQuery.IsInternalQuery() )
-			return true;
-	}
 
 	return false;
 }
@@ -9575,6 +9592,13 @@ void HandleMysqlMultiStmt ( CSphVector<SqlStmt_t> & dStmt, CSphQueryResultMeta &
 
 	for ( int i=0; i<iSelect; i++ )
 		StatCountCommand ( SEARCHD_COMMAND_SEARCH );
+
+	// the client waits for a reply, also when all statements are ignored
+	if ( !dStmt.any_of ( HasResultInMultiStmt ) )
+	{
+		dRows.Ok();
+		return;
+	}
 
 	QueryProfile_c tProfile;
 	for ( int i=0; i<dStmt.GetLength(); )

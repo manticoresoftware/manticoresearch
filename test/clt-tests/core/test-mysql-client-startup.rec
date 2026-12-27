@@ -213,3 +213,70 @@ curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW COLLATION'; echo
 "error":"",
 "warning":""
 }]
+––– comment –––
+statements over HTTP keep their semicolons, and an expression without an alias has a column of its own
+––– comment –––
+––– input –––
+for q in 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;' 'SET GLOBAL TRANSACTION READ ONLY; ' 'FLUSH LOGS;;' 'SHOW CHAT MODELS;' 'SHOW SCHEMAS;;' 'SHOW TABLES;;' 'SELECT 1 AS a;;' 'CREATE TABLE sc(a int);' 'ALTER TABLE sc ADD COLUMN b int;' 'ALTER TABLE sc RENAME sc2;' 'CREATE TABLE sc3 LIKE sc2;;' 'CREATE TABLE sc4 LIKE sc2 WITH DATA;' 'SHOW CREATE TABLE sc4;' 'FREEZE sc4;' 'UNFREEZE sc4;' 'BACKUP TABLE sc4 TO /tmp;' 'KILL 999999;' 'DROP TABLE sc2;;' 'CREATE CLUSTER sc;' 'DELETE CLUSTER sc;' 'SHOW SOURCES;' 'SHOW TABLES;;;x'; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"error":"[^"]*"')"; done
+––– output –––
+SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; "error":""
+SET GLOBAL TRANSACTION READ ONLY;  "error":""
+FLUSH LOGS;; "error":""
+SHOW CHAT MODELS; "error":""
+SHOW SCHEMAS;; "error":""
+SHOW TABLES;; "error":""
+SELECT 1 AS a;; "error":""
+CREATE TABLE sc(a int); "error":""
+ALTER TABLE sc ADD COLUMN b int; "error":""
+ALTER TABLE sc RENAME sc2; "error":""
+CREATE TABLE sc3 LIKE sc2;; "error":""
+CREATE TABLE sc4 LIKE sc2 WITH DATA; "error":""
+SHOW CREATE TABLE sc4; "error":""
+FREEZE sc4; "error":""
+UNFREEZE sc4; "error":""
+BACKUP TABLE sc4 TO /tmp; "error":""
+KILL 999999; "error":"Unknown connection id: 999999"
+DROP TABLE sc2;; "error":""
+CREATE CLUSTER sc; "error":""
+DELETE CLUSTER sc; "error":""
+SHOW SOURCES; "error":""
+SHOW TABLES;;;x "error":"P01: syntax error, unexpected identifier, expecting $end near 'x'"
+––– input –––
+mysql --no-defaults -h0 -P9306 -e "SELECT UPPER(schema_name), schema_name, COUNT(*) FROM information_schema.schemata; SELECT LENGTH(schema_name)+1 FROM information_schema.schemata ORDER BY schema_name ASC"
+––– output –––
+upper(schema_name)	SCHEMA_NAME	COUNT(*)
+INFORMATION_SCHEMA	information_schema	2
+length(schema_name)+1
+19
+10
+––– comment –––
+statements which are ignored in a batch are not announced to the client, which would wait for their results for ever
+––– comment –––
+––– input –––
+for q in 'SELECT COUNT(*) FROM sc3; SHOW TABLES;' 'SELECT COUNT(*) FROM sc3; SET NAMES utf8' 'SET NAMES utf8; SELECT COUNT(*) FROM sc3' 'SELECT COUNT(*) FROM sc3; SHOW VARIABLES; SELECT COUNT(*) FROM sc4' 'SHOW TABLES; SHOW DATABASES' 'SELECT COUNT(*) FROM sc3; SHOW META; SHOW TABLES'; do echo "$q"; printf 'DELIMITER //\n%s//\n' "$q" > /tmp/multi.sql; timeout 30 mysql --no-defaults -h0 -P9306 -N -B < /tmp/multi.sql 2>&1 | grep -v ^time; done
+––– output –––
+SELECT COUNT(*) FROM sc3; SHOW TABLES;
+0
+SELECT COUNT(*) FROM sc3; SET NAMES utf8
+0
+SET NAMES utf8; SELECT COUNT(*) FROM sc3
+0
+SELECT COUNT(*) FROM sc3; SHOW VARIABLES; SELECT COUNT(*) FROM sc4
+0
+0
+SHOW TABLES; SHOW DATABASES
+SELECT COUNT(*) FROM sc3; SHOW META; SHOW TABLES
+0
+total	0
+total_found	0
+total_relation	eq
+––– comment –––
+the pattern of REGEX has dots, the column has the name of the table in front
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT table_name FROM information_schema.tables WHERE REGEX(table_name,'^sc3.*') ORDER BY table_name ASC; SELECT table_name FROM information_schema.tables WHERE REGEX(tables.table_name,'^sc[34].*') ORDER BY table_name ASC; SELECT table_name FROM information_schema.tables WHERE tables.table_name LIKE 'sc3%'"
+––– output –––
+sc3
+sc3
+sc4
+sc3

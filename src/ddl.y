@@ -115,6 +115,12 @@
 
 request:
 	statement							{ pParser->PushQuery(); }
+	| statement semicolons				{ pParser->PushQuery(); }		// HTTP requests keep them
+	;
+
+semicolons:
+	';'
+	| semicolons ';'
 	;
 
 statement:

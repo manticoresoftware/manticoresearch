@@ -233,9 +233,14 @@ static CSphFilterSettings * AddMvaRange ( SqlParser_c * pParser, const SqlNode_t
 
 request:
 	statement					{ pParser->PushQuery(); }
-	| statement ';'				{ pParser->PushQuery(); }
+	| statement semicolons		{ pParser->PushQuery(); }
 	| multi_stmt_list
-	| multi_stmt_list ';'				{ pParser->EndStatementText ( $2 ); }
+	| multi_stmt_list semicolons		{ pParser->EndStatementText ( $2 ); }
+	;
+
+semicolons:
+	';'
+	| semicolons ';'
 	;
 
 multi_stmt_list:

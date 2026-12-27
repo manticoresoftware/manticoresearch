@@ -1439,11 +1439,7 @@ static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN
 	{
 		JsonObj_c tQueryItem = tJson.GetItem("query");
 		if ( !tQueryItem )
-		{
-			if ( sError.IsEmpty() )
-				sError = R"("knn" requires "query_vector", "query" or "doc_id")";
 			return false;
-		}
 
 		if ( tQueryItem.IsArray() )
 		{

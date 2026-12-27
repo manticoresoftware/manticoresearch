@@ -183,6 +183,18 @@ static StrVec_t GetEsTables ( const CSphString & sPattern )
 	return dRes;
 }
 
+// a sharded table has its documents in other tables, and some of them on other nodes
+static bool CountShardedDocs ( const CSphString & sTable, int64_t & iDocs )
+{
+	CSphString sReply, sError;
+	if ( !RunEsSearch ( EsJson_t ( { { "table", sTable.cstr() }, { "limit", 1 }, { "_source", EsJson_t::array ( { sphGetDocidName() } ) }, { "options", { { "cutoff", 0 } } } } ).dump(), sReply, sError ) )
+		return false;
+
+	const EsJson_t tReply = EsJson_t::parse ( sReply.cstr(), nullptr, false );
+	iDocs = tReply["hits"]["total"].get<int64_t>();
+	return true;
+}
+
 EsReply_t CatEsIndices ( const CSphString & sPattern )
 {
 	EsJson_t dRes = EsJson_t::array();
@@ -190,6 +202,7 @@ EsReply_t CatEsIndices ( const CSphString & sPattern )
 	{
 		int64_t iDocs = 0;
 		int64_t iDeleted = 0;
+		bool bReadable = true;
 		if ( auto pServed = GetServed ( sTable ) )
 		{
 			RIdx_c pIndex ( pServed );
@@ -197,9 +210,10 @@ EsReply_t CatEsIndices ( const CSphString & sPattern )
 			pIndex->GetStatus ( &tStatus );
 			iDocs = pIndex->GetStats().m_iTotalDocuments;
 			iDeleted = tStatus.m_iDead;
-		}
+		} else if ( AsShard ( GetDistr ( sTable ).Ptr() ) )
+			bReadable = CountShardedDocs ( sTable, iDocs );
 
-		dRes.push_back ( { { "docs.count", std::to_string ( iDocs ) }, { "docs.deleted", std::to_string ( iDeleted ) }, { "health", "green" },
+		dRes.push_back ( { { "docs.count", std::to_string ( iDocs ) }, { "docs.deleted", std::to_string ( iDeleted ) }, { "health", bReadable ? "green" : "red" },
 			{ "index", sTable.cstr() }, { "pri", "1" }, { "rep", "1" }, { "status", "open" } } );
 	}
 

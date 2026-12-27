@@ -2747,6 +2747,7 @@ struct BulkDoc_t
 	DocID_t m_tDocid { 0 };
 	CSphString m_sDocid;
 	BulkDocid_e m_eDocid { BulkDocid_e::NONE };
+	CSphString m_sKibanaId;	///< "_id" of a saved object, which is never a number
 	Str_t m_tDocLine;
 };
 
@@ -3679,8 +3680,11 @@ static bool ParseMetaLine ( const char * sLine, const CSphString & sPathIndex, B
 		if ( tId.IsNum() )
 			SetEsBulkNumericDocid ( tDoc, tId.IntVal() );
 		else if ( tId.IsStr() )
+		{
 			SetEsBulkDocidFromString ( tDoc, tId.SzVal() );
-		else if ( tId.IsNull() )
+			if ( tDoc.m_sIndex.Begins ( ".kibana" ) )
+				tDoc.m_sKibanaId = tId.StrVal();
+		} else if ( tId.IsNull() )
 			SetEsBulkNumericDocid ( tDoc, 0 );
 		else
 		{
@@ -4065,7 +4069,7 @@ bool HttpHandlerEsBulk_c::Process()
 	}
 
 	// saved objects of Kibana are imported one by one, the other documents are written below
-	CSphVector<Str_t> dKibana;
+	CSphVector<EsImport_t> dKibana;
 	int iDocs = 0;
 	for ( const BulkDoc_t & tDoc : dDocs )
 		if ( IsKibanaImport ( tDoc ) )
@@ -4076,7 +4080,7 @@ bool HttpHandlerEsBulk_c::Process()
 				ReportLogError ( JsonNestingError().cstr(), HttpErrorType_e::Parse, EHTTP_STATUS::_400, false );
 				return false;
 			}
-			dKibana.Add ( tDoc.m_tDocLine );
+			dKibana.Add ( { tDoc.m_tDocLine, tDoc.m_sKibanaId } );
 		} else
 			dDocs[iDocs++] = tDoc;
 	dDocs.Resize ( iDocs );

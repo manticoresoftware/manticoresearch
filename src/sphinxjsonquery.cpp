@@ -5891,6 +5891,13 @@ static bool AddSubAggregate ( const JsonObj_c & tAggs, bool bRoot, int iDepth, i
 			if ( !ParseAggsNode ( tAggsItem, tJsonItem, bRoot, tItem, sError ) )
 				return false;
 
+			// an unknown type is read as "terms", whose buckets are no answer to a metric
+			if ( tItem.m_eAggrFunc==Aggr_e::NONE && !StrEq ( tAggsItem.Name(), "terms" ) && ( iDepth>1 || tJsonItem.HasItem ( "aggs" ) ) )
+			{
+				sError.SetSprintf ( R"(aggregation '%s' of type "%s" is not supported in nested "aggs")", tItem.m_sBucketName.cstr(), tAggsItem.Name() );
+				return false;
+			}
+
 			if ( tAggsItem.HasItem ( "order" ) )
 			{
 				if ( !ParseAggsNodeSort ( tAggsItem.GetItem("order"), true, tItem, sError ) )

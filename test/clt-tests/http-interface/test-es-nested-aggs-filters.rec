@@ -151,3 +151,15 @@ curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_
 curl -s -m 10 -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"hybrid":{"query":"apple"},"aggs":{"2":{"filters":{"filters":{"cheap":{"range":{"price":{"lt":30}}}}}}}}' | grep -o '"hits".*\|"error".*'
 ––– output –––
 "error":{"type":"parse_exception","reason":"\"filter\" and \"filters\" aggregations are not supported with \"knn\" and \"hybrid\""},"status":400}
+––– comment –––
+a metric which is not supported is refused and not answered with buckets
+––– comment –––
+––– input –––
+agg() { curl -s -X POST -H 'content-type: application/json' localhost:9308/sales/_search -d '{"size":0,"aggs":{"b":'"$1"'}}' | grep -oE '"aggregations".*|"error".*'; }
+for t in cardinality value_count stats; do agg '{"terms":{"field":"brand"},"aggs":{"m":{"'$t'":{"field":"price"}}}}'; done; agg '{"cardinality":{"field":"brand"},"aggs":{"m":{"sum":{"field":"price"}}}}'; agg '{"terms":{"field":"brand","size":10},"aggs":{"m":{"terms":{"field":"color","size":10}}}}'
+––– output –––
+"error":{"type":"parse_exception","reason":"aggregation 'm' of type \"cardinality\" is not supported in nested \"aggs\""},"status":400}
+"error":{"type":"parse_exception","reason":"aggregation 'm' of type \"value_count\" is not supported in nested \"aggs\""},"status":400}
+"error":{"type":"parse_exception","reason":"aggregation 'm' of type \"stats\" is not supported in nested \"aggs\""},"status":400}
+"error":{"type":"parse_exception","reason":"aggregation 'b' of type \"cardinality\" is not supported in nested \"aggs\""},"status":400}
+"aggregations":{"b":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"m":{"buckets":[{"key":"red","key_as_string":"red","doc_count":2},{"key":"blue","key_as_string":"blue","doc_count":1}]}},{"key":"b","key_as_string":"b","doc_count":1,"m":{"buckets":[{"key":"red","key_as_string":"red","doc_count":1}]}}]}},"status": 200}

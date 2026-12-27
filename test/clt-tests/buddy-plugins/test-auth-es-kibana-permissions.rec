@@ -29,7 +29,7 @@ curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: a
 ––– input –––
 curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"fields":"*"}' 'http://localhost:9308/kbn_private/_field_caps'
 ––– output –––
-{"fields":{"_feature":{"_feature":{"aggregatable":false,"searchable":false,"type":"_feature"}},"_field_names":{"_field_names":{"aggregatable":false,"searchable":true,"type":"_field_names"}},"_id":{"_id":{"aggregatable":true,"searchable":true,"type":"_id"}},"_ignored":{"_ignored":{"aggregatable":false,"searchable":false,"type":"_ignored"}},"_index":{"_index":{"aggregatable":true,"searchable":true,"type":"_index"}},"_seq_no":{"_seq_no":{"aggregatable":false,"searchable":false,"type":"_seq_no"}},"_source":{"_source":{"aggregatable":false,"searchable":false,"type":"_source"}},"_type":{"_type":{"aggregatable":true,"searchable":true,"type":"_type"}},"_version":{"_version":{"aggregatable":false,"searchable":false,"type":"_version"}}},"indices":[]} 200
+{"error":"Permission denied for user 'esread'"} 403
 ––– input –––
 curl -s -w ' %{http_code}\n' -u esread:readerpass123 -X POST -H 'content-type: application/json' -d '{"fields":["tag"]}' 'http://localhost:9308/_field_caps'
 ––– output –––

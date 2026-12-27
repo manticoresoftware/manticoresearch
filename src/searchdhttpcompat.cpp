@@ -2457,11 +2457,6 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 		if ( bDelete )
 			return false;
 
-		// a template with mappings creates a table
-		const nljson tBody = nljson::parse ( GetBody().first, nullptr, false );
-		if ( tBody.contains ( "mappings" ) )
-			return false;
-
 		return CheckIndexPerms ( AuthAction_e::SCHEMA, sFirst ) ? Reply ( PutEsTemplate ( sLast, GetBody() ) ) : Refused();
 	}
 
@@ -2477,7 +2472,12 @@ bool HttpCompatHandler_c::ProcessEsRequest ( bool & bOk )
 	}
 
 	if ( ( bRead || bPost ) && iParts<=2 && sLast=="_field_caps" )
-		return Reply ( GetEsFieldCaps ( iParts==2 ? sFirst : CSphString ( "*" ), GetBody() ) );
+	{
+		// a pattern finds only what the user may read, but a table asked for by its name is refused
+		const CSphString sPattern = iParts==2 ? sFirst : CSphString ( "*" );
+		const bool bAllowed = HasWildcard ( sPattern.cstr() ) || CheckIndexPerms ( AuthAction_e::READ, sPattern );
+		return bAllowed ? Reply ( GetEsFieldCaps ( sPattern, GetBody() ) ) : Refused();
+	}
 
 	if ( bRead && iParts==3 && sFirst=="_resolve" && dUrl[1]=="index" )
 		return Reply ( ResolveEsIndex ( sLast ) );

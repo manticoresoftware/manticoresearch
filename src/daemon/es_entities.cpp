@@ -688,13 +688,29 @@ static bool RelinkEsPattern ( EsJson_t & tObject, CSphString & sError )
 	return true;
 }
 
-static bool ImportEsObject ( EsJson_t tObject, bool & bImported, CSphString & sError )
+static bool ImportEsObject ( EsJson_t tObject, const CSphString & sActionId, bool & bImported, CSphString & sError )
 {
 	bImported = false;
 	const std::string sType = tObject.is_object() ? EsString ( tObject, "type" ) : "";
 	const bool bPattern = sType=="index-pattern";
-	if ( !( bPattern || sType=="visualization" || sType=="dashboard" ) || !*EsString ( tObject, "id" ) )
+	if ( !( bPattern || sType=="visualization" || sType=="dashboard" ) )
 		return true;
+
+	std::string sImportedId = EsString ( tObject, "id" );
+	const bool bExported = !sImportedId.empty();
+	if ( !bExported )
+	{
+		// Kibana names its own objects only in the action, with the type in front of the id
+		const std::string sPrefix = sType + ":";
+		sImportedId = sActionId.scstr();
+		if ( !sImportedId.compare ( 0, sPrefix.size(), sPrefix ) )
+			sImportedId.erase ( 0, sPrefix.size() );
+	}
+	if ( sImportedId.empty() )
+	{
+		sError.SetSprintf ( "%s without an id", sType.c_str() );
+		return false;
+	}
 
 	if ( tObject.contains ( "attributes" ) )
 	{
@@ -702,7 +718,6 @@ static bool ImportEsObject ( EsJson_t tObject, bool & bImported, CSphString & sE
 		tObject.erase ( "attributes" );
 	}
 
-	const std::string sImportedId = EsString ( tObject, "id" );
 	if ( bPattern )
 	{
 		std::string sStored;
@@ -719,28 +734,28 @@ static bool ImportEsObject ( EsJson_t tObject, bool & bImported, CSphString & sE
 	if ( !FindEsEntity ( KIBANA_ALIAS, sId, tEntity, sError ) )
 		return false;
 
-	// imported patterns are kept apart from the ones Kibana has made itself
-	if ( bPattern )
+	// patterns of an export file are kept apart from the ones Kibana has made itself
+	if ( bPattern && bExported )
 		tEntity.m_sType = "import";
 
 	bImported = true;
 	return StoreEsEntity ( tEntity, tObject, false, sError );
 }
 
-bool ImportEsObjects ( const VecTraits_T<Str_t> & dSources, int & iImported, CSphString & sError )
+bool ImportEsObjects ( const VecTraits_T<EsImport_t> & dImports, int & iImported, CSphString & sError )
 {
 	iImported = 0;
-	for ( const Str_t & tSource : dSources )
+	for ( const EsImport_t & tImport : dImports )
 	{
 		EsJson_t tObject;
-		if ( !ParseEsObject ( tSource, tObject ) )
+		if ( !ParseEsObject ( tImport.m_tSource, tObject ) )
 		{
 			sError = "Cannot parse request";
 			return false;
 		}
 
 		bool bImported = false;
-		if ( !ImportEsObject ( std::move ( tObject ), bImported, sError ) )
+		if ( !ImportEsObject ( std::move ( tObject ), tImport.m_sActionId, bImported, sError ) )
 			return false;
 		iImported += bImported;
 	}
@@ -910,10 +925,15 @@ EsReply_t PutEsTemplate ( const CSphString & sName, Str_t sBody )
 	if ( !SelectEsRows ( ES_TEMPLATE_TABLE, EsEquals ( "name", sName.cstr() ), dRows, sError ) )
 		return EsBadRequest ( sError );
 
+	const bool bMappings = tRequest.contains ( "mappings" );
 	const DocID_t tDocid = dRows.empty() ? EsDocid ( sName, sName ) : dRows[0]["_id"].get<DocID_t>();
 	const EsJson_t tDoc = { { "name", sName.cstr() }, { "patterns", sPatterns }, { "content", tRequest.dump() } };
 	if ( !StoreEsRow ( ES_TEMPLATE_TABLE, tDocid, tDoc, true, sError ) )
 		return EsBadRequest ( sError );
+
+	// clients know a template with mappings by the reply of a created index
+	if ( bMappings )
+		return EsOk ( { { "acknowledged", true }, { "index", "_template" }, { "shards_acknowledged", true } } );
 
 	return EsOk ( { { "acknowledged", "true" }, { "index", sName.cstr() }, { "shards_acknowledged", "true" } } );
 }

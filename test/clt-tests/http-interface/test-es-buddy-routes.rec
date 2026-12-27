@@ -162,3 +162,22 @@ mysql -h0 -P9306 -e "CREATE TABLE part (title text, n int); INSERT INTO part (id
 ––– output –––
 200
 1	one	2
+––– comment –––
+templates with mappings are stored like the others and make no table
+––– comment –––
+––– input –––
+for n in filebeat logstash filebeat; do curl -s -w ' %{http_code}\n' -H 'content-type: application/json' -X PUT -d '{"index_patterns":["'$n'-*"],"mappings":{"properties":{"msg":{"type":"keyword"}}}}' "localhost:9308/_template/$n"; done; curl -s -w ' %{http_code}\n' -H 'content-type: application/json' 'localhost:9308/_cat/templates/*s*' | grep -o '"name":"[a-z]*"'; curl -s -w ' %{http_code}\n' -H 'content-type: application/json' -X PUT -d '{"mappings":{}}' localhost:9308/_index_template/nopattern; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW TABLES LIKE '_template'"
+––– output –––
+{"acknowledged":true,"index":"_template","shards_acknowledged":true} 200
+{"acknowledged":true,"index":"_template","shards_acknowledged":true} 200
+{"acknowledged":true,"index":"_template","shards_acknowledged":true} 200
+"name":"logstash"
+{"error":"Cannot parse request"} 400
+––– comment –––
+A sharded table is counted over all of its shards
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE parted(v int) shards='3' rf='1'; INSERT INTO parted VALUES (1,1),(2,2),(3,3),(4,4),(5,5)"; curl -s -w ' %{http_code}\n' 'localhost:9308/_cat/indices/parted'; mysql -h0 -P9306 -e "DELETE FROM parted WHERE id>0"; curl -s -w ' %{http_code}\n' 'localhost:9308/_cat/indices/parted'; mysql -h0 -P9306 -e "DROP TABLE parted"; curl -s -w ' %{http_code}\n' 'localhost:9308/_cat/indices/parted'
+––– output –––
+[{"docs.count":"5","docs.deleted":"0","health":"green","index":"parted","pri":"1","rep":"1","status":"open"}] 200
+[{"docs.count":"0","docs.deleted":"0","health":"green","index":"parted","pri":"1","rep":"1","status":"open"}] 200
+[] 200

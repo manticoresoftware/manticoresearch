@@ -46,8 +46,15 @@ EsReply_t SearchEsEntities ( Str_t sBody );
 bool ParseEsMgetIndexes ( Str_t sBody, StrVec_t & dIndexes, CSphString & sError );
 EsReply_t MgetEsEntities ( Str_t sBody );
 
-/// stores the saved objects of the source lines of /_bulk actions; lines with other objects are skipped
-bool ImportEsObjects ( const VecTraits_T<Str_t> & dSources, int & iImported, CSphString & sError );
+/// an action of /_bulk with a saved object
+struct EsImport_t
+{
+	Str_t		m_tSource;
+	CSphString	m_sActionId;	///< names the object when its source has no "id"
+};
+
+/// stores the saved objects; objects of other types are skipped
+bool ImportEsObjects ( const VecTraits_T<EsImport_t> & dImports, int & iImported, CSphString & sError );
 
 EsReply_t PutEsTemplate ( const CSphString & sName, Str_t sBody );
 EsReply_t CatEsTemplates ( const CSphString & sPattern );

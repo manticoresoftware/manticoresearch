@@ -182,3 +182,42 @@ curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_cat/plugins'
 curl -s -w ' %{http_code}\n' -X GET 'localhost:9308/_plugins/_ism/policies'
 ––– output –––
 [] 200
+––– comment –––
+Kibana gives its own objects their id only in the action
+––– comment –––
+––– input –––
+bulk() { printf '%s\n' "$@" | curl -s -w ' %{http_code}\n' -H 'content-type: application/x-ndjson' --data-binary @- localhost:9308/_bulk | grep -oE '"errors":[a-z]+|"status":201|"reason":"[^"]*"| [0-9]+$' | xargs; }; get() { curl -s "localhost:9308/.kibana/_doc/$1" | grep -oE '"_source":.*"_type"|"found":[a-z]+'; }
+bulk '{"create":{"_index":".kibana","_id":"dashboard:own"}}' '{"type":"dashboard","dashboard":{"title":"D"},"references":[]}'; get dashboard:own
+bulk '{"index":{"_index":".kibana","_id":"bare"}}' '{"type":"visualization","visualization":{"title":"V"}}'; get visualization:bare
+bulk '{"index":{"_index":".kibana","_id":"visualization:dashboard:x"}}' '{"type":"visualization","id":"","visualization":{"title":"W"}}'; get visualization:dashboard:x
+bulk '{"index":{"_index":".kibana","_id":"visualization:"}}' '{"type":"visualization","visualization":{"title":"N"}}'
+bulk '{"index":{"_index":".kibana"}}' '{"type":"visualization","visualization":{"title":"N"}}'
+––– output –––
+errors:false status:201 200
+"_source":{"type":"dashboard","dashboard":{"title":"D"},"references":[]},"_type"
+"found":true
+errors:false status:201 200
+"_source":{"type":"visualization","visualization":{"title":"V"}},"_type"
+"found":true
+errors:false status:201 200
+"_source":{"type":"visualization","id":"","visualization":{"title":"W"}},"_type"
+"found":true
+reason:visualization without an id 400
+reason:visualization without an id 400
+––– comment –––
+an index pattern of Kibana itself stays in its list of patterns, one of an export file is kept apart
+––– comment –––
+––– input –––
+bulk() { printf '%s\n' "$@" | curl -s -H 'content-type: application/x-ndjson' --data-binary @- localhost:9308/_bulk | grep -oE '"errors":[a-z]+'; }; list() { curl -s -H 'content-type: application/json' localhost:9308/.kibana/_search -d '{"query":{"bool":{"filter":[{"term":{"type":"index-pattern"}}]}}}' | grep -oE '"_id":"[^"]*"|"title":"[^"]*"' | sort | xargs; }
+list
+bulk '{"create":{"_index":".kibana","_id":"index-pattern:own"}}' '{"type":"index-pattern","index-pattern":{"title":"own-*"},"references":[]}'; list
+bulk '{"index":{"_index":".kibana","_id":"index-pattern:p1"}}' '{"type":"index-pattern","index-pattern":{"title":"logs-*","timeFieldName":"t"},"references":[]}'; list
+bulk '{"index":{"_index":".kibana","_id":"x"}}' '{"type":"index-pattern","id":"exp","attributes":{"title":"exp-*"},"references":[]}'; list
+––– output –––
+_id:index-pattern:p1 title:logs-*
+"errors":false
+_id:index-pattern:own _id:index-pattern:p1 title:logs-* title:own-*
+"errors":false
+_id:index-pattern:own _id:index-pattern:p1 title:logs-* title:own-*
+"errors":false
+_id:index-pattern:own _id:index-pattern:p1 title:logs-* title:own-*

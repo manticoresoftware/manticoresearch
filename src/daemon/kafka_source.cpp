@@ -298,6 +298,15 @@ static void StopSource ( const CSphString & sName ) REQUIRES ( g_tKafkaLock )
 		}
 }
 
+// the consumers of the source must be stopped, as the check needs the buffer table
+static bool CanRunView ( const KafkaViewRecord_t & tView, const KafkaSource_t & tSource, CSphString & sError )
+{
+	CSphVector<KafkaViewRecord_t> dViews;
+	dViews.Add ( tView );
+	KafkaConsumerSettings_t tSettings;
+	return BuildConsumerSettings ( tView.m_sSource, tSource, dViews, tSettings, sError ) && KafkaConsumer_c ( std::move ( tSettings ) ).CanRunViews ( sError );
+}
+
 // consumers commit offsets for all views of their source, so one view which can't run keeps all of them stopped
 static bool CanRunViews ( const CSphString & sSource, const CSphVector<KafkaViewRecord_t> & dViews )
 {
@@ -686,8 +695,12 @@ static bool CreateView ( const CSphString & sName, const SqlStmt_t & tStmt, cons
 	}
 
 	CSphVector<KafkaSource_t> dSources;
-	if ( !ReadSource ( tView.m_sSource, dSources, sError ) || !CreateLocalTable ( tStmt.m_sIndex, ViewTableSettings(), sError ) )
+	if ( !ReadSource ( tView.m_sSource, dSources, sError ) )
 		return false;
+
+	StopSource ( tView.m_sSource );
+	if ( !CanRunView ( tView, dSources[0], sError ) || !CreateLocalTable ( tStmt.m_sIndex, ViewTableSettings(), sError ) )
+		return ResumeSource ( tView.m_sSource, false, sError );
 
 	if ( WriteViewRows ( tView, dSources.GetLength(), sError ) && RestartSource ( tView.m_sSource, sError ) )
 		return true;
@@ -828,11 +841,14 @@ static CSphString FormatCreateSource ( const CSphString & sQuery )
 {
 	StringBuilder_c sResult;
 	const char * pCur = sQuery.scstr();
-	for ( ; *pCur && *pCur!=')'; ++pCur )
+	while ( *pCur && *pCur!=')' )
 	{
-		if ( *pCur=='(' )
+		// the output given back as a statement has the line already
+		if ( *pCur=='(' && pCur>sQuery.cstr() && pCur[-1]!='\n' )
 			sResult << "\n";
-		sResult.AppendRawChunk ( { pCur, 1 } );
+		const char * pNext = *pCur=='\'' || *pCur=='"' ? SkipQuotedString ( pCur ) : pCur+1;
+		sResult.AppendRawChunk ( { pCur, int ( pNext-pCur ) } );
+		pCur = pNext;
 	}
 	if ( *pCur )
 	{
@@ -841,12 +857,8 @@ static CSphString FormatCreateSource ( const CSphString & sQuery )
 	}
 
 	const char * pOpen;
-	while ( ( pOpen = strchr ( pCur, '\'' ) )!=nullptr )
+	while ( ( pOpen = strpbrk ( pCur, "'\"" ) )!=nullptr )
 	{
-		const char * pClose = strchr ( pOpen+1, '\'' );
-		if ( !pClose )
-			break;
-
 		const char * pKeyEnd = pOpen;
 		while ( pKeyEnd>pCur && ( sphIsSpace ( pKeyEnd[-1] ) || pKeyEnd[-1]=='=' ) )
 			--pKeyEnd;
@@ -860,9 +872,9 @@ static CSphString FormatCreateSource ( const CSphString & sQuery )
 		sResult.AppendRawChunk ( { pCur, int ( pBefore-pCur ) } );
 		sResult.AppendRawChunk ( { pKey, int ( pKeyEnd-pKey ) } );
 		sResult << "=";
-		sResult.AppendRawChunk ( { pOpen, int ( pClose-pOpen+1 ) } );
+		pCur = SkipQuotedString ( pOpen );
+		sResult.AppendRawChunk ( { pOpen, int ( pCur-pOpen ) } );
 		sResult << "\n";
-		pCur = pClose+1;
 	}
 	sResult << pCur;
 	return sResult.cstr();

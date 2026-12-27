@@ -116,7 +116,7 @@ public:
 	void	JoinClusterAt ( const SqlNode_t & tAt );
 
 	void	SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const SqlNode_t & tName );
-	bool	AddSourceColumn ( const SqlNode_t & tName, const SqlNode_t & tKey, const SqlNode_t & tCol );
+	void	AddSourceKey ( const SqlNode_t & tName, const SqlNode_t & tKey );
 	void	AddSourceNumber ( const SqlNode_t & tName, const SqlNode_t & tValue );
 
 	void	AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & tNode );
@@ -893,15 +893,11 @@ void DdlParser_c::SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const S
 }
 
 
-bool DdlParser_c::AddSourceColumn ( const SqlNode_t & tName, const SqlNode_t & tKey, const SqlNode_t & tCol )
+void DdlParser_c::AddSourceKey ( const SqlNode_t & tName, const SqlNode_t & tKey )
 {
 	assert(m_pStmt);
-	if ( !AddCreateTableCol ( tName, tCol ) )
-		return false;
-
 	ToString ( m_pStmt->m_dCallOptNames.Add(), tName ).ToLower();
 	m_pStmt->m_dCallStrings.Add ( ToStringUnescape ( tKey ).ToLower() );
-	return true;
 }
 
 

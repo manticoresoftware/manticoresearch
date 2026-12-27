@@ -175,10 +175,12 @@ static CSphString InsertValueText ( const SqlInsert_t & tValue )
 		StringBuilder_c sList ( ",", "[", "]" );
 		if ( tValue.m_pVals )
 			for ( const AttrValue_t & tElement : *tValue.m_pVals )
+			{
 				if ( tElement.m_bFloat )
 					sList.Sprintf ( "%.9g", tElement.m_fValue );
 				else
 					sList.Sprintf ( "%l", tElement.m_iValue );
+			}
 		sList.FinishBlocks();
 		sText = sList.cstr();
 		break;

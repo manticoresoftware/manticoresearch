@@ -502,8 +502,9 @@ bool AskLlm ( const LlmModel_t & tModel, const LlmRequest_t & tRequest, LlmReply
 
 	const CSphString sBody = tForm.m_fnMakeBody ( tTarget.m_sName, tRequest, pProvider->m_fnSampling ( tTarget.m_sName ) );
 	long iStatus = 0;
-	auto [bSent, sReply] = PostWithRetries ( tTarget.m_sUrl, sBody, dHeaders, tModel.m_iTimeoutS ? tModel.m_iTimeoutS : LLM_DEFAULT_TIMEOUT_S, iStatus );
-	if ( !bSent )
+	const auto tPosted = PostWithRetries ( tTarget.m_sUrl, sBody, dHeaders, tModel.m_iTimeoutS ? tModel.m_iTimeoutS : LLM_DEFAULT_TIMEOUT_S, iStatus );
+	const CSphString & sReply = tPosted.second;
+	if ( !tPosted.first )
 	{
 		sError = HideKey ( sReply, sKey );
 		return false;

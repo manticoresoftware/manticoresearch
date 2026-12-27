@@ -900,11 +900,21 @@ source_column:
 	create_table_item
 	| columnident source_string alter_col_type
 		{
-			if ( !pParser->AddSourceColumn ( $1, $2, $3 ) )
+			if ( !pParser->AddCreateTableCol ( $1, $3 ) )
 			{
 				yyerror ( pParser, pParser->GetLastError() );
 				YYERROR;
 			}
+			pParser->AddSourceKey ( $1, $2 );
+		}
+	| columnident source_string TOK_TABLEIDENT
+		{
+			if ( !pParser->AddCreateTableUuidId ( $1, $3 ) )
+			{
+				yyerror ( pParser, pParser->GetLastError() );
+				YYERROR;
+			}
+			pParser->AddSourceKey ( $1, $2 );
 		}
 	;
 

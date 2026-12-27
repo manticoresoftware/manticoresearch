@@ -83,6 +83,7 @@ public:
 
 	void				RequestStop() { m_bStop = true; }
 
+	bool				CanRunViews ( CSphString & sError ) const;	// call it before Start(), as it fills the buffer table
 	bool				Start ( CSphString & sError );
 	const CSphString &	GetSource() const { return m_tSettings.m_sSource; }
 

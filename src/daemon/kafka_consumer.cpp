@@ -713,6 +713,31 @@ bool KafkaConsumer_c::LoadBuffer ( VecTraits_T<KafkaRecord_t> dRecords, CSphStri
 	}, sError, &m_bStop );
 }
 
+// over an empty table a wrong name in WHERE or MATCH is not found, so the views read a row of default values
+bool KafkaConsumer_c::CanRunViews ( CSphString & sError ) const
+{
+	JsonObj_c tMessage;
+	for ( const KafkaColumn_t & tColumn : m_tSettings.m_dColumns )
+		if ( tColumn.m_sName==sphGetDocidName() && tColumn.m_eType==SPH_ATTR_STRING )
+			tMessage.AddStr ( tColumn.m_sKey.cstr(), "00000000-0000-4000-8000-000000000000" ); // an uuid has no default value
+
+	CSphVector<KafkaRecord_t> dRecords;
+	dRecords.Add().m_sPayload = tMessage.AsString();
+	CSphString sBufferError;
+	// a table which takes no rows now is not a fault of the views
+	if ( !LoadBuffer ( dRecords, sBufferError ) )
+		return true;
+
+	const bool bCanRun = m_tSettings.m_dViews.all_of ( [&sError] ( const KafkaView_t & tView )
+	{
+		SqlStmt_t tRows = EmptyReplace ( tView.m_sDestination );
+		return ReadViewRows ( tView, tRows, sError );
+	} );
+	if ( !TruncateTable ( m_tSettings.m_sBuffer, sBufferError ) )
+		sphWarning ( "kafka source '%s': %s", GetSource().cstr(), sBufferError.cstr() );
+	return bCanRun;
+}
+
 static bool IsGrouping ( const CSphQuery & tQuery )
 {
 	return !tQuery.m_sGroupBy.IsEmpty() || HasImplicitGrouping ( tQuery );

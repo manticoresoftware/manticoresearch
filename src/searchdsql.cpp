@@ -3673,7 +3673,9 @@ static ParseResult_e ParseNext ( Str_t sQuery, CSphVector<SqlStmt_t>& dStmt, CSp
 		eRes = pParser ( sQuery, dStmt, sNewError );
 		if ( eRes != ParseResult_e::PARSE_OK )
 			sphLogDebugv ( "%s", sNewError.cstr() );
-		if ( eRes == ParseResult_e::PARSE_ERROR && !bKeepError )
+		// a grammar which knows the statement but refuses a part of it says more than the syntax errors of the others
+		const bool bKnownStatement = eRes==ParseResult_e::PARSE_ERROR && !strstr ( sNewError.scstr(), ": syntax error" );
+		if ( bKnownStatement || ( eRes == ParseResult_e::PARSE_ERROR && !bKeepError ) )
 		{
 			sError = sNewError;
 			bKeepError = true;

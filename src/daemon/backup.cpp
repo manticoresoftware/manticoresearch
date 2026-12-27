@@ -440,7 +440,8 @@ bool Backup_c::CollectSettings ( CSphVector<BackupFile_t> & dFiles, CSphString &
 	if ( !GetSphinxqlStatePath().IsEmpty() )
 		fnAdd ( "state", GetSphinxqlStatePath() );
 
-	if ( !g_sLemmatizerBase.IsEmpty() )
+	// the default directory belongs to the packages with the languages: a restore refuses to replace their files
+	if ( !g_sLemmatizerBase.IsEmpty() && RealPath ( g_sLemmatizerBase )!=RealPath ( GET_FULL_SHARE_DIR() ) )
 		fnAdd ( "state", SphSprintf ( "%s/*.pak", g_sLemmatizerBase.cstr() ) );
 
 	return true;

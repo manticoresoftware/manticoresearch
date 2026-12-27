@@ -12,6 +12,13 @@ mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TO /tmp/sync OPTIONS compress=1"
 ––– output –––
 1
 ––– comment –––
+the language packs which the packages install stay out of it: a restore refuses to replace them
+––– input –––
+ls /usr/share/manticore/ | grep -c 'en.pak'; grep -c 'en.pak' /tmp/sync/*/manifest.json
+––– output –––
+1
+0
+––– comment –––
 writes after an async backup has answered succeed and stay out of it
 ––– input –––
 mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE t TO /tmp/writes OPTION async=1" 2>&1 | grep -c '^/tmp/writes/backup-[0-9]*$'
@@ -122,11 +129,11 @@ searchd --stopwait > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-mkdir /tmp/aside; mv /etc/manticoresearch/manticore.conf /tmp/aside/; mv /usr/share/manticore/*.pak /tmp/aside/ 2>/dev/null; echo moved
+mkdir /tmp/aside; mv /etc/manticoresearch/manticore.conf /tmp/aside/; echo moved
 ––– output –––
 moved
 ––– input –––
-rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manticore/*.pak; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/sync --restore=$(ls /tmp/sync) 2>&1 | grep -c 'successfully restored'
+rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/sync --restore=$(ls /tmp/sync) 2>&1 | grep -c 'successfully restored'
 ––– output –––
 1
 ––– input –––
@@ -144,7 +151,7 @@ searchd --stopwait > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manticore/*.pak; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/writes --restore=$(ls /tmp/writes) 2>&1 | grep -c 'successfully restored'
+rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/writes --restore=$(ls /tmp/writes) 2>&1 | grep -c 'successfully restored'
 ––– output –––
 1
 ––– input –––
@@ -240,7 +247,7 @@ searchd --stopwait > /dev/null 2>&1; echo $?
 ––– output –––
 0
 ––– input –––
-rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf /usr/share/manticore/*.pak; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/sharded --restore=$(ls /tmp/sharded) 2>&1 | grep -c 'successfully restored'
+rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/sharded --restore=$(ls /tmp/sharded) 2>&1 | grep -c 'successfully restored'
 ––– output –––
 1
 ––– input –––
@@ -263,6 +270,12 @@ mkdir -p /tmp/manticore.bak; mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TAB
 ––– output –––
 p1
 p2
+––– comment –––
+the reply over HTTP names the type of its column
+––– input –––
+curl -s 'localhost:9308/sql?mode=raw' -d 'BACKUP TABLE p1 TO /tmp/manticore.bak' | grep '"columns"'
+––– output –––
+"columns":[{"Path":{"type":"string"}}],
 ––– input –––
 searchd --stopwait > /dev/null 2>&1; echo $?
 ––– output –––

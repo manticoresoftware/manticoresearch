@@ -1433,6 +1433,7 @@ static const char * GetMysqlTypeName ( MysqlColumnType_e eType )
 		case MYSQL_COL_FLOAT:		return "float";
 		case MYSQL_COL_DOUBLE:		return "double";
 		case MYSQL_COL_LONGLONG:	return "long long";
+		case MYSQL_TYPE_VAR_STRING:
 		case MYSQL_COL_STRING:		return "string";
 		default: return "unknown";
 	};

@@ -81,7 +81,7 @@ static AutoType_e DetectIntType ( bool bNegative, uint64_t uValue )
 	if ( bNegative )
 		return AutoType_e::BIGINT;
 
-	// bigint would turn a number above its range negative
+	// an SQL insert would store the largest bigint instead of a number above its range
 	if ( uValue>INT64_MAX )
 		return AutoType_e::FLOAT;
 
@@ -259,9 +259,9 @@ static AutoType_e DetectJsonType ( const JsonObj_c & tValue )
 	if ( tValue.IsBool() )
 		return AutoType_e::BOOL;
 
-	// above the range of bigint
+	// above the range of bigint. A JSON insert stores all bits of such a hash or id in a bigint, but in a float only a wrong number
 	if ( tValue.IsUint() )
-		return AutoType_e::FLOAT;
+		return AutoType_e::BIGINT;
 
 	if ( tValue.IsArray() )
 		return DetectJsonArrayType ( tValue );
@@ -300,6 +300,13 @@ void AutoSchema_c::AddValue ( const CSphString & sName, AutoType_e eType, String
 		sIncompatible.Sprintf ( "'%s': '%s %s',", sName.cstr(), AutoTypeName ( eType ), AutoTypeName ( eColumn ) );
 }
 
+// only float_vector_array takes these, and it needs settings. The insert would fail and leave the just created table empty
+static bool RefuseNestedVectors ( const CSphString & sName, CSphString & sError )
+{
+	sError.SetSprintf ( "column '%s': nested vectors need a table with a float_vector_array attribute", sName.cstr() );
+	return false;
+}
+
 bool AutoSchema_c::AddRows ( const SqlStmt_t & tStmt, CSphString & sError )
 {
 	const StrVec_t & dColumns = tStmt.m_dInsertSchema;
@@ -321,7 +328,13 @@ bool AutoSchema_c::AddRows ( const SqlStmt_t & tStmt, CSphString & sError )
 	{
 		StringBuilder_c sIncompatible ( "; ", "Incompatible types in " );
 		ARRAY_FOREACH ( i, dColumns )
-			AddValue ( dColumns[i], DetectSqlType ( tStmt.m_dInsertValues[iRow*dColumns.GetLength() + i] ), sIncompatible );
+		{
+			const SqlInsert_t & tValue = tStmt.m_dInsertValues[iRow*dColumns.GetLength() + i];
+			if ( !tValue.m_dGroupLens.IsEmpty() )
+				return RefuseNestedVectors ( dColumns[i], sError );
+
+			AddValue ( dColumns[i], DetectSqlType ( tValue ), sIncompatible );
+		}
 
 		if ( !sIncompatible.IsEmpty() )
 		{
@@ -351,6 +364,9 @@ bool AutoSchema_c::AddDocument ( const JsonObj_c & tDoc, CSphString & sError )
 			return false;
 		}
 		dNames.Add ( sName );
+		if ( tItem.IsArray() && tItem.Size() && tItem.begin().IsArray() )
+			return RefuseNestedVectors ( sName, sError );
+
 		AddValue ( sName, DetectJsonType ( tItem ), sIncompatible );
 	}
 

@@ -91,7 +91,7 @@ TEST ( autoschema, arrays_and_objects )
 TEST ( autoschema, integer_edges )
 {
 	ASSERT_STREQ ( DetectJson ( { R"({"neg":-1,"zero":0,"max":2147483647,"over":2147483648,"low":-2147483649,"huge":18446744073709551615})" } ).cstr(),
-		Expected ( { { "neg", SPH_ATTR_BIGINT }, { "zero", SPH_ATTR_INTEGER }, { "max", SPH_ATTR_INTEGER }, { "over", SPH_ATTR_BIGINT }, { "low", SPH_ATTR_BIGINT }, { "huge", SPH_ATTR_FLOAT } } ).cstr() );
+		Expected ( { { "neg", SPH_ATTR_BIGINT }, { "zero", SPH_ATTR_INTEGER }, { "max", SPH_ATTR_INTEGER }, { "over", SPH_ATTR_BIGINT }, { "low", SPH_ATTR_BIGINT }, { "huge", SPH_ATTR_BIGINT } } ).cstr() );
 
 	ASSERT_STREQ ( DetectJson ( { R"({"empty":[],"neg":[-1,2]})" } ).cstr(),
 		Expected ( { { "empty", SPH_ATTR_UINT32SET }, { "neg", SPH_ATTR_INT64SET } } ).cstr() );

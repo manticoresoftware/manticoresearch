@@ -723,7 +723,7 @@ _with_data:
 	;
 
 create_table_like:
-	TOK_CREATE TOK_TABLE _if_not_exists tablename TOK_LIKE tablename _with_data
+	TOK_CREATE TOK_TABLE _if_not_exists cluster_tablename TOK_LIKE tablename _with_data
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_CREATE_TABLE_LIKE;

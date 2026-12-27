@@ -10,6 +10,7 @@
 
 #include "searchdconfig.h"
 #include "daemon/frozen_table.h"
+#include "daemon/sharding_ddl.h"
 #include "sphinxjson.h"
 #include "searchdaemon.h"
 #include "searchdha.h"
@@ -2003,6 +2004,25 @@ bool AddExistingIndexConfigless ( const CSphString & sIndex, IndexType_e eType, 
 }
 
 
+// CREATE TABLE LIKE of older versions made a table which has the shards of its source and none of its own
+static bool HasOnlyShardsOfOthers ( const CSphString & sIndex, const DistributedIndex_t & tDistr )
+{
+	if ( !AsShard ( &tDistr ) )
+		return false;
+
+	auto fnOfOther = [&sIndex] ( const CSphString & sShard )
+	{
+		CSphString sTable;
+		int iShard = 0;
+		return ParseShardName ( sShard, sTable, iShard ) && sTable!=sIndex;
+	};
+	return tDistr.m_dLocal.all_of ( fnOfOther ) && tDistr.m_dAgents.all_of ( [&fnOfOther] ( const MultiAgentDescRefPtr_c & pAgent )
+	{
+		return pAgent->all_of ( [&fnOfOther] ( const AgentDesc_t & tDesc ) { return fnOfOther ( tDesc.m_sIndexes ); } );
+	} );
+}
+
+
 static bool DropDistrIndex ( const CSphString & sIndex, bool bForce, CSphString & sError )
 {
 	assert ( IsConfigless() );
@@ -2013,12 +2033,11 @@ static bool DropDistrIndex ( const CSphString & sIndex, bool bForce, CSphString 
 		return false;
 	}
 
-	if ( IsDistrTableHasSystem ( *pDistr, bForce ) )
+	if ( IsDistrTableHasSystem ( *pDistr, bForce ) && !HasOnlyShardsOfOthers ( sIndex, *pDistr ) )
 	{
 		sError.SetSprintf ( "can not drop table '%s' because it contains system table", sIndex.cstr() );
 		return false;
 	}
-
 
 	if ( !pDistr->m_sCluster.IsEmpty() )
 	{

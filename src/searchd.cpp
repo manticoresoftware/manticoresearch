@@ -7228,6 +7228,8 @@ static void HandleMysqlCreateTableLike ( RowBuffer_i & tOut, const SqlStmt_t & t
 
 	const CSphString & sLike = tStmt.m_tCreateTable.m_sLike;
 	CSphString sCreateTable;
+	cServedIndexRefPtr_c pServed;
+	cDistributedIndexRefPtr_t pDist;
 	const CSphSchema * pSourceSchema = nullptr;
 	switch ( IndexIsServed ( sLike ) )
 	{
@@ -7237,7 +7239,7 @@ static void HandleMysqlCreateTableLike ( RowBuffer_i & tOut, const SqlStmt_t & t
 		return;
 	case RunIdx_e::LOCAL:
 	{
-		auto pServed = GetServed ( sLike );
+		pServed = GetServed ( sLike );
 		assert ( pServed );
 		if ( !ServedDesc_t::IsMutable ( pServed ) )
 		{
@@ -7251,10 +7253,16 @@ static void HandleMysqlCreateTableLike ( RowBuffer_i & tOut, const SqlStmt_t & t
 	}
 	case RunIdx_e::DISTR:
 	{
-		auto pDist = GetDistr ( sLike );
-		sCreateTable = AsShard ( pDist.Ptr() )
-			? BuildCreateTableShard ( tStmt.m_sIndex, *AsShard ( pDist.Ptr() ), ExtFilesFormat_e::LIST, true )
-			: BuildCreateTableDistr ( tStmt.m_sIndex, *pDist );
+		pDist = GetDistr ( sLike );
+		const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
+		if ( pShard )
+		{
+			// a table made with shards= gets shards of its own, not those of the source. By the name of the source its files
+			// are found
+			sCreateTable = BuildCreateTableShard ( sLike, *pShard, ExtFilesFormat_e::FILE );
+			pSourceSchema = &pShard->m_tSchema;
+		} else
+			sCreateTable = BuildCreateTableDistr ( tStmt.m_sIndex, *pDist );
 	}
 	default: break;
 	};
@@ -7273,6 +7281,8 @@ static void HandleMysqlCreateTableLike ( RowBuffer_i & tOut, const SqlStmt_t & t
 	}
 
 	SqlStmt_t & tNewCreateTable = dCreateTableStmts[0];
+	tNewCreateTable.m_sIndex = tStmt.m_sIndex;
+	tNewCreateTable.m_sCluster = tStmt.m_sCluster;
 	tNewCreateTable.m_tCreateTable.m_bIfNotExists = tStmt.m_tCreateTable.m_bIfNotExists;
 	tNewCreateTable.m_tCreateTable.m_bNameQuoted = tStmt.m_tCreateTable.m_bNameQuoted;
 	if ( pSourceSchema )

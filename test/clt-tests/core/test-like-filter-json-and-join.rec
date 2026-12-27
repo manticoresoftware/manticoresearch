@@ -1,0 +1,93 @@
+––– comment –––
+LIKE on a JSON value: a row without the key is neither like a pattern nor unlike it, as for = and !=. LIKE with the name of the table in a JOIN.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+w() { for c in "$@"; do echo "$c: $(q "SELECT id FROM t WHERE $c ORDER BY id ASC" | xargs)"; done; }
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE t(s string, j json); INSERT INTO t VALUES (1,'abc','{\"k\":\"abc\"}'),(2,'b','{}'),(3,'c','{\"k\":5}'),(4,'','{\"k\":\"\"}'),(5,'x','{\"k\":[1],\"o\":{\"p\":\"abd\"}}')"
+––– output –––
+––– input –––
+. /tmp/lib.sh; w "j.k LIKE '%'" "j.k LIKE ''" "j.k LIKE 'a%'" "j.k NOT LIKE 'a%'" "j.k != 'abc'" "j.no LIKE '%'" "j.no NOT LIKE 'a%'" "j.no != 'a'" "j.o.p LIKE 'ab_'" "j.o.p NOT LIKE 'x'" "s LIKE '%'" "s LIKE ''" "s NOT LIKE 'a%'" "s LIKE 'a%' OR j.o.p LIKE '%d'"
+––– output –––
+j.k LIKE '%': 1 3 4 5
+j.k LIKE '': 3 4 5
+j.k LIKE 'a%': 1
+j.k NOT LIKE 'a%': 3 4 5
+j.k != 'abc': 3 4 5
+j.no LIKE '%':
+j.no NOT LIKE 'a%':
+j.no != 'a':
+j.o.p LIKE 'ab_': 5
+j.o.p NOT LIKE 'x': 5
+s LIKE '%': 1 2 3 4 5
+s LIKE '': 4
+s NOT LIKE 'a%': 2 3 4 5
+s LIKE 'a%' OR j.o.p LIKE '%d': 1 5
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE r(tid int, s2 string); INSERT INTO r VALUES (1,1,'xyz'),(2,3,'abc'),(3,5,'xx')"; for c in "t.s LIKE 'a%'" "t.s NOT LIKE 'a%'" "s LIKE 'a%'" "r.s2 LIKE 'x%'" "t.j.o.p LIKE 'ab%'" "t.s LIKE 'c' AND r.s2 LIKE 'a%'" "t.s LIKE 'c' OR r.s2 LIKE 'xx%'"; do echo "$c: $(q "SELECT id FROM t INNER JOIN r ON t.id=r.tid WHERE $c ORDER BY id ASC" | xargs)"; done
+––– output –––
+t.s LIKE 'a%': 1
+t.s NOT LIKE 'a%': 3 5
+s LIKE 'a%': 1
+r.s2 LIKE 'x%': 1 5
+t.j.o.p LIKE 'ab%': 5
+t.s LIKE 'c' AND r.s2 LIKE 'a%': 3
+t.s LIKE 'c' OR r.s2 LIKE 'xx%': 3 5
+––– input –––
+. /tmp/lib.sh; q "DELETE FROM t WHERE j.no LIKE '%'; SELECT count(*) FROM t; DELETE FROM t WHERE j.o.p LIKE '%'; SELECT id FROM t ORDER BY id ASC" | xargs
+––– output –––
+5 1 2 3 4
+––– comment –––
+A JSON value of the second table in an OR and in a LEFT JOIN. A row of the first table without a match has no value to be like
+––– input –––
+. /tmp/lib.sh; q "DROP TABLE r; CREATE TABLE r(tid int, j json); INSERT INTO r VALUES (1,1,'{\"k\":\"xyz\"}'),(2,3,'{}'),(3,4,'{\"k\":7}'),(4,5,'{\"k\":\"xx\",\"o\":{\"p\":\"q\"}}'); INSERT INTO t VALUES (5,'x','{}')"; for c in "r.j.k LIKE 'x%'" "id=3 OR r.j.k LIKE 'xx%'" "id=3 OR REGEX(r.j.k,'^xx$')" "id=3 OR r.j.o.p LIKE 'q' OR r.j.k LIKE 'xy%'" "id>1 AND (r.j.k LIKE 'x%' OR id=4)" "id=3 OR r.j.k LIKE 'xx' OR r.j.k LIKE 'xx'" "id=1 AND r.j.k LIKE 'x%'" "t.s LIKE 'c' OR r.j.k NOT LIKE 'x%'" "id=3 OR REGEX(t.s,'^x')"; do for j in INNER LEFT; do echo "$j $c: $(q "SELECT id FROM t $j JOIN r ON t.id=r.tid WHERE $c ORDER BY id ASC" | xargs)"; done; done
+––– output –––
+INNER r.j.k LIKE 'x%': 1 5
+LEFT r.j.k LIKE 'x%': 1 5
+INNER id=3 OR r.j.k LIKE 'xx%': 3 5
+LEFT id=3 OR r.j.k LIKE 'xx%': 3 5
+INNER id=3 OR REGEX(r.j.k,'^xx$'): 3 5
+LEFT id=3 OR REGEX(r.j.k,'^xx$'): 3 5
+INNER id=3 OR r.j.o.p LIKE 'q' OR r.j.k LIKE 'xy%': 1 3 5
+LEFT id=3 OR r.j.o.p LIKE 'q' OR r.j.k LIKE 'xy%': 1 3 5
+INNER id>1 AND (r.j.k LIKE 'x%' OR id=4): 4 5
+LEFT id>1 AND (r.j.k LIKE 'x%' OR id=4): 4 5
+INNER id=3 OR r.j.k LIKE 'xx' OR r.j.k LIKE 'xx': 3 5
+LEFT id=3 OR r.j.k LIKE 'xx' OR r.j.k LIKE 'xx': 3 5
+INNER id=1 AND r.j.k LIKE 'x%': 1
+LEFT id=1 AND r.j.k LIKE 'x%': 1
+INNER t.s LIKE 'c' OR r.j.k NOT LIKE 'x%': 3 4
+LEFT t.s LIKE 'c' OR r.j.k NOT LIKE 'x%': 2 3 4
+INNER id=3 OR REGEX(t.s,'^x'): 3 5
+LEFT id=3 OR REGEX(t.s,'^x'): 3 5
+––– input –––
+mysql --no-defaults -h0 -P9306 -B -e "SELECT * FROM t LEFT JOIN r ON t.id=r.tid WHERE id=1 OR r.j.k LIKE 'xx' ORDER BY id ASC"
+––– output –––
+id	s	j	r.id	r.tid	r.j
+1	abc	{"k":"abc"}	1	1	{"k":"xyz"}
+5	x	{}	4	5	{"k":"xx","o":{"p":"q"}}
+––– comment –––
+the filters run after the join because of the expression over both tables
+––– comment –––
+––– input –––
+. /tmp/lib.sh; for j in INNER LEFT; do q "SELECT id, r.tid, id*r.tid AS x FROM t $j JOIN r ON t.id=r.tid WHERE x>1 AND r.j.k LIKE 'x%' ORDER BY id ASC"; done
+––– output –––
+5	5	25
+5	5	25
+––– comment –––
+long patterns which differ only at the end
+––– comment –––
+––– input –––
+. /tmp/lib.sh; L=$(printf 'z%.0s' $(seq 3000)); q "INSERT INTO r VALUES (9,1,'{\"k\":\"${L}a\"}')"; for j in INNER LEFT; do for c in "r.j.k LIKE '${L}a'" "r.j.k LIKE '${L}b'" "r.j.k LIKE '${L}b' OR r.j.k LIKE '${L}a'" "(r.j.k LIKE '${L}b' OR id=3) AND r.j.k NOT LIKE '${L}a'"; do q "SELECT id, r.id FROM t $j JOIN r ON t.id=r.tid WHERE $c ORDER BY id ASC" | xargs; done; done
+––– output –––
+1 9
+1 9
+3 2
+1 9
+1 9
+3 2

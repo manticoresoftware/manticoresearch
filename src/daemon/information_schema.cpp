@@ -206,14 +206,16 @@ static void AddDefaultDirection ( CSphString & sClause )
 
 
 // Virtual tables have an internal 'id' column which MySQL tables do not have, so '*' is expanded to the real columns.
-// MySQL names these columns in upper case, so does the header for the columns and expressions without an alias
+// MySQL names these columns in upper case, so does the header for the columns and COUNT(*) without an alias
 static void PrepareSchemaQuery ( CSphQuery & tQuery, const SchemaTable_t & tTable )
 {
 	CSphVector<CSphQueryItem> dItems;
 	for ( CSphQueryItem & tItem : tQuery.m_dItems )
 		if ( tItem.m_sExpr!="*" )
 		{
-			if ( tItem.m_sAlias==tItem.m_sExpr && !tItem.m_sExpr.Begins ( "'" ) )
+			// the result set has an expression under its alias, and its names are in lower case
+			const bool bColumn = tItem.m_sExpr.scstr() [ strspn ( tItem.m_sExpr.scstr(), "abcdefghijklmnopqrstuvwxyz0123456789_." ) ]=='\0';
+			if ( tItem.m_sAlias==tItem.m_sExpr && ( bColumn || tItem.m_sExpr=="count(*)" ) )
 				tItem.m_sAlias.ToUpper();
 			dItems.Add ( tItem );
 			continue;
@@ -256,22 +258,14 @@ static void PrepareSchemaQuery ( CSphQuery & tQuery, const SchemaTable_t & tTabl
 	// 'WHERE tables.table_schema=...', a qualifier which is not the alias of the table: no column has a dot in its name
 	for ( CSphFilterSettings & tFilter : tQuery.m_dFilters )
 	{
-		// LIKE is the expression regex(column,'pattern'): only the column can have an alias, the pattern has its own dots
-		const char * szName = tFilter.m_sAttrName.scstr();
-		const Str_t tLikeColumn = GetLikeColumn ( tFilter.m_sAttrName );
-		const int iColumn = tLikeColumn.first ? int ( tLikeColumn.first-szName ) : 0;
-		const int iEnd = tLikeColumn.first ? iColumn+tLikeColumn.second : tFilter.m_sAttrName.Length();
-		int iDot = iEnd-1;
-		while ( iDot>=iColumn && szName[iDot]!='.' )
+		// the pattern of LIKE and REGEX has its own dots, so only the column is searched
+		const Str_t tColumn = GetFilterColumn ( tFilter.m_sAttrName );
+		int iDot = tColumn.second-1;
+		while ( iDot>=0 && tColumn.first[iDot]!='.' )
 			--iDot;
 
-		if ( iDot>=iColumn )
-		{
-			StringBuilder_c sName;
-			sName.AppendRawChunk ( { szName, iColumn } );
-			sName << szName+iDot+1;
-			sName.MoveTo ( tFilter.m_sAttrName );
-		}
+		if ( iDot>=0 )
+			CutFilterColumn ( tFilter.m_sAttrName, iDot+1 );
 	}
 }
 

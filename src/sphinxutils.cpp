@@ -622,6 +622,27 @@ bool HasWildcard ( const char * sVal )
 	return false;
 }
 
+
+const char * SkipQuotedString ( const char * szValue )
+{
+	char cQuote = *szValue++;
+	while ( *szValue )
+	{
+		if ( *szValue=='\\' && szValue[1] )
+			szValue += 2;
+		else if ( *szValue==cQuote )
+		{
+			if ( szValue[1]==cQuote )
+				szValue += 2;
+			else
+				return szValue+1;
+		}
+		else
+			szValue++;
+	}
+	return szValue;
+}
+
 //////////////////////////////////////////////////////////////////////////
 // cases are covered by TEST (functions, size_parser) gtest_functions.cpp
 int64_t sphGetSize64 ( const char * sValue, char ** ppErr, int64_t iDefault )

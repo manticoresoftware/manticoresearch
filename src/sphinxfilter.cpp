@@ -1563,6 +1563,23 @@ static void TryToCreateExcludeFilter ( std::unique_ptr<ISphFilter>& pFilter, con
 }
 
 
+// LIKE is an expression over its column, and the column decides whether there is a value to compare
+static ISphExpr * ParseLikeColumn ( const CSphFilterSettings & tSettings, const CreateFilterContext_t & tCtx, const CSphString & sAttrName, ESphAttr & eAttrType )
+{
+	const Str_t tColumn = tSettings.m_eType==SPH_FILTER_EXPRESSION ? GetLikeColumn ( sAttrName ) : Str_t { nullptr, 0 };
+	if ( !tColumn.first )
+		return nullptr;
+
+	CSphString sError;
+	ExprParseArgs_t tExprArgs;
+	tExprArgs.m_pAttrType = &eAttrType;
+	tExprArgs.m_eCollation = tCtx.m_eCollation;
+	tExprArgs.m_pJoinIdx = tCtx.m_sJoinIdx.Length() ? &tCtx.m_sJoinIdx : nullptr;
+	tExprArgs.m_pJoinIdxLeft = tCtx.m_sJoinIdxLeft.Length() ? &tCtx.m_sJoinIdxLeft : nullptr;
+	return sphExprParse ( CSphString ( tColumn ).cstr(), *tCtx.m_pMatchSchema, sError, tExprArgs );
+}
+
+
 static void TryToCreateJsonNullFilter ( std::unique_ptr<ISphFilter>& pFilter, const CSphFilterSettings & tSettings, const CreateFilterContext_t & tCtx, ESphAttr eAttrType, ISphExpr * pExpr )
 {
 	if ( !pFilter || !pExpr )
@@ -2270,7 +2287,38 @@ Str_t GetLikeColumn ( const CSphString & sFilterName )
 		return { nullptr, 0 };
 
 	const char * szColumn = sFilterName.cstr() + strlen ( LIKE_FILTER_PREFIX );
-	return { szColumn, int ( strchr ( szColumn, ',' ) - szColumn ) };
+	for ( const char * szStart : { LIKE_PATTERN_START, LIKE_PATTERN_START_CI } )
+	{
+		CSphString sPattern;
+		sPattern.SetSprintf ( ",'%s", szStart );
+		if ( const char * szPattern = strstr ( szColumn, sPattern.cstr() ) )
+			return { szColumn, int ( szPattern - szColumn ) };
+	}
+
+	return { nullptr, 0 };
+}
+
+
+Str_t GetFilterColumn ( const CSphString & sFilterName )
+{
+	const Str_t tLikeColumn = GetLikeColumn ( sFilterName );
+	if ( tLikeColumn.first || !sFilterName.Begins ( LIKE_FILTER_PREFIX ) )
+		return tLikeColumn.first ? tLikeColumn : FromStr ( sFilterName );
+
+	const char * szColumn = sFilterName.cstr() + strlen ( LIKE_FILTER_PREFIX );
+	return { szColumn, (int)strcspn ( szColumn, "," ) };
+}
+
+
+void CutFilterColumn ( CSphString & sFilterName, int iLength )
+{
+	const Str_t tColumn = GetFilterColumn ( sFilterName );
+	assert ( iLength<=tColumn.second );
+
+	StringBuilder_c sName;
+	sName.AppendRawChunk ( { sFilterName.cstr(), int ( tColumn.first - sFilterName.cstr() ) } );
+	sName << tColumn.first + iLength;
+	sName.MoveTo ( sFilterName );
 }
 
 
@@ -2791,6 +2839,8 @@ static std::unique_ptr<ISphFilter> CreateFilter ( const CSphFilterSettings & tSe
 	SetFilterSettings ( pFilter, tSettings, tFixedSettings, tCtx );
 
 	TryToCreateExcludeFilter ( pFilter, tSettings );
+	if ( ISphExpr * pLikeColumn = ParseLikeColumn ( tSettings, tCtx, sAttrName, eAttrType ) )
+		pExpr = pLikeColumn;
 	TryToCreateJsonNullFilter ( pFilter, tSettings, tCtx, eAttrType, pExpr );
 
 	return pFilter;

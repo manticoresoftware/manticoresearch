@@ -19,6 +19,10 @@ int					GetJoinBatchSize();
 
 enum class JoinExpressionFilter_e { NONE, RIGHT, MIXED };
 JoinExpressionFilter_e ClassifyJoinExpressionFilter ( const CSphFilterSettings & tFilter, const ISphSchema & tSchema, const CSphString & sJoinedIndex, StrVec_t * pDependencies = nullptr );
+/// true if only the query over the right table can calculate this filter, because it reads a JSON value of that table
+bool				IsCalculatedByRightQuery ( const CSphFilterSettings & tFilter, const ISphSchema & tSchema, const CSphString & sJoinedIndex );
+/// the hidden attribute which has the value of such a filter
+CSphString			GetCalculatedFilterAttr ( const CSphFilterSettings & tFilter );
 CSphVector<std::pair<int,bool>> FetchJoinRightTableFilters ( const CSphVector<CSphFilterSettings> & dFilters, const ISphSchema & tSchema, const char * szJoinedIndex );
 bool				NeedPostJoinFilterEvaluation ( const CSphQuery & tQuery, const ISphSchema & tSchema );
 bool				NeedPostJoinFilterEvaluation ( const CSphVector<CSphFilterSettings> & dFilters, const CSphString & sJoinIdx, bool bFilterTree, JoinType_e eJoinType, const ISphSchema & tSchema );

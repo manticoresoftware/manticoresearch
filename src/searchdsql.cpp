@@ -2933,8 +2933,7 @@ static CSphString UnescapeLikePattern ( Str_t sLiteral )
 static CSphString LikeToRegex ( const CSphString & sPattern, bool bCaseSensitive )
 {
 	StringBuilder_c sRegex;
-	// (?s) lets '.' match a newline
-	sRegex << ( bCaseSensitive ? "(?s)^" : "(?is)^" );
+	sRegex << ( bCaseSensitive ? LIKE_PATTERN_START : LIKE_PATTERN_START_CI );
 	for ( const char * s = sPattern.scstr(); *s; ++s )
 	{
 		bool bEscaped = *s=='\\' && s[1];

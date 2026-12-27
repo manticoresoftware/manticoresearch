@@ -49,28 +49,6 @@ int	GetJoinBatchSize()
 }
 
 
-// Skip a quoted SQL literal without interpreting attribute names inside it.
-static const char * SkipQuotedString ( const char * szValue )
-{
-	char cQuote = *szValue++;
-	while ( *szValue )
-	{
-		if ( *szValue=='\\' && szValue[1] )
-			szValue += 2;
-		else if ( *szValue==cQuote )
-		{
-			if ( szValue[1]==cQuote )
-				szValue += 2;
-			else
-				return szValue+1;
-		}
-		else
-			szValue++;
-	}
-	return szValue;
-}
-
-
 bool ExprHasLeftTableAttrs ( const CSphString & sAttr, const ISphSchema & tLeftSchema )
 {
 	const char * szAttr = sAttr.cstr();
@@ -160,7 +138,10 @@ static bool GetJoinAttrName ( const CSphString & sAttr, const CSphString & sJoin
 		CSphString sNewExprPre = iStart>0 ? sMod.SubString ( 0, iStart ) : "";
 		int iPostLen = sMod.Length()-iStart-iPrefixLen;
 		CSphString sNewExprPost = iPostLen>0 ? sMod.SubString ( iStart+iPrefixLen, iPostLen ) : "";
-		sMod.SetSprintf ( "%s%s", sNewExprPre.cstr(), sNewExprPost.cstr() );
+		// SetSprintf would cut a long expression, such as the pattern of LIKE
+		StringBuilder_c sNewExpr;
+		sNewExpr << sNewExprPre << sNewExprPost;
+		sNewExpr.MoveTo ( sMod );
 		iSearchFrom = iStart+1;
 	}
 
@@ -243,6 +224,29 @@ JoinExpressionFilter_e ClassifyJoinExpressionFilter ( const CSphFilterSettings &
 		*pDependencies = dDeps;
 
 	return !bRight ? JoinExpressionFilter_e::NONE : ( bLeft ? JoinExpressionFilter_e::MIXED : JoinExpressionFilter_e::RIGHT );
+}
+
+
+bool IsCalculatedByRightQuery ( const CSphFilterSettings & tFilter, const ISphSchema & tSchema, const CSphString & sJoinedIndex )
+{
+	StrVec_t dDeps;
+	if ( ClassifyJoinExpressionFilter ( tFilter, tSchema, sJoinedIndex, &dDeps )!=JoinExpressionFilter_e::RIGHT )
+		return false;
+
+	return dDeps.any_of ( [&tSchema] ( const CSphString & sDep )
+	{
+		const CSphColumnInfo * pAttr = tSchema.GetAttr ( sDep.cstr() );
+		return pAttr && pAttr->m_eAttrType==SPH_ATTR_JSON_PTR;
+	} );
+}
+
+
+CSphString GetCalculatedFilterAttr ( const CSphFilterSettings & tFilter )
+{
+	// SetSprintf would cut a long pattern
+	StringBuilder_c sAttr;
+	sAttr << GetInternalAttrPrefix() << tFilter.m_sAttrName;
+	return CSphString ( sAttr );
 }
 
 
@@ -793,6 +797,7 @@ private:
 	VecTraits_T<const CSphQuery> 	m_dQueries;
 	VecTraits_T<const CSphQuery> 	m_dJoinQueryOptions;
 	CSphString						m_sRightIndexSchemaName;
+	CSphVector<CSphFilterSettings>	m_dMixedFilters;
 	FilterEval_c					m_tMixedFilter;
 	CSphMatch						m_tMatch;
 	std::shared_ptr<ISphMatchSorter> m_pSorter;
@@ -1215,7 +1220,8 @@ void JoinSorter_c::SetupJoinAttrRemap()
 			assert ( iDstAttr>=0 );
 			dJoinedAttrs.Add(iDstAttr);
 			const CSphColumnInfo & tAttrDst = pSorterSchema->GetAttr(iDstAttr);
-			bool bJsonRepack = tAttrDst.m_sName.Begins ( GetInternalJsonPrefix() ) || tAttrDst.m_sName.Begins ( GetInternalAttrPrefix() );
+			// a filter calculated by the right query has the prefix too, but its value is a number
+			bool bJsonRepack = tAttrDst.IsDataPtr() && ( tAttrDst.m_sName.Begins ( GetInternalJsonPrefix() ) || tAttrDst.m_sName.Begins ( GetInternalAttrPrefix() ) );
 			m_dJoinRemap.Add ( { tAttrSrc.m_tLocator, tAttrDst.m_tLocator, bJsonRepack } );
 		}
 	}
@@ -1819,11 +1825,10 @@ bool JoinSorter_c::ValidateLeftTableNotPrefixedInFilters ( CSphString & sError )
 	ARRAY_FOREACH ( i, m_tQuery.m_dFilters )
 	{
 		auto & tFilter = m_tQuery.m_dFilters[i];
-		if ( tFilter.m_sAttrName.Begins ( sLeftPrefix.cstr() ) )
-		{
-			// Allow left table prefix: strip it so the rest of the pipeline sees bare attribute names
-			tFilter.m_sAttrName = tFilter.m_sAttrName.SubString ( sLeftPrefix.Length(), tFilter.m_sAttrName.Length() - sLeftPrefix.Length() );
-		}
+		const Str_t tColumn = GetFilterColumn ( tFilter.m_sAttrName );
+		// Allow left table prefix: strip it so the rest of the pipeline sees bare attribute names
+		if ( tColumn.second>sLeftPrefix.Length() && !strncmp ( tColumn.first, sLeftPrefix.cstr(), sLeftPrefix.Length() ) )
+			CutFilterColumn ( tFilter.m_sAttrName, sLeftPrefix.Length() );
 	}
 
 	return true;
@@ -1839,9 +1844,20 @@ bool JoinSorter_c::SetupRightFilters ( CSphString & sError )
 
 	if ( NeedPostJoinFilterEvaluation ( m_tQuery, *m_pSorterSchema ) )
 	{
+		m_dMixedFilters = m_tQuery.m_dFilters;
+		for ( auto & tFilter : m_dMixedFilters )
+			if ( IsCalculatedByRightQuery ( tFilter, *m_pSorterSchema, GetJoinedIndexName() ) )
+			{
+				// true when the value is not 0
+				tFilter.m_sAttrName = GetCalculatedFilterAttr ( tFilter );
+				tFilter.m_eType = SPH_FILTER_VALUES;
+				tFilter.m_dValues.Add ( 0 );
+				tFilter.m_bExclude = !tFilter.m_bExclude;
+			}
+
 		// all filters stay in the left query; evaluated post-join
 		CreateFilterContext_t tCtx;
-		tCtx.m_pFilters		= &m_tQuery.m_dFilters;
+		tCtx.m_pFilters		= &m_dMixedFilters;
 		tCtx.m_pFilterTree	= &m_tQuery.m_dFilterTree;
 		tCtx.m_pMatchSchema	= m_pSorterSchema;
 		tCtx.m_pIndexSchema	= &m_pIndex->GetMatchSchema();
@@ -2305,6 +2321,12 @@ void JoinSorter_c::AddExpressionItemsToJoinSelectList()
 	const CSphSchema & tJoinedSchema = m_pJoinedIndex->GetMatchSchema();
 	for ( const auto & i : m_tQuery.m_dFilters )
 	{
+		if ( IsCalculatedByRightQuery ( i, *m_pSorterSchema, GetJoinedIndexName() ) )
+		{
+			AddToJoinSelectList ( i.m_sAttrName, i.m_sAttrName, m_pSorterSchema->GetAttrIndex ( GetCalculatedFilterAttr(i).cstr() ) );
+			continue;
+		}
+
 		StrVec_t dDeps;
 		if ( ClassifyJoinExpressionFilter ( i, *m_pSorterSchema, GetJoinedIndexName(), &dDeps )!=JoinExpressionFilter_e::NONE )
 		{

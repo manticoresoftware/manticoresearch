@@ -21,7 +21,7 @@ String comparisons follow the [collation](../Searching/Collations.md), which is 
 
 For MySQL clients, `WHERE COALESCE(attr, '') = ''` and `<> ''` work as the same comparison of the attribute, and `WHERE CONTAINS(field, 'NEAR((word1, word2), 3)')` searches `word1 NEAR/3 word2` in that field.
 
-`LIKE` and `NOT LIKE` work on string attributes and JSON string values. `%` matches any number of characters, `_` matches one character, and `\%` and `\_` match these characters themselves. `LIKE` follows the collation too:
+`LIKE` and `NOT LIKE` work on string attributes and JSON string values. A document without the JSON key matches neither of them, as with `=` and `!=`. In a `LEFT JOIN`, and in an `OR` over both tables of a join, a missing value of the second table counts as an empty string. `%` matches any number of characters, `_` matches one character, and `\%` and `\_` match these characters themselves. `LIKE` follows the collation too:
 
 ```sql
 SELECT * FROM products WHERE name LIKE 'apple%';

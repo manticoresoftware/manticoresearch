@@ -2769,7 +2769,7 @@ public:
 	bool Process () override;
 
 private:
-	bool ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, JsonObj_c & tItems );
+	bool ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, StrVec_t & dItems );
 	void CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, SmallStringHash_T<AutoSchema_c> & hCreated, SmallStringHash_T<CSphString> & hCreateErrors );
 	bool Validate();
 	void ReportLogError ( const char * sError, HttpErrorType_e eType , EHTTP_STATUS eStatus, bool bLogOnly );
@@ -3812,7 +3812,8 @@ static bool AddDocid ( SqlStmt_t & tStmt, BulkDoc_t & tDoc, CSphString & sError 
 }
 
 
-static bool ParseSourceLine ( const char * sLine, BulkDoc_t & tDoc, SqlStmt_t & tStmt, CSphString & sError )
+// sAgentRequest gets an update or a delete in the form of /update and /delete, which is what agents understand
+static bool ParseSourceLine ( const char * sLine, BulkDoc_t & tDoc, SqlStmt_t & tStmt, CSphString & sAgentRequest, CSphString & sError )
 {
 	// FIXME!!! update and delete ES compat endpoints
 	if ( tDoc.m_sAction=="index" )
@@ -3843,8 +3844,18 @@ static bool ParseSourceLine ( const char * sLine, BulkDoc_t & tDoc, SqlStmt_t & 
 		if ( !ParseJsonUpdate ( tUpd, tStmt, tDoc.m_tDocid, sError ) )
 			return false;
 
+		tStmt.m_bJson = true;
+		sAgentRequest = tUpd.AsString();
 	} else if ( tDoc.m_sAction=="delete" )
 	{
+		JsonObj_c tDelete;
+		if ( tDoc.m_eDocid==BulkDocid_e::STRING )
+			tDelete.AddStr ( "id", tDoc.m_sDocid );
+		else
+			tDelete.AddUint ( "id", (uint64_t)tDoc.m_tDocid );
+
+		tStmt.m_bJson = true;
+		sAgentRequest = tDelete.AsString();
 		tStmt.m_eStmt = STMT_DELETE;
 		tStmt.m_tQuery.m_sSelect = "id";
 		CSphFilterSettings & tFilter = tStmt.m_tQuery.m_dFilters.Add();
@@ -3959,13 +3970,13 @@ static bool IsKibanaImport ( const BulkDoc_t & tDoc )
 }
 
 // the reply does not name the objects; Kibana counts the items
-static void AddKibanaImportReply ( JsonObj_c & tRoot )
+static JsonObj_c GetKibanaImportReply()
 {
 	JsonObj_c tRes ( "{ \"_index\": \"kibana\", \"_primary_term\": 1, \"_seq_no\": 0, \"_shards\": { \"failed\": 0, \"successful\": 1, \"total\": 1 },"
 		" \"_type\": \"doc\", \"_version\": 1, \"result\": \"created\", \"status\": 201 }" );
 	JsonObj_c tAction;
 	tAction.AddItem ( "index", tRes );
-	tRoot.AddItem ( tAction );
+	return tAction;
 }
 
 bool HttpHandlerEsBulk_c::Process()
@@ -4081,7 +4092,10 @@ bool HttpHandlerEsBulk_c::Process()
 	{
 		JsonObj_c tItems ( true );
 		for ( int i = 0; i<iImported; ++i )
-			AddKibanaImportReply ( tItems );
+		{
+			JsonObj_c tReply = GetKibanaImportReply();
+			tItems.AddItem ( tReply );
+		}
 
 		JsonObj_c tRoot;
 		tRoot.AddBool ( "errors", false );
@@ -4114,16 +4128,19 @@ bool HttpHandlerEsBulk_c::Process()
 	SmallStringHash_T<CSphString> hCreateErrors;
 	CreateMissingTables ( dDocs, hCreated, hCreateErrors );
 
-	JsonObj_c tItems ( true );
-	bool bOk = ProcessTnx ( dTnx, dDocs, hCreated, hCreateErrors, tItems );
+	StrVec_t dItems;
+	bool bOk = ProcessTnx ( dTnx, dDocs, hCreated, hCreateErrors, dItems );
 	for ( int i = 0; i<iImported; ++i )
-		AddKibanaImportReply ( tItems );
+		dItems.Add ( GetKibanaImportReply().AsString() );
 
-	JsonObj_c tRoot;
-	tRoot.AddItem ( "items", tItems );
-	tRoot.AddBool ( "errors", !bOk );
-	tRoot.AddInt ( "took", 1 ); // FIXME!!! add delta
-	BuildReply ( tRoot.AsString(), EHTTP_STATUS::_200 );
+	// not a JSON array: adding an item to it goes over all the items before
+	StringBuilder_c tReply;
+	tReply.StartBlock ( ",", R"({"items":[)", "]" );
+	for ( const CSphString & sItem : dItems )
+		tReply << sItem;
+	tReply.FinishBlock ( false );
+	tReply.Appendf ( R"(,"errors":%s,"took":1})", bOk ? "false" : "true" ); // FIXME!!! add delta
+	BuildReply ( tReply, EHTTP_STATUS::_200 );
 
 	// log the failed request without replacing the HTTP 200 reply
 	if ( !bOk )
@@ -4169,7 +4186,8 @@ void HttpHandlerEsBulk_c::CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, 
 		BulkDoc_t tParsedDoc = tDoc;
 		SqlStmt_t tStmt;
 		CSphString sError;
-		if ( !ParseSourceLine ( tDoc.m_tDocLine.first, tParsedDoc, tStmt, sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) )
+		CSphString sAgentRequest;
+		if ( !ParseSourceLine ( tDoc.m_tDocLine.first, tParsedDoc, tStmt, sAgentRequest, sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) )
 			continue;
 
 		if ( !hCreated ( sTable ) )
@@ -4187,7 +4205,7 @@ void HttpHandlerEsBulk_c::CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, 
 	}
 }
 
-static void AddEsReply ( const BulkDoc_t & tDoc, JsonObj_c & tRoot )
+static void AddEsReply ( const BulkDoc_t & tDoc, StrVec_t & dItems )
 {
 	const JsonObj_c tRefShards ( "{ \"total\": 1, \"successful\": 1, \"failed\": 0 }" );
 
@@ -4211,10 +4229,10 @@ static void AddEsReply ( const BulkDoc_t & tDoc, JsonObj_c & tRoot )
 
 	JsonObj_c tAction;
 	tAction.AddItem ( tDoc.m_sAction.cstr(), tRes );
-	tRoot.AddItem ( tAction );
+	dItems.Add ( tAction.AsString() );
 }
 
-static void AddEsError ( int iReply, const CSphString & sError, const char * sErrorType, const BulkDoc_t & tDoc, JsonObj_c & tRoot )
+static void AddEsError ( int iReply, const CSphString & sError, const char * sErrorType, const BulkDoc_t & tDoc, StrVec_t & dItems )
 {
 	const bool bVersionConflict = tDoc.m_sAction=="create"
 		&& ( sError.Begins ( "duplicate id '" ) || sError.Begins ( "duplicate uuid id '" ) );
@@ -4234,13 +4252,13 @@ static void AddEsError ( int iReply, const CSphString & sError, const char * sEr
 	tAction.AddItem ( tDoc.m_sAction.cstr(), tRes );
 
 	if ( iReply!=-1 )
-		tRoot.ReplaceItem ( iReply, tAction );
+		dItems[iReply] = tAction.AsString();
 	else
-		tRoot.AddItem ( tAction );
+		dItems.Add ( tAction.AsString() );
 }
 
 
-bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, JsonObj_c & tItems )
+bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, StrVec_t & dItems )
 {
 	bool bOk = true;
 
@@ -4280,7 +4298,8 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 			tStmt.m_sIndex = tDoc.m_sIndex;
 			tStmt.m_sStmt = tDoc.m_tDocLine.first;
 
-			bool bParsed = ParseSourceLine ( tDoc.m_tDocLine.first, tDoc, tStmt, m_sError );
+			CSphString sAgentRequest;
+			bool bParsed = ParseSourceLine ( tDoc.m_tDocLine.first, tDoc, tStmt, sAgentRequest, m_sError );
 			if ( !bParsed )
 			{
 				dErrors.Add ( { iDoc, m_sError } );
@@ -4313,13 +4332,13 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 
 			case STMT_UPDATE:
 				tStmt.m_sEndpoint = sphHttpEndpointToStr ( EHTTP_ENDPOINT::JSON_UPDATE );
-				bAction = ProcessUpdate ( tDoc.m_tDocLine, tStmt, tDoc.m_tDocid, tResult, m_sError );
+				bAction = ProcessUpdate ( FromStr ( sAgentRequest ), tStmt, tDoc.m_tDocid, tResult, m_sError );
 				bUpdate = true;
 				break;
 
 			case STMT_DELETE:
 				tStmt.m_sEndpoint = sphHttpEndpointToStr ( EHTTP_ENDPOINT::JSON_DELETE );
-				bAction = ProcessDelete ( tDoc.m_tDocLine, tStmt, tDoc.m_tDocid, tResult, m_sError, ResultSetFormat_e::ES );
+				bAction = ProcessDelete ( FromStr ( sAgentRequest ), tStmt, tDoc.m_tDocid, tResult, m_sError, ResultSetFormat_e::ES );
 				break;
 
 			default:
@@ -4371,11 +4390,11 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 				const BulkDoc_t & tUpdDoc = dDocs[tTnx.m_iFrom];
 				CSphString sUpdError;
 				sUpdError.SetSprintf ( "[_doc][%s]: document missing", tUpdDoc.m_sDocid.scstr() );
-				AddEsError ( -1, sUpdError, "document_missing_exception", tUpdDoc, tItems );
+				AddEsError ( -1, sUpdError, "document_missing_exception", tUpdDoc, dItems );
 			} else
 			{
 				for ( int i=0; i<tTnx.m_iCount; i++ )
-					AddEsReply ( dDocs[tTnx.m_iFrom+i], tItems );
+					AddEsReply ( dDocs[tTnx.m_iFrom+i], dItems );
 			}
 		} else
 		{
@@ -4385,16 +4404,16 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 				const BulkDoc_t & tErrDoc = dDocs[tTnx.m_iFrom+i];
 				JsonObj_c tErr = tResult.GetItem ( "error" );
 				if ( tErr && tErr.IsStr() )
-					AddEsError ( -1, tErr.StrVal(), "mapper_parsing_exception", tErrDoc, tItems );
+					AddEsError ( -1, tErr.StrVal(), "mapper_parsing_exception", tErrDoc, dItems );
 				else if ( tErr && tErr.IsObj() && tErr.HasItem ( "type" ) && tErr.GetItem ( "type" ).IsStr() )
-					AddEsError ( -1, tErr.GetItem ( "type" ).StrVal(), "mapper_parsing_exception", tErrDoc, tItems );
+					AddEsError ( -1, tErr.GetItem ( "type" ).StrVal(), "mapper_parsing_exception", tErrDoc, dItems );
 				else
-					AddEsError ( -1, m_sError.cstr(), "mapper_parsing_exception", tErrDoc, tItems );
+					AddEsError ( -1, m_sError.cstr(), "mapper_parsing_exception", tErrDoc, dItems );
 			}
 		}
 
 		for ( const auto & tErr : dErrors )
-			AddEsError ( tErr.first, tErr.second, "mapper_parsing_exception", dDocs[tErr.first], tItems );
+			AddEsError ( tErr.first, tErr.second, "mapper_parsing_exception", dDocs[tErr.first], dItems );
 	}
 
 	bOk &= dErrors.IsEmpty();

@@ -2251,14 +2251,6 @@ JsonObj_c JsonObj_c::end() const
 	return JsonNull;
 }
 
-void JsonObj_c::ReplaceItem ( int iIndex, JsonObj_c & tObj )
-{
-	assert ( m_pRoot );
-	assert ( cJSON_IsArray ( m_pRoot ) );
-	assert ( iIndex<cJSON_GetArraySize ( m_pRoot ) );
-	cJSON_ReplaceItemInArray ( m_pRoot, iIndex, tObj.Leak() );
-}
-
 JsonObj_c JsonObj_c::Clone () const
 {
 	if ( !m_pRoot )

@@ -255,7 +255,7 @@ bool RouteConversation ( const LlmModel_t & tModel, const CSphString & sQuery, c
 			tRoute = ChatRoute_t();
 			RouteError_e eError = RouteError_e::OTHER;
 			// the arguments are JSON written by the model, so they get the same stack as the reply
-			Threads::Coro::ContinueBool ( LLM_JSON_STACK, [&] {
+			Threads::Coro::ContinueBool ( CJSON_STACK_SIZE, [&] {
 				eError = ParseRoute ( tReply, bHybrid, tRoute, sError );
 				return true;
 			} );

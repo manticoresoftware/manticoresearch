@@ -175,6 +175,21 @@ docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -
 4|snappy
 5|lz4
 6|zstd
+––– comment –––
+A deeply nested value is stored as its text
+––– input –––
+echo "{\"id\":7,\"s\":$(printf '[%.0s' $(seq 900))$(printf ']%.0s' $(seq 900))}" | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t4 --bootstrap-server localhost:9092; echo $?
+––– output –––
+0
+––– input –––
+for i in $(seq 90); do [ "$(docker exec manticore mysql --skip-table --batch --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dc")" = 7 ] && break; sleep 2; done; echo done
+––– output –––
+done
+––– input –––
+docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT s FROM dc WHERE id=7" | awk '{ print length($0) }'; docker exec manticore grep -c "FATAL: CRASH DUMP" /var/log/manticore/searchd.log
+––– output –––
+1800
+0
 ––– input –––
 docker exec manticore mysql -h0 -P9306 -e "DROP SOURCE src"; echo $?
 ––– output –––

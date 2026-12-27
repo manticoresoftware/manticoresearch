@@ -12,6 +12,7 @@
 #include "chat_tables.h"
 #include "searchdha.h"
 #include "chat.h"
+#include "coroutine.h"
 #include "sphinxfilter.h"
 #include "sphinxjson.h"
 
@@ -81,11 +82,13 @@ bool LoadHistory ( const CSphString & sModel, const CSphString & sUuid, const CS
 		{
 			// every list is complete, so the newest one wins
 			tHistory.m_dExcluded.Reset();
-			JsonObj_c tIds ( tMessage.m_sText.scstr() );
-			// the row can be written by hand, so only document ids are taken from it
-			if ( tIds && tIds.IsArray() )
-				for ( const auto & tId : tIds )
-					AddDocumentId ( tId, tHistory.m_dExcluded );
+			// the row can be written by hand, so it may be deeply nested, and only document ids are taken from it
+			Threads::Coro::Continue ( CJSON_STACK_SIZE, [&] {
+				JsonObj_c tIds ( tMessage.m_sText.scstr() );
+				if ( tIds && tIds.IsArray() )
+					for ( const auto & tId : tIds )
+						AddDocumentId ( tId, tHistory.m_dExcluded );
+			} );
 		}
 	}
 	return true;

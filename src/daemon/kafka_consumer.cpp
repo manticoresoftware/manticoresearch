@@ -655,7 +655,10 @@ void KafkaConsumer_c::Deliver ( CSphVector<KafkaRecord_t> & dBatch )
 	{
 		CSphString sError;
 		bool bStored = false;
-		Threads::CallCoroutine ( [&] { bStored = StoreBatch ( dBatch, dDone, sError ); } );
+		// the messages are JSON from outside, which may be deeply nested
+		Threads::CallCoroutine ( [&] {
+			bStored = Threads::Coro::ContinueBool ( CJSON_STACK_SIZE, [&] { return StoreBatch ( dBatch, dDone, sError ); } );
+		} );
 		if ( bStored )
 		{
 			Commit ( dBatch );

@@ -3087,10 +3087,7 @@ static bool ProcessHttpQuery ( CharStream_c & tSource, OptionsHash_t & hOptions,
 		return false;
 	}
 
-	// cJSON limits nesting to 1000 levels, so JSON handlers use a 1 MiB stack.
-	// Revisit this size if the parser or its nesting limit changes.
-	const int iStackForCjson = 1024 * 1024;
-	const int iRequiredStack = bJsonEndpoint ? ((iStackForCjson>Threads::DEFAULT_CORO_STACK_SIZE)?iStackForCjson:-1):-1;
+	const int iRequiredStack = bJsonEndpoint ? CJSON_STACK_SIZE : -1;
 	const bool bOk = Threads::Coro::ContinueBool ( iRequiredStack, [&pHandler] { return pHandler->Process(); } );
 	dResult = std::move ( pHandler->GetResult() );
 

@@ -9,6 +9,7 @@
 //
 
 #include "autoschema.h"
+#include "coroutine.h"
 #include "sphinxutils.h"
 #include "datetime.h"
 #include "json/cJSON.h"
@@ -182,8 +183,11 @@ static bool IsJsonText ( const CSphString & sValue )
 	const char * szValue = sValue.cstr();
 	bool bObject = szValue[0]=='{' && szValue[iLen-1]=='}';
 	bool bArray = szValue[0]=='[' && szValue[iLen-1]==']';
+	if ( !bObject && !bArray )
+		return false;
+
 	// the whole string has to be one document: '[1] see [2]' is a text
-	return ( bObject || bArray ) && JsonObj_c ( cJSON_ParseWithOpts ( szValue, nullptr, true, iLen+1 ) );
+	return !JsonObj_c ( cJSON_ParseWithOpts ( szValue, nullptr, true, iLen+1 ) ).Empty();
 }
 
 static AutoType_e DetectSqlType ( const SqlInsert_t & tValue )
@@ -507,7 +511,8 @@ bool AutoCreateTableForSql ( SqlStmt_t & tStmt, StmtErrorReporter_i & tOut )
 
 	AutoSchema_c tSchema ( AutoSchemaSource_e::SQL );
 	CSphString sError;
-	if ( tSchema.AddRows ( tStmt, sError ) )
+	// strings which look like JSON are parsed
+	if ( Threads::Coro::ContinueBool ( CJSON_STACK_SIZE, [&] { return tSchema.AddRows ( tStmt, sError ); } ) )
 	{
 		// cluster writes never create tables
 		if ( !tStmt.m_sCluster.IsEmpty() )

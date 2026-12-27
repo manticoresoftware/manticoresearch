@@ -510,7 +510,7 @@ bool AskLlm ( const LlmModel_t & tModel, const LlmRequest_t & tRequest, LlmReply
 	}
 
 	// the reply is untrusted and may be deeply nested
-	return Threads::Coro::ContinueBool ( LLM_JSON_STACK, [&] {
+	return Threads::Coro::ContinueBool ( CJSON_STACK_SIZE, [&] {
 		JsonObj_c tRoot ( sReply.scstr() );
 		const CSphString sApiError = GetLlmError ( tRoot );
 		if ( iStatus>=HTTP_FIRST_NOT_SUCCESS || !sApiError.IsEmpty() )

@@ -21,9 +21,6 @@ struct LlmModel_t
 	int			m_iTimeoutS = 0;
 };
 
-/// cJSON recurses over up to 1000 nested levels, so JSON from the network is parsed on such a stack, as /search does
-inline constexpr int LLM_JSON_STACK = 1024*1024;
-
 /// a function which the model has to call instead of answering
 struct LlmTool_t
 {

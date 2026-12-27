@@ -518,6 +518,11 @@ struct CurlConn_t
 		// extra service options
 		SetCurlOpt ( CURLOPT_NOSIGNAL, 1 );
 
+#if _WIN32
+		// the curl which is packaged for Windows has no root certificates of its own, so take those of the system
+		SetCurlOpt ( CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA );
+#endif
+
 		// options we absolutely NEED
 		SetCurlOpt ( CURLOPT_WRITEFUNCTION, WriteCbJump );
 		SetCurlOpt ( CURLOPT_WRITEDATA, this );

@@ -430,6 +430,11 @@ static bool ConvertToString ( SqlInsert_t & tValue )
 static bool ConvertToList ( SqlInsert_t & tValue, ESphAttr eType, bool bExact )
 {
 	const bool bFloats = eType==SPH_ATTR_FLOAT_VECTOR;
+	// a JSON array is read up to the first element which is no number, only its text has them all
+	if ( tValue.m_iType==SqlInsert_t::CONST_MVA && tValue.m_pVals && !tValue.m_pVals->IsEmpty() && !tValue.m_sVal.IsEmpty()
+		&& sphSplit ( tValue.m_sVal.cstr(), "," ).GetLength()!=tValue.m_pVals->GetLength() )
+		tValue.m_iType = SqlInsert_t::QUOTED_STRING;
+
 	CSphVector<SqlInsert_t> dNumbers;
 	switch ( tValue.m_iType )
 	{
@@ -450,7 +455,9 @@ static bool ConvertToList ( SqlInsert_t & tValue, ESphAttr eType, bool bExact )
 		{
 			SqlInsert_t & tElem = dNumbers.Add();
 			tElem.m_iType = SqlInsert_t::QUOTED_STRING;
-			tElem.m_sVal = sNumber;
+			// an array of a JSON request may have numbers which are strings
+			const bool bQuoted = sNumber.Length()>1 && sNumber.Begins ( "\"" ) && sNumber.Ends ( "\"" );
+			tElem.m_sVal = bQuoted ? sNumber.SubString ( 1, sNumber.Length()-2 ) : sNumber;
 		}
 		break;
 	}

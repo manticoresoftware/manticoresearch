@@ -125,6 +125,26 @@ mysql --no-defaults -h0 -P9306 -N -B -e "INSERT INTO d('id', 'name') VALUES (9,'
 ––– output –––
 1
 ––– comment –––
+a partial update does not cut an array at the first value which is no number
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(m multi, m6 multi64, j json); INSERT INTO a VALUES (1,(5),(6),'{}')"; for d in '{"m":[10,"20",30],"m6":["40","50"]}' '{"m":[]}' '{"m6":[1,"x",3]}' '{"m6":[1,null,3]}' '{"m6":[1,18446744073709551615]}' '{"m6":[1,[2,3]]}' '{"j":[1,"x",null]}'; do curl -s -w '\n' -X POST localhost:9308/a/_update/1 -H 'Content-Type: application/json' -d "{\"doc\":$d}"; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT m, m6, j FROM a"; done
+––– output –––
+{"_index":"a","updated":1}
+10,20,30	40,50	{}
+{"_index":"a","updated":1}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"_index":"a","updated":1}
+	40,50	[1,"x",null]
+––– comment –––
 table names in the path of a request are not case sensitive
 ––– comment –––
 ––– input –––

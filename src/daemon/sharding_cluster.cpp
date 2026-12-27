@@ -322,6 +322,22 @@ bool CheckUserClusterStatement ( const CSphString & sCluster, const StrVec_t & d
 }
 
 
+bool CheckTablesLeaveCluster ( const CSphString & sCluster, const StrVec_t & dTables, CSphString & sError )
+{
+	for ( const auto & sTable : dTables )
+	{
+		cDistributedIndexRefPtr_t pDist = GetDistr ( sTable );
+		const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
+		if ( !pShard || pShard->m_dLayout.IsEmpty() || pShard->m_sCluster!=sCluster || IsAddedWithShards ( *pShard ) )
+			continue;
+
+		sError.SetSprintf ( "sharded table '%s' can not leave cluster '%s', use DROP TABLE %s:%s to drop it", sTable.cstr(), sCluster.cstr(), sCluster.cstr(), sTable.cstr() );
+		return false;
+	}
+	return true;
+}
+
+
 void StampShardCopies ( const StrVec_t & dTables, bool bAdd )
 {
 	for ( const auto & sTable : dTables )
@@ -1980,8 +1996,8 @@ void MarkShardTablesLeft ( const CSphString & sCluster, const VecTraits_T<CSphSt
 }
 
 
-// a table may also leave a cluster by ALTER CLUSTER DROP, and then its other nodes keep their shards. It was dropped when
-// none of them has any
+// the cluster may also have been deleted, and then its other nodes keep their shards. The table was dropped when none of
+// them has any
 static bool IsDroppedElsewhere ( const CSphString & sCluster, const CSphString & sTable, const ShardLayout_t & dLayout, const StrVec_t & dView )
 {
 	StrVec_t dOthers;

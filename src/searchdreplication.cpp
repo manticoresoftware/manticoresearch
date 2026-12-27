@@ -3540,6 +3540,8 @@ static bool ClusterDeleteUnlocked ( const CSphString & sCluster ) EXCLUDES ( g_t
 	if ( !pCluster )
 		return false;
 
+	// a sharded table goes on as the own table of each node, as after EXIT CLUSTER
+	MarkShardTablesLeft ( sCluster, pCluster->GetIndexes(), true );
 	ClusterDetachLocal ( pCluster );
 	return true;
 }

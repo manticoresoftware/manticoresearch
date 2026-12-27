@@ -13921,6 +13921,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 	case STMT_CLUSTER_ALTER_DROP:
 		m_tLastMeta = CSphQueryResultMeta();
 		if ( CheckUserClusterStatement ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, m_tLastMeta.m_sError )
+			&& ( eStmt==STMT_CLUSTER_ALTER_ADD || CheckTablesLeaveCluster ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, m_tLastMeta.m_sError ) )
 			&& ClusterAlter ( pStmt->m_sCluster, pStmt->m_dStringSubkeys, ( eStmt==STMT_CLUSTER_ALTER_ADD ), m_tLastMeta.m_sError ) )
 			tOut.Ok ( 0, m_tLastMeta.m_sWarning.IsEmpty() ? 0 : 1 );
 		else

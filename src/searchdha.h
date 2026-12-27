@@ -773,7 +773,7 @@ struct ShardIndex_c : public DistributedIndex_t
 	CSphVector<int64_t>		m_dShardVersions;	// layout version in which the nodes of each shard last changed
 	ShardTarget_t			m_tTarget;
 	CSphString				m_sLeftCluster;		// the cluster whose state no longer had the table when this node came back to it
-	bool					m_bExited = false;	// this node left that cluster by EXIT CLUSTER and keeps the table as its own
+	bool					m_bExited = false;	// this node left that cluster by EXIT CLUSTER or DELETE CLUSTER and keeps the table as its own
 	// tells the objects apart: a new one may get the address of an old one. 0 is none. Not UidShort(), which numbers documents
 	static inline std::atomic<int64_t> s_iLastInstance { 0 };
 	int64_t					m_iInstance = ++s_iLastInstance;

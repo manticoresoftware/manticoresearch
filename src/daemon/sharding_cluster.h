@@ -120,6 +120,10 @@ std::optional<bool> CheckOwnShardCopy ( const CSphString & sUrl, const CSphStrin
 /// false with sError for ALTER, DELETE or JOIN CLUSTER on what the server manages: a shard cluster or a shard table
 bool CheckUserClusterStatement ( const CSphString & sCluster, const StrVec_t & dTables, CSphString & sError );
 
+/// false with sError for a sharded table of the cluster: its shards replicate in clusters of their own, so it cannot go on
+/// as a table of one node, as a plain table does after ALTER CLUSTER DROP
+bool CheckTablesLeaveCluster ( const CSphString & sCluster, const StrVec_t & dTables, CSphString & sError );
+
 /// on every node which applies the addition of tables to a cluster, or their removal from it: the copies of shard tables
 /// which the cluster gives up are later than those of nodes which were not there, and one which it takes back is as
 /// current as the others again
@@ -153,8 +157,8 @@ void RemoveLeftShards();
 void ForgetRetiredTables();
 
 /// dTables are no longer in the state of the cluster which this node comes back to, by a state transfer; or, with
-/// bExited, this node leaves the cluster by EXIT CLUSTER and they stay as its own. An empty sCluster takes the mark off
-/// the tables which ALTER CLUSTER or a state transfer put into a cluster or took out of it
+/// bExited, this node leaves the cluster by EXIT CLUSTER or DELETE CLUSTER and they stay as its own. An empty sCluster
+/// takes the mark off the tables which ALTER CLUSTER or a state transfer put into a cluster or took out of it
 void MarkShardTablesLeft ( const CSphString & sCluster, const VecTraits_T<CSphString> & dTables, bool bExited );
 
 

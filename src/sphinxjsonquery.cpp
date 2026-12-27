@@ -1348,7 +1348,9 @@ static bool FetchIntOrDigits ( const JsonObj_c & tJson, const char * szName, int
 		return bFound;
 	}
 
-	tItem = tJson.GetIntItem ( szName, sError, true );
+	// document ids go up to the largest unsigned number
+	if ( !tItem || !tItem.IsUint() )
+		tItem = tJson.GetIntItem ( szName, sError, true );
 	bFound = (bool)tItem;
 	if ( bFound )
 		iValue = tItem.IntVal();
@@ -1437,7 +1439,11 @@ static bool ParseSingleKNN ( const JsonObj_c & tJson, KnnSearchSettings_t & tKNN
 	{
 		JsonObj_c tQueryItem = tJson.GetItem("query");
 		if ( !tQueryItem )
+		{
+			if ( sError.IsEmpty() )
+				sError = R"("knn" requires "query_vector", "query" or "doc_id")";
 			return false;
+		}
 
 		if ( tQueryItem.IsArray() )
 		{

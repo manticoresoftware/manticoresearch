@@ -27,7 +27,7 @@ static const int PRESERVED_WORD_DISTANCE = 999;
 static const double MERGE_DISTANCE_PENALTY = 1.5;
 static const double MAX_BOOST = 50.0;
 static const double BOOST_DECREASE_FACTOR = 1.44;
-static const char * FUZZY_ESCAPED_CHARS = "()[]<!|*/-~^$@";
+static const char * FUZZY_ESCAPED_CHARS = "()[]<!|*/-~^$@\"";
 
 
 bool CheckInfixEnabled ( const CSphString & sTable, const char * szFeature, CSphString & sError )
@@ -398,7 +398,10 @@ static bool BuildFuzzyQuery ( const CSphString & sText, const StrVec_t & dTables
 	if ( tSettings.m_fQuorum>0 )
 	{
 		StringBuilder_c sWithQuorum;
-		sWithQuorum << sRes.cstr() << " | \"" << sPhrase.scstr() << "\"/";
+		sWithQuorum << sRes.cstr() << " | \"";
+		for ( const char * p = sPhrase.scstr(); *p; ++p )
+			sWithQuorum.AppendRawChunk ( { *p=='"' ? " " : p, 1 } ); // a quote inside would end the phrase
+		sWithQuorum << "\"/";
 		sWithQuorum.Appendf ( "%g", tSettings.m_fQuorum );
 		sWithQuorum.MoveTo ( sRes );
 	}

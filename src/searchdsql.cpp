@@ -1476,15 +1476,21 @@ AddOption_e AddFuzzyOption ( CSphQuery & tQuery, const JsonObj_c & tOption, CSph
 	if ( eOption==Option_e::LAYOUTS )
 		return ParseKeyboardLayouts ( tOption, tFuzzy.m_dLayouts, sError ) ? AddOption_e::ADDED : AddOption_e::FAILED;
 
-	const char * szDigits = tOption.IsStr() ? tOption.SzVal() : "";
-	const bool bDigits = *szDigits && strspn ( szDigits, "0123456789" )==strlen ( szDigits );
-	if ( !tOption.IsInt() && !tOption.IsBool() && !bDigits )
+	const CSphString sText = tOption.IsStr() ? tOption.StrVal() : "";
+	const bool bDigits = !sText.IsEmpty() && strspn ( sText.cstr(), "0123456789" )==(size_t)sText.Length();
+	const bool bFlag = eOption!=Option_e::DISTANCE && ( sText=="true" || sText=="false" );
+	if ( !tOption.IsInt() && !tOption.IsBool() && !bDigits && !bFlag )
 	{
 		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );
 		return AddOption_e::FAILED;
 	}
 
-	const int iValue = bDigits ? atoi ( szDigits ) : ( tOption.IsBool() ? (int)tOption.BoolVal() : (int)tOption.IntVal() );
+	int iValue = 0;
+	if ( tOption.IsStr() )
+		iValue = bDigits ? atoi ( sText.cstr() ) : (int)( sText=="true" );
+	else
+		iValue = tOption.IsBool() ? (int)tOption.BoolVal() : (int)tOption.IntVal();
+
 	if ( iValue<0 )
 	{
 		sError.SetSprintf ( "Invalid value for option '%s'", sOpt.cstr() );

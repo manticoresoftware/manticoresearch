@@ -12,6 +12,7 @@
 #include "fuzzy.h"
 #include "suggest.h"
 #include "coroutine.h"
+#include "searchdaemon.h"
 
 #include "sphinxint.h"
 #include "sphinxjson.h"
@@ -116,14 +117,14 @@ static bool ExpandByKeywords ( const CSphString & sWord, const AutocompleteArgs_
 		dCandidates.Add ( { tKeyword.m_sNormalized, tKeyword.m_iDocs } );
 	ApplyDocsThreshold ( dCandidates, TOP_KEYWORDS );
 
-	const int iMaxLen = sphUTF8Len ( sWord.cstr() ) + tArgs.m_iExpansionLen;
+	const int iWordLen = sphUTF8Len ( sWord.cstr() );
 	for ( const auto & tCandidate : dCandidates )
 	{
 		const char * szWord = tCandidate.m_sWord.scstr();
 		while ( *szWord=='=' )
 			++szWord;
 		CSphString sExpanded = SplitBigram ( szWord );
-		if ( sphUTF8Len ( sExpanded.cstr() )<=iMaxLen )
+		if ( sphUTF8Len ( sExpanded.cstr() )-iWordLen<=tArgs.m_iExpansionLen )
 			dRes.Add ( sExpanded );
 	}
 	return true;
@@ -429,6 +430,11 @@ bool Autocomplete ( const AutocompleteArgs_t & tArgs, StrVec_t & dRes, CSphStrin
 	if ( !CheckInfixEnabled ( tArgs.m_sTable, "Autocomplete", sError ) )
 		return false;
 
+	// a percolate table keeps queries, it has no words to complete with
+	auto pLocal = GetServed ( tArgs.m_sTable );
+	if ( pLocal && pLocal->m_eType==IndexType_e::PERCOLATE )
+		return true;
+
 	StrVec_t dPhrases;
 	if ( !CombineLayouts ( tArgs.m_sQuery, tArgs.m_tFuzzy.m_dLayouts, dPhrases, sError ) )
 		return false;
@@ -550,7 +556,7 @@ static bool ParseCallArgs ( const SqlStmt_t & tStmt, AutocompleteArgs_t & tArgs,
 			return false;
 		}
 
-		const int iValue = bString ? atoi ( tValue.m_sVal.scstr() ) : (int)tValue.GetValueInt();
+		const int iValue = bString ? atoi ( tValue.m_sVal.scstr() ) : (int)Min ( tValue.GetValueInt(), (int64_t)INT_MAX );
 		const bool bValue = bString ? !tValue.m_sVal.IsEmpty() && tValue.m_sVal!="0" : iValue!=0;
 
 		if ( SetAutocompleteOption ( sOpt, iValue, bValue, tArgs ) )

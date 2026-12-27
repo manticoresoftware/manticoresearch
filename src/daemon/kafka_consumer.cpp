@@ -30,174 +30,113 @@
 #include "table_rows.h"
 #include "task_info.h"
 
-// librdkafka is loaded at run time, so only the used part of its C API is declared here
-struct rd_kafka_conf_s;
-struct rd_kafka_topic_partition_list_s;
-struct rd_kafka_queue_s;
-struct rd_kafka_event_s;
-struct rd_kafka_error_s;
-struct rd_kafka_topic_s;
+#include <librdkafka/rdkafka.h>
 
-struct KafkaMessage_t // the head of rd_kafka_message_t
-{
-	int			m_iError;
-	rd_kafka_topic_s *	m_pTopic;
-	int32_t		m_iPartition;
-	void *		m_pPayload;
-	size_t		m_uLength;
-	void *		m_pKey;
-	size_t		m_uKeyLength;
-	int64_t		m_iOffset;
-};
-
-using KafkaRebalance_fn = void (*) ( rd_kafka_s *, int, rd_kafka_topic_partition_list_s *, void * );
-
-static constexpr int KAFKA_CONSUMER = 1;				// RD_KAFKA_CONSUMER
-static constexpr int KAFKA_ERR_PARTITION_EOF = -191;	// RD_KAFKA_RESP_ERR__PARTITION_EOF
-static constexpr int KAFKA_ASSIGN_PARTITIONS = -175;	// RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS
-static constexpr int KAFKA_ANY_PARTITION = -1;			// RD_KAFKA_PARTITION_UA
-static constexpr int KAFKA_NO_CONSUMER_CLOSE = 0x8;		// RD_KAFKA_DESTROY_F_NO_CONSUMER_CLOSE
-
-// librdkafka 0.9.5, the first whose rd_kafka_conf_set takes an option of topics, such as auto.offset.reset
-static constexpr int KAFKA_MIN_VERSION = 0x00090500;
-
-static int (*sph_rd_kafka_version) () = nullptr;
-
-static rd_kafka_conf_s * (*sph_rd_kafka_conf_new) () = nullptr;
-static void (*sph_rd_kafka_conf_destroy) ( rd_kafka_conf_s * ) = nullptr;
-static int (*sph_rd_kafka_conf_set) ( rd_kafka_conf_s *, const char *, const char *, char *, size_t ) = nullptr;
-static rd_kafka_s * (*sph_rd_kafka_new) ( int, rd_kafka_conf_s *, char *, size_t ) = nullptr;
-static void (*sph_rd_kafka_destroy) ( rd_kafka_s * ) = nullptr;
-static void (*sph_rd_kafka_destroy_flags) ( rd_kafka_s *, int ) = nullptr;
-static int (*sph_rd_kafka_poll_set_consumer) ( rd_kafka_s * ) = nullptr;
-static int (*sph_rd_kafka_consumer_close) ( rd_kafka_s * ) = nullptr;
-static rd_kafka_topic_partition_list_s * (*sph_rd_kafka_topic_partition_list_new) ( int ) = nullptr;
-static void * (*sph_rd_kafka_topic_partition_list_add) ( rd_kafka_topic_partition_list_s *, const char *, int32_t ) = nullptr;
-static void (*sph_rd_kafka_topic_partition_list_destroy) ( rd_kafka_topic_partition_list_s * ) = nullptr;
-static int (*sph_rd_kafka_subscribe) ( rd_kafka_s *, const rd_kafka_topic_partition_list_s * ) = nullptr;
-static int (*sph_rd_kafka_assign) ( rd_kafka_s *, const rd_kafka_topic_partition_list_s * ) = nullptr;
-static KafkaMessage_t * (*sph_rd_kafka_consumer_poll) ( rd_kafka_s *, int ) = nullptr;
-static void (*sph_rd_kafka_message_destroy) ( KafkaMessage_t * ) = nullptr;
-static int (*sph_rd_kafka_commit) ( rd_kafka_s *, const rd_kafka_topic_partition_list_s *, int ) = nullptr;
-static rd_kafka_queue_s * (*sph_rd_kafka_queue_new) ( rd_kafka_s * ) = nullptr;
-static rd_kafka_event_s * (*sph_rd_kafka_queue_poll) ( rd_kafka_queue_s *, int ) = nullptr;
-static void (*sph_rd_kafka_queue_destroy) ( rd_kafka_queue_s * ) = nullptr;
-static void (*sph_rd_kafka_event_destroy) ( rd_kafka_event_s * ) = nullptr;
-static rd_kafka_error_s * (*sph_rd_kafka_consumer_close_queue) ( rd_kafka_s *, rd_kafka_queue_s * ) = nullptr;
-static int (*sph_rd_kafka_consumer_closed) ( rd_kafka_s * ) = nullptr;
-static void (*sph_rd_kafka_error_destroy) ( rd_kafka_error_s * ) = nullptr;
-static const char * (*sph_rd_kafka_err2str) ( int ) = nullptr;
-static void (*sph_rd_kafka_conf_set_rebalance_cb) ( rd_kafka_conf_s *, KafkaRebalance_fn ) = nullptr;
-static void (*sph_rd_kafka_conf_set_opaque) ( rd_kafka_conf_s *, void * ) = nullptr;
-static int (*sph_rd_kafka_assignment) ( rd_kafka_s *, rd_kafka_topic_partition_list_s ** ) = nullptr;
-static int (*sph_rd_kafka_pause_partitions) ( rd_kafka_s *, rd_kafka_topic_partition_list_s * ) = nullptr;
-static int (*sph_rd_kafka_resume_partitions) ( rd_kafka_s *, rd_kafka_topic_partition_list_s * ) = nullptr;
-static const char * (*sph_rd_kafka_topic_name) ( const rd_kafka_topic_s * ) = nullptr;
-static int (*sph_rd_kafka_topic_partition_list_set_offset) ( rd_kafka_topic_partition_list_s *, const char *, int32_t, int64_t ) = nullptr;
+static decltype ( &rd_kafka_conf_new ) sph_rd_kafka_conf_new = nullptr;
+static decltype ( &rd_kafka_conf_destroy ) sph_rd_kafka_conf_destroy = nullptr;
+static decltype ( &rd_kafka_conf_set ) sph_rd_kafka_conf_set = nullptr;
+static decltype ( &rd_kafka_conf_set_opaque ) sph_rd_kafka_conf_set_opaque = nullptr;
+static decltype ( &rd_kafka_conf_set_rebalance_cb ) sph_rd_kafka_conf_set_rebalance_cb = nullptr;
+static decltype ( &rd_kafka_new ) sph_rd_kafka_new = nullptr;
+static decltype ( &rd_kafka_destroy_flags ) sph_rd_kafka_destroy_flags = nullptr;
+static decltype ( &rd_kafka_poll_set_consumer ) sph_rd_kafka_poll_set_consumer = nullptr;
+static decltype ( &rd_kafka_consumer_poll ) sph_rd_kafka_consumer_poll = nullptr;
+static decltype ( &rd_kafka_consumer_close_queue ) sph_rd_kafka_consumer_close_queue = nullptr;
+static decltype ( &rd_kafka_consumer_closed ) sph_rd_kafka_consumer_closed = nullptr;
+static decltype ( &rd_kafka_subscribe ) sph_rd_kafka_subscribe = nullptr;
+static decltype ( &rd_kafka_assign ) sph_rd_kafka_assign = nullptr;
+static decltype ( &rd_kafka_assignment ) sph_rd_kafka_assignment = nullptr;
+static decltype ( &rd_kafka_pause_partitions ) sph_rd_kafka_pause_partitions = nullptr;
+static decltype ( &rd_kafka_resume_partitions ) sph_rd_kafka_resume_partitions = nullptr;
+static decltype ( &rd_kafka_commit ) sph_rd_kafka_commit = nullptr;
+static decltype ( &rd_kafka_topic_name ) sph_rd_kafka_topic_name = nullptr;
+static decltype ( &rd_kafka_message_destroy ) sph_rd_kafka_message_destroy = nullptr;
+static decltype ( &rd_kafka_topic_partition_list_new ) sph_rd_kafka_topic_partition_list_new = nullptr;
+static decltype ( &rd_kafka_topic_partition_list_add ) sph_rd_kafka_topic_partition_list_add = nullptr;
+static decltype ( &rd_kafka_topic_partition_list_set_offset ) sph_rd_kafka_topic_partition_list_set_offset = nullptr;
+static decltype ( &rd_kafka_topic_partition_list_destroy ) sph_rd_kafka_topic_partition_list_destroy = nullptr;
+static decltype ( &rd_kafka_queue_new ) sph_rd_kafka_queue_new = nullptr;
+static decltype ( &rd_kafka_queue_poll ) sph_rd_kafka_queue_poll = nullptr;
+static decltype ( &rd_kafka_queue_destroy ) sph_rd_kafka_queue_destroy = nullptr;
+static decltype ( &rd_kafka_event_destroy ) sph_rd_kafka_event_destroy = nullptr;
+static decltype ( &rd_kafka_error_destroy ) sph_rd_kafka_error_destroy = nullptr;
+static decltype ( &rd_kafka_err2str ) sph_rd_kafka_err2str = nullptr;
+static decltype ( &rd_kafka_destroy ) sph_rd_kafka_destroy = nullptr;
 
 bool LoadKafkaLibrary ( CSphString & sError )
 {
-#if __APPLE__
-	const char * szLibrary = "librdkafka.1.dylib";
-#elif _WIN32
-	const char * szLibrary = "rdkafka.dll";
-#else
-	const char * szLibrary = "librdkafka.so.1";
-#endif
-	static CSphDynamicLibrary dLib ( szLibrary );
 	const char * dNames[] = {
-		"rd_kafka_version",
 		"rd_kafka_conf_new",
 		"rd_kafka_conf_destroy",
 		"rd_kafka_conf_set",
+		"rd_kafka_conf_set_opaque",
+		"rd_kafka_conf_set_rebalance_cb",
 		"rd_kafka_new",
-		"rd_kafka_destroy",
+		"rd_kafka_destroy_flags",
 		"rd_kafka_poll_set_consumer",
-		"rd_kafka_consumer_close",
-		"rd_kafka_topic_partition_list_new",
-		"rd_kafka_topic_partition_list_add",
-		"rd_kafka_topic_partition_list_destroy",
+		"rd_kafka_consumer_poll",
+		"rd_kafka_consumer_close_queue",
+		"rd_kafka_consumer_closed",
 		"rd_kafka_subscribe",
 		"rd_kafka_assign",
-		"rd_kafka_consumer_poll",
-		"rd_kafka_message_destroy",
-		"rd_kafka_commit",
-		"rd_kafka_err2str",
-		"rd_kafka_conf_set_rebalance_cb",
-		"rd_kafka_conf_set_opaque",
 		"rd_kafka_assignment",
 		"rd_kafka_pause_partitions",
 		"rd_kafka_resume_partitions",
+		"rd_kafka_commit",
 		"rd_kafka_topic_name",
+		"rd_kafka_message_destroy",
+		"rd_kafka_topic_partition_list_new",
+		"rd_kafka_topic_partition_list_add",
 		"rd_kafka_topic_partition_list_set_offset",
-	};
-	void ** dFuncs[] = {
-		(void**)&sph_rd_kafka_version,
-		(void**)&sph_rd_kafka_conf_new,
-		(void**)&sph_rd_kafka_conf_destroy,
-		(void**)&sph_rd_kafka_conf_set,
-		(void**)&sph_rd_kafka_new,
-		(void**)&sph_rd_kafka_destroy,
-		(void**)&sph_rd_kafka_poll_set_consumer,
-		(void**)&sph_rd_kafka_consumer_close,
-		(void**)&sph_rd_kafka_topic_partition_list_new,
-		(void**)&sph_rd_kafka_topic_partition_list_add,
-		(void**)&sph_rd_kafka_topic_partition_list_destroy,
-		(void**)&sph_rd_kafka_subscribe,
-		(void**)&sph_rd_kafka_assign,
-		(void**)&sph_rd_kafka_consumer_poll,
-		(void**)&sph_rd_kafka_message_destroy,
-		(void**)&sph_rd_kafka_commit,
-		(void**)&sph_rd_kafka_err2str,
-		(void**)&sph_rd_kafka_conf_set_rebalance_cb,
-		(void**)&sph_rd_kafka_conf_set_opaque,
-		(void**)&sph_rd_kafka_assignment,
-		(void**)&sph_rd_kafka_pause_partitions,
-		(void**)&sph_rd_kafka_resume_partitions,
-		(void**)&sph_rd_kafka_topic_name,
-		(void**)&sph_rd_kafka_topic_partition_list_set_offset,
-	};
-	static_assert ( sizeof(dNames)/sizeof(dNames[0])==sizeof(dFuncs)/sizeof(dFuncs[0]), "names and functions of librdkafka differ" );
-
-	bool bLoaded = dLib.LoadSymbols ( dNames, dFuncs, sizeof(dNames)/sizeof(dNames[0]) );
-	if ( !dLib.GetLib() )
-	{
-		sError = "Kafka sources require librdkafka, which can't be loaded";
-		return false;
-	}
-
-	if ( !bLoaded || sph_rd_kafka_version()<KAFKA_MIN_VERSION )
-	{
-		sError = "Kafka sources require librdkafka 0.9.5 or newer, the installed one is older";
-		return false;
-	}
-
-	// a close with a time limit needs librdkafka 1.9, which not every supported distribution ships. These are
-	// loaded apart, as a missing one is not an error; rd_kafka_consumer_closed goes last and tells that all are there
-	static CSphDynamicLibrary dBoundedClose ( szLibrary );
-	const char * dCloseNames[] = {
-		"rd_kafka_destroy_flags",
+		"rd_kafka_topic_partition_list_destroy",
 		"rd_kafka_queue_new",
 		"rd_kafka_queue_poll",
 		"rd_kafka_queue_destroy",
 		"rd_kafka_event_destroy",
 		"rd_kafka_error_destroy",
-		"rd_kafka_consumer_close_queue",
-		"rd_kafka_consumer_closed",
+		"rd_kafka_err2str",
+		"rd_kafka_destroy",
 	};
-	void ** dCloseFuncs[] = {
+	void ** dFuncs[] = {
+		(void**)&sph_rd_kafka_conf_new,
+		(void**)&sph_rd_kafka_conf_destroy,
+		(void**)&sph_rd_kafka_conf_set,
+		(void**)&sph_rd_kafka_conf_set_opaque,
+		(void**)&sph_rd_kafka_conf_set_rebalance_cb,
+		(void**)&sph_rd_kafka_new,
 		(void**)&sph_rd_kafka_destroy_flags,
+		(void**)&sph_rd_kafka_poll_set_consumer,
+		(void**)&sph_rd_kafka_consumer_poll,
+		(void**)&sph_rd_kafka_consumer_close_queue,
+		(void**)&sph_rd_kafka_consumer_closed,
+		(void**)&sph_rd_kafka_subscribe,
+		(void**)&sph_rd_kafka_assign,
+		(void**)&sph_rd_kafka_assignment,
+		(void**)&sph_rd_kafka_pause_partitions,
+		(void**)&sph_rd_kafka_resume_partitions,
+		(void**)&sph_rd_kafka_commit,
+		(void**)&sph_rd_kafka_topic_name,
+		(void**)&sph_rd_kafka_message_destroy,
+		(void**)&sph_rd_kafka_topic_partition_list_new,
+		(void**)&sph_rd_kafka_topic_partition_list_add,
+		(void**)&sph_rd_kafka_topic_partition_list_set_offset,
+		(void**)&sph_rd_kafka_topic_partition_list_destroy,
 		(void**)&sph_rd_kafka_queue_new,
 		(void**)&sph_rd_kafka_queue_poll,
 		(void**)&sph_rd_kafka_queue_destroy,
 		(void**)&sph_rd_kafka_event_destroy,
 		(void**)&sph_rd_kafka_error_destroy,
-		(void**)&sph_rd_kafka_consumer_close_queue,
-		(void**)&sph_rd_kafka_consumer_closed,
+		(void**)&sph_rd_kafka_err2str,
+		(void**)&sph_rd_kafka_destroy,
 	};
-	static_assert ( sizeof(dCloseNames)/sizeof(dCloseNames[0])==sizeof(dCloseFuncs)/sizeof(dCloseFuncs[0]), "names and functions of librdkafka differ" );
-	dBoundedClose.LoadSymbols ( dCloseNames, dCloseFuncs, sizeof(dCloseNames)/sizeof(dCloseNames[0]) );
-	return true;
+	static_assert ( sizeof(dNames)/sizeof(dNames[0])==sizeof(dFuncs)/sizeof(dFuncs[0]), "names and functions of librdkafka differ" );
+
+	static CSphDynamicLibrary dLib ( GetRdKafkaFullpath().cstr(), false );
+	if ( dLib.LoadSymbols ( dNames, dFuncs, sizeof(dNames)/sizeof(dNames[0]) ) )
+		return true;
+
+	sError.SetSprintf ( "Kafka sources require librdkafka, which can't be loaded (tried %s)", GetRdKafkaFullpath().cstr() );
+	return false;
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -480,7 +419,7 @@ bool KafkaConsumer_c::Start ( CSphString & sError )
 		return false;
 
 	char sKafkaError[512];
-	rd_kafka_conf_s * pConf = sph_rd_kafka_conf_new();
+	rd_kafka_conf_t * pConf = sph_rd_kafka_conf_new();
 	const std::pair<const char *, const char *> dOptions[] = {
 		{ "group.id", m_tSettings.m_sGroup.cstr() },
 		{ "metadata.broker.list", m_tSettings.m_sBrokers.cstr() },
@@ -488,16 +427,19 @@ bool KafkaConsumer_c::Start ( CSphString & sError )
 		{ "auto.offset.reset", "earliest" }
 	};
 	sph_rd_kafka_conf_set_opaque ( pConf, this );
-	sph_rd_kafka_conf_set_rebalance_cb ( pConf, OnRebalance );
+	sph_rd_kafka_conf_set_rebalance_cb ( pConf, [] ( rd_kafka_t *, rd_kafka_resp_err_t eEvent, rd_kafka_topic_partition_list_t * pPartitions, void * pConsumer )
+	{
+		static_cast<KafkaConsumer_c *> ( pConsumer )->OnRebalance ( eEvent==RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS ? pPartitions : nullptr );
+	} );
 	for ( const auto & tOption : dOptions )
-		if ( sph_rd_kafka_conf_set ( pConf, tOption.first, tOption.second, sKafkaError, sizeof(sKafkaError) ) )
+		if ( sph_rd_kafka_conf_set ( pConf, tOption.first, tOption.second, sKafkaError, sizeof(sKafkaError) )!=RD_KAFKA_CONF_OK )
 		{
 			sph_rd_kafka_conf_destroy ( pConf );
 			sError = sKafkaError;
 			return false;
 		}
 
-	m_pKafka = sph_rd_kafka_new ( KAFKA_CONSUMER, pConf, sKafkaError, sizeof(sKafkaError) );
+	m_pKafka = sph_rd_kafka_new ( RD_KAFKA_CONSUMER, pConf, sKafkaError, sizeof(sKafkaError) );
 	if ( !m_pKafka )
 	{
 		sph_rd_kafka_conf_destroy ( pConf );
@@ -506,13 +448,12 @@ bool KafkaConsumer_c::Start ( CSphString & sError )
 	}
 	sph_rd_kafka_poll_set_consumer ( m_pKafka );
 
-	int iError = Listen();
-	if ( iError )
-		sError = sph_rd_kafka_err2str ( iError );
-	else if ( !Threads::Create ( &m_tThread, [this] { Consume(); }, false, "kafka" ) )
+	if ( Listen ( sError ) )
+	{
+		if ( Threads::Create ( &m_tThread, [this] { Consume(); }, false, "kafka" ) )
+			return true;
 		sError = "failed to create a consumer thread";
-	else
-		return true;
+	}
 
 	sph_rd_kafka_destroy ( m_pKafka );
 	m_pKafka = nullptr;
@@ -536,54 +477,54 @@ bool KafkaConsumer_c::IsStopping() const
 	return m_bStop || sphInterrupted();
 }
 
-int KafkaConsumer_c::Listen()
+bool KafkaConsumer_c::Listen ( CSphString & sError )
 {
 	bool bAssign = !m_tSettings.m_dPartitions.IsEmpty();
-	rd_kafka_topic_partition_list_s * pTopics = sph_rd_kafka_topic_partition_list_new ( m_tSettings.m_dTopics.GetLength() );
+	rd_kafka_topic_partition_list_t * pTopics = sph_rd_kafka_topic_partition_list_new ( m_tSettings.m_dTopics.GetLength() );
 	for ( const CSphString & sTopic : m_tSettings.m_dTopics )
 	{
 		for ( int iPartition : m_tSettings.m_dPartitions )
 			sph_rd_kafka_topic_partition_list_add ( pTopics, sTopic.cstr(), iPartition );
 		if ( !bAssign )
-			sph_rd_kafka_topic_partition_list_add ( pTopics, sTopic.cstr(), KAFKA_ANY_PARTITION );
+			sph_rd_kafka_topic_partition_list_add ( pTopics, sTopic.cstr(), RD_KAFKA_PARTITION_UA );
 	}
-	int iError = bAssign ? sph_rd_kafka_assign ( m_pKafka, pTopics ) : sph_rd_kafka_subscribe ( m_pKafka, pTopics );
+	rd_kafka_resp_err_t eError = bAssign ? sph_rd_kafka_assign ( m_pKafka, pTopics ) : sph_rd_kafka_subscribe ( m_pKafka, pTopics );
 	sph_rd_kafka_topic_partition_list_destroy ( pTopics );
-	return iError;
+	if ( eError==RD_KAFKA_RESP_ERR_NO_ERROR )
+		return true;
+
+	sError = sph_rd_kafka_err2str ( eError );
+	return false;
 }
 
 // a partition which goes to another consumer of the group takes the uncommitted messages with it
-void KafkaConsumer_c::OnRebalance ( rd_kafka_s * pKafka, int iEvent, rd_kafka_topic_partition_list_s * pPartitions, void * pConsumer )
+void KafkaConsumer_c::OnRebalance ( const rd_kafka_topic_partition_list_s * pAssigned )
 {
-	if ( iEvent==KAFKA_ASSIGN_PARTITIONS )
-	{
-		sph_rd_kafka_assign ( pKafka, pPartitions );
+	sph_rd_kafka_assign ( m_pKafka, pAssigned );
+	if ( pAssigned )
 		return;
-	}
 
-	sph_rd_kafka_assign ( pKafka, nullptr );
 	// dropped here: the same poll may go on to return messages of the new assignment
-	auto * pThis = static_cast<KafkaConsumer_c *> ( pConsumer );
-	pThis->m_dBatch.Reset();
-	++pThis->m_iRevokes;
+	m_dBatch.Reset();
+	++m_iRevokes;
 }
 
 void KafkaConsumer_c::Poll ( int iTimeoutMs )
 {
-	KafkaMessage_t * pMessage = sph_rd_kafka_consumer_poll ( m_pKafka, iTimeoutMs );
+	rd_kafka_message_t * pMessage = sph_rd_kafka_consumer_poll ( m_pKafka, iTimeoutMs );
 	if ( !pMessage )
 		return;
 
-	if ( !pMessage->m_iError )
+	if ( pMessage->err==RD_KAFKA_RESP_ERR_NO_ERROR )
 	{
 		KafkaRecord_t & tRecord = m_dBatch.Add();
-		tRecord.m_sTopic = sph_rd_kafka_topic_name ( pMessage->m_pTopic );
-		tRecord.m_iPartition = pMessage->m_iPartition;
-		tRecord.m_iOffset = pMessage->m_iOffset;
-		tRecord.m_sPayload.SetBinary ( (const char *)pMessage->m_pPayload, (int)pMessage->m_uLength );
-	} else if ( pMessage->m_iError!=KAFKA_ERR_PARTITION_EOF )
+		tRecord.m_sTopic = sph_rd_kafka_topic_name ( pMessage->rkt );
+		tRecord.m_iPartition = pMessage->partition;
+		tRecord.m_iOffset = pMessage->offset;
+		tRecord.m_sPayload.SetBinary ( (const char *)pMessage->payload, (int)pMessage->len );
+	} else if ( pMessage->err!=RD_KAFKA_RESP_ERR__PARTITION_EOF )
 	{
-		sphWarning ( "kafka source '%s': %s", GetSource().cstr(), sph_rd_kafka_err2str ( pMessage->m_iError ) );
+		sphWarning ( "kafka source '%s': %s", GetSource().cstr(), sph_rd_kafka_err2str ( pMessage->err ) );
 		// librdkafka does not ask again for the committed offsets of assigned partitions after a failure
 		m_bAssignAgain = !m_tSettings.m_dPartitions.IsEmpty();
 	}
@@ -609,10 +550,10 @@ void KafkaConsumer_c::Consume()
 		{
 			// reading restarts from the committed offsets, so the messages of the batch come again
 			m_dBatch.Reset();
-			int iError = Listen();
-			if ( iError )
-				sphWarning ( "kafka source '%s': %s", GetSource().cstr(), sph_rd_kafka_err2str ( iError ) );
-			m_bAssignAgain = iError!=0;
+			CSphString sError;
+			m_bAssignAgain = !Listen ( sError );
+			if ( m_bAssignAgain )
+				sphWarning ( "kafka source '%s': %s", GetSource().cstr(), sError.cstr() );
 			tmAssigned = sphMicroTimer();
 		}
 
@@ -637,22 +578,14 @@ void KafkaConsumer_c::Consume()
 // leaves the consumer group, but does not wait for a broker which does not answer
 void KafkaConsumer_c::Close()
 {
-	// librdkafka before 1.9 has only the close which may wait for such a broker
-	if ( !sph_rd_kafka_consumer_closed )
-	{
-		sph_rd_kafka_consumer_close ( m_pKafka );
-		sph_rd_kafka_destroy ( m_pKafka );
-		return;
-	}
-
-	rd_kafka_queue_s * pQueue = sph_rd_kafka_queue_new ( m_pKafka );
-	rd_kafka_error_s * pError = sph_rd_kafka_consumer_close_queue ( m_pKafka, pQueue );
+	rd_kafka_queue_t * pQueue = sph_rd_kafka_queue_new ( m_pKafka );
+	rd_kafka_error_t * pError = sph_rd_kafka_consumer_close_queue ( m_pKafka, pQueue );
 	if ( pError )
 		sph_rd_kafka_error_destroy ( pError );
 	else
 		for ( int64_t tmDeadline = sphMicroTimer() + KAFKA_CLOSE_MS*1000; !sph_rd_kafka_consumer_closed ( m_pKafka ) && sphMicroTimer()<tmDeadline; )
 		{
-			rd_kafka_event_s * pEvent = sph_rd_kafka_queue_poll ( pQueue, KAFKA_STOP_CHECK_MS );
+			rd_kafka_event_t * pEvent = sph_rd_kafka_queue_poll ( pQueue, KAFKA_STOP_CHECK_MS );
 			if ( !pEvent )
 				continue;
 
@@ -661,14 +594,14 @@ void KafkaConsumer_c::Close()
 			sph_rd_kafka_event_destroy ( pEvent );
 		}
 	sph_rd_kafka_queue_destroy ( pQueue );
-	sph_rd_kafka_destroy_flags ( m_pKafka, KAFKA_NO_CONSUMER_CLOSE );
+	sph_rd_kafka_destroy_flags ( m_pKafka, RD_KAFKA_DESTROY_F_NO_CONSUMER_CLOSE );
 }
 
 // keeps the group membership while waiting, without taking new messages
 void KafkaConsumer_c::WaitForRetry ( int iWaitMs )
 {
-	rd_kafka_topic_partition_list_s * pPartitions = nullptr;
-	if ( !sph_rd_kafka_assignment ( m_pKafka, &pPartitions ) )
+	rd_kafka_topic_partition_list_t * pPartitions = nullptr;
+	if ( sph_rd_kafka_assignment ( m_pKafka, &pPartitions )==RD_KAFKA_RESP_ERR_NO_ERROR )
 		sph_rd_kafka_pause_partitions ( m_pKafka, pPartitions );
 
 	// ends at once when the partitions are taken away: messages of new ones may follow, which stay for the next batch
@@ -698,17 +631,17 @@ void KafkaConsumer_c::Commit ( const CSphVector<KafkaRecord_t> & dBatch )
 			dLast[iLast] = &tRecord;
 	}
 
-	rd_kafka_topic_partition_list_s * pOffsets = sph_rd_kafka_topic_partition_list_new ( dLast.GetLength() );
+	rd_kafka_topic_partition_list_t * pOffsets = sph_rd_kafka_topic_partition_list_new ( dLast.GetLength() );
 	for ( const KafkaRecord_t * pRecord : dLast )
 	{
 		sph_rd_kafka_topic_partition_list_add ( pOffsets, pRecord->m_sTopic.cstr(), pRecord->m_iPartition );
 		sph_rd_kafka_topic_partition_list_set_offset ( pOffsets, pRecord->m_sTopic.cstr(), pRecord->m_iPartition, pRecord->m_iOffset+1 );
 	}
 	// asynchronous, as a synchronous commit may wait for a lost broker without a limit
-	int iError = sph_rd_kafka_commit ( m_pKafka, pOffsets, 1 );
+	rd_kafka_resp_err_t eError = sph_rd_kafka_commit ( m_pKafka, pOffsets, 1 );
 	sph_rd_kafka_topic_partition_list_destroy ( pOffsets );
-	if ( iError )
-		sphWarning ( "kafka source '%s': commit failed: %s", GetSource().cstr(), sph_rd_kafka_err2str ( iError ) );
+	if ( eError!=RD_KAFKA_RESP_ERR_NO_ERROR )
+		sphWarning ( "kafka source '%s': commit failed: %s", GetSource().cstr(), sph_rd_kafka_err2str ( eError ) );
 }
 
 // the offset is committed only after all destination tables have the rows

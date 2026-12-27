@@ -104,4 +104,6 @@ add_library ( daemon OBJECT
 		kafka_source.h
 )
 target_include_directories ( daemon PRIVATE "${MANTICORE_SOURCE_DIR}/src" )
+# only the headers, as the library is loaded at run time
+target_include_directories ( daemon SYSTEM PRIVATE $<TARGET_PROPERTY:RdKafka::rdkafka,INTERFACE_INCLUDE_DIRECTORIES> )
 target_link_libraries ( daemon PRIVATE lextra nlohmann_json::nlohmann_json )

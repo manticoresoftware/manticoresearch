@@ -97,8 +97,8 @@ private:
 	// not a timed wait, as timers do not run during the shutdown
 	Threads::Coro::Waitable_T<bool>	m_tFinished { false };
 
-	int		Listen();	// subscribes to the topics or assigns the partitions; returns a librdkafka error code
-	static void OnRebalance ( rd_kafka_s * pKafka, int iEvent, rd_kafka_topic_partition_list_s * pPartitions, void * pConsumer );
+	bool	Listen ( CSphString & sError );	// subscribes to the topics or assigns the partitions
+	void	OnRebalance ( const rd_kafka_topic_partition_list_s * pAssigned );	// nullptr when the partitions are taken away
 	void	Poll ( int iTimeoutMs );	// adds a message to m_dBatch
 	void	Consume();
 	void	Close();

@@ -158,6 +158,23 @@ docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -
 ––– output –––
 1|in a cluster
 2|too
+––– comment –––
+Messages may be compressed with each codec of Kafka
+––– input –––
+i=2; for c in gzip snappy lz4 zstd; do i=$((i+1)); echo "{\"id\":$i,\"s\":\"$c\"}" | docker exec -i kafka /opt/kafka/bin/kafka-console-producer.sh --topic t4 --compression-codec $c --bootstrap-server localhost:9092 || echo "$c failed"; done; echo done
+––– output –––
+done
+––– input –––
+for i in $(seq 90); do [ "$(docker exec manticore mysql --skip-table --batch --skip-column-names -h0 -P9306 -e "SELECT COUNT(*) FROM dc")" = 6 ] && break; sleep 2; done; echo done
+––– output –––
+done
+––– input –––
+docker exec manticore mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT id, s FROM dc WHERE id>2 ORDER BY id ASC" | tr '\t' '|'
+––– output –––
+3|gzip
+4|snappy
+5|lz4
+6|zstd
 ––– input –––
 docker exec manticore mysql -h0 -P9306 -e "DROP SOURCE src"; echo $?
 ––– output –––

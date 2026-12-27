@@ -103,7 +103,6 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 	list ( APPEND _bundle_deb_dep_lines "libcurl4 (>= 7.29.0)" )
 	list ( JOIN _bundle_deb_dep_lines ", " _bundle_deb_depends )
 	set ( CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS "${_bundle_deb_depends}" )
-	set ( CPACK_DEBIAN_BUNDLE_PACKAGE_RECOMMENDS "librdkafka1" )
 	message ( STATUS "PACK_BUNDLE: DEB bundle depends: ${CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS}" )
 	# manticore-buddy is no longer bundled, so the download script does not list it. It is named here by hand,
 	# so that the bundle still replaces a manticore-buddy package left from an older version.
@@ -136,7 +135,6 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 	list ( APPEND _bundle_rpm_req_lines "libcurl >= 7.29.0" )
 	list ( JOIN _bundle_rpm_req_lines ", " _bundle_rpm_requires )
 	set ( CPACK_RPM_BUNDLE_PACKAGE_REQUIRES "${_bundle_rpm_requires}" )
-	set ( CPACK_RPM_BUNDLE_PACKAGE_SUGGESTS "librdkafka" )
 	message ( STATUS "PACK_BUNDLE: RPM bundle requires: ${CPACK_RPM_BUNDLE_PACKAGE_REQUIRES}" )
 	# manticore-buddy: named by hand for the same reason as in the DEB list above; it is not in the provides list
 	set ( _bundle_rpm_obsoletes
@@ -449,6 +447,9 @@ endif ()
 with_menu_libname ( CURL libcurl "libCURL" "for enhanced network communication" )
 dl_package_comp ( CURL libcurl "curl" )
 win_install_lib ( CURL libcurl daemon )
+
+# Kafka sources of the daemon
+include ( GetRDKAFKA )
 
 # ODBC and it's dynamic linking
 with_menu ( ODBC "ODBC/UnixODBC/iODBC" "for indexing MSSQL (windows) and generic ODBC sources with indexer" )

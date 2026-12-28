@@ -2,12 +2,25 @@
 ––– input –––
 mysql -h0 -P9306 -e 'SHOW QUERIES;'
 ––– output –––
-ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting VARIABLES near 'QUERIES'
+#!/[-+]+/!#
+| id#!/ +/!#| query#!/ +/!#| time#!/ +/!#| protocol | host#!/ +/!#|
+#!/[-+]+/!#
+#!/\| +[0-9]+ \| SHOW QUERIES \| [0-9]+(us|ms) ago +\| mysql +\| 127\.0\.0\.1:[0-9]+ +\|/!#
+#!/[-+]+/!#
 ––– input –––
 mysql -h0 -P9306 -e 'SHOW FULL TABLES;'
 ––– output –––
-ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting VARIABLES near 'FULL TABLES'
++---------------------+------------+
+| Tables_in_Manticore | Table_type |
++---------------------+------------+
+| test                | BASE TABLE |
++---------------------+------------+
 ––– input –––
 mysql -h0 -P9306 -e 'SHOW SCHEMAS;'
 ––– output –––
-ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting VARIABLES near 'SCHEMAS'
++--------------------+
+| Database           |
++--------------------+
+| information_schema |
+| Manticore          |
++--------------------+

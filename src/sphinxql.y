@@ -233,9 +233,14 @@ static CSphFilterSettings * AddMvaRange ( SqlParser_c * pParser, const SqlNode_t
 
 request:
 	statement					{ pParser->PushQuery(); }
-	| statement ';'				{ pParser->PushQuery(); }
+	| statement semicolons		{ pParser->PushQuery(); }
 	| multi_stmt_list
-	| multi_stmt_list ';'
+	| multi_stmt_list semicolons
+	;
+
+semicolons:
+	';'
+	| semicolons ';'
 	;
 
 multi_stmt_list:
@@ -426,6 +431,11 @@ string_key:
 	TOK_SUBKEY
 		{
     		pParser->AddStringSubkey ($1);
+    	}
+	// db.`table`, as in mysql.`user`
+	| TOK_BACKTICKED_SUBKEY
+		{
+    		pParser->AddBacktickedStringSubkey ($1);
     	}
     ;
 
@@ -685,6 +695,8 @@ select_item:
 	'*'									{ pParser->AddItem ( &$1 ); }
 	| table_alias_ident '.' '*'		{ TRACK_BOUNDS ( $$, $1, $3 ); pParser->AddItem ( &$$ ); }
 	| select_expr opt_alias
+	// only for information_schema, checked after the table is known
+	| TOK_DISTINCT { pParser->SetSelectDistinct ( $1 ); } select_expr opt_alias
 	;
 
 opt_table_alias:
@@ -709,6 +721,7 @@ distinct_ident:
 
 select_expr:
 	expr								{ pParser->AddItem ( &$1 ); }
+	| TOK_QUOTED_STRING					{ pParser->AddStringItem ( $1 ); }
 	| sysvar							{ pParser->AddItem ( &$1 ); }
 	| TOK_AVG '(' expr ')'				{ pParser->AddItem ( &$3, SPH_AGGR_AVG, &$1, &$4 ); }
 	| TOK_MAX '(' expr ')'				{ pParser->AddItem ( &$3, SPH_AGGR_MAX, &$1, &$4 ); }
@@ -728,6 +741,8 @@ select_expr:
 	| TOK_MEDIAN_ABSOLUTE_DEVIATION '(' expr ')' { if ( !pParser->AddExtendedAggrItem ( &$3, SPH_AGGR_MAD, &$1, &$4, nullptr ) ) YYERROR; }
 	| TOK_MEDIAN_ABSOLUTE_DEVIATION '(' expr ',' '{' named_const_list '}' ')' { if ( !pParser->AddExtendedAggrItem ( &$3, SPH_AGGR_MAD, &$1, &$8, &( pParser->GetNamedVec ( $6.GetValueInt() ) ) ) ) YYERROR; }
 	| TOK_COUNT '(' '*' ')'				{ if ( !pParser->AddItem ( "count(*)", &$1, &$4 ) ) YYERROR; }
+	// documents have no NULL columns, so this is the number of rows
+	| TOK_COUNT '(' ident ')'				{ if ( !pParser->AddItem ( "count(*)", &$1, &$4 ) ) YYERROR; }
 	| TOK_GROUPBY '(' ')'				{ if ( !pParser->AddItem ( "groupby()", &$1, &$3 ) ) YYERROR; }
 	| TOK_COUNT '(' TOK_DISTINCT distinct_ident ')' { if ( !pParser->AddDistinct ( &$4, &$1, &$5 ) ) YYERROR; }
 	;
@@ -761,7 +776,13 @@ where_item:
 	;
 
 where_item_core:
-	TOK_MATCH '(' TOK_QUOTED_STRING ')'
+	// CONTAINS(column, 'NEAR((a, b), N)'); the parser checks the name
+	TOK_IDENT '(' expr_ident ',' TOK_QUOTED_STRING ')'
+		{
+			if ( !pParser->SetContains ( $1, $3, $5 ) )
+				YYERROR;
+		}
+	| TOK_MATCH '(' TOK_QUOTED_STRING ')'
 		{
 			if ( !pParser->SetMatch($3) )
 				YYERROR;
@@ -867,7 +888,7 @@ join_tok:
 	;
 
 join_clause:
-	join_type join_tok single_tablename TOK_ON on_clause
+	join_type join_tok single_manticore_tablename TOK_ON on_clause
 		{
 			pParser->SetJoinParse(false);
 			if ( !pParser->SetJoin($3) )
@@ -895,7 +916,18 @@ filter_expr:
 	;
 
 filter_item:
-	expr_ident '=' expr_ident
+	// COALESCE(attr,'') = '': the grammar has no keyword for it, the parser checks the name
+	TOK_IDENT '(' expr_ident ',' TOK_QUOTED_STRING ')' '=' TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddCoalesceFilter ( $1, $3, $5, $8, false ) )
+				YYERROR;
+		}
+	| TOK_IDENT '(' expr_ident ',' TOK_QUOTED_STRING ')' TOK_NE TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddCoalesceFilter ( $1, $3, $5, $8, true ) )
+				YYERROR;
+		}
+	| expr_ident '=' expr_ident
 		{
 			if ( !pParser->AddOnFilter ( $1, $3, -1 ) )
 				YYERROR;
@@ -1002,6 +1034,26 @@ filter_item:
 	| expr_ident TOK_NOT TOK_BETWEEN const_int TOK_AND const_int
 		{
 			if ( !pParser->AddIntRangeFilter ( $1, $4.GetValueInt(), $6.GetValueInt(), true ) )
+				YYERROR;
+		}
+	| expr_ident TOK_LIKE TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddLikeFilter ( $1, $3, false ) )
+				YYERROR;
+		}
+	| expr_ident TOK_NOT TOK_LIKE TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddLikeFilter ( $1, $4, true ) )
+				YYERROR;
+		}
+	| expr_ident TOK_BETWEEN TOK_QUOTED_STRING TOK_AND TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddStringRangeFilter ( $1, $3, $5, false ) )
+				YYERROR;
+		}
+	| expr_ident TOK_NOT TOK_BETWEEN TOK_QUOTED_STRING TOK_AND TOK_QUOTED_STRING
+		{
+			if ( !pParser->AddStringRangeFilter ( $1, $4, $6, true ) )
 				YYERROR;
 		}
 	| expr_ident '>' const_int
@@ -1335,7 +1387,8 @@ opt_having_clause:
 	// empty
 	| TOK_HAVING filter_item
 		{
-			pParser->AddHaving();
+			if ( !pParser->AddHaving() )
+				YYERROR;
 		}
 	;
 
@@ -1841,8 +1894,17 @@ set_stmt:
 		{
 			pParser->SetLocalStatement ( $2 );
 		}
+	| TOK_SET ident_for_set_stmt '=' sysvar
+		{
+			if ( !pParser->SaveSysvarToUservar ( $2 ) )
+			{
+				yyerror ( pParser, "syntax error, unexpected @@sysvar" );
+				YYERROR;
+			}
+		}
 	| TOK_SET TOK_NAMES ident_or_string_or_num_or_nulls opt_collate { pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET sysvar '=' ident_or_string_or_num_or_nulls	{ pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
+	| TOK_SET sysvar '=' sysvar	{ pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET TOK_CHARACTER TOK_SET ident_or_string_or_num_or_nulls { pParser->m_pStmt->m_eStmt = STMT_DUMMY; }
 	| TOK_SET TOK_PASSWORD TOK_QUOTED_STRING
 		{
@@ -2287,10 +2349,6 @@ optimize_system_prefix:
 
 optimize_system_tablename:
 	optimize_system_prefix string_key
-	| optimize_system_prefix TOK_BACKTICKED_SUBKEY
-		{
-			pParser->AddBacktickedStringSubkey ( $2 );
-		}
 	;
 
 optimize_tablename:

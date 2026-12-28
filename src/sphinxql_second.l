@@ -114,6 +114,7 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "LOGS"              { STORE_BOUNDS; return TOK_LOGS; }
 "OFF"				{ STORE_BOUNDS; return TOK_OFF; }
 "ON"				{ STORE_BOUNDS; return TOK_ON; }
+"ONLY"				{ STORE_BOUNDS; return TOK_ONLY; }
 "OPTION"			{ STORE_BOUNDS; return TOK_OPTION; }
 "PLUGINS"           { STORE_BOUNDS; return TOK_PLUGINS; }
 "PURGE"             { STORE_BOUNDS; return TOK_PURGE; }
@@ -137,8 +138,11 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "UNFREEZE"			{ STORE_BOUNDS; return TOK_UNFREEZE; }
 "WAIT"				{ STORE_BOUNDS; return TOK_WAIT; }
 "WITH"              { STORE_BOUNDS; return TOK_WITH; }
+"WRITE"             { STORE_BOUNDS; return TOK_WRITE; }
 
 "SYSTEM."           { STORE_BOUNDS; return TOK_SYSTEM_DOT; }
+"MANTICORE."        |
+"`MANTICORE`."      { STORE_BOUNDS; return TOK_MANTICORE_DOT; }
 
 
 {FLOAT_CONSTANT}	{ STORE_BOUNDS; lvalp->m_fValue = (float)strtod ( yytext, NULL ); return TOK_CONST_FLOAT; }

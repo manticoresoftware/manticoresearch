@@ -19,6 +19,8 @@ void BuddyStart ( const std::optional<CSphString> & sConfigPath, const CSphStrin
 void BuddyShutdown ();
 
 bool HasBuddy();
+// nullptr until Buddy has started
+const char * GetBuddyVersion();
 bool HasBuddyConfigured ( const std::optional<CSphString> & sConfigPath );
 bool IsBuddyQuery ( const OptionsHash_t & hOptions );
 

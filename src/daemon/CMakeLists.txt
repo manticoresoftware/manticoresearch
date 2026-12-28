@@ -18,6 +18,12 @@ add_library ( daemon OBJECT
 		search_handler.cpp
 		search_handler.h
 		system_tables.cpp
+		information_schema.cpp
+		information_schema.h
+		mysql_vars.cpp
+		mysql_vars.h
+		show_mysql.cpp
+		show_mysql.h
 		winservice.cpp
 		winservice.h
 		api_commands.h

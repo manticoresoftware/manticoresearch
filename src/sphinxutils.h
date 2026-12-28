@@ -214,6 +214,9 @@ bool sphWildcardMatch ( const char * sSstring, const char * sPattern, const int 
 
 bool HasWildcard ( const char * sVal );
 
+/// the end of a quoted SQL literal which starts at szValue
+const char * SkipQuotedString ( const char * szValue );
+
 /// parse size from text (int, or K/M/G/T suffix), or return provided default value.
 /// *ppErr, if provided, will point to parsing error, if any
 int64_t sphGetSize64 ( const char * sValue, char ** ppErr = nullptr, int64_t iDefault=-1 );

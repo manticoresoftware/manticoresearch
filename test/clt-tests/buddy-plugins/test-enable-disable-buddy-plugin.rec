@@ -1,22 +1,22 @@
 ––– block: ../base/start-searchd-with-buddy –––
 ––– input –––
-mysql -h0 -P9306 -e "SHOW QUERIES\G"|grep "1. row"
+mysql -h0 -P9306 -e "CREATE TABLE nocluster:t(id bigint) shards='2' rf='1'"
 ––– output –––
-*************************** 1. row ***************************
+ERROR 1064 (42000) at line 1: Cluster 'nocluster' does not exist
 ––– input –––
-mysql -h0 -P9306 -e "DISABLE BUDDY PLUGIN manticoresoftware/buddy-plugin-show"
-––– output –––
-––– input –––
-mysql -h0 -P9306 -e "SHOW QUERIES"
-––– output –––
-ERROR 1064 (42000) at line 1: Plugin 'show' is disabled
-––– input –––
-mysql -h0 -P9306 -e "ENABLE BUDDY PLUGIN manticoresoftware/buddy-plugin-show"
+mysql -h0 -P9306 -e "DISABLE BUDDY PLUGIN manticoresoftware/buddy-plugin-sharding"
 ––– output –––
 ––– input –––
-mysql -h0 -P9306 -e "SHOW QUERIES\G"|grep "1. row"
+mysql -h0 -P9306 -e "CREATE TABLE nocluster:t(id bigint) shards='2' rf='1'"
 ––– output –––
-*************************** 1. row ***************************
+ERROR 1064 (42000) at line 1: Plugin 'sharding' is disabled
+––– input –––
+mysql -h0 -P9306 -e "ENABLE BUDDY PLUGIN manticoresoftware/buddy-plugin-sharding"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE nocluster:t(id bigint) shards='2' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Cluster 'nocluster' does not exist
 ––– input –––
 mysql -h0 -P9306 -e "create table t (id bigint, vector float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2')"
 ––– output –––

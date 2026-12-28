@@ -48,6 +48,7 @@
 %token	TOK_LEVEL
 %token	TOK_LIKE
 %token	TOK_LOGS
+%token	TOK_ONLY
 %token	TOK_OPTION
 %token	TOK_QUERY
 %token	TOK_RAMCHUNK
@@ -68,6 +69,7 @@
 %token	TOK_USERVAR "@uservar"
 %token	TOK_WAIT
 %token	TOK_WITH
+%token	TOK_WRITE
 %token  TOK_FROM
 %token  TOK_PLUGINS
 %token  TOK_PURGE
@@ -75,6 +77,7 @@
 %token  TOK_SONAME
 %token  TOK_TRUNCATE
 %token	TOK_SYSTEM_DOT "system."
+%token	TOK_MANTICORE_DOT "manticore."
 
 
 %{
@@ -92,6 +95,16 @@
 
 
 statement:
+	statement_body
+	| statement_body semicolons		// HTTP requests keep them
+	;
+
+semicolons:
+	';'
+	| semicolons ';'
+	;
+
+statement_body:
 	set_global_stmt
 	| set_transaction
 	| attach_index
@@ -123,7 +136,7 @@ ident_no_option:
 	| TOK_ON | TOK_QUERY | TOK_RAMCHUNK | TOK_READ | TOK_RECONFIGURE | TOK_REPEATABLE | TOK_DELETE | TOK_EXIT
 	| TOK_RTINDEX | TOK_SERIALIZABLE | TOK_SESSION | TOK_SET | TOK_TABLE | TOK_TABLES | TOK_TO
 	| TOK_UNCOMMITTED | TOK_UNFREEZE | TOK_WAIT | TOK_WITH | TOK_FROM | TOK_PLUGINS | TOK_RELOAD | TOK_SONAME
-	| TOK_TRUNCATE | TOK_PURGE | TOK_IDENT
+	| TOK_TRUNCATE | TOK_PURGE | TOK_ONLY | TOK_WRITE | TOK_IDENT
 	;
 
 ident:
@@ -163,8 +176,13 @@ indexes_or_tables:
 	| TOK_TABLES
 	;
 
-index_id:
+user_table_name:
 	ident_all
+	| TOK_MANTICORE_DOT ident_all	{ $$ = $2; }
+	;
+
+index_id:
+	user_table_name
 	| TOK_SYSTEM_DOT ident_all
 		{
 			TRACK_BOUNDS ( $$, $1, $2 );
@@ -191,23 +209,21 @@ only_one_index:
 list_of_indexes:
 	one_index ',' one_index
 		{
-    		TRACK_BOUNDS ( $$, $1, $3 );
-    	}
+			pParser->AddIndex ( $1 );
+			pParser->AddIndex ( $3 );
+		}
 	| list_of_indexes ',' one_index
 		{
-			TRACK_BOUNDS ( $$, $1, $3 );
+			pParser->AddIndex ( $3 );
 		}
 	;
 
 one_or_more_indexes:
 	one_index
 		{
-			pParser->ToString (pParser->m_pStmt->m_sIndex, $1);
+			pParser->AddIndex ( $1 );
 		}
 	| list_of_indexes
-		{
-			pParser->ToString (pParser->m_pStmt->m_sIndex, $1);
-        }
 	;
 
 
@@ -308,10 +324,21 @@ global_or_session:
 	;
 
 set_transaction:
-	TOK_SET global_or_session TOK_TRANSACTION TOK_ISOLATION TOK_LEVEL isolation_level
+	TOK_SET global_or_session TOK_TRANSACTION transaction_modes
 		{
 			pParser->m_pStmt->m_eStmt = STMT_DUMMY;
 		}
+	;
+
+transaction_modes:
+	transaction_mode
+	| transaction_modes ',' transaction_mode
+	;
+
+transaction_mode:
+	TOK_ISOLATION TOK_LEVEL isolation_level
+	| TOK_READ TOK_ONLY
+	| TOK_READ TOK_WRITE
 	;
 
 isolation_level:
@@ -362,7 +389,7 @@ opt_with_reconfigure:
 ////////////////////////////////////////////////////////////
 
 attach_index:
-	TOK_ATTACH index_or_table ident_all TOK_TO rtindex index_id opt_with_truncate
+	TOK_ATTACH index_or_table user_table_name TOK_TO rtindex index_id opt_with_truncate
 		{
 			SqlStmt_t & tStmt = *pParser->m_pStmt;
 			tStmt.m_eStmt = STMT_ATTACH_INDEX;
@@ -472,6 +499,7 @@ backup_tail_token:
 	| TOK_BACKTICKED_SUBKEY
 	| TOK_BAD_NUMERIC
 	| TOK_SYSTEM_DOT
+	| TOK_MANTICORE_DOT
 	| '='
 	| ','
 	| '/'
@@ -505,7 +533,7 @@ opt_reload_index_from:
 	;
 
 reload_index:
-	TOK_RELOAD index_or_table ident_all
+	TOK_RELOAD index_or_table user_table_name
 		{
 			pParser->m_pStmt->m_eStmt = STMT_RELOAD_INDEX;
 			pParser->ToString ( pParser->m_pStmt->m_sIndex, $3);

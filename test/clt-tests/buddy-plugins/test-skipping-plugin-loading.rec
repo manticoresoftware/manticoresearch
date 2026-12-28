@@ -156,6 +156,10 @@ sed -i '/buddy_path =/c\    buddy_path = manticore-executor -n /usr/share/mantic
 ––– output –––
 ––– block: ../base/start-searchd-with-buddy –––
 ––– input –––
+timeout 30 bash -c 'until mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS" > /dev/null 2>&1; do sleep 0.1; done'; echo $?
+––– output –––
+0
+––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-sharding"
 ––– output –––
 ––– input –––
@@ -170,6 +174,10 @@ stdbuf -oL searchd --stopwait 2>&1 | grep -i 'SIGTERM'
 sed -i '/buddy_path =/c\    buddy_path = manticore-executor -n /usr/share/manticore/modules/manticore-buddy/src/main.php --log-level=debugv' /etc/manticoresearch/manticore.conf
 ––– output –––
 ––– block: ../base/start-searchd-with-buddy –––
+––– input –––
+timeout 30 bash -c 'until mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS" > /dev/null 2>&1; do sleep 0.1; done'; echo $?
+––– output –––
+0
 ––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-sharding"
 ––– output –––

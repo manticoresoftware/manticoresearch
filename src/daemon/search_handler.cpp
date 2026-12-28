@@ -343,16 +343,25 @@ static StrVec_t GetDefaultSchema ( const CSphIndex* pIndex )
 	return dRes;
 }
 
-static int GetMaxMatches ( int iQueryMaxMatches, const CSphIndex * pIndex )
+static int GetMaxMatches ( int iQueryMaxMatches, const CSphIndex * pIndex, const VecTraits_T<const CSphIndex *> & dJoined )
 {
 	if ( iQueryMaxMatches<=DEFAULT_MAX_MATCHES )
 		return iQueryMaxMatches;
 
-	int64_t iDocs = Min ( (int)INT_MAX, pIndex->GetStats().m_iTotalDocuments ); // clamp to int max
-	return Min ( iQueryMaxMatches, Max ( iDocs, DEFAULT_MAX_MATCHES ) ); // do not want 0 sorter and sorter longer than query.max_matches
+	int64_t iRows = Min ( (int)INT_MAX, pIndex->GetStats().m_iTotalDocuments ); // clamp to int max
+	if ( !dJoined.IsEmpty() )
+	{
+		// a row of the table can match every row of the joined one
+		int64_t iJoinedRows = 0;
+		for ( const CSphIndex * pJoined : dJoined )
+			iJoinedRows += pJoined->GetStats().m_iTotalDocuments;
+		iRows *= Min ( (int)INT_MAX, Max ( iJoinedRows, 1 ) );
+	}
+
+	return Min ( iQueryMaxMatches, Max ( iRows, DEFAULT_MAX_MATCHES ) ); // do not want 0 sorter and sorter longer than query.max_matches
 }
 
-SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex, const CSphIndex * pJoinedIndex, const char * szJoinedParent, int iMaxMatches, bool bForceSingleThread, ISphExprHook * pHook ) const
+SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex, const JoinedIndexes_t & tJoined, int iMaxMatches, bool bForceSingleThread, ISphExprHook * pHook ) const
 {
 	auto& tSess = session::Info();
 
@@ -360,7 +369,7 @@ SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex
 	tQS.m_bComputeItems = true;
 	tQS.m_pCollection = m_pCollectedDocs;
 	tQS.m_pHook = pHook;
-	tQS.m_iMaxMatches = GetMaxMatches ( iMaxMatches, pIndex );
+	tQS.m_iMaxMatches = GetMaxMatches ( iMaxMatches, pIndex, tJoined.m_dIndexes );
 	tQS.m_bNeedDocids = m_bNeedDocIDs;	// need docids to merge results from indexes
 	tQS.m_fnGetCountDistinct	= [pIndex]( const CSphString & sAttr, CSphString & sModifiedAttr ){ return pIndex->GetCountDistinct ( sAttr, sModifiedAttr ); };
 	tQS.m_fnGetCountFilter		= [pIndex]( const CSphFilterSettings & tFilter, CSphString & sModifiedAttr ){ return pIndex->GetCountFilter ( tFilter, sModifiedAttr ); };
@@ -369,8 +378,11 @@ SphQueueSettings_t SearchHandler_c::MakeQueueSettings ( const CSphIndex * pIndex
 	tQS.m_bForceSingleThread = bForceSingleThread;
 	tQS.m_dCreateSchema = GetDefaultSchema ( pIndex );
 	tQS.m_bBlobAttrsLocked = IsMlock ( pIndex->GetMutableSettings().m_tFileAccess.m_eBlob );
-	if ( pJoinedIndex )
-		tQS.m_pJoinArgs = std::make_unique<JoinArgs_t> ( pJoinedIndex->GetMatchSchema(), pIndex->GetName(), szJoinedParent ? szJoinedParent : pJoinedIndex->GetName() );
+	if ( !tJoined.m_dIndexes.IsEmpty() )
+	{
+		const CSphIndex * pJoinedIndex = tJoined.m_dIndexes[0];
+		tQS.m_pJoinArgs = std::make_unique<JoinArgs_t> ( pJoinedIndex->GetMatchSchema(), pIndex->GetName(), tJoined.m_szParent ? tJoined.m_szParent : pJoinedIndex->GetName() );
+	}
 
 	return tQS;
 }
@@ -380,8 +392,7 @@ int SearchHandler_c::CreateMultiQueryOrFacetSorters ( const CSphIndex * pIndex, 
 {
 	int iValidSorters = 0;
 
-	const CSphIndex * pJoinedIndex = dJoinedIndexes[0].m_dIndexes.GetLength() ? dJoinedIndexes[0].m_dIndexes[0] : nullptr;
-	auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, m_dNQueries.First ().m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook );
+	auto tQueueSettings = MakeQueueSettings ( pIndex, dJoinedIndexes[0], m_dNQueries.First ().m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook );
 	sphCreateMultiQueue ( tQueueSettings, m_dNQueries, dSorters, dErrors, tQueueRes, pExtra, m_pProfile, szParent );
 
 	m_dNQueries.First().m_bZSlist = tQueueRes.m_bZonespanlist;
@@ -414,7 +425,6 @@ int SearchHandler_c::CreateSingleSorters ( const CSphIndex * pIndex, CSphVector<
 	for ( int iQuery = 0; iQuery<iQueries; ++iQuery )
 	{
 		CSphQuery & tQuery = m_dNQueries[iQuery];
-		const CSphIndex * pJoinedIndex = dJoinedIndexes[iQuery].m_dIndexes.GetLength() ? dJoinedIndexes[iQuery].m_dIndexes[0] : nullptr;
 
 		// facets of a hybrid query are regular facet passes over the fused candidates; their sorters come from the scan queries prepared in RunSubset()
 		bool bHybridFacet = iQuery>0 && m_dNQueries[0].m_bHybridSearch;
@@ -422,7 +432,7 @@ int SearchHandler_c::CreateSingleSorters ( const CSphIndex * pIndex, CSphVector<
 		const CSphQuery & tSorterQuery = bHybridFacet ? m_dNHybridFacetQueries[iQuery] : tQuery;
 
 		// create queue
-		auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, tQuery.m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook );
+		auto tQueueSettings = MakeQueueSettings ( pIndex, dJoinedIndexes[iQuery], tQuery.m_iMaxMatches, m_dPSInfo.First().m_bForceSingleThread, pHook );
 		ISphMatchSorter * pSorter = sphCreateQueue ( tQueueSettings, tSorterQuery, dErrors[iQuery], tQueueRes, pExtra, m_pProfile, szParent );
 		if ( !pSorter )
 			continue;
@@ -1194,8 +1204,7 @@ void SearchHandler_c::RunLocalSearches()
 				tmLocalCallUs = -sphMicroTimer();
 				if ( m_dNQueries.First().m_bHybridSearch )
 				{
-					const CSphIndex * pJoinedIndex = dJoinedIndexes[0].m_dIndexes.GetLength() ? dJoinedIndexes[0].m_dIndexes[0] : nullptr;
-					auto tQueueSettings = MakeQueueSettings ( pIndex, pJoinedIndex, dJoinedIndexes[0].m_szParent, m_dNQueries.First().m_iMaxMatches, m_dPSInfo[iLocal].m_bForceSingleThread, &tCtx.m_tHook );
+					auto tQueueSettings = MakeQueueSettings ( pIndex, dJoinedIndexes[0], m_dNQueries.First().m_iMaxMatches, m_dPSInfo[iLocal].m_bForceSingleThread, &tCtx.m_tHook );
 					bResult = ExecuteHybridSearch ( pIndex, m_dNQueries, m_dNHybridFacetQueries, tQueueSettings, dNResults, dSorters, tMultiArgs );
 				}
 				else if ( bLocalMultiQueue )

@@ -21,4 +21,12 @@ mysql -h0 -P9306 -e "INSERT INTO t(id, f) VALUES (1, 'ящик'), (2, 'коро�
 ––– input –––
 curl -s "0:9308/sql?mode=raw" -d "select * from t where match('ящик') option fuzzy=1;"; echo $?
 ––– output –––
-[{"total":1,"error":"","warning":"","columns":[{"id":{"type":"long long"}},{"f":{"type":"string"}}],"data":[{"id":1,"f":"ящик"}]}]0
+[{
+"columns":[{"id":{"type":"long long"}},{"f":{"type":"string"}}],
+"data":[
+{"id":1,"f":"ящик"}
+],
+"total":1,
+"error":"",
+"warning":""
+}]0

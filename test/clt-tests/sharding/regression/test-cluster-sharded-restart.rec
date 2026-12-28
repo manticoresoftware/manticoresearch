@@ -18,7 +18,7 @@ export CLUSTER_NAME=c
 ––– comment –––
 the leading node is killed while it builds: it has shards of the table by then
 ––– input –––
-(mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='1000' rf='2' timeout='120'" >/dev/null 2>&1 &); for n in $(seq 600); do [ $(mysql --no-defaults -h0 -P1306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') -gt 0 ] && break; sleep 0.05; done; mysql --no-defaults -h0 -P2306 -N -B -e "show tables" | grep -c shard
+(mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='1000' rf='2' timeout='120'" >/dev/null 2>&1 &); for n in $(seq 600); do [ $(mysql --no-defaults -h0 -P1306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') -gt 0 ] && break; sleep 0.05; done; for n in $(seq 100); do mysql --no-defaults -h0 -P2306 -N -B -e "show tables" | grep -q shard && break; sleep 0.02; done; mysql --no-defaults -h0 -P2306 -N -B -e "show tables" | grep -c shard
 ––– output –––
 1
 ––– input –––

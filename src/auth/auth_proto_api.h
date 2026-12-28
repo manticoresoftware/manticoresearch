@@ -20,7 +20,7 @@ struct ApiKey_t
 	CSphFixedVector<BYTE> m_dEncKey  { 0 };
 };
 
-bool ApiCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, ISphOutputBuffer & tOut );
+bool ApiCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, ISphOutputBuffer & tOut, bool bTableList=true );
 // FIXME!!! add cluster name to all api replication command and check proper perms
 bool ApiCheckClusterPerms ( const CSphString & sUser, ISphOutputBuffer & tOut ); // !COMMIT
 

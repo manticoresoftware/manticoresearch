@@ -845,6 +845,17 @@ bool QueueCreator_c::Err ( const char * sFmt, ... ) const
 }
 
 
+// LIKE is the filter regex(column,'pattern') too, and the column must be ready before the filter as for any comparison
+static bool IsRegexOf ( const CSphFilterSettings & tFilter, const CSphString & sColumn )
+{
+	if ( tFilter.m_eType!=SPH_FILTER_EXPRESSION )
+		return false;
+
+	const Str_t tColumn = GetFilterColumn ( tFilter.m_sAttrName );
+	return tColumn.second==sColumn.Length() && strncasecmp ( tColumn.first, sColumn.cstr(), sColumn.Length() )==0;
+}
+
+
 void QueueCreator_c::SelectStageForColumnarExpr ( CSphColumnInfo & tExprCol )
 {
 	if ( !tExprCol.IsColumnarExpr() )
@@ -1122,7 +1133,7 @@ void QueueCreator_c::SelectExprEvalStage ( CSphColumnInfo & tExprCol )
 		return;
 
 	ARRAY_FOREACH ( i, m_tQuery.m_dFilters )
-		if ( m_tQuery.m_dFilters[i].m_sAttrName==tExprCol.m_sName )
+		if ( m_tQuery.m_dFilters[i].m_sAttrName==tExprCol.m_sName || IsRegexOf ( m_tQuery.m_dFilters[i], tExprCol.m_sName ) )
 		{
 			// is this a hack?
 			// m_bWeight is computed after EarlyReject() get called
@@ -2182,27 +2193,39 @@ bool QueueCreator_c::AddJoinFilterAttrs()
 		}
 	}
 
+	auto AddJoinedAttr = [this] ( const CSphString & sAttr, ESphAttr eType )
+	{
+		if ( m_pSorterSchema->GetAttr ( sAttr.cstr() ) )
+			return;
+
+		CSphColumnInfo tExprCol ( sAttr.cstr(), eType );
+		tExprCol.m_eStage = SPH_EVAL_SORTER;
+		tExprCol.m_uAttrFlags |= CSphColumnInfo::ATTR_JOINED;
+		m_pSorterSchema->AddAttr ( tExprCol, true );
+
+		m_hQueryDups.Add(sAttr);
+		m_hQueryColumns.Add(sAttr);
+	};
+
+	// whether filters run after the join depends on the select expressions too, and these are not in the schema yet
+	for ( const auto & i : m_tQuery.m_dFilters )
+		if ( IsCalculatedByRightQuery ( i, *m_pSorterSchema, sRightIndex ) )
+			AddJoinedAttr ( GetCalculatedFilterAttr(i), SPH_ATTR_INTEGER );
+
 	if ( NeedPostJoinFilterEvaluation ( m_tQuery, *m_pSorterSchema ) )
 		for ( const auto & i : m_tQuery.m_dFilters )
 		{
 			const CSphString & sAttr = i.m_sAttrName;
-			const CSphColumnInfo * pAttr = m_pSorterSchema->GetAttr ( sAttr.cstr() );
 			CSphString sSplitAttrName;
 			bool bIndexPrefix = false;
-			if ( pAttr || !sphJsonNameSplit ( sAttr.cstr(), sRightIndex.cstr(), &sSplitAttrName, &bIndexPrefix ) )
+			if ( !sphJsonNameSplit ( sAttr.cstr(), sRightIndex.cstr(), &sSplitAttrName, &bIndexPrefix ) )
 				continue;
 
 			// check if it's a json attribute from the left table and not a joined attribute
 			if ( !bIndexPrefix )
 				continue;
 
-			CSphColumnInfo tExprCol ( sAttr.cstr(), FilterType2AttrType ( i.m_eType ) );
-			tExprCol.m_eStage = SPH_EVAL_SORTER;
-			tExprCol.m_uAttrFlags |= CSphColumnInfo::ATTR_JOINED;
-			m_pSorterSchema->AddAttr ( tExprCol, true );
-
-			m_hQueryDups.Add(sAttr);
-			m_hQueryColumns.Add(sAttr);
+			AddJoinedAttr ( sAttr, FilterType2AttrType ( i.m_eType ) );
 		}
 
 	return true;
@@ -2844,8 +2867,13 @@ int QueueCreator_c::ReduceOrIncreaseMaxMatches() const
 				iMaxRequested = Max ( iMaxRequested, iNeeded );
 		}
 
+		// more places than the table has rows are never used; a JOIN can give several rows for one row of the table
+		const int64_t iRows = m_tSettings.m_fnGetCount ? m_tSettings.m_fnGetCount() : -1;
+		if ( iRows>=0 && !m_tSettings.m_pJoinArgs )
+			iMaxRequested = Min ( iMaxRequested, iRows );
+
 		if ( iMaxRequested > 0 )
-			return Max ( Max ( m_tSettings.m_iMaxMatches, iMaxRequested ), 1 );
+			return (int)Min ( Max ( (int64_t)m_tSettings.m_iMaxMatches, iMaxRequested ), (int64_t)INT_MAX );
 	}
 
 	if ( m_tQuery.m_bExplicitMaxMatches || m_tQuery.m_bHasOuter || !m_tSettings.m_bComputeItems )
@@ -2996,6 +3024,11 @@ ISphMatchSorter * QueueCreator_c::SpawnQueue()
 
 bool QueueCreator_c::SetupComputeQueue ()
 {
+	// the full-text query checks its fields only when there are documents to search
+	const char * szContains = m_tQuery.m_sContainsField.cstr();
+	if ( szContains && m_tSettings.m_tSchema.GetFieldIndex ( szContains )<0 )
+		return Err ( "no field '%s' found in schema", szContains );
+
 	return AddJoinAttrs()
 		&& AddJoinFilterAttrs()
 		&& MaybeAddGeodistColumn ()
@@ -3011,10 +3044,12 @@ bool QueueCreator_c::SetupComputeQueue ()
 
 bool QueueCreator_c::SetupGroupQueue ()
 {
+	// facets do not scroll
 	return AddGroupbyStuff ()
 		&& SetupMatchesSortingFunc ()
 		&& SetGroupSorting ()
-		&& SetupGroupConcatHelperStorage();
+		&& SetupGroupConcatHelperStorage()
+		&& ( m_tQuery.m_bFacet || CheckScroll ( m_bMulti, *m_pSorterSchema, m_tQuery.m_tScrollSettings, m_sError ) );
 }
 
 bool QueueCreator_c::ConvertColumnarToDocstore()

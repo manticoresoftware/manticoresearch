@@ -230,7 +230,7 @@ C:\\WINDOWS\\system32> C:\\Manticore\\bin\\searchd.exe \-\-install
 .RE
 .SH PLUGIN DIR
 .PP
-Manticore utilizes the \fB\fCplugin_dir\fR for storing and using Manticore Buddy plugins. By default, this value is accessible to the "manticore" user in a standard installation. However, if you start the searchd daemon manually with a different user, the daemon might not have access to the \fB\fCplugin_dir\fR\&. To address this problem, ensure you specify a \fB\fCplugin_dir\fR in the common section that the user running the searchd daemon can write to.
+Manticore utilizes the \fB\fCplugin_dir\fR for storing and loading user\-defined functions and plugins. By default, this value is accessible to the "manticore" user in a standard installation. However, if you start the searchd daemon manually with a different user, the daemon might not have access to the \fB\fCplugin_dir\fR\&. To address this problem, ensure you specify a \fB\fCplugin_dir\fR in the common section that the user running the searchd daemon can write to.
 .SH SIGNALS
 .PP
 \fB\fCsearchd\fR supports a number of signals:

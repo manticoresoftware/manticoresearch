@@ -1,0 +1,61 @@
+––– comment –––
+A node which stops while it waits before a rebalance does not start one: it stops at once
+
+The next node is stopped only after the copies are back where they belong. A node which is stopped while it receives a
+cluster from another is aborted by the replication library ("Will never receive state"), as in any cluster
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+up() { INSTANCE=$1 timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; wait_for "q $1 'select 1'"; }
+down() { INSTANCE=$1 timeout 60 searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null 2>&1; }
+# every node in the user cluster, two copies of the table on each and no other left, and no node which joins or sends a cluster
+settled() { wait_for '[ "$(q 1 "show status like '\''cluster_c_size'\''" | cut -f2)" = 3 ]' && wait_for '[ "$(q 1 "show sharding status" | grep -w active | cut -f3 | sort | uniq -c | awk "{ print \$1 }" | paste -sd,)" = 2,2,2 ]' && wait_for '[ "$(for p in 1 2 3; do q $p "show tables from system"; done | grep -c t_s)" = 6 ]' && wait_for '[ "$(for p in 1 2 3; do q $p "show status like '\''cluster_%_node_state'\''" | cut -f2; done | sort -u)" = synced ]'; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='3' rf='2' timeout='120'"; echo $?
+––– output –––
+0
+––– input –––
+q 1 "insert into c:t(id) values (1),(2),(3),(4),(5)"; echo $?
+––– output –––
+0
+––– comment –––
+node 3 leaves, and node 1, which leads, waits before it rebalances. It is stopped during that wait
+––– input –––
+for round in 1 2 3 4 5; do down 3; sleep 1; from=$(date +%s); down 1; rc=$?; took=$(($(date +%s)-from)); echo "round $round: rc $rc, $([ $took -lt 20 ] && echo "stopped in time" || echo "took $took s")"; up 1; up 3; settled || break; done
+––– output –––
+round 1: rc 0, stopped in time
+round 2: rc 0, stopped in time
+round 3: rc 0, stopped in time
+round 4: rc 0, stopped in time
+round 5: rc 0, stopped in time
+––– input –––
+for p in 1 2 3; do echo "node $p: $(q $p "select id from t order by id asc" | paste -sd, -)"; done
+––– output –––
+node 1: 1,2,3,4,5
+node 2: 1,2,3,4,5
+node 3: 1,2,3,4,5
+––– comment –––
+no stop ended in a crash
+––– input –––
+grep -h "killed dirtily" /var/log/manticore-[123]/searchd.log | wc -l
+––– output –––
+0

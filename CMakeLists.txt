@@ -98,12 +98,14 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 	# so the resulting bundle package still declares system-level dependencies.
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_depends.deb" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_depends.deb" _bundle_deb_dep_lines )
-		if ( _bundle_deb_dep_lines )
-			list ( JOIN _bundle_deb_dep_lines ", " _bundle_deb_depends )
-			set ( CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS "${_bundle_deb_depends}" )
-			message ( STATUS "PACK_BUNDLE: DEB bundle depends: ${CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS}" )
-		endif ()
 	endif ()
+	# the bundle has its own searchd, which needs what manticore-server-core asks for in CommonDeb and CommonRpm
+	list ( APPEND _bundle_deb_dep_lines "libcurl4 (>= 7.29.0)" )
+	list ( JOIN _bundle_deb_dep_lines ", " _bundle_deb_depends )
+	set ( CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS "${_bundle_deb_depends}" )
+	message ( STATUS "PACK_BUNDLE: DEB bundle depends: ${CPACK_DEBIAN_BUNDLE_PACKAGE_DEPENDS}" )
+	# manticore-buddy is no longer bundled, so the download script does not list it. It is named here by hand,
+	# so that the bundle still replaces a manticore-buddy package left from an older version.
 	set ( _bundle_deb_replaces
 		"manticore-common"
 		"manticore-server-core"
@@ -114,6 +116,7 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 		"manticore-extra"
 		"manticore-icudata-65l"
 		"manticore-language-packs"
+		"manticore-buddy"
 	)
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.deb" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.deb" _bundle_deb_owned_lines )
@@ -128,12 +131,12 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 	message ( STATUS "PACK_BUNDLE: DEB bundle replaces/breaks: ${_bundle_deb_replaces_joined}" )
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_requires.rpm" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_requires.rpm" _bundle_rpm_req_lines )
-		if ( _bundle_rpm_req_lines )
-			list ( JOIN _bundle_rpm_req_lines ", " _bundle_rpm_requires )
-			set ( CPACK_RPM_BUNDLE_PACKAGE_REQUIRES "${_bundle_rpm_requires}" )
-			message ( STATUS "PACK_BUNDLE: RPM bundle requires: ${CPACK_RPM_BUNDLE_PACKAGE_REQUIRES}" )
-		endif ()
 	endif ()
+	list ( APPEND _bundle_rpm_req_lines "libcurl >= 7.29.0" )
+	list ( JOIN _bundle_rpm_req_lines ", " _bundle_rpm_requires )
+	set ( CPACK_RPM_BUNDLE_PACKAGE_REQUIRES "${_bundle_rpm_requires}" )
+	message ( STATUS "PACK_BUNDLE: RPM bundle requires: ${CPACK_RPM_BUNDLE_PACKAGE_REQUIRES}" )
+	# manticore-buddy: named by hand for the same reason as in the DEB list above; it is not in the provides list
 	set ( _bundle_rpm_obsoletes
 		"manticore-common"
 		"manticore-server-core"
@@ -144,6 +147,7 @@ if (PACK AND PACK_BUNDLE AND DISTR AND NOT WIN32)
 		"manticore-extra"
 		"manticore-icudata"
 		"manticore-language-packs"
+		"manticore-buddy"
 	)
 	if ( EXISTS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.rpm" )
 		file ( STRINGS "${BUNDLE_DEPS_EXTRACT_DIR}/.bundle_owned_packages.rpm" _bundle_rpm_owned_lines )
@@ -444,6 +448,9 @@ with_menu_libname ( CURL libcurl "libCURL" "for enhanced network communication" 
 dl_package_comp ( CURL libcurl "curl" )
 win_install_lib ( CURL libcurl daemon )
 
+# Kafka sources of the daemon
+include ( GetRDKAFKA )
+
 # ODBC and it's dynamic linking
 with_menu ( ODBC "ODBC/UnixODBC/iODBC" "for indexing MSSQL (windows) and generic ODBC sources with indexer" )
 dl_package ( ODBC "ODBC/UnixODBC/iODBC" )
@@ -530,7 +537,6 @@ include ( ${MANTICORE_SOURCE_DIR}/sphinxrev.cmake )
 include ( CommonInfo )
 
 include( builds/VersionDeps )
-message("EXECUTOR image: manticoresearch/manticore-executor:${EXECUTOR_VERNUM}")
 
 # set final paths for build
 set ( only_set_paths ON )

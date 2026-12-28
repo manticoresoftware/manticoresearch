@@ -5,6 +5,8 @@ To create a replication cluster, you must set its [name](../../Creating_a_cluste
 
 If you are creating a single cluster or the first cluster, you may omit the [path](../../Creating_a_cluster/Setting_up_replication/Setting_up_replication.md#path) option. In this case, the [data_dir](../../Server_settings/Searchd.md#data_dir) option will be used as the cluster path. However, for all subsequent clusters, you must specify the [path](../../Creating_a_cluster/Setting_up_replication/Setting_up_replication.md#path) and the path must be available. The [nodes](../../Creating_a_cluster/Setting_up_replication/Setting_up_replication.md#nodes) option may also be set to list all nodes in the cluster.
 
+With `CREATE CLUSTER IF NOT EXISTS`, the statement succeeds without changes if the cluster already exists. Other errors are still reported.
+
 
 <!-- intro -->
 ##### SQL:

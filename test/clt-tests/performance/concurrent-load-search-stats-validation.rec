@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Load test data and perform concurrent searches to generate statistics
 Uses manticore-load with 100k inserts and 3k concurrent searches

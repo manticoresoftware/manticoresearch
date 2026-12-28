@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE fuzzy_test (id INT, content TEXT, title TEXT) min_infix_len='2'; INSERT INTO fuzzy_test VALUES (1, 'example text', 'example'), (2, 'test data', 'testing'), (3, 'hello world', 'greeting');"
 ––– output –––

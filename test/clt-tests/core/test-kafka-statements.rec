@@ -1,0 +1,267 @@
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE SOURCE s (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE TABLE d (id bigint, term text)" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE MATERIALIZED VIEW v TO d AS SELECT id FROM s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
+––– output –––
+2
+––– input –––
+mysql -h0 -P9306 -vv -e "FREEZE system.materialized_view_v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+––– input –––
+mysql -h0 -P9306 -vv -e "ALTER MATERIALIZED VIEW v suspended=1" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+ERROR 1064 (42000) at line 1: table 'system.materialized_view_v' is frozen
+––– input –––
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
+––– output –––
+2
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+ERROR 1064 (42000) at line 1: table 'system.materialized_view_v' is frozen
+––– input –––
+mysql -h0 -P9306 -e "SHOW SOURCES" 2>&1 | grep -owE "s|system\.[a-z_0-9]+"; true
+––– output –––
+s
+––– input –––
+mysql -h0 -P9306 -e "SHOW TABLES FROM system" 2>&1 | grep -owE "s|system\.[a-z_0-9]+"; true
+––– output –––
+system.buffer_s_0
+system.buffer_s_1
+system.materialized_view_v
+system.source_s
+––– input –––
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
+––– output –––
+2
+––– input –––
+mysql -h0 -P9306 -vv -e "UNFREEZE system.materialized_view_v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 1 row affected
+––– input –––
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
+––– output –––
+2
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP MV v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 2 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP MV v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "ALTER MATERIALIZED VIEW v suspended=1" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+ERROR 1064 (42000) at line 1: no such materialized view 'v'
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE SOURCE s (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+ERROR 1064 (42000) at line 1: Source s already exist
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE MATERIALIZED VIEW v TO d AS SELECT id FROM s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
+––– output –––
+2
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 2 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP MV v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 2 rows affected
+––– input –––
+cat /proc/$(cat /var/run/manticore/searchd.pid)/task/*/comm 2>/dev/null | grep -c '^rdk:main'; true
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE SOURCE s (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "TRUNCATE TABLE system.source_s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "SHOW SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE SOURCE s (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+ERROR 1064 (42000) at line 1: Source s already exist
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE SOURCE s (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE MATERIALIZED VIEW v TO d AS SELECT id FROM s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "TRUNCATE TABLE system.materialized_view_v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "SHOW MV v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP MV v" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE MATERIALIZED VIEW v TO d AS SELECT id FROM s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 2 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE TABLE sh (id bigint, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2') shards='2' rf='1'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "BEGIN; INSERT INTO sh (id, vec) VALUES (1, (1,2)); ROLLBACK" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+ERROR 1064 (42000) at line 1: KNN error: data has 2 values, index 'vec' needs 4 values
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE SOURCE k (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='4'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE MATERIALIZED VIEW kv TO d AS SELECT id FROM k" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT source_name, suspended FROM system.materialized_view_kv" 2>&1 | tr '\t' ' ' | sort
+––– output –––
+k_0 0
+k_1 0
+k_2 0
+k_3 0
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP SOURCE k" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 4 rows affected
+––– comment –––
+A source created again with fewer consumers leaves its view no rows of the others
+––– input –––
+mysql -h0 -P9306 -vv -e "CREATE SOURCE k (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT source_name, suspended FROM system.materialized_view_kv" 2>&1 | tr '\t' ' ' | sort
+––– output –––
+k_0 1
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP MV kv" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 1 row affected
+––– input –––
+mysql -h0 -P9306 -vv -e "DROP SOURCE k" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 1 row affected
+––– comment –––
+the same over HTTP, where a statement keeps its semicolon
+––– comment –––
+––– input –––
+for q in "CREATE SOURCE k (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1';" "CREATE MATERIALIZED VIEW kv TO d AS SELECT id FROM k;" "SHOW SOURCES;" "SHOW MV kv;" "ALTER MV kv suspended=1;;" "DROP MV kv;" "DROP SOURCE k;"; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"total":[0-9]+|"error":"[^"]*"|FROM k[^,}]*' | paste -sd' ' -)"; done
+––– output –––
+CREATE SOURCE k (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1'; "total":0 "error":""
+CREATE MATERIALIZED VIEW kv TO d AS SELECT id FROM k; "total":0 "error":""
+SHOW SOURCES; "total":1 "error":""
+SHOW MV kv; FROM k" "total":1 "error":""
+ALTER MV kv suspended=1;; "total":1 "error":""
+DROP MV kv; "total":1 "error":""
+DROP SOURCE k; "total":1 "error":""
+––– comment –––
+quotes and brackets inside the strings of a definition stay as they were written
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -r -e "$1" 2>&1; }; q "CREATE SOURCE k (id bigint, a '\$a) b' string) type='kafka' broker_list='127.0.0.1:1' topic_list='t' consumer_group='a\\'b' num_consumers='1'"; q "SHOW SOURCE k" >/tmp/k.txt; cat /tmp/k.txt; q "DROP SOURCE k"; q "$(cut -f2 /tmp/k.txt)"; q "SHOW SOURCE k" | diff - /tmp/k.txt && echo same; q "DROP SOURCE k"; q "CREATE SOURCE k (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list=\"t\" consumer_group=\"it's\" num_consumers='1'"; q "SHOW SOURCE k; DROP SOURCE k"
+––– output –––
+k	CREATE SOURCE k 
+(id bigint, a '$a) b' string)
+type='kafka'
+broker_list='127.0.0.1:1'
+topic_list='t'
+consumer_group='a\'b'
+num_consumers='1'
+same
+k	CREATE SOURCE k
+(id bigint)
+type='kafka'
+broker_list='127.0.0.1:1'
+topic_list="t"
+consumer_group="it's"
+num_consumers='1'
+––– comment –––
+a view which can't run would stop the other views of its source, so it is refused
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; q "CREATE SOURCE k (id bigint, s string) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1'"; for c in "nope FROM k" "s, nope AS a FROM k" "IF(id>1,'a','b') AS a FROM k" "s FROM k WHERE nope=1" "s FROM k WHERE MATCH('@nope a')" "s FROM k WHERE s='a'"; do echo "$c: $(q "CREATE MV kv TO d AS SELECT id, $c") $(q "SHOW MVS")"; done; q "SELECT COUNT(*) FROM system.buffer_k_0; DROP MV kv; DROP SOURCE k; SHOW TABLES FROM system"
+––– output –––
+nope FROM k: ERROR 1064 (42000) at line 1: table system.buffer_k_0: parse error: unknown column: nope v
+s, nope AS a FROM k: ERROR 1064 (42000) at line 1: table system.buffer_k_0: parse error: unknown column: nope v
+IF(id>1,'a','b') AS a FROM k: ERROR 1064 (42000) at line 1: table system.buffer_k_0: parse error: if() arguments can not be string v
+s FROM k WHERE nope=1: ERROR 1064 (42000) at line 1: table system.buffer_k_0: unknown column: nope v
+s FROM k WHERE MATCH('@nope a'): ERROR 1064 (42000) at line 1: table system.buffer_k_0: query error: no field 'nope' found in schema v
+s FROM k WHERE s='a':  kv
+v
+0
+system.materialized_view_v	rt
+system.sh_s0	rt
+system.sh_s1	rt
+––– comment –––
+a view over a source with uuid ids is checked too
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; for t in "uuid" "'\$doc' uuid"; do q "CREATE TABLE u(id uuid, a int); CREATE SOURCE k (id $t, a int) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1'"; for c in "nope=1" "a=0"; do echo "$c: $(q "CREATE MV kv TO u AS SELECT id, a FROM k WHERE $c; SHOW MVS")"; done; q "SELECT COUNT(*) FROM u; SELECT COUNT(*) FROM system.buffer_k_0; DROP MV kv; DROP SOURCE k; DROP TABLE u"; done; grep -c 'the message is skipped' /var/log/manticore/searchd.log
+––– output –––
+nope=1: ERROR 1064 (42000) at line 1: table system.buffer_k_0: unknown column: nope
+a=0: kv
+v
+0
+0
+nope=1: ERROR 1064 (42000) at line 1: table system.buffer_k_0: unknown column: nope
+a=0: kv
+v
+0
+0
+0
+––– comment –––
+the error names the column which is wrong
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; for c in "id bigint, u uuid" "id bigint, u 'k' uuid" "id bigint, u 'k' nosuch" "id bigint, id 'k' bigint"; do q "CREATE SOURCE k ($c) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1'"; done; q "SHOW SOURCES"
+––– output –––
+ERROR 1064 (42000) at line 1: P03: uuid type can only be used for 'id', got 'u' near ') type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1''
+ERROR 1064 (42000) at line 1: P03: uuid type can only be used for 'id', got 'u' near 'uuid) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1''
+ERROR 1064 (42000) at line 1: P03: unknown column type 'nosuch' near 'nosuch) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1''
+ERROR 1064 (42000) at line 1: duplicate attribute name 'id'

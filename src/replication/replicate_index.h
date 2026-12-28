@@ -15,7 +15,8 @@
 
 class SstProgress_i;
 // send local index to remote nodes via API
-bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sIndex, const CSphString & sUser, const VecTraits_T<AgentDesc_t>& dDesc, const cServedIndexRefPtr_c& pServedIndex, SstProgress_i & tProgress );
+// uJoinId: of the join of the receiving nodes which asked for the table, 0 for one which they did not ask for
+bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sIndex, const CSphString & sUser, const VecTraits_T<AgentDesc_t>& dDesc, const cServedIndexRefPtr_c& pServedIndex, uint64_t uJoinId, SstProgress_i & tProgress );
 
 // send distributed index to remote nodes via API
 bool ReplicateDistIndexToNodes ( const CSphString & sCluster, const CSphString & sIndex, const CSphString & sUser, const VecTraits_T<AgentDesc_t> & dDesc );

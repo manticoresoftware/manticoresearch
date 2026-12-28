@@ -622,6 +622,27 @@ bool HasWildcard ( const char * sVal )
 	return false;
 }
 
+
+const char * SkipQuotedString ( const char * szValue )
+{
+	char cQuote = *szValue++;
+	while ( *szValue )
+	{
+		if ( *szValue=='\\' && szValue[1] )
+			szValue += 2;
+		else if ( *szValue==cQuote )
+		{
+			if ( szValue[1]==cQuote )
+				szValue += 2;
+			else
+				return szValue+1;
+		}
+		else
+			szValue++;
+	}
+	return szValue;
+}
+
 //////////////////////////////////////////////////////////////////////////
 // cases are covered by TEST (functions, size_parser) gtest_functions.cpp
 int64_t sphGetSize64 ( const char * sValue, char ** ppErr, int64_t iDefault )
@@ -1206,7 +1227,7 @@ static KeyDesc_t g_dKeysSearchd[] =
 	{ "accurate_aggregation",	0, nullptr },
 	{ "distinct_precision_threshold", 0, nullptr },
 	{ "preopen_tables",			0, nullptr },
-	{ "buddy_path",				0, nullptr },
+	{ "buddy_path",				KEY_REMOVED, nullptr },
 	{ "telemetry",				0, nullptr },
 	{ "auto_schema",			0, nullptr },
 	{ "engine",					0, nullptr },
@@ -3196,7 +3217,8 @@ void sphBacktrace ( int iFD, bool bSafe )
 #endif // !HAVE_BACKTRACE
 
 	sphSafeInfo ( iFD, "Trying boost backtrace:" );
-	sphSafeInfo ( iFD, to_string ( boost::stacktrace::stacktrace() ).c_str() );
+	std::string sBoostTrace = to_string ( boost::stacktrace::stacktrace() ) + "\n";
+	sphSafeInfoWrite ( iFD, sBoostTrace.c_str(), (int)sBoostTrace.length() ); // longer than the buffer of sphSafeInfo
 
 	sphSafeInfo ( iFD, "-------------- backtrace ends here ---------------" );
 
@@ -4112,7 +4134,13 @@ std::pair<DateUnit_e, int> ParseDateInterval ( const CSphString & sExpr, bool bF
 	} else
 	{
 		char * sNumEnd = nullptr;
-		iMulti = (int64_t)strtoull ( sCur, &sNumEnd, 10 );
+		const uint64_t uMulti = strtoull ( sCur, &sNumEnd, 10 );
+		if ( uMulti>INT_MAX )
+		{
+			sError.SetSprintf ( "interval [%s] is out of range", sExpr.cstr() );
+			return { DateUnit_e::total_units, 0 };
+		}
+		iMulti = (int)uMulti;
 		sCur = sNumEnd;
 	}
 

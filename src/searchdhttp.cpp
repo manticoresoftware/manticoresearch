@@ -11,6 +11,7 @@
 //
 
 #include "searchdhttp.h"
+#include "sphinxql_debug.h"
 #include "jsonqueryfilter.h"
 #include "attribute.h"
 #include "sphinxpq.h"
@@ -23,17 +24,24 @@
 #include "networking_daemon.h"
 #include "client_session.h"
 #include "tracer.h"
-#include "searchdbuddy.h"
 #include "compressed_http.h"
+#include "daemon/chat.h"
+#include "daemon/cli_table.h"
 #include "daemon/logger.h"
+#include "daemon/metrics.h"
 #include "daemon/search_handler.h"
+#include "daemon/autocomplete.h"
+#include "daemon/autoschema.h"
 #include "sphinxquery/xqparser.h"
 #include "aggrexpr.h"
+#include "auth/auth.h"
+#include "auth/auth_perms.h"
 #include "auth/auth_proto_http.h"
 #include "auth/auth_proto_mysql.h"
 #include "netfetch.h"
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
+#include "daemon/es_compat.h"
 #include "coro_stack.h"
 
 static bool g_bLogBadHttpReq = env_exists ( "MANTICORE_LOG_HTTP_BAD_REQ" ); // log content of bad http requests, ruled by this env variable
@@ -46,8 +54,15 @@ static bool LOG_LEVEL_HTTP = env_exists ( "MANTICORE_LOG_HTTP" ); // verbose log
 extern CSphString g_sStatusVersion;
 
 static const Str_t g_sDataDisabled = FROMS("-");
-Str_t Data2Log ( Str_t tMsg ) { return ( g_iLogHttpData ? Str_t ( tMsg.first, Min ( tMsg.second, g_iLogHttpData ) ) : g_sDataDisabled ); }
-Str_t Data2Log ( ByteBlob_t tMsg ) { return ( g_iLogHttpData ? Str_t ( (const char *)tMsg.first, Min ( tMsg.second, g_iLogHttpData ) ) : g_sDataDisabled ); }
+Str_t Data2Log ( Str_t tMsg )
+{
+	if ( !g_iLogHttpData )
+		return g_sDataDisabled;
+
+	const Str_t sShown = HideKeyedData ( tMsg );
+	return { sShown.first, Min ( sShown.second, g_iLogHttpData ) };
+}
+Str_t Data2Log ( ByteBlob_t tMsg ) { return Data2Log ( Str_t ( (const char *)tMsg.first, tMsg.second ) ); }
 
 int HttpGetStatusCodes ( EHTTP_STATUS eStatus ) noexcept
 {
@@ -71,30 +86,6 @@ int HttpGetStatusCodes ( EHTTP_STATUS eStatus ) noexcept
 	default: return 503;
 	};
 };
-
-EHTTP_STATUS HttpGetStatusCodes ( int iStatus ) noexcept
-{
-	switch ( iStatus )
-	{
-	case 100: return EHTTP_STATUS::_100;
-	case 200: return EHTTP_STATUS::_200;
-	case 206: return EHTTP_STATUS::_206;
-	case 400: return EHTTP_STATUS::_400;
-	case 401: return EHTTP_STATUS::_401;
-	case 403: return EHTTP_STATUS::_403;
-	case 404: return EHTTP_STATUS::_404;
-	case 405: return EHTTP_STATUS::_405;
-	case 409: return EHTTP_STATUS::_409;
-	case 413: return EHTTP_STATUS::_413;
-	case 415: return EHTTP_STATUS::_415;
-	case 500: return EHTTP_STATUS::_500;
-	case 501: return EHTTP_STATUS::_501;
-	case 503: return EHTTP_STATUS::_503;
-	case 526: return EHTTP_STATUS::_526;
-
-	default: return EHTTP_STATUS::_503;
-	};
-}
 
 inline constexpr const char* HttpGetStatusName ( EHTTP_STATUS eStatus ) noexcept
 {
@@ -180,7 +171,9 @@ static Endpoint_t g_dEndpoints[(size_t)EHTTP_ENDPOINT::TOTAL] =
 		{ "cli", nullptr },
 		{ "cli_json", nullptr },
 		{ "_bulk", "_bulk/" },
-		{ "token", nullptr }
+		{ "token", nullptr },
+		{ "metrics", nullptr },
+		{ "autocomplete", nullptr }
 };
 
 EHTTP_ENDPOINT StrToHttpEndpoint ( const CSphString& sEndpoint ) noexcept
@@ -585,11 +578,6 @@ const char* HttpRequestParser_c::Error() const
 	return m_szError;
 }
 
-bool HttpRequestParser_c::IsBuddyQuery () const
-{
-	return ::IsBuddyQuery ( m_hOptions );
-}
-
 inline int Char2Hex ( BYTE uChar )
 {
 	switch (uChar)
@@ -726,7 +714,7 @@ void HttpRequestParser_c::ParseList ( Str_t sData, OptionsHash_t & hOptions )
 
 inline int HttpRequestParser_c::ParserUrl ( Str_t sData )
 {
-	HTTPINFO << "ParseUrl with " << sData.second << " bytes '" << sData << "'";
+	HTTPINFO << "ParseUrl with " << sData.second << " bytes '" << HideKeyedData ( sData ) << "'";
 
 	m_sUrl << sData;
 	return 0;
@@ -1248,16 +1236,13 @@ struct HttpOptionTrait_t
 class HttpSearchHandler_c : public HttpHandler_c, public HttpOptionTrait_t
 {
 public:
-	bool Process () final
+	bool Process () override
 	{
 		TRACE_CONN ( "conn", "HttpSearchHandler_c::Process" );
 		CSphString sWarning;
 		std::unique_ptr<QueryParser_i> pQueryParser = PreParseQuery();
 		if ( !pQueryParser )
-			return false;
-
-		if ( IsBuddyQuery ( m_tOptions ) )
-			m_tParsed.m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
+			return m_eHttpCode==EHTTP_STATUS::_200; // there is no query to run: it is either refused or already answered
 
 		CSphString sError;
 		auto tHandler = CreateMsearchHandler ( std::move ( pQueryParser ), m_eQueryType, m_tParsed, sError );
@@ -1300,8 +1285,7 @@ public:
 			const auto & tMeta = tHandler.m_dAggrResults[i];
 			auto uMatches = tMeta.m_dResults.IsEmpty() ? 0 : tMeta.m_dResults.First().m_dMatches.GetLength();
 
-			if ( !session::GetBuddy() )
-				gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tMeta.GetQueryTimeUs() );
+			gStats().AddDeltaDetailed ( SearchdStats_t::eSearch, uMatches, tMeta.GetQueryTimeUs() );
 		}
 
 		CSphString sResult = EncodeResult ( tHandler.m_dAggrResults, bNeedProfile ? &tProfile : nullptr );
@@ -1326,7 +1310,9 @@ protected:
 	virtual void			SetStmt ( SearchHandler_c & tHandler ) {};
 	virtual bool CheckReadPerms()
 	{
-		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData );
+		const CSphQuery & tQuery = m_tParsed.m_tQuery;
+		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData )
+			&& ( tQuery.m_sJoinIdx.IsEmpty() || HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sJoinIdx, m_eHttpCode, m_sError, m_dData ) );
 	}
 };
 
@@ -1364,14 +1350,31 @@ protected:
 			return nullptr;
 		}
 
+		// clients talk to chat models through this endpoint and get the reply of mode=raw.
+		// The text goes there unparsed, as the parser masks the api_key in it
+		if ( IsChatStatement ( FromStr ( *pRawQl ) ) )
+		{
+			ReplyAsRawSql ( FromStr ( *pRawQl ) );
+			return nullptr;
+		}
 		if ( !sphParseSqlQuery ( FromStr ( *pRawQl ), m_dStmt, m_sError, SPH_COLLATION_DEFAULT ) )
 		{
 			ReportError ( EHTTP_STATUS::_400 );
 			return nullptr;
 		}
 
+		// clients rename and copy tables through this endpoint too, and get the reply of mode=raw
+		if ( m_dStmt.GetLength()==1 && ( m_dStmt[0].m_eStmt==STMT_RENAME_TABLE || ( m_dStmt[0].m_eStmt==STMT_CREATE_TABLE_LIKE && m_dStmt[0].m_tCreateTable.m_bWithData ) ) )
+		{
+			ReplyAsRawSql ( FromStr ( *pRawQl ) );
+			return nullptr;
+		}
+
 		for ( auto & tStmt : m_dStmt )
+		{
 			tStmt.m_sStmt = pRawQl->cstr();
+			FixupSystemTableName ( &tStmt );
+		}
 
 		( (CSphQuery &) m_tParsed.m_tQuery ) = m_dStmt[0].m_tQuery;
 		bool bFacet = ( m_dStmt.GetLength()>1 );
@@ -1400,6 +1403,8 @@ protected:
 		return sphCreatePlainQueryParser();
 	}
 
+	void ReplyAsRawSql ( Str_t sQuery );
+
 	// same statement rules as over MySQL, e.g. server-wide diagnostics need more than READ on @@system
 	bool CheckReadPerms() final
 	{
@@ -1412,7 +1417,8 @@ protected:
 
 	void SetStmt ( SearchHandler_c & tHandler )
 	{
-		tHandler.m_pStmt = &m_dStmt[0];
+		ARRAY_FOREACH ( i, m_dStmt )
+			tHandler.SetStmt ( i, m_dStmt[i] );
 		for  ( int i=1; i<m_dStmt.GetLength(); ++i )
 			tHandler.SetQuery ( i, m_dStmt[i].m_tQuery, nullptr );
 	}
@@ -1427,33 +1433,10 @@ static const char * GetMysqlTypeName ( MysqlColumnType_e eType )
 		case MYSQL_COL_FLOAT:		return "float";
 		case MYSQL_COL_DOUBLE:		return "double";
 		case MYSQL_COL_LONGLONG:	return "long long";
+		case MYSQL_TYPE_VAR_STRING:
 		case MYSQL_COL_STRING:		return "string";
 		default: return "unknown";
 	};
-}
-
-static MysqlColumnType_e GetMysqlTypeByName ( const CSphString& sType )
-{
-	if ( sType=="decimal")
-		return MYSQL_COL_DECIMAL;
-
-	if ( sType == "long" )
-		return MYSQL_COL_LONG;
-
-	if ( sType == "bool" )
-		return MYSQL_COL_LONG;
-
-	if ( sType == "float" )
-		return MYSQL_COL_FLOAT;
-
-	if ( sType == "double" )
-		return MYSQL_COL_DOUBLE;
-
-	if ( sType == "long long" )
-		return MYSQL_COL_LONGLONG;
-
-	assert ( (sType == "string" || sType == "multi" || sType == "json") && "Unknown column");
-	return MYSQL_COL_STRING;
 }
 
 JsonEscapedBuilder& operator<< ( JsonEscapedBuilder& tOut, MysqlColumnType_e eType )
@@ -1713,150 +1696,15 @@ private:
 }]
  */
 
-inline static void PutAnyValAsString ( RowBuffer_i & tOut, const JsonObj_c& tDataCol ) noexcept
-{
-	if ( tDataCol.IsInt () )
-		tOut.PutNumAsString ( tDataCol.IntVal() );
-	else if ( tDataCol.IsDbl () )
-		tOut.PutDoubleAsString ( tDataCol.DblVal() );
-	else if ( tDataCol.IsBool () )
-		tOut.PutString ( tDataCol.BoolVal() ? "true" : "false" );
-	else
-		tOut.PutString ( tDataCol.StrVal() );
-}
-
-inline static int64_t NumberAsInt ( const JsonObj_c& tDataCol ) noexcept
-{
-	if ( tDataCol.IsInt () )
-		return tDataCol.IntVal();
-	if ( tDataCol.IsDbl () )
-		return (int64_t)tDataCol.DblVal();
-	assert (false && "Wrong value");
-	return 0;
-}
-
-inline static double NumberAsDouble ( const JsonObj_c& tDataCol ) noexcept
-{
-	if ( tDataCol.IsInt () )
-		return (double)tDataCol.IntVal();
-	if ( tDataCol.IsDbl () )
-		return tDataCol.DblVal();
-	assert (false && "Wrong value");
-	return 0.0;
-}
-
-
-void ConvertJsonDataset ( const JsonObj_c & tRoot, const char * sStmt, RowBuffer_i & tOut )
-{
-	assert ( tRoot.IsArray() );
-
-	int iItem = 0;
-	int iItemsCount = tRoot.Size();
-	CSphString sParseError;
-
-	for ( const auto & tItem : tRoot )
-	{
-		int iTotal = 0;
-		CSphString sError, sWarning;
-
-		if ( !tItem.FetchIntItem ( iTotal, "total", sParseError, true ) )
-		{
-			tOut.Error ( sParseError.cstr() );
-			break;
-		}
-		if ( !tItem.FetchStrItem ( sError, "error", sParseError, true ) )
-		{
-			tOut.Error ( sParseError.cstr() );
-			break;
-		}
-		if ( !tItem.FetchStrItem ( sWarning, "warning", sParseError, true ) )
-		{
-			tOut.Error ( sParseError.cstr() );
-			break;
-		}
-
-		if ( !sError.IsEmpty() )
-		{
-			LogSphinxqlError ( sStmt, FromStr ( sError ) );
-			session::GetClientSession()->m_sError = sError;
-			session::GetClientSession()->m_tLastMeta.m_sError = sError;
-			tOut.Error ( sError.cstr() );
-			break;
-		}
-		if ( !iItem ) // only zero result set sets meta
-		{
-			session::GetClientSession()->m_tLastMeta.m_iTotalMatches = iTotal;
-			session::GetClientSession()->m_tLastMeta.m_sWarning = sWarning;
-		}
-
-		using ColType_t = std::pair<CSphString, MysqlColumnType_e>;
-		CSphVector<ColType_t> dSqlColumns;
-		assert ( tItem.IsObj() );
-		JsonObj_c tColumnsNode = tItem.GetArrayItem ( "columns", sParseError, true );
-		for ( const auto & tColumnNode : tColumnsNode )
-		{
-			assert ( tColumnNode.IsObj() ); // like {"id":{"type":"long long"}}
-			for ( const auto & tColumn : tColumnNode )
-			{
-				CSphString sType;
-				if ( !tColumn.FetchStrItem ( sType, "type", sParseError, false ) )
-					return;
-				auto eType = GetMysqlTypeByName ( sType );
-				dSqlColumns.Add ( { tColumn.Name(), eType } );
-			}
-		}
-
-
-		// fill headers
-		if ( !dSqlColumns.IsEmpty() )
-		{
-			tOut.HeadBegin ();
-			dSqlColumns.for_each ( [&] ( const auto& tColumn ) { tOut.HeadColumn ( tColumn.first.cstr(), tColumn.second ); } );
-			tOut.HeadEnd();
-		} else
-		{
-			// just simple OK reply without table
-			tOut.Ok ( iTotal, ( sWarning.IsEmpty() ? 0 : 1 ) );
-			break;
-		}
-
-		JsonObj_c tDataNodes = tItem.GetItem ( "data" );
-		for ( const auto & tDataRow : tDataNodes )
-		{
-			assert ( tDataRow.IsObj() ); // like {"id":2,"proto":"http","state":"query","host":"127.0.0.1:50787","connid":9,"killed":"0","last cmd":"select"}
-			int iCol = 0;
-			for ( const auto & tDataCol : tDataRow )
-			{
-				assert ( iCol < dSqlColumns.GetLength() );
-				if ( tDataCol.IsNull() )
-					tOut.PutNULL();
-				else
-					switch ( dSqlColumns[iCol].second ) {
-						case MYSQL_COL_LONG : tOut.PutDWORD (NumberAsInt(tDataCol)); break;
-						case MYSQL_COL_LONGLONG : tOut.PutInt64 (NumberAsInt(tDataCol)); break;
-						case MYSQL_COL_FLOAT : tOut.PutFloat (NumberAsDouble(tDataCol)); break;
-						case MYSQL_COL_DOUBLE : tOut.PutDouble (NumberAsDouble(tDataCol)); break;
-						default: PutAnyValAsString ( tOut, tDataCol );
-					}
-				++iCol;
-			}
-			if ( !tOut.Commit() )
-				return;
-		}
-
-		tOut.Eof ( iItem+1!=iItemsCount, ( sWarning.IsEmpty() ? 0 : 1 ) );
-		iItem++;
-	}
-}
-
 class HttpRawSqlHandler_c final: public HttpHandler_c, public HttpOptionTrait_t
 {
 	Str_t m_sQuery;
 
 public:
-	explicit HttpRawSqlHandler_c ( Str_t sQuery, const OptionsHash_t & tOptions )
+	HttpRawSqlHandler_c ( Str_t sQuery, const OptionsHash_t & tOptions, bool bCliTable = false )
 		: HttpOptionTrait_t ( tOptions )
 		, m_sQuery ( sQuery )
+		, m_bCliTable ( bCliTable )
 	{}
 
 	bool Process () final
@@ -1868,8 +1716,8 @@ public:
 			return false;
 		}
 
-		if ( IsBuddyQuery ( m_tOptions ) )
-			session::SetQueryDisableLog();
+		if ( m_bCliTable )
+			return ReplyCliTable();
 
 		JsonRowBuffer_c tOut;
 		session::Execute ( m_sQuery, tOut );
@@ -1881,12 +1729,74 @@ public:
 		BuildReply ( tOut.Finish(), EHTTP_STATUS::_200 );
 		return true;
 	}
+
+private:
+	const bool m_bCliTable;
+
+	// /cli reports errors as a part of the text. A denied statement still gets 403, so it is never passed further
+	bool ReplyCliTable()
+	{
+		StringBuilder_c sReply;
+		EMYSQL_ERR eError = EMYSQL_ERR::UNKNOWN_COM_ERROR;
+		bool bOk = ExecuteCliTable ( m_sQuery, sReply, m_sError, eError );
+		BuildReply ( sReply, eError==EMYSQL_ERR::ACCESS_DENIED_ERROR ? EHTTP_STATUS::_403 : EHTTP_STATUS::_200 );
+		return bOk;
+	}
 };
+
+
+class HttpHandler_Autocomplete_c final: public HttpHandler_c, public HttpOptionTrait_t
+{
+	Str_t m_sBody;
+
+public:
+	explicit HttpHandler_Autocomplete_c ( Str_t sBody, const OptionsHash_t & tOptions )
+		: HttpOptionTrait_t ( tOptions )
+		, m_sBody ( sBody )
+	{}
+
+	bool Process () final
+	{
+		TRACE_CONN ( "conn", "HttpHandler_Autocomplete_c::Process" );
+		AutocompleteArgs_t tArgs;
+		CSphString sError;
+		if ( !ParseAutocompleteJson ( m_sBody, tArgs, sError ) )
+		{
+			ReportError ( sError.cstr(), EHTTP_STATUS::_400 );
+			return false;
+		}
+
+		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, tArgs.m_sTable, m_eHttpCode, m_sError, m_dData ) )
+			return false;
+
+		StrVec_t dResult;
+		if ( !Autocomplete ( tArgs, dResult, sError ) )
+		{
+			ReportError ( sError.cstr(), EHTTP_STATUS::_500 );
+			return false;
+		}
+
+		BuildReply ( AutocompleteResultToJson ( dResult ), EHTTP_STATUS::_200 );
+		return true;
+	}
+};
+
+
+void HttpSearchHandler_SQL_c::ReplyAsRawSql ( Str_t sQuery )
+{
+	HttpRawSqlHandler_c tRaw ( sQuery, m_tOptions );
+	tRaw.SetErrorFormat ( m_bNeedHttpResponse );
+	tRaw.Process();
+	m_dData = std::move ( tRaw.GetResult() );
+	m_sError = tRaw.GetError();
+	m_eHttpCode = tRaw.GetStatusCode();
+}
 
 
 class HttpHandler_JsonSearch_c : public HttpSearchHandler_c
 {
 	Str_t m_sQuery;
+	JsonObj_c m_tRoot;
 
 public:
 	explicit HttpHandler_JsonSearch_c ( Str_t sQuery, const OptionsHash_t &	tOptions )
@@ -1894,12 +1804,23 @@ public:
 		, m_sQuery ( sQuery )
 	{}
 
+	bool Process () final
+	{
+		m_tRoot = JsonObj_c ( m_sQuery );
+		JsonObj_c tChat = m_tRoot ? m_tRoot.GetItem ( "chat" ) : JsonNull;
+		if ( tChat && tChat.IsObj() )
+			return ReplyChat ( tChat );
+
+		return HttpSearchHandler_c::Process();
+	}
+
 	std::unique_ptr<QueryParser_i> PreParseQuery() override
 	{
 		// TODO!!! add parsing collation from the query
 		m_tParsed.m_tQuery.m_eCollation = session::GetCollation();
+		m_tParsed.m_tQuery.m_sRawQuery = m_sQuery;
 
-		if ( !sphParseJsonQuery ( m_sQuery, m_tParsed ) )
+		if ( !sphParseJsonQuery ( m_tRoot, m_tParsed ) )
 		{
 			ReportError ( TlsMsg::szError(), EHTTP_STATUS::_400 );
 			return nullptr;
@@ -1907,6 +1828,35 @@ public:
 
 		m_eQueryType = QUERY_JSON;
 		return sphCreateJsonQueryParser();
+	}
+
+private:
+	// {"chat":{...}} is CALL CHAT and is answered as /sql?mode=raw answers it
+	bool ReplyChat ( const JsonObj_c & tChat )
+	{
+		CSphVector<SqlStmt_t> dStmt;
+		SqlStmt_t & tStmt = dStmt.Add();
+		if ( !ParseChatRequest ( tChat, tStmt, m_sError ) )
+		{
+			ReportError ( m_sError.cstr(), EHTTP_STATUS::_400 );
+			return false;
+		}
+
+		if ( !SqlCheckPerms ( session::GetUser(), dStmt, m_sError ) )
+		{
+			ReportError ( m_sError.cstr(), EHTTP_STATUS::_403 );
+			return false;
+		}
+
+		JsonRowBuffer_c tOut;
+		HandleCallChat ( tOut, tStmt );
+		if ( tOut.IsError() )
+		{
+			ReportError ( tOut.GetError().scstr(), GetHttpStatusForSqlError ( tOut.m_eError ) );
+			return false;
+		}
+		BuildReply ( tOut.Finish(), EHTTP_STATUS::_200 );
+		return true;
 	}
 };
 
@@ -1975,7 +1925,7 @@ protected:
 	const ResultSetFormat_e m_eFormat = ResultSetFormat_e::MntSearch;
 };
 
-static bool ProcessInsert ( SqlStmt_t & tStmt, DocID_t & tDocId, JsonObj_c & tResult, CSphString & sError, ResultSetFormat_e eFormat )
+bool ProcessInsert ( SqlStmt_t & tStmt, DocID_t & tDocId, JsonObj_c & tResult, CSphString & sError, ResultSetFormat_e eFormat )
 {
 	int iDocidPos = tStmt.m_dInsertSchema.GetFirst ( [] ( const CSphString & sName ) { return sName==sphGetDocidName(); } );
 
@@ -2066,7 +2016,19 @@ public:
 		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::WRITE, tStmt.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
 			return false;
 
+		// an insert into a missing table creates it
+		CSphString sTable = tStmt.m_sIndex;
+		if ( tStmt.m_sCluster.IsEmpty() && NeedsAutoSchema ( sTable )
+			&& !HttpCheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sTable, m_eHttpCode, m_sError, m_dData ) )
+			return false;
+
 		tStmt.m_sEndpoint = HttpEndpointToStr ( m_bReplace ? EHTTP_ENDPOINT::JSON_REPLACE : EHTTP_ENDPOINT::JSON_INSERT );
+		if ( !AutoCreateTableForDocument ( tStmt, m_sQuery, false, m_sError ) )
+		{
+			ReportError ( nullptr, HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_409, tStmt.m_sIndex.cstr() );
+			return false;
+		}
+
 		JsonObj_c tResult = JsonNull;
 		bool bResult = ProcessInsert ( tStmt, tDocId, tResult, m_sError, ResultSetFormat_e::MntSearch );
 
@@ -2785,6 +2747,7 @@ struct BulkDoc_t
 	DocID_t m_tDocid { 0 };
 	CSphString m_sDocid;
 	BulkDocid_e m_eDocid { BulkDocid_e::NONE };
+	CSphString m_sKibanaId;	///< "_id" of a saved object, which is never a number
 	Str_t m_tDocLine;
 };
 
@@ -2807,7 +2770,8 @@ public:
 	bool Process () override;
 
 private:
-	bool ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, JsonObj_c & tItems );
+	bool ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, StrVec_t & dItems );
+	void CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, SmallStringHash_T<AutoSchema_c> & hCreated, SmallStringHash_T<CSphString> & hCreateErrors );
 	bool Validate();
 	void ReportLogError ( const char * sError, HttpErrorType_e eType , EHTTP_STATUS eStatus, bool bLogOnly );
 };
@@ -2817,6 +2781,32 @@ class HttpTokenHandler_c final: public HttpHandler_c, public HttpOptionTrait_t
 public:
 	explicit HttpTokenHandler_c ( const OptionsHash_t & tOptions );
 	bool Process () final;
+};
+
+class HttpMetricsHandler_c final : public HttpHandler_c
+{
+public:
+	bool Process () final
+	{
+		TRACE_CONN ( "conn", "HttpMetricsHandler_c::Process" );
+
+		// the same permission as SHOW STATUS needs
+		CSphString sError;
+		if ( IsAuthEnabled() && !CheckPermsOrBackup ( session::GetUser(), AuthAction_e::SCHEMA, "", true, sError ) )
+		{
+			ReportError ( sError.cstr(), EHTTP_STATUS::_403 );
+			return false;
+		}
+
+		StringBuilder_c sMetrics;
+		BuildMetrics ( sMetrics );
+
+		HttpReplyTrait_t tReply { EHTTP_STATUS::_200, (Str_t)sMetrics };
+		tReply.m_sContentType = "text/plain";
+		tReply.m_bSendHeaders = m_bNeedHttpResponse;
+		ReplyBuf ( tReply, m_dData );
+		return true;
+	}
 };
 
 static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoint, CharStream_c & tSource, Str_t & sQuery, OptionsHash_t & tOptions,
@@ -2890,8 +2880,15 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 		{
 			pOption = tOptions ( "raw_query" );
 			auto tQuery = pOption ? FromStr ( *pOption ) : dEmptyStr;
+			const bool bCliTable = eEndpoint==EHTTP_ENDPOINT::CLI;
+
+			// clients of /cli may send the query as they do to /sql
+			constexpr Str_t sQueryHead { FROMS ( "query=" ) };
+			if ( bCliTable && tQuery.second>=sQueryHead.second && !memcmp ( tQuery.first, sQueryHead.first, sQueryHead.second ) )
+				tQuery = { tQuery.first+sQueryHead.second, tQuery.second-sQueryHead.second };
+
 			SetQuery ( std::move ( tQuery ) );
-			return std::make_unique<HttpRawSqlHandler_c> ( sQuery, tOptions ); // non-json
+			return std::make_unique<HttpRawSqlHandler_c> ( sQuery, tOptions, bCliTable ); // text table or non-json
 		}
 
 	case EHTTP_ENDPOINT::JSON_SEARCH:
@@ -2899,6 +2896,12 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 		if ( tSource.GetError() )
 			return nullptr;
 		return std::make_unique<HttpHandler_JsonSearch_c> ( sQuery, tOptions ); // json
+
+	case EHTTP_ENDPOINT::AUTOCOMPLETE:
+		SetQuery ( tSource.ReadAll() );
+		if ( tSource.GetError() )
+			return nullptr;
+		return std::make_unique<HttpHandler_Autocomplete_c> ( sQuery, tOptions ); // json
 
 	case EHTTP_ENDPOINT::JSON_INDEX:
 	case EHTTP_ENDPOINT::JSON_CREATE:
@@ -2955,6 +2958,13 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 	case EHTTP_ENDPOINT::TOKEN:
 		return std::make_unique<HttpTokenHandler_c> ( tOptions );
 
+	case EHTTP_ENDPOINT::METRICS:
+		// the body is not used, but what is left of it would be read as the next request
+		tSource.ReadAll();
+		if ( tSource.GetError() )
+			return nullptr;
+		return std::make_unique<HttpMetricsHandler_c>();
+
 	case EHTTP_ENDPOINT::TOTAL:
 		SetQuery ( tSource.ReadAll() );
 		if ( tSource.GetError() )
@@ -2969,7 +2979,40 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 	return nullptr;
 }
 
-HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed )
+bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth )
+{
+	int iDepth = 0;
+	bool bString = false;
+	for ( int i=0; i<sBody.second; ++i )
+	{
+		const char c = sBody.first[i];
+		if ( bString )
+		{
+			if ( c=='\\' )
+				++i;
+			else
+				bString = ( c!='"' );
+		} else if ( c=='"' )
+			bString = true;
+		else if ( c=='[' || c=='{' )
+		{
+			if ( ++iDepth>iMaxDepth )
+				return true;
+		} else if ( c==']' || c=='}' )
+			--iDepth;
+	}
+
+	return false;
+}
+
+CSphString JsonNestingError()
+{
+	CSphString sError;
+	sError.SetSprintf ( "request body is nested deeper than %d levels", MAX_JSON_NESTING );
+	return sError;
+}
+
+static bool ProcessHttpQuery ( CharStream_c & tSource, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed )
 {
 	TRACE_CONN ( "conn", "ProcessHttpQuery" );
 	auto & tCrashQuery = GlobalCrashQueryGetRef();
@@ -2977,85 +3020,79 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 	tCrashQuery.m_dQuery = {};
 	tCrashQuery.m_dIndex = {};
 
-	HttpProcessResult_t tRes;
-
 	const CSphString * pEndpoint = hOptions ( "endpoint" );
 	if ( !pEndpoint )
 	{
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_400;
-		tRes.m_sError = "missing HTTP endpoint";
-		tRes.m_bSkipBuddy = true;
-		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
-		return tRes;
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_400, "missing HTTP endpoint" );
+		return false;
 	}
 	const CSphString & sEndpoint = *pEndpoint;
-	tRes.m_eEndpoint = StrToHttpEndpoint ( sEndpoint );
+	EHTTP_ENDPOINT eEndpoint = StrToHttpEndpoint ( sEndpoint );
+	if ( IsLogManagementEnabled() && eEndpoint==EHTTP_ENDPOINT::TOTAL && sEndpoint.Ends ( "/_bulk" ) )
+		eEndpoint = EHTTP_ENDPOINT::ES_BULK;
 	CSphString sUser;
-	if ( !bSkipAuth && !CheckAuth ( hOptions, tRes, dResult, sUser ) )
-		return tRes;
+	if ( !bSkipAuth && !CheckAuth ( hOptions, dResult, sUser ) )
+		return false;
 
 	// should set client user to pass it further into distributed index
 	session::SetUser ( sUser );
 
 	// Keeps the decoded /bulk blob stream alive while the handler reads it.
 	std::unique_ptr<CharStream_c> pDecodedSource;
-	std::unique_ptr<HttpHandler_c> pHandler = CreateHttpHandler ( tRes.m_eEndpoint, tSource, sSrcQuery, hOptions, eRequestType, bCompressed, pDecodedSource );
+	Str_t sQuery;
+	std::unique_ptr<HttpHandler_c> pHandler = CreateHttpHandler ( eEndpoint, tSource, sQuery, hOptions, eRequestType, bCompressed, pDecodedSource );
 	if ( !pHandler )
 	{
-		if ( tRes.m_eEndpoint == EHTTP_ENDPOINT::INDEX )
+		if ( eEndpoint == EHTTP_ENDPOINT::INDEX )
 		{
 			HttpHandlerIndexPage ( dResult );
+			return false;
+		}
+
+		DumpHttp ( eRequestType, sEndpoint, tSource.ReadAll() );
+		EHTTP_STATUS eStatus = EHTTP_STATUS::_501;
+		CSphString sError;
+		if ( tSource.GetError() )
+		{
+			sError = tSource.GetErrorMessage();
+			if ( sError.Begins ( "length out of bounds" ) )
+				eStatus = EHTTP_STATUS::_413;
+			else
+				eStatus = tSource.GetErrorCode();
 		} else
 		{
-			DumpHttp ( eRequestType, sEndpoint, tSource.ReadAll() );
-			tRes.m_eReplyHttpCode = EHTTP_STATUS::_501;
-			if ( tSource.GetError() )
-			{
-				tRes.m_sError = tSource.GetErrorMessage();
-				if ( tRes.m_sError.Begins ( "length out of bounds" ) )
-					tRes.m_eReplyHttpCode = EHTTP_STATUS::_413;
-				else
-					tRes.m_eReplyHttpCode = tSource.GetErrorCode();
-			} else
-			{
-				tRes.m_sError.SetSprintf ( "/%s - unsupported endpoint", sEndpoint.cstr() );
-			}
-			sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
+			sError.SetSprintf ( "/%s - unsupported endpoint", sEndpoint.cstr() );
 		}
-		return tRes;
+		sphHttpErrorReply ( dResult, eStatus, sError.cstr() );
+		return false;
 	}
-	// will be processed by buddy right after source data got parsed
-	if ( tRes.m_eEndpoint == EHTTP_ENDPOINT::CLI )
-		return tRes;
-
 	pHandler->SetErrorFormat ( bNeedHttpResponse );
 	const bool bJsonEndpoint = [&] {
-		switch ( tRes.m_eEndpoint )
+		switch ( eEndpoint )
 		{
 		case EHTTP_ENDPOINT::INDEX:
 		case EHTTP_ENDPOINT::SQL:
 		case EHTTP_ENDPOINT::CLI:
 		case EHTTP_ENDPOINT::CLI_JSON:
 		case EHTTP_ENDPOINT::TOKEN:
+		case EHTTP_ENDPOINT::METRICS:
 			return false;
 		default:
 			return true;
 		}
 	} ();
 
-	// cJSON limits nesting to 1000 levels, so JSON handlers use a 1 MiB stack.
-	// Revisit this size if the parser or its nesting limit changes.
-	const int iStackForCjson = 1024 * 1024;
-	const int iRequiredStack = bJsonEndpoint ? ((iStackForCjson>Threads::DEFAULT_CORO_STACK_SIZE)?iStackForCjson:-1):-1;
-	tRes.m_bOk = Threads::Coro::ContinueBool ( iRequiredStack, [&pHandler] { return pHandler->Process(); } );
-	tRes.m_sError = pHandler->GetError();
-	tRes.m_eReplyHttpCode = pHandler->GetStatusCode();
-	// error with status code 403 Forbidden should not route into buddy
-	// bulk can not be procesed by buddy due to buddy unsupported Transfer-Encoding: chunked
-	tRes.m_bSkipBuddy = ( tRes.m_eReplyHttpCode==EHTTP_STATUS::_403 || tRes.m_eEndpoint==EHTTP_ENDPOINT::JSON_BULK );
+	if ( eEndpoint==EHTTP_ENDPOINT::TOTAL && IsJsonNestedTooDeep ( sQuery, MAX_JSON_NESTING ) )
+	{
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_400, JsonNestingError().cstr() );
+		return false;
+	}
+
+	const int iRequiredStack = bJsonEndpoint ? CJSON_STACK_SIZE : -1;
+	const bool bOk = Threads::Coro::ContinueBool ( iRequiredStack, [&pHandler] { return pHandler->Process(); } );
 	dResult = std::move ( pHandler->GetResult() );
 
-	return tRes;
+	return bOk;
 }
 
 /// json command over API
@@ -3064,10 +3101,8 @@ void ProcessHttpJsonQuery ( const CSphString & sQuery, OptionsHash_t & hOptions,
 	http_method eReqType = HTTP_POST;
 
 	BlobStream_c tQuery ( sQuery );
-	Str_t sSrcQuery;
 	// no need to issue authentification as it checked at the API interface 
-	HttpProcessResult_t tRes = ProcessHttpQuery ( tQuery, sSrcQuery, hOptions, dResult, false, eReqType, true, false );
-	ProcessHttpQueryBuddy ( tRes, sSrcQuery, hOptions, dResult, false, eReqType );
+	ProcessHttpQuery ( tQuery, hOptions, dResult, false, eReqType, true, false );
 }
 
 static bool IsCompressed ( const OptionsHash_t & hOptions )
@@ -3096,36 +3131,26 @@ bool HttpRequestParser_c::ProcessClientHttp ( AsyncNetInputBuffer_c& tIn, CSphVe
 		pSource = std::make_unique<RawSocketStream_c> ( &tIn, iFullLength, bCompressed );
 	}
 
-	EHTTP_ENDPOINT eEndpoint = StrToHttpEndpoint ( m_sEndpoint );
-	if ( IsLogManagementEnabled() && eEndpoint==EHTTP_ENDPOINT::TOTAL && m_sEndpoint.Ends ( "_bulk" ) )
-		eEndpoint = EHTTP_ENDPOINT::ES_BULK;
-
-	HttpProcessResult_t tRes;
-	tRes.m_eEndpoint = eEndpoint;
-	Str_t sSrcQuery;
-
 	if ( bCompressed && !HasGzip() )
 	{
 		// 14.11 Content-Encoding
 		// If the content-coding of an entity in a request message is not acceptable to the origin server, the server SHOULD respond with a status code of 415 (Unsupported Media Type)
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_415;
-		tRes.m_bOk = false;
-		tRes.m_sError = "gzip error: unpack is not supported, rebuild with zlib";
-		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
-
-	} else if ( bCompressed && ( m_tParser.flags & F_CHUNKED ) )
-	{
-		tRes.m_eReplyHttpCode = EHTTP_STATUS::_415;
-		tRes.m_bOk = false;
-		tRes.m_sError = "can not process chunked transfer-coding along with gzip";
-		sphHttpErrorReply ( dResult, tRes.m_eReplyHttpCode, tRes.m_sError.cstr() );
-
-	} else
-	{
-		tRes = ProcessHttpQuery ( *pSource, sSrcQuery, m_hOptions, dResult, true, m_eType, false, bCompressed );
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_415, "gzip error: unpack is not supported, rebuild with zlib" );
+		return false;
 	}
 
-	return ProcessHttpQueryBuddy ( tRes, sSrcQuery, m_hOptions, dResult, true, m_eType );
+	if ( bCompressed && ( m_tParser.flags & F_CHUNKED ) )
+	{
+		sphHttpErrorReply ( dResult, EHTTP_STATUS::_415, "can not process chunked transfer-coding along with gzip" );
+		return false;
+	}
+
+	if ( ProcessHttpQuery ( *pSource, m_hOptions, dResult, true, m_eType, false, bCompressed ) )
+		return true;
+
+	// after a failure the connection stays only if nothing of this request is left unread:
+	// the next request would otherwise start in the middle of this one
+	return pSource->Eof() && pSource->BodyComplete() && !pSource->GetError();
 }
 
 void sphHttpErrorReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, const char * szError )
@@ -3605,10 +3630,11 @@ static void SetEsBulkNumericDocid ( BulkDoc_t & tDoc, DocID_t tDocid )
 }
 
 
-static bool ParseMetaLine ( const char * sLine, BulkDoc_t & tDoc, CSphString & sError )
+// sPathIndex is the table of "/<table>/_bulk", which lines without "_index" go to
+static bool ParseMetaLine ( const char * sLine, const CSphString & sPathIndex, BulkDoc_t & tDoc, CSphString & sError )
 {
 	JsonObj_c tLineMeta ( sLine );
-	if ( !tLineMeta.IsObj() || tLineMeta.Size()!=1 )
+	if ( !tLineMeta || !tLineMeta.IsObj() || tLineMeta.Size()!=1 )
 	{
 		sError = "action metadata line should contain exactly one action";
 		return false;
@@ -3634,11 +3660,19 @@ static bool ParseMetaLine ( const char * sLine, BulkDoc_t & tDoc, CSphString & s
 		return false;
 	}
 
-	JsonObj_c tIndex = tAction.GetStrItem ( "_index", sError );
-	if ( !tIndex )
-		return false;
+	if ( !sPathIndex.IsEmpty() && !tAction.HasItem ( "_index" ) )
+		tDoc.m_sIndex = sPathIndex;
+	else
+	{
+		JsonObj_c tIndex = tAction.GetStrItem ( "_index", sError );
+		if ( !tIndex )
+			return false;
 
-	tDoc.m_sIndex = tIndex.StrVal();
+		tDoc.m_sIndex = tIndex.StrVal();
+	}
+
+	if ( !strchr ( tDoc.m_sIndex.cstr(), ':' ) )
+		CanonicalizeIndexName ( tDoc.m_sIndex );
 
 	JsonObj_c tId = tAction.GetItem ( "_id" );
 	if ( tId )
@@ -3646,8 +3680,11 @@ static bool ParseMetaLine ( const char * sLine, BulkDoc_t & tDoc, CSphString & s
 		if ( tId.IsNum() )
 			SetEsBulkNumericDocid ( tDoc, tId.IntVal() );
 		else if ( tId.IsStr() )
+		{
 			SetEsBulkDocidFromString ( tDoc, tId.SzVal() );
-		else if ( tId.IsNull() )
+			if ( tDoc.m_sIndex.Begins ( ".kibana" ) )
+				tDoc.m_sKibanaId = tId.StrVal();
+		} else if ( tId.IsNull() )
 			SetEsBulkNumericDocid ( tDoc, 0 );
 		else
 		{
@@ -3779,7 +3816,8 @@ static bool AddDocid ( SqlStmt_t & tStmt, BulkDoc_t & tDoc, CSphString & sError 
 }
 
 
-static bool ParseSourceLine ( const char * sLine, BulkDoc_t & tDoc, SqlStmt_t & tStmt, CSphString & sError )
+// sAgentRequest gets an update or a delete in the form of /update and /delete, which is what agents understand
+static bool ParseSourceLine ( const char * sLine, BulkDoc_t & tDoc, SqlStmt_t & tStmt, CSphString & sAgentRequest, CSphString & sError )
 {
 	// FIXME!!! update and delete ES compat endpoints
 	if ( tDoc.m_sAction=="index" )
@@ -3810,8 +3848,18 @@ static bool ParseSourceLine ( const char * sLine, BulkDoc_t & tDoc, SqlStmt_t & 
 		if ( !ParseJsonUpdate ( tUpd, tStmt, tDoc.m_tDocid, sError ) )
 			return false;
 
+		tStmt.m_bJson = true;
+		sAgentRequest = tUpd.AsString();
 	} else if ( tDoc.m_sAction=="delete" )
 	{
+		JsonObj_c tDelete;
+		if ( tDoc.m_eDocid==BulkDocid_e::STRING )
+			tDelete.AddStr ( "id", tDoc.m_sDocid );
+		else
+			tDelete.AddUint ( "id", (uint64_t)tDoc.m_tDocid );
+
+		tStmt.m_bJson = true;
+		sAgentRequest = tDelete.AsString();
 		tStmt.m_eStmt = STMT_DELETE;
 		tStmt.m_tQuery.m_sSelect = "id";
 		CSphFilterSettings & tFilter = tStmt.m_tQuery.m_dFilters.Add();
@@ -3875,7 +3923,7 @@ void HttpHandlerEsBulk_c::ReportLogError ( const char * sError, HttpErrorType_e 
 	}
 
 	const CSphString * pUrl = GetOptions() ( "full_url" );
-	HTTPINFO << sError << "\n" << ( pUrl ? pUrl->scstr() : "" ) << "\n" << GetBody().first;
+	HTTPINFO << sError << "\n" << ( pUrl ? HideKeyedData ( FromStr ( *pUrl ) ).first : "" ) << "\n" << HideKeyedData ( GetBody() ).first;
 }
 
 bool HttpHandlerEsBulk_c::Validate()
@@ -3903,7 +3951,8 @@ bool HttpHandlerEsBulk_c::Validate()
 		ReportLogError ( "request body is required", HttpErrorType_e::Parse, EHTTP_STATUS::_400, false );
 		return false;
 	}
-	if ( !Ends ( GetBody(), "\n" ) )
+	// auto schema repairs it, see Process()
+	if ( !IsAutoSchemaEnabled() && !Ends ( GetBody(), "\n" ) )
 	{
 		ReportLogError ( "The bulk request must be terminated by a newline [\n]", HttpErrorType_e::IllegalArgument, EHTTP_STATUS::_400, false );
 		return false;
@@ -3917,6 +3966,23 @@ bool HttpHandlerEsBulk_c::Validate()
 	return true;
 }
 
+// saved objects go to the Kibana storage unless somebody has made a table of this name
+static bool IsKibanaImport ( const BulkDoc_t & tDoc )
+{
+	return ( tDoc.m_sAction=="index" || tDoc.m_sAction=="create" ) && tDoc.m_sIndex.Begins ( ".kibana" )
+		&& !GetServed ( tDoc.m_sIndex ) && !GetDistr ( tDoc.m_sIndex );
+}
+
+// the reply does not name the objects; Kibana counts the items
+static JsonObj_c GetKibanaImportReply()
+{
+	JsonObj_c tRes ( "{ \"_index\": \"kibana\", \"_primary_term\": 1, \"_seq_no\": 0, \"_shards\": { \"failed\": 0, \"successful\": 1, \"total\": 1 },"
+		" \"_type\": \"doc\", \"_version\": 1, \"result\": \"created\", \"status\": 201 }" );
+	JsonObj_c tAction;
+	tAction.AddItem ( "index", tRes );
+	return tAction;
+}
+
 bool HttpHandlerEsBulk_c::Process()
 {
 	if ( !Validate() )
@@ -3925,12 +3991,27 @@ bool HttpHandlerEsBulk_c::Process()
 	auto & tCrashQuery = GlobalCrashQueryGetRef();
 	tCrashQuery.m_dQuery = S2B ( GetBody() );
 
+	// the format wants a newline after the last line too, but not every client sends it
+	Str_t sBody = GetBody();
+	CSphVector<char> dTerminated;
+	if ( !Ends ( sBody, "\n" ) )
+	{
+		dTerminated.Append ( sBody.first, sBody.second );
+		dTerminated.Add ( '\n' );
+		sBody = { dTerminated.Begin(), dTerminated.GetLength() };
+	}
+
 	CSphVector<Str_t> dLines;
-	SplitNdJson ( GetBody(), [&] ( const char * sLine, int iLen ) { dLines.Add ( Str_t ( sLine, iLen ) ); } );
+	SplitNdJson ( sBody, [&] ( const char * sLine, int iLen ) { dLines.Add ( Str_t ( sLine, iLen ) ); } );
 	
 	CSphString sError;
 	CSphVector<BulkDoc_t> dDocs;
 	dDocs.Reserve ( dLines.GetLength() / 2 );
+
+	CSphString sPathIndex;
+	const CSphString * pEndpoint = GetOptions() ( "endpoint" );
+	if ( pEndpoint && pEndpoint->Ends ( "/_bulk" ) )
+		sPathIndex = pEndpoint->SubString ( 0, pEndpoint->Length() - (int)strlen ( "/_bulk" ) );
 	bool bNextLineMeta = true;
 	for ( const Str_t & tLine : dLines )
 	{
@@ -3946,7 +4027,7 @@ bool HttpHandlerEsBulk_c::Process()
 
 			// any bad meta result in general error
 			BulkDoc_t & tDoc = dDocs.Add();
-			if ( !ParseMetaLine ( tLine.first, tDoc, sError ) )
+			if ( !ParseMetaLine ( tLine.first, sPathIndex, tDoc, sError ) )
 			{
 				ReportLogError ( sError.cstr(), HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );
 				return false;
@@ -3961,6 +4042,12 @@ bool HttpHandlerEsBulk_c::Process()
 			}
 
 			if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::WRITE, tDoc.m_sIndex, m_eHttpCode, m_sError, m_dData ) )
+				return false;
+
+			// as in CreateMissingTables, these actions create a missing table
+			CSphString sTable = tDoc.m_sIndex;
+			if ( ( tDoc.m_sAction=="index" || tDoc.m_sAction=="create" ) && !IsKibanaImport ( tDoc ) && !strchr ( sTable.cstr(), ':' ) && NeedsAutoSchema ( sTable )
+				&& !HttpCheckPerms ( session::GetUser(), AuthAction_e::SCHEMA, sTable, m_eHttpCode, m_sError, m_dData ) )
 				return false;
 		}
 	}
@@ -3979,6 +4066,46 @@ bool HttpHandlerEsBulk_c::Process()
 			ReportLogError ( sError.cstr(), HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );
 			return false;
 		}
+	}
+
+	// saved objects of Kibana are imported one by one, the other documents are written below
+	CSphVector<EsImport_t> dKibana;
+	int iDocs = 0;
+	for ( const BulkDoc_t & tDoc : dDocs )
+		if ( IsKibanaImport ( tDoc ) )
+		{
+			// unlike the other documents these are not read by cJSON, so nothing else limits their depth
+			if ( IsJsonNestedTooDeep ( tDoc.m_tDocLine, MAX_JSON_NESTING ) )
+			{
+				ReportLogError ( JsonNestingError().cstr(), HttpErrorType_e::Parse, EHTTP_STATUS::_400, false );
+				return false;
+			}
+			dKibana.Add ( { tDoc.m_tDocLine, tDoc.m_sKibanaId } );
+		} else
+			dDocs[iDocs++] = tDoc;
+	dDocs.Resize ( iDocs );
+
+	int iImported = 0;
+	if ( !dKibana.IsEmpty() && !ImportEsObjects ( dKibana, iImported, sError ) )
+	{
+		ReportLogError ( sError.cstr(), HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_400, false );
+		return true;
+	}
+
+	if ( dDocs.IsEmpty() )
+	{
+		JsonObj_c tItems ( true );
+		for ( int i = 0; i<iImported; ++i )
+		{
+			JsonObj_c tReply = GetKibanaImportReply();
+			tItems.AddItem ( tReply );
+		}
+
+		JsonObj_c tRoot;
+		tRoot.AddBool ( "errors", false );
+		tRoot.AddItem ( "items", tItems );
+		BuildReply ( tRoot.AsString(), EHTTP_STATUS::_200 );
+		return true;
 	}
 
 	CSphVector<BulkTnx_t> dTnx;
@@ -4001,23 +4128,88 @@ bool HttpHandlerEsBulk_c::Process()
 		tTnx.m_iCount = dDocs.GetLength() - tTnx.m_iFrom;
 	}
 
-	JsonObj_c tItems ( true );
-	bool bOk = ProcessTnx ( dTnx, dDocs, tItems );
+	SmallStringHash_T<AutoSchema_c> hCreated;
+	SmallStringHash_T<CSphString> hCreateErrors;
+	CreateMissingTables ( dDocs, hCreated, hCreateErrors );
 
-	JsonObj_c tRoot;
-	tRoot.AddItem ( "items", tItems );
-	tRoot.AddBool ( "errors", !bOk );
-	tRoot.AddInt ( "took", 1 ); // FIXME!!! add delta
-	BuildReply ( tRoot.AsString(), EHTTP_STATUS::_200 );
+	StrVec_t dItems;
+	bool bOk = ProcessTnx ( dTnx, dDocs, hCreated, hCreateErrors, dItems );
+	for ( int i = 0; i<iImported; ++i )
+		dItems.Add ( GetKibanaImportReply().AsString() );
 
-	// Restore NDJSON separators for Buddy after the in-place parsing, without replacing the HTTP 200 reply.
+	// not a JSON array: adding an item to it goes over all the items before
+	StringBuilder_c tReply;
+	tReply.StartBlock ( ",", R"({"items":[)", "]" );
+	for ( const CSphString & sItem : dItems )
+		tReply << sItem;
+	tReply.FinishBlock ( false );
+	tReply.Appendf ( R"(,"errors":%s,"took":1})", bOk ? "false" : "true" ); // FIXME!!! add delta
+	BuildReply ( tReply, EHTTP_STATUS::_200 );
+
+	// log the failed request without replacing the HTTP 200 reply
 	if ( !bOk )
 		ReportLogError ( "failed to commit", HttpErrorType_e::Unknown, EHTTP_STATUS::_400, true );
 
 	return bOk;
 }
 
-static void AddEsReply ( const BulkDoc_t & tDoc, JsonObj_c & tRoot )
+// creates each missing table from all of its documents before any document of the request is written
+void HttpHandlerEsBulk_c::CreateMissingTables ( VecTraits_T<BulkDoc_t> & dDocs, SmallStringHash_T<AutoSchema_c> & hCreated, SmallStringHash_T<CSphString> & hCreateErrors )
+{
+	// a table name in the request mapped to the name to write to
+	struct Target_t
+	{
+		CSphString	m_sName;
+		bool		m_bMissing = false;
+	};
+	SmallStringHash_T<Target_t> hTargets;
+
+	for ( BulkDoc_t & tDoc : dDocs )
+	{
+		if ( tDoc.m_sAction!="index" && tDoc.m_sAction!="create" )
+			continue;
+
+		if ( !hTargets ( tDoc.m_sIndex ) )
+		{
+			Target_t tTarget { tDoc.m_sIndex };
+			// names with ':' belong to a cluster, and cluster writes never create tables
+			tTarget.m_bMissing = !strchr ( tTarget.m_sName.cstr(), ':' ) && NeedsAutoSchema ( tTarget.m_sName );
+			hTargets.Add ( tTarget, tDoc.m_sIndex );
+		}
+
+		const Target_t & tTarget = hTargets[tDoc.m_sIndex];
+		tDoc.m_sIndex = tTarget.m_sName;
+		if ( !tTarget.m_bMissing )
+			continue;
+
+		const CSphString & sTable = tTarget.m_sName;
+		if ( hCreateErrors ( sTable ) )
+			continue;
+
+		// parse copies, as ProcessTnx parses the line again
+		BulkDoc_t tParsedDoc = tDoc;
+		SqlStmt_t tStmt;
+		CSphString sError;
+		CSphString sAgentRequest;
+		if ( !ParseSourceLine ( tDoc.m_tDocLine.first, tParsedDoc, tStmt, sAgentRequest, sError ) || !CheckAutoSchemaDocid ( tStmt, sError ) )
+			continue;
+
+		if ( !hCreated ( sTable ) )
+			hCreated.Add ( AutoSchema_c ( AutoSchemaSource_e::ELASTIC ), sTable );
+
+		if ( !hCreated[sTable].AddDocument ( JsonObj_c ( tDoc.m_tDocLine.first ), sError ) )
+			hCreateErrors.Add ( sError, sTable );
+	}
+
+	for ( const auto & tTable : hCreated )
+	{
+		CSphString sError;
+		if ( !hCreateErrors ( tTable.first ) && !CreateAutoSchemaTable ( tTable.first, tTable.second, sError ) )
+			hCreateErrors.Add ( sError, tTable.first );
+	}
+}
+
+static void AddEsReply ( const BulkDoc_t & tDoc, StrVec_t & dItems )
 {
 	const JsonObj_c tRefShards ( "{ \"total\": 1, \"successful\": 1, \"failed\": 0 }" );
 
@@ -4041,10 +4233,10 @@ static void AddEsReply ( const BulkDoc_t & tDoc, JsonObj_c & tRoot )
 
 	JsonObj_c tAction;
 	tAction.AddItem ( tDoc.m_sAction.cstr(), tRes );
-	tRoot.AddItem ( tAction );
+	dItems.Add ( tAction.AsString() );
 }
 
-static void AddEsError ( int iReply, const CSphString & sError, const char * sErrorType, const BulkDoc_t & tDoc, JsonObj_c & tRoot )
+static void AddEsError ( int iReply, const CSphString & sError, const char * sErrorType, const BulkDoc_t & tDoc, StrVec_t & dItems )
 {
 	const bool bVersionConflict = tDoc.m_sAction=="create"
 		&& ( sError.Begins ( "duplicate id '" ) || sError.Begins ( "duplicate uuid id '" ) );
@@ -4064,13 +4256,13 @@ static void AddEsError ( int iReply, const CSphString & sError, const char * sEr
 	tAction.AddItem ( tDoc.m_sAction.cstr(), tRes );
 
 	if ( iReply!=-1 )
-		tRoot.ReplaceItem ( iReply, tAction );
+		dItems[iReply] = tAction.AsString();
 	else
-		tRoot.AddItem ( tAction );
+		dItems.Add ( tAction.AsString() );
 }
 
 
-bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, JsonObj_c & tItems )
+bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecTraits_T<BulkDoc_t> & dDocs, const SmallStringHash_T<AutoSchema_c> & hCreated, const SmallStringHash_T<CSphString> & hCreateErrors, StrVec_t & dItems )
 {
 	bool bOk = true;
 
@@ -4083,7 +4275,7 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 		ProcessBegin ( sIdx, false );
 
 		bool bUpdate = false;
-		sph::StringSet hCreated;
+		sph::StringSet hCreatedIds;
 		bOk &= dErrors.IsEmpty();
 		dErrors.Resize ( 0 );
 		for ( int i = 0; i<tTnx.m_iCount; i++ )
@@ -4097,26 +4289,38 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 				continue;
 			}
 
+			const CSphString * pCreateError = hCreateErrors ( sIdx );
+			if ( pCreateError )
+			{
+				dErrors.Add ( { iDoc, *pCreateError } );
+				continue;
+			}
+
 			SqlStmt_t tStmt;
 			tStmt.m_sEndpoint = sphHttpEndpointToStr ( EHTTP_ENDPOINT::ES_BULK );
 			tStmt.m_tQuery.m_sIndexes = tDoc.m_sIndex;
 			tStmt.m_sIndex = tDoc.m_sIndex;
 			tStmt.m_sStmt = tDoc.m_tDocLine.first;
 
-			bool bParsed = ParseSourceLine ( tDoc.m_tDocLine.first, tDoc, tStmt, m_sError );
+			CSphString sAgentRequest;
+			bool bParsed = ParseSourceLine ( tDoc.m_tDocLine.first, tDoc, tStmt, sAgentRequest, m_sError );
 			if ( !bParsed )
 			{
 				dErrors.Add ( { iDoc, m_sError } );
 				continue;
 			}
 
-			if ( tDoc.m_sAction=="create" && !tDoc.m_sDocid.IsEmpty() && hCreated[tDoc.m_sDocid] )
+			if ( tDoc.m_sAction=="create" && !tDoc.m_sDocid.IsEmpty() && hCreatedIds[tDoc.m_sDocid] )
 			{
 				CSphString sDuplicate;
 				sDuplicate.SetSprintf ( "duplicate id '%s'", tDoc.m_sDocid.cstr() );
 				dErrors.Add ( { iDoc, sDuplicate } );
 				continue;
 			}
+
+			const AutoSchema_c * pNewTable = hCreated ( sIdx );
+			if ( pNewTable )
+				pNewTable->RemoveNullColumns ( tStmt );
 
 			bool bAction = false;
 			JsonObj_c tResult = JsonNull;
@@ -4132,13 +4336,13 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 
 			case STMT_UPDATE:
 				tStmt.m_sEndpoint = sphHttpEndpointToStr ( EHTTP_ENDPOINT::JSON_UPDATE );
-				bAction = ProcessUpdate ( tDoc.m_tDocLine, tStmt, tDoc.m_tDocid, tResult, m_sError );
+				bAction = ProcessUpdate ( FromStr ( sAgentRequest ), tStmt, tDoc.m_tDocid, tResult, m_sError );
 				bUpdate = true;
 				break;
 
 			case STMT_DELETE:
 				tStmt.m_sEndpoint = sphHttpEndpointToStr ( EHTTP_ENDPOINT::JSON_DELETE );
-				bAction = ProcessDelete ( tDoc.m_tDocLine, tStmt, tDoc.m_tDocid, tResult, m_sError, ResultSetFormat_e::ES );
+				bAction = ProcessDelete ( FromStr ( sAgentRequest ), tStmt, tDoc.m_tDocid, tResult, m_sError, ResultSetFormat_e::ES );
 				break;
 
 			default:
@@ -4165,7 +4369,7 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 			} else if ( tStmt.m_eStmt==STMT_INSERT || tStmt.m_eStmt==STMT_REPLACE )
 			{
 				if ( tDoc.m_sAction=="create" && !tDoc.m_sDocid.IsEmpty() )
-					hCreated.Add ( tDoc.m_sDocid );
+					hCreatedIds.Add ( tDoc.m_sDocid );
 
 				auto dLastIdStrings = session::LastIdStrings();
 				if ( tDoc.m_eDocid==BulkDocid_e::NONE && !dLastIdStrings.IsEmpty() )
@@ -4190,11 +4394,11 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 				const BulkDoc_t & tUpdDoc = dDocs[tTnx.m_iFrom];
 				CSphString sUpdError;
 				sUpdError.SetSprintf ( "[_doc][%s]: document missing", tUpdDoc.m_sDocid.scstr() );
-				AddEsError ( -1, sUpdError, "document_missing_exception", tUpdDoc, tItems );
+				AddEsError ( -1, sUpdError, "document_missing_exception", tUpdDoc, dItems );
 			} else
 			{
 				for ( int i=0; i<tTnx.m_iCount; i++ )
-					AddEsReply ( dDocs[tTnx.m_iFrom+i], tItems );
+					AddEsReply ( dDocs[tTnx.m_iFrom+i], dItems );
 			}
 		} else
 		{
@@ -4204,16 +4408,16 @@ bool HttpHandlerEsBulk_c::ProcessTnx ( const VecTraits_T<BulkTnx_t> & dTnx, VecT
 				const BulkDoc_t & tErrDoc = dDocs[tTnx.m_iFrom+i];
 				JsonObj_c tErr = tResult.GetItem ( "error" );
 				if ( tErr && tErr.IsStr() )
-					AddEsError ( -1, tErr.StrVal(), "mapper_parsing_exception", tErrDoc, tItems );
+					AddEsError ( -1, tErr.StrVal(), "mapper_parsing_exception", tErrDoc, dItems );
 				else if ( tErr && tErr.IsObj() && tErr.HasItem ( "type" ) && tErr.GetItem ( "type" ).IsStr() )
-					AddEsError ( -1, tErr.GetItem ( "type" ).StrVal(), "mapper_parsing_exception", tErrDoc, tItems );
+					AddEsError ( -1, tErr.GetItem ( "type" ).StrVal(), "mapper_parsing_exception", tErrDoc, dItems );
 				else
-					AddEsError ( -1, m_sError.cstr(), "mapper_parsing_exception", tErrDoc, tItems );
+					AddEsError ( -1, m_sError.cstr(), "mapper_parsing_exception", tErrDoc, dItems );
 			}
 		}
 
 		for ( const auto & tErr : dErrors )
-			AddEsError ( tErr.first, tErr.second, "mapper_parsing_exception", dDocs[tErr.first], tItems );
+			AddEsError ( tErr.first, tErr.second, "mapper_parsing_exception", dDocs[tErr.first], dItems );
 	}
 
 	bOk &= dErrors.IsEmpty();

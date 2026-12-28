@@ -10,11 +10,14 @@
 
 #include "sphinxstd.h"
 
+#include "searchdaemon.h"
+#include "searchdha.h"
 #include "auth_common.h"
 #include "auth_log.h"
 #include "auth.h"
 
 #include "auth_perms.h"
+#include "daemon/sharding_cluster.h"
 
 static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
 {
@@ -46,13 +49,90 @@ static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, con
 	return ( bAllowEmpty && bHasAllow );
 }
 
-static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
+// every table is allowed, and no table is denied
+static bool HasUnrestrictedPerms ( const UserPerms_t & dPerms, AuthAction_e eAction )
+{
+	bool bHasGlobalAllow = false;
+	for ( const auto & tPerm : dPerms )
+	{
+		if ( tPerm.m_eAction!=eAction )
+			continue;
+		if ( !tPerm.m_bAllow )
+			return false;
+		bHasGlobalAllow |= tPerm.m_bTargetWildcardAll;
+	}
+	return bHasGlobalAllow;
+}
+
+bool IsChatModelTable ( const CSphString & sTable )
+{
+	CSphString sLower = sTable;
+	return strstr ( sLower.ToLower().scstr(), CHAT_MODEL_TABLE_PREFIX )!=nullptr;
+}
+
+// Direct access to a table with the key of a provider takes the admin permission on top. So does making such a table,
+// as a model made by hand could send the key of the server anywhere
+static bool AllowsName ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sName, bool bAllowEmpty, bool bDirect )
+{
+	const bool bOnTable = eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE || eAction==AuthAction_e::SCHEMA;
+	if ( bDirect && bOnTable && IsChatModelTable ( sName )
+		&& !ProcessPerms ( pPerms, AuthAction_e::ADMIN, "", true ) )
+		return false;
+
+	return ProcessPerms ( pPerms, eAction, sName, bAllowEmpty );
+}
+
+static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, bool bDirect=true )
 {
 	assert ( IsAuthEnabled() );
 
 	AuthUsersPtr_t pUsers = GetAuth();
 	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	return pPerms && pPerms->GetLength() && ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+	if ( !pPerms || pPerms->IsEmpty() )
+		return false;
+
+	// the client may name several tables, in any letter case. Take the names the same way as the statement does,
+	// so that it can not reach a table which was not checked
+	StrVec_t dTables;
+	// @@system is read by its whole name. A list of tables reads it as the table 'system', so not when there is one
+	const bool bSystemVars = eAction==AuthAction_e::READ && sTarget.EqN ( "@@system" ) && !GetServed ( "system" ) && !GetDistr ( "system" );
+	if ( ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE ) && !bSystemVars )
+	{
+		// a search in all tables
+		if ( sTarget=="*" )
+			return HasUnrestrictedPerms ( *pPerms, eAction );
+
+		ParseIndexList ( sTarget, dTables );
+	}
+
+	if ( dTables.IsEmpty() )
+		return AllowsName ( pPerms, eAction, sTarget, bAllowEmpty, bDirect );
+
+	for ( CSphString & sTable : dTables )
+	{
+		CanonicalizeIndexName ( sTable );
+		// the shards of a sharded table go with the rights on the table: who reads or writes it reaches them by its nodes
+		CSphString sSharded = GetShardedTableName ( sTable );
+		if ( !sSharded.IsEmpty() )
+			sTable = sSharded;
+		// users and their password hashes are changed by statements like CREATE USER only, and are never shown
+		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || !AllowsName ( pPerms, eAction, sTable, bAllowEmpty, bDirect ) )
+			return false;
+	}
+	return true;
+}
+
+static bool Deny ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, CSphString & sError )
+{
+	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
+	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTarget );
+	return false;
+}
+
+bool CheckChatModelPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTable, CSphString & sError )
+{
+	assert ( IsAuthEnabled() );
+	return HasPerms ( sUser, eAction, sTable, false, false ) || Deny ( sUser, eAction, sTable, sError );
 }
 
 
@@ -60,13 +140,17 @@ bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphStri
 {
 	assert ( IsAuthEnabled() );
 
-	if ( HasPerms ( sUser, eAction, sTarget, bAllowEmpty ) )
-		return true;
+	return HasPerms ( sUser, eAction, sTarget, bAllowEmpty ) || Deny ( sUser, eAction, sTarget, sError );
+}
 
-	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
-	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTarget );
 
-	return false;
+bool CheckUserVarPerms ( const CSphString & sUser, const CSphString & sVar, CSphString & sError )
+{
+	assert ( IsAuthEnabled() );
+
+	AuthUsersPtr_t pUsers = GetAuth();
+	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
+	return ( pPerms && ProcessPerms ( pPerms, AuthAction_e::WRITE, sVar, false ) ) || Deny ( sUser, AuthAction_e::WRITE, sVar, sError );
 }
 
 
@@ -85,24 +169,20 @@ bool CheckPermsOrBackup ( const CSphString & sUser, AuthAction_e eAction, const 
 }
 
 
+bool CanReadTable ( const CSphString & sTable )
+{
+	CSphString sError;
+	return !IsAuthEnabled() || CheckPerms ( session::GetUser(), AuthAction_e::READ, sTable, false, sError );
+}
+
+
 bool CheckUnrestrictedPerms ( const CSphString & sUser, AuthAction_e eAction, CSphString & sError )
 {
 	assert ( IsAuthEnabled() );
 
 	AuthUsersPtr_t pUsers = GetAuth();
 	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	bool bHasGlobalAllow = false;
-	bool bHasDeny = false;
-	if ( pPerms )
-		for ( const auto & tPerm : *pPerms )
-		{
-			if ( tPerm.m_eAction!=eAction )
-				continue;
-			bHasDeny |= !tPerm.m_bAllow;
-			bHasGlobalAllow |= tPerm.m_bAllow && tPerm.m_bTargetWildcardAll;
-		}
-
-	if ( bHasGlobalAllow && !bHasDeny )
+	if ( pPerms && HasUnrestrictedPerms ( *pPerms, eAction ) )
 		return true;
 
 	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );

@@ -1,6 +1,6 @@
 ––– comment –––
-Start Manticore Search daemon with Buddy support
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search daemon
+––– block: ../base/start-searchd –––
 ––– comment –––
 Execute debug sleep command via HTTP CLI interface in background
 This creates a long-running query that will be visible in query list

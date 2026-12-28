@@ -1,0 +1,57 @@
+––– comment –––
+searchd is killed with -9 during RENAME and during CREATE TABLE ... WITH DATA, 20 times each. After the restart the renamed table has one name and all rows, a copy is complete or absent, and no directory of an absent table is left.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/test.sh <<'EOF'
+d=/var/lib/manticore
+q() { timeout 60 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+up() { stdbuf -oL searchd $SEARCHD_FLAGS >/dev/null 2>&1; for i in $(seq 200); do q "select 1" >/dev/null && return; sleep 0.1; done; echo "no start"; }
+tables() { q "SHOW TABLES" | cut -f1 | grep -x '[ab]' | tr '\n' ' '; }
+dirs() { ls $d | grep -x '[ab]' | tr '\n' ' '; }
+# a directory of no table may stay only empty and named in the log
+check_dirs() {
+  for x in $(dirs); do
+    case " $t" in *" $x "*) continue;; esac
+    if [ -z "$(ls -A $d/$x)" ] && grep -qE "directory of table '$x'|files of '[^']*/$x/$x'" /var/log/manticore/searchd.log; then
+      echo "empty directory $x left, named in the log" >&2; rmdir $d/$x
+    else bad=$((bad+1)); echo "tables '$t', directory $x holds: $(ls -A $d/$x | head -5 | tr '\n' ' ')"; fi
+  done
+}
+# $1 statement; kills searchd after a random part of $2 milliseconds
+cut_short() {
+  ( q "$1" >/dev/null ) &
+  sleep $(printf '0.%03d' $((RANDOM % $2)))
+  kill -9 $(pgrep -x searchd); wait; sleep 0.3
+  up
+}
+q "CREATE TABLE a(f text) optimize_cutoff='100'" >/dev/null
+for i in $(seq 40); do q "INSERT INTO a VALUES ($((i*2)),'x'),($((i*2+1)),'y'); FLUSH RAMCHUNK a" >/dev/null; done
+bad=0; old=0; new=0
+for r in $(seq 20); do
+  cut_short "ALTER TABLE a RENAME b" 200
+  t=$(tables); n=${t% }
+  if [ "$t" != "a " ] && [ "$t" != "b " ]; then bad=$((bad+1)); echo "rename $r: tables '$t'"; break; fi
+  check_dirs
+  [ "$(q "SELECT count(*) FROM $n")" = 80 ] || { bad=$((bad+1)); echo "rename $r: rows lost in $n"; }
+  if [ $n = b ]; then new=$((new+1)); q "ALTER TABLE b RENAME a" >/dev/null; else old=$((old+1)); fi
+done
+echo "rename: old name $old, new name $new" >&2
+absent=0; done=0
+for r in $(seq 20); do
+  cut_short "CREATE TABLE b LIKE a WITH DATA" 200
+  t=$(tables)
+  [ "$(q "SELECT count(*) FROM a")" = 80 ] || { bad=$((bad+1)); echo "copy $r: rows lost in the source"; }
+  check_dirs
+  case "$t" in
+    "a ") absent=$((absent+1));;
+    "a b ") done=$((done+1)); [ "$(q "SELECT count(*) FROM b")" = 80 ] || { bad=$((bad+1)); echo "copy $r: rows lost in the copy"; }; q "DROP TABLE b" >/dev/null;;
+    *) bad=$((bad+1)); echo "copy $r: tables '$t'";;
+  esac
+done
+echo "copy: absent $absent, complete $done" >&2
+echo "bad=$bad"
+EOF
+bash /tmp/test.sh 2>/tmp/outcomes
+––– output –––
+bad=0

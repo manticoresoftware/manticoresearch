@@ -17,6 +17,9 @@
 #include "http/http_parser.h"
 
 class AsyncNetInputBuffer_c;
+class JsonObj_c;
+struct SqlStmt_t;
+enum class ResultSetFormat_e : bool;
 
 class HttpRequestParser_c : public ISphNoncopyable
 {
@@ -30,7 +33,6 @@ public:
 	bool Expect100() const;
 	bool KeepAlive() const;
 	const char* Error() const;
-	bool IsBuddyQuery () const;
 
 	static void ParseList ( Str_t sData, OptionsHash_t & hOptions );
 
@@ -81,6 +83,9 @@ private:
 
 void HttpBuildReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, Str_t sReply, const StrVec_t & dHeaderFields );
 
+// runs an INSERT or REPLACE statement; tResult is the reply of the JSON endpoints, tDocId the id of the first row
+bool ProcessInsert ( SqlStmt_t & tStmt, DocID_t & tDocId, JsonObj_c & tResult, CSphString & sError, ResultSetFormat_e eFormat );
+
 ///////////////////////////////////////////////////////////////////////
 /// Stream reader
 class CharStream_c
@@ -112,30 +117,16 @@ public:
 	EHTTP_STATUS GetErrorCode() const;
 };
 
-struct HttpProcessResult_t
-{
-	EHTTP_ENDPOINT m_eEndpoint { EHTTP_ENDPOINT::TOTAL };
-	EHTTP_STATUS m_eReplyHttpCode = EHTTP_STATUS::_200;
-	
-	bool m_bOk { false };
-	bool m_bSkipBuddy { false }; // keep daemon-owned results out of Buddy fallback
-
-	CSphString m_sError;
-};
-
-HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType, bool bSkipAuth, bool bCompressed );
-
-namespace bson {
-class Bson_c;
-}
-
-void ConvertJsonDataset ( const JsonObj_c & tRoot, const char * sStmt, RowBuffer_i & tOut );
-
 using SplitAction_fn = std::function<void(const char *, int)>;
 void SplitNdJson ( Str_t sBody, SplitAction_fn && fnAction);
 bool HttpSetLogVerbosity ( const CSphString & sVal );
 void LogReplyStatus100();
 bool Ends ( const Str_t tVal, const char * sSuffix );
+// the compatible requests are read by a parser without a limit and then walked recursively on a coroutine stack.
+// cJSON, which reads all others, has the same limit
+static constexpr int MAX_JSON_NESTING = 1000;
+bool IsJsonNestedTooDeep ( Str_t sBody, int iMaxDepth );
+CSphString JsonNestingError();
 enum class HttpErrorType_e;
 
 class HttpHandler_c

@@ -1,0 +1,319 @@
+Requests which used to crash, hang or answer wrongly: unexpected JSON types, deep nesting, empty
+sort names, table names which the next start refuses, buckets of nested terms and imported index patterns.
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE sales (brand string, price int, title text); INSERT INTO sales (id,brand,price,title) VALUES (1,'a',10,'x'),(2,'b',20,'y')"
+––– output –––
+––– input –––
+grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort > /tmp/pids; echo saved
+––– output –––
+saved
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/sales/_search' -d '{"size":0,"aggs":{"b":{"terms":{"field":"brand","order":{" ,x":"asc"}}}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"sort-by attribute ' ,x' not found"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/sales/_search' -d '{"size":0,"aggs":{"b":{"terms":{"field":"brand","order":{"":"asc"}}}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"\"order\" property has an empty name"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/sales/_search' -d '{"size":0,"aggs":{"b":{}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"bucket 'b' without aggregate items"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/sales/_search' -d '{"_source":5,"query":{"ids":{"values":[null]}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"\"ids.values\" should hold numbers or strings"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/sales/_search' -d '{"_source":5,"query":{"ids":{"values":[{}]}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"\"ids.values\" should hold numbers or strings"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/sales/_count' -d '{"query":{"bool":{"filter":[{"exists":{"field":{}}}]}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"[json.exception.type_error.302] type must be string, but is object"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/_msearch' -d '"@"
+{}
+'
+––– output –––
+{"error":{"type":"parse_exception","reason":"[json.exception.type_error.312] cannot use update() with string"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/wrong_types' -d '{"mappings":{"properties":{"a":{"type":[null]}}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"[json.exception.type_error.302] type must be string, but is array"},"status":400} 400
+––– comment –––
+A mapping without "properties", no ids to delete, and numbers of chunks which do not exist
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/no_properties' -d '{"mappings":{}}'; curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/null_mappings' -d '{"mappings":null}'
+––– output –––
+{"acknowledged":true,"index":"no_properties","shards_acknowledged":true} 200
+{"acknowledged":true,"index":"null_mappings","shards_acknowledged":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/delete' -d '{"table":"sales","id":[]}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"Document ids should not be an empty array","table":"sales"},"status":400} 400
+––– input –––
+for n in 0 1 2147483648 4294967296 9223372036854775807; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM sales.$n" 2>&1 | tr '\n' ' '; echo "chunk $n"; done
+––– output –––
+1 2 chunk 0
+chunk 1
+chunk 2147483648
+chunk 4294967296
+chunk 9223372036854775807
+––– input –––
+mysql -h0 -P9306 -e "DROP TABLE no_properties; DROP TABLE null_mappings"
+––– output –––
+––– input –––
+diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
+––– output –––
+same processes
+––– input –––
+for u in 'POST .kibana/_search' 'PUT .kibana/_doc/x' 'POST sales/_search' 'POST _bulk'; do set -- $u; python3 -c 'n=100000; print("{\"a\":"+"["*n+"]"*n+"}")' | curl -s -w ' %{http_code}\n' -X $1 -H 'content-type: application/json' localhost:9308/$2 --data-binary @-; done
+––– output –––
+{"error":"request body is nested deeper than 1000 levels"} 400
+{"error":"request body is nested deeper than 1000 levels"} 400
+{"error":"request body is nested deeper than 1000 levels"} 400
+{"error":{"type":"action_request_validation_exception","reason":"action metadata line should contain exactly one action"},"status":400} 400
+––– input –––
+diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
+––– output –––
+same processes
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/bad%20name/_mapping' -d '{"properties":{"a":{"type":"keyword"}}}'
+––– output –––
+{"error":"invalid table name 'bad name': invalid character ' ' in identifier"} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/bad%20name' -d '{"mappings":{"properties":{"a":{"type":"keyword"}}}}'
+––– output –––
+{"error":{"type":"illegal_argument_exception","reason":"invalid table name 'bad name': invalid character ' ' in identifier"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/_bulk' -d '{"index":{"_index":"bad name","_id":"1"}}
+{"a":1}
+'
+––– output –––
+{"items":[{"index":{"_index":"bad name","_type":"doc","_id":"1","status":400,"error":{"type":"mapper_parsing_exception","reason":"invalid character ' ' in identifier"}}}],"errors":true,"took":1} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/good.name-1/_mapping' -d '{"properties":{"a":{"type":"keyword"}}}'
+––– output –––
+[{"total":0,"error":"","warning":""}] 200
+––– input –––
+searchd --stopwait > /dev/null; searchd > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 100 -f /var/log/manticore/searchd.log); then echo restarted; fi
+––– output –––
+restarted
+––– input –––
+grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort > /tmp/pids; echo saved
+––– output –––
+saved
+––– input –––
+mysql -h0 -P9306 -e "SHOW TABLES"; grep -c 'invalid table name' /var/log/manticore/searchd.log
+––– output –––
++-------------+------+
+| Table       | Type |
++-------------+------+
+| good.name-1 | rt   |
+| sales       | rt   |
++-------------+------+
+0
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE fruit (name string, color string); CREATE TABLE fruit2 LIKE fruit; INSERT INTO fruit (id,name,color) VALUES (1,'Apple','red'),(2,'apple','blue'); INSERT INTO fruit2 (id,name,color) VALUES (3,'APPLE','yellow'),(4,'Pear','green'); CREATE TABLE fruit_remote type='distributed' agent='127.0.0.1:9312:fruit' agent='127.0.0.1:9312:fruit2'"
+––– output –––
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/fruit/_search -d '{"size":0,"aggs":{"n":{"terms":{"field":"name"},"aggs":{"c":{"terms":{"field":"color"}}}}}}' | grep -o '"aggregations".*'
+––– output –––
+"aggregations":{"n":{"buckets":[{"key":"Apple","key_as_string":"Apple","doc_count":2,"c":{"buckets":[{"key":"blue","key_as_string":"blue","doc_count":1},{"key":"red","key_as_string":"red","doc_count":1}]}}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/fruit_remote/_search -d '{"size":0,"aggs":{"n":{"terms":{"field":"name"},"aggs":{"c":{"terms":{"field":"color"}}}}}}' | grep -o '"aggregations".*'
+––– output –––
+"aggregations":{"n":{"buckets":[{"key":"APPLE","key_as_string":"APPLE","doc_count":3,"c":{"buckets":[{"key":"blue","key_as_string":"blue","doc_count":1},{"key":"red","key_as_string":"red","doc_count":1},{"key":"yellow","key_as_string":"yellow","doc_count":1}]}},{"key":"Pear","key_as_string":"Pear","doc_count":1,"c":{"buckets":[{"key":"green","key_as_string":"green","doc_count":1}]}}]}},"status": 200}
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE big (a string, b string)"
+––– output –––
+––– input –––
+seq 0 59999 | awk '{printf "%s(%sp%d%s,%sc%d%s)", ($1%1000?",":"INSERT INTO big (a,b) VALUES "), "\x27", int($1/6), "\x27", "\x27", $1%6, "\x27"} $1%1000==999{print ";"}' | mysql -h0 -P9306; mysql -h0 -P9306 -e "SELECT count(*) FROM big"
+––– output –––
++----------+
+| count(*) |
++----------+
+|    60000 |
++----------+
+––– input –––
+curl -s -m 20 -X POST -H 'content-type: application/json' localhost:9308/big/_search -d '{"size":0,"aggs":{"a":{"terms":{"field":"a","size":10000},"aggs":{"b":{"terms":{"field":"b"}}}}}}' | grep -o '"key":"c[0-9]"' | wc -l
+––– output –––
+60000
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/.kibana_1' -d '{"mappings":{"properties":{"type":{"type":"keyword"}}}}'
+––– output –––
+{"acknowledged":true,"index":".kibana_1","shards_acknowledged":true} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/_aliases' -d '{"actions":[{"add":{"index":".kibana_1","alias":".kibana"}}]}'
+––– output –––
+{"acknowledged":"true"} 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/_bulk' -d '{"index":{"_index":".kibana"}}
+{"type":"index-pattern","id":"old1","attributes":{"title":"logs"}}
+{"index":{"_index":".kibana"}}
+{"type":"visualization","id":"v1","references":[{"id":"old1"}],"attributes":{"title":"v"}}
+{"index":{"_index":".kibana"}}
+{"type":"index-pattern","id":"old2","attributes":{"title":"metrics"}}
+{"index":{"_index":".kibana"}}
+{"type":"visualization","id":"v2","references":[{"id":"old2"}],"attributes":{"title":"v2"}}
+' | grep -o '"errors":[a-z]*'
+––– output –––
+"errors":false
+––– input –––
+curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' 'localhost:9308/.kibana/_doc/index-pattern%3Anew1' -d '{"type":"index-pattern","index-pattern":{"title":"logs"}}' | grep -o '"result":"[a-z]*"'
+––– output –––
+"result":"created"
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/.kibana/_update/index-pattern%3Anew2' -d '{"index-pattern":{"title":"metrics"}}' | grep -o '"result":"[a-z]*"'
+––– output –––
+"result":"updated"
+––– input –––
+curl -s 'localhost:9308/.kibana/_doc/visualization%3Av1' | grep -o '"references":[^]]*]'
+––– output –––
+"references":[{"id":"new1"}]
+––– input –––
+curl -s 'localhost:9308/.kibana/_doc/visualization%3Av2' | grep -o '"references":[^]]*]'
+––– output –––
+"references":[{"id":"new2"}]
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE num (price int); CREATE TABLE num2 (price int); INSERT INTO num VALUES (1,10),(2,20); INSERT INTO num2 VALUES (3,30),(4,40); CREATE TABLE num_dist type='distributed' local='num' agent='127.0.0.1:9312:num2'; CREATE TABLE num_remote type='distributed' agent='127.0.0.1:9312:num' agent='127.0.0.1:9312:num2'"
+––– output –––
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/num_dist/_search -d '{"size":0,"aggs":{"p":{"percentiles":{"field":"price","percents":[50]}},"r":{"percentile_ranks":{"field":"price","values":[20]}},"m":{"median_absolute_deviation":{"field":"price"}}}}' | grep -o '"aggregations".*'
+––– output –––
+"aggregations":{"m":{"value":5,"value_as_string":"5"},"p":{"values":[{"key":1,"value":10.2,"value_as_string":"10.2"},{"key":5,"value":11,"value_as_string":"11"},{"key":25,"value":15,"value_as_string":"15"},{"key":50,"value":25,"value_as_string":"25"},{"key":75,"value":35,"value_as_string":"35"},{"key":95,"value":39,"value_as_string":"39"},{"key":99,"value":39.8,"value_as_string":"39.8"}]},"r":{"values":[{"key":20,"value":37.5,"value_as_string":"37.5"}]}},"status": 200}
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/num_remote/_search -d '{"size":0,"aggs":{"p":{"percentiles":{"field":"price","percents":[50]}},"r":{"percentile_ranks":{"field":"price","values":[20]}},"m":{"median_absolute_deviation":{"field":"price"}}}}' | grep -o '"aggregations".*'
+––– output –––
+"aggregations":{"m":{"value":5,"value_as_string":"5"},"p":{"values":[{"key":1,"value":10.2,"value_as_string":"10.2"},{"key":5,"value":11,"value_as_string":"11"},{"key":25,"value":15,"value_as_string":"15"},{"key":50,"value":25,"value_as_string":"25"},{"key":75,"value":35,"value_as_string":"35"},{"key":95,"value":39,"value_as_string":"39"},{"key":99,"value":39.8,"value_as_string":"39.8"}]},"r":{"values":[{"key":20,"value":37.5,"value_as_string":"37.5"}]}},"status": 200}
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/num/_search' -d '{"size":0,"aggs":{"p":{"terms":{"field":"price","order":{}}}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"\"sort\" property value is an empty object"},"status":400} 400
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/num/_search' -d '{"query":{"bool":{"filter":[{}]}}}' | grep -o ' [0-9]*$'
+––– output –––
+ 200
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/num/_search' -d '{"query":{"bool":{"filter":[{"equals":{}}]}}}' | grep -o ' [0-9]*$'
+––– output –––
+ 400
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE num_all (price int); INSERT INTO num_all VALUES (1,10),(2,20),(3,30),(4,40)"
+––– output –––
+––– input –––
+curl -s -X POST -H 'content-type: application/json' localhost:9308/num_all/_search -d '{"size":0,"aggs":{"p":{"percentiles":{"field":"price","percents":[50]}},"r":{"percentile_ranks":{"field":"price","values":[20]}},"m":{"median_absolute_deviation":{"field":"price"}}}}' | grep -o '"aggregations".*'
+––– output –––
+"aggregations":{"m":{"value":5,"value_as_string":"5"},"p":{"values":[{"key":1,"value":10.2,"value_as_string":"10.2"},{"key":5,"value":11,"value_as_string":"11"},{"key":25,"value":15,"value_as_string":"15"},{"key":50,"value":25,"value_as_string":"25"},{"key":75,"value":35,"value_as_string":"35"},{"key":95,"value":39,"value_as_string":"39"},{"key":99,"value":39.8,"value_as_string":"39.8"}]},"r":{"values":[{"key":20,"value":37.5,"value_as_string":"37.5"}]}},"status": 200}
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' 'localhost:9308/num_remote/_search' -d '{"size":0,"aggs":{"c":{"composite":{"sources":[{"b":{"terms":{"field":","}}}]}}}}'
+––– output –––
+{"error":{"type":"parse_exception","reason":"\"composite\" source field \",\" is not a column name"},"status":400} 400
+––– input –––
+python3 -c "print('{\"mappings\":{\"m\":'+'{\"a\":'*990+'1'+'}'*990+',\"properties\":{\"a\":{\"type\":\"keyword\"}}}}')" > /tmp/deep.json
+––– output –––
+––– input –––
+for t in deepmap .kibana_deep; do curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' localhost:9308/$t --data-binary @/tmp/deep.json; done
+––– output –––
+{"error":{"type":"parse_exception","reason":"mappings are nested deeper than 100 levels"},"status":400} 400
+{"error":{"type":"parse_exception","reason":"mappings are nested deeper than 100 levels"},"status":400} 400
+––– input –––
+sleep 2; mysql -h0 -P9306 -e "SHOW TABLES LIKE '%deep%'"
+––– output –––
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' localhost:9308/search -d '{"table":"sales","knn":{"doc_id":1,"k":5}}'
+––– output –––
+{"error":"\"doc_id\" requires \"field\""} 400
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE vec (v float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2'); INSERT INTO vec VALUES (1,(1,2)),(2,(2,3)),(3,(3,4)); CREATE TABLE remote_vec type='distributed' agent='127.0.0.1:9312:vec'; CREATE TABLE vec2 LIKE vec; INSERT INTO vec2 VALUES (4,(9,9)); CREATE TABLE both_vec type='distributed' local='vec2' agent='127.0.0.1:9312:vec'"
+––– output –––
+––– input –––
+for t in vec remote_vec both_vec; do for l in 2147483647 4294967295 18446744073709551615 0 2; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM $t WHERE knn(v,(1,1)) LIMIT $l" 2>&1 | tr '\n' ' '; echo "$t limit $l"; done; done; mysql -h0 -P9306 -e "FLUSH RAMCHUNK vec"; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM vec WHERE knn(v,(1,1)) LIMIT 1 OFFSET 1; SELECT id FROM vec WHERE knn(v,(1,1)) LIMIT 4294967295 OFFSET 1" 2>&1
+––– output –––
+1 2 3 vec limit 2147483647
+1 2 3 vec limit 4294967295
+1 2 3 vec limit 18446744073709551615
+vec limit 0
+1 2 vec limit 2
+1 2 3 remote_vec limit 2147483647
+1 2 3 remote_vec limit 4294967295
+1 2 3 remote_vec limit 18446744073709551615
+remote_vec limit 0
+1 2 remote_vec limit 2
+1 2 3 4 both_vec limit 2147483647
+1 2 3 4 both_vec limit 4294967295
+1 2 3 4 both_vec limit 18446744073709551615
+both_vec limit 0
+1 2 both_vec limit 2
+2
+2
+3
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE qvec (v float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2' quantization='8bit'); INSERT INTO qvec VALUES (1,(1,2)),(2,(2,3)),(3,(3,4)); FLUSH RAMCHUNK qvec; CREATE TABLE many (g int)"; mysql -h0 -P9306 -e "INSERT INTO many (id,g) VALUES $(seq -s, -f '(%.0f,1)' 1500)"; for l in 1431655765 1431655766 1431655767 2; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM qvec WHERE knn(v,(1,1)) LIMIT $l" 2>&1 | wc -l; done; for l in 1000 1001 1500 1501; do mysql --no-defaults -h0 -P9306 -N -B -e "SELECT many.id FROM vec JOIN many ON vec.id=many.g WHERE knn(v,(1,1)) LIMIT $l" 2>&1 | wc -l; done
+––– output –––
+3
+3
+3
+2
+1000
+1001
+1500
+1500
+––– input –––
+for t in @ remote_vec nosuch; do mysql -h0 -P9306 -e "SELECT * FROM $t.a" 2>&1; done
+––– output –––
+ERROR 1064 (42000) at line 1: no enabled tables to search
+ERROR 1064 (42000) at line 1: no enabled tables to search
+ERROR 1064 (42000) at line 1: No such table nosuch.a
+––– input –––
+curl -s -w ' %{http_code}\n' -X POST -H 'content-type: application/json' localhost:9308/x:y:sales/_update/1 -d '{"doc":{"price":1}}'
+––– output –––
+{"error":"table 'y:sales' absent"} 400
+––– input –––
+for m in POST PUT; do curl -s -o /dev/null -w '%{http_code}\n' -X $m -H 'content-type: application/json' localhost:9308/created/_create/ -d '{"title":"no id"}'; done; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*) FROM created"
+––– output –––
+200
+200
+2
+––– input –––
+diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
+––– output –––
+same processes
+––– comment –––
+two properties whose names differ in letter case only are one column
+––– input –––
+for p in '"Title":{"type":"text"},"title":{"type":"text"}' '"Price":{"type":"long"},"price":{"type":"long"}' '"title":{"type":"text"},"TITLE":{"type":"long"}' '"title":{"type":"text"}'; do curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' localhost:9308/mapped/_mapping -d '{"properties":{'"$p"'}}'; done; mysql --no-defaults -h0 -P9306 -N -B -e "DESC mapped"
+––– output –––
+{"error":"duplicate attribute name 'title'"} 400
+{"error":"duplicate attribute name 'price'"} 400
+{"error":"duplicate attribute name 'title'"} 400
+[{"total":0,"error":"","warning":""}] 200
+id	bigint
+title	text	indexed stored
+––– comment –––
+an empty list of values matches nothing: it deleted and updated every document
+––– input –––
+for e in rowwise columnar; do mysql -h0 -P9306 -e "DROP TABLE IF EXISTS lists; CREATE TABLE lists (n int, j json, m multi) engine='$e'; INSERT INTO lists (id,n,j,m) VALUES (1,1,'{\"k\":1}',(1,2)),(2,2,'{\"k\":2}',(3)),(3,3,'{}',())"; for c in memory disk; do [ $c = disk ] && mysql -h0 -P9306 -e "FLUSH RAMCHUNK lists"; for f in id n j.k 'any(m)'; do echo "$e $c $f: $(for r in search delete update; do D=; [ $r = update ] && D='"doc":{"n":9},'; curl -s localhost:9308/$r -d "{$D"'"table":"lists","query":{"in":{"'"$f"'":[]}}}'; done | grep -o '"\(total\|deleted\|updated\)":[0-9]*' | tr '\n' ' ' | sed 's/ $//')"; done; echo "$e $c not in an empty list: $(curl -s localhost:9308/search -d '{"table":"lists","query":{"bool":{"must_not":[{"in":{"n":[]}}]}}}' | grep -o '"total":[0-9]*')"; done; done
+––– output –––
+rowwise memory id: "total":0 "deleted":0 "updated":0
+rowwise memory n: "total":0 "deleted":0 "updated":0
+rowwise memory j.k: "total":0 "deleted":0 "updated":0
+rowwise memory any(m): "total":0 "deleted":0 "updated":0
+rowwise memory not in an empty list: "total":3
+rowwise disk id: "total":0 "deleted":0 "updated":0
+rowwise disk n: "total":0 "deleted":0 "updated":0
+rowwise disk j.k: "total":0 "deleted":0 "updated":0
+rowwise disk any(m): "total":0 "deleted":0 "updated":0
+rowwise disk not in an empty list: "total":3
+columnar memory id: "total":0 "deleted":0 "updated":0
+columnar memory n: "total":0 "deleted":0 "updated":0
+columnar memory j.k: "total":0 "deleted":0 "updated":0
+columnar memory any(m): "total":0 "deleted":0 "updated":0
+columnar memory not in an empty list: "total":3
+columnar disk id: "total":0 "deleted":0 "updated":0
+columnar disk n: "total":0 "deleted":0 "updated":0
+columnar disk j.k: "total":0 "deleted":0 "updated":0
+columnar disk any(m): "total":0 "deleted":0 "updated":0
+columnar disk not in an empty list: "total":3

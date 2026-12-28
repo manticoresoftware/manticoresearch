@@ -1,7 +1,5 @@
 # Integration with Vector.dev
 
-> NOTE: The integration with Fluent Bit requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 [Vector by Datadog](https://vector.dev/) is an open source observability data pipeline that can collect, transform, and route logs or metrics. While Vector can aggregate the data by itself, pairing it with Manticore provides a purpose-built storage and search layer.
 
 The example below shows how to forward Debian's `dpkg.log` through Vector.dev and index it in Manticore.

@@ -28,7 +28,6 @@ MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "SHOW PERMISSIONS;" | grep "u
 ––– output –––
 username: admin
 username: permuser
-username: system.buddy
 ––– comment –––
 ––– 2.8.2 Non-admin SHOW PERMISSIONS returns only own user –––
 ––– input –––

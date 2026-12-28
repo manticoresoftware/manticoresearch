@@ -1,0 +1,23 @@
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE CLUSTER c IF NOT EXISTS" 2>&1 | grep -c ERROR
+––– output –––
+1
+––– input –––
+mysql -h0 -P9306 -e "CREATE CLUSTER IF NOT EXISTS c"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "CREATE CLUSTER IF NOT EXISTS c"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "CREATE CLUSTER c"
+––– output –––
+ERROR 1064 (42000) at line 1: failed to create desc: cluster 'c' already exists
+––– comment –––
+Other errors are reported.
+––– input –––
+mysql -h0 -P9306 -e "CREATE CLUSTER IF NOT EXISTS d 'missing/dir' AS path" 2>&1 | grep -c ERROR
+––– output –––
+1

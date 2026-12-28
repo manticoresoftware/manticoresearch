@@ -135,6 +135,10 @@ After these steps, the other nodes will forget about the detached node and the d
 EXIT CLUSTER posts
 ```
 
+A [sharded table](../../Creating_a_table/Creating_a_sharded_table/Creating_a_sharded_table.md) also stays on the node that leaves. Its definition is no longer updated there and still refers to shards on the nodes of the cluster. A later `JOIN CLUSTER` of the same cluster replaces it with the table of the cluster. If the cluster dropped the table in the meantime, the node keeps its own.
+
+`DROP TABLE` of such a table on that node removes the table and its shard copies from this node only. The other nodes keep theirs. A shard copy stays while another sharded table of the node replicates between the same nodes. `DROP TABLE` then returns a warning, `CREATE TABLE` of that name is refused on this node, and the copy is removed once it is no longer needed.
+
 Use `EXIT CLUSTER` when you want to detach only the current node. Use `DELETE CLUSTER` when you want to remove the cluster from every node.
 
 `EXIT CLUSTER` is only allowed for a healthy local node in a primary cluster. If the command returns a warning, the local detach already succeeded, but some follow-up may still be required. In that case run `ALTER CLUSTER <cluster_name> UPDATE nodes` on any surviving node to finish refreshing the remaining cluster metadata.

@@ -15,6 +15,7 @@
 
 #include "searchdaemon.h"
 #include "search_handler.h"
+#include "searchdsql.h"
 #include "logger.h"
 #include "attribute.h"
 
@@ -452,6 +453,7 @@ static void ParseMatch ( CSphMatch & tMatch, MemInputBuffer_c & tReq, const CSph
 		break;
 
 		case SPH_ATTR_STRINGPTR:
+		case SPH_ATTR_TDIGEST_PTR:
 		case SPH_ATTR_JSON_PTR:
 		case SPH_ATTR_FACTORS:
 		case SPH_ATTR_FACTORS_JSON:
@@ -957,7 +959,10 @@ static void FixupQuerySettings ( CSphQuery & tQuery )
 {
 	// sort filters
 	for ( auto & i : tQuery.m_dFilters )
+	{
 		i.m_dValues.Sort();
+		i.m_bNumberStrings = IsNumberStringsFilter ( tQuery, i.m_sAttrName );
+	}
 
 	if ( !tQuery.m_bHasOuter )
 	{
@@ -1731,6 +1736,7 @@ static void SendAttribute ( ISphOutputBuffer & tOut, const CSphMatch & tMatch, c
 		break;
 
 	case SPH_ATTR_STRINGPTR:
+	case SPH_ATTR_TDIGEST_PTR:
 		SendDataPtrAttr ( tOut, (const BYTE*)tMatch.GetAttr(tLoc) );
 		break;
 
@@ -1949,11 +1955,10 @@ void HandleCommandSearch ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & t
 		if ( !ParseSearchQuery ( tReq, tOut, dQuery, uVer, uMasterVer ) )
 			return;
 
-	CSphString sTmpIndex;
-	const CSphString & sIndex = ( dQueries.IsEmpty() ? sTmpIndex.scstr() : dQueries[0].m_sIndexes );
-	// assumes the multiple queries are to the same index
-	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, sIndex, tOut ) )
-		return;
+	for ( const CSphQuery & tQuery : dQueries )
+		if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sIndexes, tOut )
+			|| ( !tQuery.m_sJoinIdx.IsEmpty() && !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sJoinIdx, tOut ) ) )
+			return;
 
 	// run queries, send response
 	SearchHandler_c tHandler { std::move (dQueries), !bAgentMode };

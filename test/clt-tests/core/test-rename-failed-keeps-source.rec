@@ -1,0 +1,29 @@
+––– comment –––
+A RENAME which fails after the files of the new table are made leaves every file of the table as it was, the headers of its disk chunks included
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+echo 'cat => dog' > /tmp/wf.txt; mysql -h0 -P9306 -e "CREATE TABLE a(f text) wordforms='/tmp/wf.txt' optimize_cutoff='100'; INSERT INTO a VALUES (1,'cat'); FLUSH RAMCHUNK a; INSERT INTO a VALUES (2,'dog'); FLUSH RAMCHUNK a; INSERT INTO a VALUES (3,'cow'); FLUSH RAMCHUNK a"
+––– output –––
+––– input –––
+cd /var/lib/manticore; ls a/*.sph | wc -l; md5sum a/*.sp* > /tmp/before; mkdir manticore.json.new
+––– output –––
+3
+––– input –––
+mysql -h0 -P9306 -e "ALTER TABLE a RENAME b" 2>&1 | grep -c '^ERROR'; mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "SHOW TABLES" | xargs
+––– output –––
+1
+a rt
+––– input –––
+cd /var/lib/manticore; md5sum a/*.sp* | diff /tmp/before - && echo unchanged; ls -d b 2>&1 | grep -c 'No such file'
+––– output –––
+unchanged
+1
+––– input –––
+rmdir /var/lib/manticore/manticore.json.new; stdbuf -oL searchd --stopwait > /dev/null; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 100 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; fi
+––– output –––
+Accepting connections!
+––– input –––
+mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "SELECT id FROM a WHERE MATCH('cat') ORDER BY id ASC; ALTER TABLE a RENAME b; SELECT id FROM b WHERE MATCH('cat') ORDER BY id ASC" | xargs
+––– output –––
+1 2 1 2

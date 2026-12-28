@@ -1,0 +1,46 @@
+––– comment –––
+a node does not send a table whose files miss rows written while it was frozen: the state transfer is refused
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=frozen
+––– output –––
+––– block: ../base/replication/create-cluster –––
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "CREATE TABLE t(f text); ALTER CLUSTER frozen ADD t; INSERT INTO frozen:t VALUES (1,'a'),(2,'b'); FREEZE t LIKE 'none'; INSERT INTO frozen:t VALUES (3,'c')" 2>&1
+––– output –––
+––– comment –––
+a node which joins gets the reason
+––– input –––
+mysql --no-defaults -h0 -P2306 -N -B -e "JOIN CLUSTER frozen AT '127.0.0.1:1312'" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: table 't' is frozen and was written to since, its files miss the latest rows: run UNFREEZE t
+––– comment –––
+after UNFREEZE the same statement succeeds with all the rows
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "UNFREEZE t" 2>&1 >/dev/null; mysql --no-defaults -h0 -P2306 -N -B -e "JOIN CLUSTER frozen AT '127.0.0.1:1312'" 2>&1; mysql --no-defaults -h0 -P2306 -N -B -e "SELECT id FROM frozen:t ORDER BY id ASC" 2>&1
+––– output –––
+1
+2
+3
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "CREATE TABLE u(f text); INSERT INTO u VALUES (1,'a'),(2,'b'); FREEZE u LIKE 'none'; INSERT INTO u VALUES (3,'c')" 2>&1
+––– output –––
+––– comment –––
+the same for a table which is added to the cluster
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "ALTER CLUSTER frozen ADD u" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: table 'u' is frozen and was written to since, its files miss the latest rows: run UNFREEZE u
+––– input –––
+mysql --no-defaults -h0 -P1306 -N -B -e "UNFREEZE u" 2>&1 >/dev/null; mysql --no-defaults -h0 -P1306 -N -B -e "ALTER CLUSTER frozen ADD u" 2>&1; mysql --no-defaults -h0 -P2306 -N -B -e "SELECT id FROM frozen:u ORDER BY id ASC" 2>&1
+––– output –––
+1
+2
+3

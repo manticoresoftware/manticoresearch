@@ -1,5 +1,5 @@
 
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 apt-get install jq -y > /dev/null; echo $?
 ––– output –––
@@ -266,19 +266,19 @@ curl -s "http://localhost:9308/sql?raw_response=true&query=SHOW%20META"; echo
 "warning":""
 }]
 ––– input –––
-curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "query=SHOW QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 3) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
+curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "query=SHOW QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 1) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
 ––– output –––
 OK
 ––– input –––
-curl -s "http://localhost:9308/sql?mode=raw&query=SHOW%20QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 3) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
+curl -s "http://localhost:9308/sql?mode=raw&query=SHOW%20QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 1) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
 ––– output –––
 OK
 ––– input –––
-curl -s -X POST "http://localhost:9308/sql?raw_response=true" -d "query=SHOW QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 3) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
+curl -s -X POST "http://localhost:9308/sql?raw_response=true" -d "query=SHOW QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 1) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
 ––– output –––
 OK
 ––– input –––
-curl -s "http://localhost:9308/sql?raw_response=true&query=SHOW%20QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 3) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
+curl -s "http://localhost:9308/sql?raw_response=true&query=SHOW%20QUERIES" | jq -e '.[0].error == "" and (.[0].data | length >= 1) and (.[0].data | all(.protocol == "http" and (.host | test("^127\\.0\\.0\\.1:[0-9]+$")) and (.time | test("^[0-9]+(s|ms|us)( ago)?$"))))' > /dev/null && echo OK
 ––– output –––
 OK
 ––– input –––
@@ -286,9 +286,6 @@ curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "query=SHOW VERSION" | j
 ––– output –––
 [
   {
-    "total": %{NUMBER},
-    "error": "",
-    "warning": "",
     "columns": [
       {
         "Component": {
@@ -321,12 +318,11 @@ curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "query=SHOW VERSION" | j
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
-    ]
+    ],
+    "total": %{NUMBER},
+    "error": "",
+    "warning": ""
   }
 ]
 ––– input –––
@@ -334,9 +330,6 @@ curl -s "http://localhost:9308/sql?mode=raw&query=SHOW%20VERSION" | jq '.[0].dat
 ––– output –––
 [
   {
-    "total": %{NUMBER},
-    "error": "",
-    "warning": "",
     "columns": [
       {
         "Component": {
@@ -369,12 +362,11 @@ curl -s "http://localhost:9308/sql?mode=raw&query=SHOW%20VERSION" | jq '.[0].dat
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
-    ]
+    ],
+    "total": %{NUMBER},
+    "error": "",
+    "warning": ""
   }
 ]
 ––– input –––
@@ -382,9 +374,6 @@ curl -s -X POST "http://localhost:9308/sql?raw_response=true" -d "query=SHOW VER
 ––– output –––
 [
   {
-    "total": %{NUMBER},
-    "error": "",
-    "warning": "",
     "columns": [
       {
         "Component": {
@@ -417,12 +406,11 @@ curl -s -X POST "http://localhost:9308/sql?raw_response=true" -d "query=SHOW VER
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
-    ]
+    ],
+    "total": %{NUMBER},
+    "error": "",
+    "warning": ""
   }
 ]
 ––– input –––
@@ -430,9 +418,6 @@ curl -s "http://localhost:9308/sql?raw_response=true&query=SHOW%20VERSION" | jq 
 ––– output –––
 [
   {
-    "total": %{NUMBER},
-    "error": "",
-    "warning": "",
     "columns": [
       {
         "Component": {
@@ -465,11 +450,10 @@ curl -s "http://localhost:9308/sql?raw_response=true&query=SHOW%20VERSION" | jq 
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
-    ]
+    ],
+    "total": %{NUMBER},
+    "error": "",
+    "warning": ""
   }
 ]

@@ -12,6 +12,7 @@ searchd
 {
 	<searchd_settings/>
 	data_dir = <data_path path="data0"/>
+	auto_schema = 0
 }
 </config>
 

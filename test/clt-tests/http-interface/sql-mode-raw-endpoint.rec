@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 apt-get install jq -y > /dev/null; echo $?
 ––– output –––
@@ -30,30 +30,8 @@ curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show version" | jq '.[0
   {
     "Component": "Embeddings",
     "Version": "embeddings %{VERSION}"
-  },
-  {
-    "Component": "Buddy",
-    "Version": "buddy %{VERSION}"
   }
 ]
-––– input –––
-curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show buddy plugins" | jq '.[0].data | .[0:3] | .[] | {Plugin, Type, Info}'
-––– output –––
-{
-  "Plugin": "empty-string",
-  "Type": "core",
-  "Info": "Handles empty queries, which can occur when trimming comments or dealing with specific SQL protocol instructions in comments that are not supported"
-}
-{
-  "Plugin": "backup",
-  "Type": "core",
-  "Info": "BACKUP sql statement"
-}
-{
-  "Plugin": "emulate-elastic",
-  "Type": "core",
-  "Info": "Emulates some Elastic queries and generates responses as if they were made by ES"
-}
 ––– input –––
 curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "select * from t where match('exmaple') option fuzzy=1" | jq '.[0].data'
 ––– output –––

@@ -3,8 +3,8 @@ When using OPTION fuzzy=1 with column alias named 'option' or 'option2', SQL par
 This should work without syntax errors.
 
 ––– comment –––
-Start Manticore Search with Buddy
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create test table with required configuration for fuzzy search
 ––– input –––

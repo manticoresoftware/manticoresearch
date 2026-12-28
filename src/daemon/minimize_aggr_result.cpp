@@ -121,6 +121,7 @@ static void RemapResult ( AggrResult_t & dResult )
 	CSphVector<int> dMapFrom(iAttrsCount);
 	CSphVector<int> dRowItems(iAttrsCount);
 	CSphVector<DataPtrAttr_t> dExtraPtrRows;
+	CSphVector<DataPtrAttr_t> dRepeatedPtrRows;
 	static const int SIZE_OF_ROW = 8 * sizeof ( CSphRowitem );
 
 	for ( auto & tRes : dResult.m_dResults )
@@ -130,10 +131,15 @@ static void RemapResult ( AggrResult_t & dResult )
 
 		dMapFrom.Resize ( 0 );
 		dRowItems.Resize ( 0 );
+		dRepeatedPtrRows.Resize ( 0 );
 		CSphSchema & dSchema = tRes.m_tSchema;
 		for ( int i = 0; i<iAttrsCount; ++i )
 		{
-			auto iSrcCol = dSchema.GetAttrIndex ( tSchema.GetAttr ( i ).m_sName.cstr () );
+			const CSphColumnInfo & tDstCol = tSchema.GetAttr ( i );
+			auto iSrcCol = dSchema.GetAttrIndex ( tDstCol.m_sName.cstr () );
+			// results of agents can have a column twice, as in "SELECT *, brand"; both then come from the same source
+			if ( tDstCol.IsDataPtr() && dMapFrom.Contains ( iSrcCol ) )
+				dRepeatedPtrRows.Add ( { tDstCol.m_tLocator.m_iBitOffset / SIZE_OF_ROW, tDstCol.m_eAttrType } );
 			dMapFrom.Add ( iSrcCol );
 			dRowItems.Add ( dSchema.GetAttr ( iSrcCol ).m_tLocator.m_iBitOffset / SIZE_OF_ROW );
 			assert ( dMapFrom[i]>=0
@@ -176,6 +182,8 @@ static void RemapResult ( AggrResult_t & dResult )
 					}
 				}
 			}
+			// every column owns its data
+			CSphSchemaHelper::CopyPtrsSpecial ( tNewMatch, tNewMatch, dRepeatedPtrRows );
 			// swap out old (most likely wrong sized) match
 			Swap ( tMatch, tNewMatch );
 			CSphSchemaHelper::FreeDataSpecial ( tNewMatch, dExtraPtrRows );
@@ -685,6 +693,7 @@ static void EvalTaggedPostlimit ( VecTraits_T<CSphMatch> dMatches, const VecTrai
 {
 	int iLastTag = -1;
 	const CSphVector<ISphExprRefPtr_c> * pExprs = nullptr;
+	std::optional<RIdx_c> tLocked;
 	for ( auto & tMatch : dMatches )
 	{
 		int iTag = tMatch.m_iTag;
@@ -696,6 +705,10 @@ static void EvalTaggedPostlimit ( VecTraits_T<CSphMatch> dMatches, const VecTrai
 
 		if ( iTag!=iLastTag )
 		{
+			tLocked.reset(); // one table at a time, as two readers of two tables can wait for each other behind writers
+			if ( tSource.m_pServed )
+				tLocked.emplace ( tSource.m_pServed );
+
 			pExprs = &dExprsByTag[iTag];
 			assert ( pExprs->GetLength()==dPostlimit.GetLength() );
 			for ( const auto & pExpr : *pExprs )
@@ -731,8 +744,13 @@ static void ProcessMultiPostlimit ( AggrResult_t & tRes, VecTraits_T<const CSphC
 static void ProcessSinglePostlimit ( OneResultset_t & tRes, VecTraits_T<const CSphColumnInfo *> & dPostlimit, const char * sQuery, int iOff, int iLim )
 {
 	auto dMatches = tRes.m_dMatches.Slice ( iOff, iLim );
-	if ( dMatches.IsEmpty() )
+	if ( dMatches.IsEmpty() || dPostlimit.IsEmpty() )
 		return;
+
+	// the search has released the table, and ALTER replaces the stored fields
+	std::optional<RIdx_c> tLocked;
+	if ( tRes.m_pServed )
+		tLocked.emplace ( tRes.m_pServed );
 
 	// generates docstore session id
 	DocstoreSession_c tSession;
@@ -876,6 +894,8 @@ static bool PrepareMergeAllMatches ( AggrResult_t & tRes, const CSphQuery & tQue
 
 	tQueueSettings.m_iMaxMatches = Max ( tQueueSettings.m_iMaxMatches, 1 );
 	tQueueSettings.m_bGrouped = true;
+	if ( tQueryCopy.HasKnn() )
+		tQueueSettings.m_fnGetCount = [iMatches=tRes.GetLength()] { return iMatches; };
 
 	SphQueueRes_t tQueueRes;
 	tPrepared.m_pSorter.reset ( sphCreateQueue ( tQueueSettings, tQueryCopy, tRes.m_sError, tQueueRes ) );

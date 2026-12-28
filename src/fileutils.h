@@ -148,9 +148,14 @@ void			SafeClose ( int& iFD );
 bool			sphWrite ( int iFD, const void * pBuf, size_t iSize );
 bool			sphWrite ( int iFD, const Str_t& dBuf );
 
+/// flush what was written to the file to disk; errno tells why it failed
+bool			sphFsync ( int iFD );
+
 StrVec_t		FindFiles ( const char * szPath, bool bNeedDirs=false );
-bool			MkDir ( const char * szDir );
-bool			CopyFile ( const CSphString & sSource, const CSphString & sDest, CSphString & sError, int iMode=SPH_O_NEW );
+bool			MkDir ( const char * szDir, int iMode=0700 );
+/// MkDir for one new directory: fails also if it exists already, errno tells why
+bool			MkNewDir ( const char * szDir, int iMode );
+bool			CopyFile ( const CSphString & sSource, const CSphString & sDest, CSphString & sError, int iMode=SPH_O_NEW, bool bStopOnShutdown=false );
 bool			RenameFiles ( const StrVec_t & dSrc, const StrVec_t & dDst, CSphString & sError );
 bool			RenameWithRollback ( const StrVec_t & dSrc, const StrVec_t & dDst, CSphString & sError );
 

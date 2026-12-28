@@ -157,6 +157,19 @@ CSphString GetKNNEmbeddingsFullpath()
 }
 
 
+CSphString GetRdKafkaFullpath()
+{
+	CSphString sResult;
+	const char* szEnv = getenv ( "LIB_MANTICORE_RDKAFKA" );
+	if ( szEnv )
+		sResult = szEnv;
+	else
+		sResult.SetSprintf ( "%s/" LIB_MANTICORE_RDKAFKA, GET_MANTICORE_MODULES() );
+
+	return sResult;
+}
+
+
 static CSphString GetSegmentationDataPath ( const char * szEnvVar, const char * szDir, const char * szMask )
 {
 	const char* szEnv = getenv(szEnvVar);

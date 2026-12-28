@@ -89,7 +89,6 @@ public:
 	[[nodiscard]] virtual bool AppendData ( const VecTraits_T<BYTE> & dData ) = 0;
 	[[nodiscard]] virtual bool Replicate () = 0;
 	[[nodiscard]] virtual bool PreCommit () = 0;
-	virtual void AbortPreCommit () = 0;
 	virtual void InterimCommit () = 0;
 	virtual void PostCommit () = 0;
 	[[nodiscard]] virtual bool ToExecuteStart ( const VecTraits_T<uint64_t> & dBufKeys, const VecTraits_T<BYTE> & dData ) = 0;
@@ -108,7 +107,7 @@ public:
 	virtual void SetSynced() = 0;
 
 	// transfer full state to another node.
-	virtual bool DonateSST ( CSphString sNode, const GlobalTid_t* pStateID, bool bBypass ) = 0;
+	virtual bool DonateSST ( CSphString sNode, uint64_t uJoinId, const GlobalTid_t* pStateID, bool bBypass ) = 0;
 
 	// cb invoked when started recv
 	virtual void OnRecvStarted() = 0;

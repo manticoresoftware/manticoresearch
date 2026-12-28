@@ -1,0 +1,38 @@
+––– comment –––
+IMPORT TABLE of a table with a file cut short gives an error, and the server goes on. The second half of a small .spb is only room for updates.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t(f text, s string) min_infix_len='2'; INSERT INTO t VALUES (1,'cat dog','a'),(2,'dog fox','b'); FLUSH RAMCHUNK t"; mysql -h0 -P9306 -e "CREATE TABLE c(f text) dict='crc'; INSERT INTO c VALUES (1,'cat dog'),(2,'dog fox'); FLUSH RAMCHUNK c"
+––– output –––
+––– input –––
+cut_and_import() { rm -rf /tmp/copy; cp -r /var/lib/manticore/$1 /tmp/copy; F=/tmp/copy/$1.0.$2; S=$(stat -c %s $F); truncate -s $(( $3 )) $F; echo "$1 .$2 cut to $4: $(mysql -h0 -P9306 -e "IMPORT TABLE x FROM '/tmp/copy/$1'" 2>&1 | grep -oE 'ERROR 1064' || echo imported)"; mysql -h0 -P9306 -e "SELECT * FROM x WHERE MATCH('dog')" > /dev/null 2>&1; mysql -h0 -P9306 -e "DROP TABLE IF EXISTS x"; }; for e in spi spa spb spds spm; do cut_and_import t $e 0 0; cut_and_import t $e 1 1; cut_and_import t $e S/2 half; done; cut_and_import t spi S 'its size'; cut_and_import c spi S/2 half; cut_and_import c spi S 'its size'
+––– output –––
+t .spi cut to 0: ERROR 1064
+t .spi cut to 1: ERROR 1064
+t .spi cut to half: ERROR 1064
+t .spa cut to 0: ERROR 1064
+t .spa cut to 1: ERROR 1064
+t .spa cut to half: ERROR 1064
+t .spb cut to 0: ERROR 1064
+t .spb cut to 1: ERROR 1064
+t .spb cut to half: imported
+t .spds cut to 0: ERROR 1064
+t .spds cut to 1: ERROR 1064
+t .spds cut to half: ERROR 1064
+t .spm cut to 0: ERROR 1064
+t .spm cut to 1: ERROR 1064
+t .spm cut to half: ERROR 1064
+t .spi cut to its size: imported
+c .spi cut to half: ERROR 1064
+c .spi cut to its size: imported
+––– input –––
+mysql -h0 -P9306 -e "SELECT * FROM t WHERE MATCH('dog')"; grep -c 'FATAL: CRASH' /var/log/manticore/searchd.log
+––– output –––
++------+---------+------+
+| id   | f       | s    |
++------+---------+------+
+|    1 | cat dog | a    |
+|    2 | dog fox | b    |
++------+---------+------+
+0

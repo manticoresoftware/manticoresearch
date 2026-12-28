@@ -256,7 +256,7 @@ void SetupKNNLimit ( CSphQuery & tQuery )
 
 	for ( auto & tKNN : tQuery.m_dKnnSettings )
 		if ( tKNN.m_iK < 0 )
-			tKNN.m_iK = int(iKnnLimit);
+			tKNN.m_iK = Max ( int(iKnnLimit), 1 ); // LIMIT 0 too: an agent takes no k below 1
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1693,7 +1693,7 @@ std::pair<RowidIterator_i *, bool> CreateKNNIterator ( knn::KNN_i * pKNN, const 
 
 	std::string sErrorSTL;
 	bool bCollectMetrics = ( pProfile != nullptr );
-	knn::Iterator_i * pIterator = pKNN->CreateIterator ( pKNNAttr->m_sName.cstr(), { dPoint.Begin(), (size_t)dPoint.GetLength() }, tKNN.GetRequestedDocs(), tKNN.m_iEf, pFilter, ePolicy, bCollectMetrics, sErrorSTL );
+	knn::Iterator_i * pIterator = pKNN->CreateIterator ( pKNNAttr->m_sName.cstr(), { dPoint.Begin(), (size_t)dPoint.GetLength() }, (int)Min ( tKNN.GetRequestedDocs(), (int64_t)INT_MAX ), tKNN.m_iEf, pFilter, ePolicy, bCollectMetrics, sErrorSTL );
 	if ( !pIterator )
 	{
 		sError = sErrorSTL.c_str();
@@ -1846,8 +1846,6 @@ public:
 
 	bool	IsRandom() const override 										{ return m_pSorter->IsRandom(); }
 	void	SetRandom ( bool bRandom ) override								{ m_pSorter->SetRandom(bRandom); }
-
-	int		GetMatchCapacity() const override								{ return m_pSorter->GetMatchCapacity(); }
 
 	RowTagged_t					GetJustPushed() const override				{ return m_pSorter->GetJustPushed(); }
 	VecTraits_T<RowTagged_t>	GetJustPopped() const override				{ return m_pSorter->GetJustPopped(); }

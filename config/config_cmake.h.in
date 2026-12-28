@@ -164,6 +164,9 @@
 /* default name of knn embeddings shared library */
 #cmakedefine LIB_MANTICORE_KNN_EMBEDDINGS "${LIB_MANTICORE_KNN_EMBEDDINGS}"
 
+/* name of librdkafka among the modules */
+#cmakedefine LIB_MANTICORE_RDKAFKA "${LIB_MANTICORE_RDKAFKA}"
+
 /* define to set custom directory for shared files. Absolute as /usr/local/share/manticore */
 #define FULL_SHARE_DIR "${FULL_SHARE_DIR}"
 
@@ -175,6 +178,3 @@
 
 /* hardcoded default plugin dir */
 #define HARDCODED_PLUGIN_DIR "${CMAKE_INSTALL_FULL_LOCALLIBDIR}/manticore"
-
-/* define to set custom executor image version */
-#define BUDDY_EXECUTOR_VERNUM "${EXECUTOR_VERNUM}"

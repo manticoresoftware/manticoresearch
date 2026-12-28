@@ -186,7 +186,6 @@ public:
 	~ScopedClientInfo_c()
 	{
 		Dequeue();
-		m_pInfo->SetBuddy ( false ); // Buddy accounting is undone where it is done
 		if ( m_bVip )
 			ClientTaskInfo_t::m_iVips.fetch_sub ( 1, std::memory_order_relaxed );
 		else

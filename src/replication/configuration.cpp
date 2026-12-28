@@ -26,6 +26,18 @@ static CSphString g_sIncomingApiPoint;
 // listen IP part of address for Galera
 static CSphString g_sListenReplicationIP;
 
+// 0.0.0.0 is no address at which the node could be reached, so this host is named then
+static CSphString GetListenerIP ( const ListenerDesc_t & tListen )
+{
+	if ( !tListen.m_uIP )
+		return "127.0.0.1";
+
+	std::array<char, SPH_ADDRESS_SIZE> sListenerIP {};
+	sphFormatIP ( sListenerIP.data(), SPH_ADDRESS_SIZE, tListen.m_uIP );
+	return sListenerIP.data();
+}
+
+
 // setup IP, ports and node incoming address
 bool SetReplicationListener ( const VecTraits_T<ListenerDesc_t> & dListeners, CSphString & sError )
 {
@@ -69,6 +81,11 @@ bool SetReplicationListener ( const VecTraits_T<ListenerDesc_t> & dListeners, CS
 	int iAPIPort = dListeners.GetFirst ( [&] ( const ListenerDesc_t & tListen ) { return tListen.m_eProto==Proto_e::SPHINX; } );
 	if ( iAPIPort==-1 )
 	{
+		// the sharded tables of this node alone are listed with its name, which the http listener gives then
+		int iHttpPort = dListeners.GetFirst ( [&] ( const ListenerDesc_t & tListen ) { return tListen.m_eProto==Proto_e::HTTP; } );
+		if ( iHttpPort!=-1 )
+			g_sIncomingApiPoint.SetSprintf ( "%s:%d", g_bHasIncoming ? g_sIncomingIP.cstr() : GetListenerIP ( dListeners[iHttpPort] ).cstr(), dListeners[iHttpPort].m_iPort );
+
 		sError = "no 'listen' is found, cannot set incoming addresses, replication is disabled";
 		return false;
 	}
@@ -76,16 +93,7 @@ bool SetReplicationListener ( const VecTraits_T<ListenerDesc_t> & dListeners, CS
 	if ( !bGotReplicationPorts )
 	{
 		const ListenerDesc_t& tListen = dListeners[iAPIPort];
-
-		if ( tListen.m_uIP != 0 )
-		{
-			std::array<char, SPH_ADDRESS_SIZE> sListenerIP {};
-			sphFormatIP ( sListenerIP.data(), SPH_ADDRESS_SIZE, tListen.m_uIP );
-			g_sListenReplicationIP = sListenerIP.data();
-		} else
-		{
-			g_sListenReplicationIP = "127.0.0.1";
-		}
+		g_sListenReplicationIP = GetListenerIP ( tListen );
 
 		PortRange::AddPortsRange ( tListen.m_iPort + g_iDefaultPortBias, g_iDefaultPortRange );
 		PortRange::AddAddr ( g_sListenReplicationIP );

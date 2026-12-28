@@ -2,7 +2,7 @@ Test for fuzzy search with preserve=1, distance=2, and index_exact_words=1.
 Verifies that exact matches are preserved and fuzzy candidates are correctly
 filtered when using dict='keywords' with min_infix_len and expand_keywords.
 
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create table with keywords dict, min_infix_len, index_exact_words and expand_keywords
 ––– input –––

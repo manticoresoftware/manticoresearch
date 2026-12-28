@@ -34,6 +34,8 @@ Executing this command makes all the table files of the specified table copied t
 
 Note, the `IMPORT TABLE` command doesn't support tables created in versions older than 5.0.0.
 
+With [authentication](../../../Security/Authentication_and_authorization.md) enabled, `IMPORT TABLE` requires `schema` on the new table. If the path points to the files of a table which the server currently uses, `read` on that table is required too.
+
 ## indexer --print-rt
 
 <!-- example print_rt -->

@@ -1,0 +1,85 @@
+––– comment –––
+A read of a shard goes to a copy which has every write as long as there is one. Node 3 is cut off from its shard clusters
+by the provider option gmcast.isolate: it runs, answers queries and keeps the rows its copies had. The other member of
+each of these clusters is restarted from itself and takes new rows. Node 3 joins again after 30 seconds and is then cut
+off once more, until 20 rounds of reads were made while its copies were behind
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -f -e "$*" 2>&1; }
+wait_for() { for i in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+state() { q $1 "show status like 'cluster_$2_status'" | cut -f2; }
+rows() { seq -f '(%.0f, 1)' $1 $2 | paste -sd,; }
+# a write straight into the copies on nodes 1 and 2
+put() { local st s o sc; st=$(q 1 "show sharding status"); for s in $(seq 0 15); do o=$(echo "$st" | awk -v s=$s '$2==s && $3!~/:3312$/ {print $3; exit}' | sed -E 's/.*:([0-9])312/\1/'); sc=$(echo "$st" | awk -v s=$s '$2==s {print $6; exit}'); q $o "replace into $sc:system.t_s$s(id, v) values $(seq $1 $2 | awk -v s=$s '$1%16==s {printf "%s(%d, 1)", (k++?",":""), $1}')" || return 1; done; }
+shards() { q 1 "show sharding status" | awk -v n=":${1}312\$" '$3 ~ n {print $2}'; }
+clusters() { q 1 "show sharding status" | awk -v n=":${1}312\$" '$3 ~ n {print $6}' | sort -u; }
+behind() { local st o sql list; st=$(q 1 "show sharding status"); for o in 1 2; do list=$(echo "$st" | awk -v n=":${o}312\$" -v m=":3312\$" '$3~n {a[$2]=1} $3~m {c[$2]=1} END {for (s in a) if (s in c) print s}'); [ -n "$list" ] || continue; sql=$(for s in $list; do echo -n "select count(*) from system.t_s$s;"; done); paste <(q 3 "$sql") <(q $o "$sql") | awk '$1!=$2'; done | wc -l; }
+cut_off() { local sc; for sc in $(clusters 3); do q 3 "set cluster $sc global 'gmcast.isolate' = 1" >/dev/null; done; for sc in $(clusters 3); do wait_for "[ \"\$(state 3 $sc)\" != primary ]"; done; }
+# the other member of each pair has no majority either: restart it here, so that the write does not wait for the leader
+write_behind() { local sc p; for sc in $(clusters 3); do for p in 1 2; do q $p "set cluster $sc global 'pc.bootstrap' = 1" >/dev/null; done; done; put $((N+1)) $((N+200)); }
+complete() { [ "$(q $1 "select count(*) from t; select id from t order by id asc limit 100000 option max_matches=100000")" = "$(echo $N; seq 1 $N)" ]; }
+active() { [ "$(q 1 "show sharding status" | grep -cw active)" = 32 ]; }
+# after a write the other nodes learn from the next ping which copies are behind, so the reads wait 2 seconds
+rounds_behind() { local rounds=0 bad=0 tries=0 end=$((SECONDS+300)) a b r p; a=$(behind); while [ $rounds -lt 20 ] && [ $SECONDS -lt $end ]; do tries=$((tries+1)); [ $a -ge 1 ] || { cut_off; wait_for write_behind && N=$((N+200)); sleep 2; a=$(behind); }; b=$a; r=0; for p in 1 2 3; do complete $p || r=$((r+1)); done; a=$(behind); if [ $b -ge 1 ] && [ $a -ge 1 ]; then rounds=$((rounds+1)); bad=$((bad+r)); fi; done; echo "rounds with node 3 behind: $rounds, tries: $tries, incomplete reads: $bad"; }
+# A query with a warning reads more than 3 shards from node 1, and each of these answers carries the warning. The read
+# which follows it through node 2 has to stay with node 1. The sleep lets a ping set the count of errors back before
+warned_rounds() { local bad=0 i r w="select id from t where match('\"a\"/3') limit 1;"; cut_off; wait_for write_behind && N=$((N+200)); sleep 2; for i in $(seq 10); do sleep 1.3; r=$(q 2 "$w select count(*) from t" | tail -1); [ "$r" = $N ] || bad=$((bad+1)); done; echo "reads after a query with a warning: 10, incomplete: $bad"; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint, v int, s text) shards='16' rf='2' timeout='120'"; echo $?; wait_for active; echo $?; N=200; put 1 $N; echo $?; [ $(shards 3 | wc -l) -ge 8 ]; echo $?
+––– output –––
+0
+0
+0
+0
+––– input –––
+rounds_behind
+––– output –––
+rounds with node 3 behind: 20, tries: #!/[0-9]+/!#, incomplete reads: 0
+––– comment –––
+A copy whose host answers with warnings is not out of reach: the reads stay with it
+
+––– input –––
+q 2 "select id from t where match('\"a\"/3'); show meta" | grep -c 'quorum threshold'
+––– output –––
+1
+––– input –––
+warned_rounds
+––– output –––
+reads after a query with a warning: 10, incomplete: 0
+––– comment –––
+left alone, node 3 joins its shard clusters again, and its copies get the rows
+
+––– input –––
+wait_for '[ "$(behind)" = 0 ]'; echo $?; wait_for active; echo $?; bad=0; for i in $(seq 20); do for p in 1 2 3; do complete $p || bad=$((bad+1)); done; done; echo "incomplete reads: $bad"
+––– output –––
+0
+0
+incomplete reads: 0
+––– comment –––
+no copy is synced: the cluster of the table is cut off first, so nobody restarts a shard cluster, then every shard
+cluster on every node, and the reads still answer
+
+––– input –––
+for p in 1 2 3; do q $p "set cluster c global 'gmcast.isolate' = 1"; done; wait_for '[ "$(for p in 1 2 3; do state $p c; done | grep -cx non-primary)" = 3 ]'; echo $?; for p in 1 2 3; do for sc in $(clusters $p); do q $p "set cluster $sc global 'gmcast.isolate' = 1"; done; done; wait_for '[ "$(for p in 1 2 3; do q $p "show status like '\''cluster_%_status'\''"; done | cut -f2 | grep -cx primary)" = 0 ]'; echo $?; bad=0; for i in $(seq 20); do for p in 1 2 3; do complete $p || bad=$((bad+1)); done; done; echo "incomplete reads: $bad"
+––– output –––
+0
+0
+incomplete reads: 0

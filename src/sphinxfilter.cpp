@@ -72,7 +72,7 @@ struct IFilter_Values : virtual ISphFilter
 bool IFilter_Values::EvalValues ( SphAttr_t uValue ) const
 {
 	if ( m_tValues.IsEmpty() )
-		return true;
+		return false;
 
 	const SphAttr_t * pA = m_tValues.Begin();
 	const SphAttr_t * pB = &m_tValues.Last();
@@ -1563,6 +1563,23 @@ static void TryToCreateExcludeFilter ( std::unique_ptr<ISphFilter>& pFilter, con
 }
 
 
+// LIKE is an expression over its column, and the column decides whether there is a value to compare
+static ISphExpr * ParseLikeColumn ( const CSphFilterSettings & tSettings, const CreateFilterContext_t & tCtx, const CSphString & sAttrName, ESphAttr & eAttrType )
+{
+	const Str_t tColumn = tSettings.m_eType==SPH_FILTER_EXPRESSION ? GetLikeColumn ( sAttrName ) : Str_t { nullptr, 0 };
+	if ( !tColumn.first )
+		return nullptr;
+
+	CSphString sError;
+	ExprParseArgs_t tExprArgs;
+	tExprArgs.m_pAttrType = &eAttrType;
+	tExprArgs.m_eCollation = tCtx.m_eCollation;
+	tExprArgs.m_pJoinIdx = tCtx.m_sJoinIdx.Length() ? &tCtx.m_sJoinIdx : nullptr;
+	tExprArgs.m_pJoinIdxLeft = tCtx.m_sJoinIdxLeft.Length() ? &tCtx.m_sJoinIdxLeft : nullptr;
+	return sphExprParse ( CSphString ( tColumn ).cstr(), *tCtx.m_pMatchSchema, sError, tExprArgs );
+}
+
+
 static void TryToCreateJsonNullFilter ( std::unique_ptr<ISphFilter>& pFilter, const CSphFilterSettings & tSettings, const CreateFilterContext_t & tCtx, ESphAttr eAttrType, ISphExpr * pExpr )
 {
 	if ( !pFilter || !pExpr )
@@ -2264,6 +2281,177 @@ static bool FixupUuidDocidFilter ( CSphFilterSettings & tFilter, const CreateFil
 }
 
 
+Str_t GetLikeColumn ( const CSphString & sFilterName )
+{
+	if ( !sFilterName.Begins ( LIKE_FILTER_PREFIX ) )
+		return { nullptr, 0 };
+
+	const char * szColumn = sFilterName.cstr() + strlen ( LIKE_FILTER_PREFIX );
+	for ( const char * szStart : { LIKE_PATTERN_START, LIKE_PATTERN_START_CI } )
+	{
+		CSphString sPattern;
+		sPattern.SetSprintf ( ",'%s", szStart );
+		if ( const char * szPattern = strstr ( szColumn, sPattern.cstr() ) )
+			return { szColumn, int ( szPattern - szColumn ) };
+	}
+
+	return { nullptr, 0 };
+}
+
+
+Str_t GetFilterColumn ( const CSphString & sFilterName )
+{
+	const Str_t tLikeColumn = GetLikeColumn ( sFilterName );
+	if ( tLikeColumn.first || !sFilterName.Begins ( LIKE_FILTER_PREFIX ) )
+		return tLikeColumn.first ? tLikeColumn : FromStr ( sFilterName );
+
+	const char * szColumn = sFilterName.cstr() + strlen ( LIKE_FILTER_PREFIX );
+	return { szColumn, (int)strcspn ( szColumn, "," ) };
+}
+
+
+void CutFilterColumn ( CSphString & sFilterName, int iLength )
+{
+	const Str_t tColumn = GetFilterColumn ( sFilterName );
+	assert ( iLength<=tColumn.second );
+
+	StringBuilder_c sName;
+	sName.AppendRawChunk ( { sFilterName.cstr(), int ( tColumn.first - sFilterName.cstr() ) } );
+	sName << tColumn.first + iLength;
+	sName.MoveTo ( sFilterName );
+}
+
+
+bool ParseFilterNumber ( const char * szValue, FilterNumber_t & tNumber )
+{
+	// only decimal notation, so that strtod does not take 'nan', 'inf' or hex
+	if ( !szValue || !*szValue || szValue[strspn ( szValue, "+-.0123456789eE" )] )
+		return false;
+
+	tNumber.m_bNegative = *szValue=='-';
+	char * pEnd = nullptr;
+	errno = 0;
+	tNumber.m_iValue = *szValue=='-' ? strtoll ( szValue, &pEnd, 10 ) : (int64_t)strtoull ( szValue, &pEnd, 10 );
+	tNumber.m_bInteger = pEnd!=szValue && !*pEnd;
+	if ( tNumber.m_bInteger )
+	{
+		tNumber.m_fValue = (float)tNumber.m_iValue;
+		return errno==0;
+	}
+
+	errno = 0;
+	tNumber.m_fValue = strtof ( szValue, &pEnd );
+	return pEnd!=szValue && !*pEnd && errno==0;
+}
+
+
+// whether comparing the column with the number is meaningful: a value which the column can not hold
+// would be truncated or wrapped and match something else
+static bool FitsNumericAttr ( const FilterNumber_t & tNumber, const CSphColumnInfo & tAttr, bool bEquality )
+{
+	// an unsigned value above INT64_MAX is stored as a negative one
+	bool bAboveSigned = !tNumber.m_bNegative && tNumber.m_iValue<0;
+	uint64_t uMax = UINT_MAX;
+
+	switch ( tAttr.m_eAttrType )
+	{
+	case SPH_ATTR_FLOAT:
+	case SPH_ATTR_DOUBLE:
+		return !bAboveSigned;
+
+	case SPH_ATTR_BIGINT:
+		// document ids are unsigned, but ranges over them are compared as signed
+		if ( tAttr.m_sName==sphGetDocidName() )
+			return tNumber.m_bInteger && !tNumber.m_bNegative && ( bEquality || !bAboveSigned );
+		return tNumber.m_bInteger && !bAboveSigned;
+
+	case SPH_ATTR_UINT64:
+		return tNumber.m_bInteger && !tNumber.m_bNegative && ( bEquality || !bAboveSigned );
+
+	case SPH_ATTR_INTEGER:
+		if ( tAttr.m_tLocator.m_iBitCount>0 && tAttr.m_tLocator.m_iBitCount<32 )
+			uMax = ( 1ULL << tAttr.m_tLocator.m_iBitCount ) - 1;
+		break;
+
+	case SPH_ATTR_BOOL:
+		uMax = 1;
+		break;
+
+	case SPH_ATTR_TIMESTAMP:
+	case SPH_ATTR_TOKENCOUNT:
+		break;
+
+	default:
+		return false;
+	}
+
+	return tNumber.m_bInteger && !tNumber.m_bNegative && (uint64_t)tNumber.m_iValue<=uMax;
+}
+
+
+// col='1', col IN ('1','2'), col>'1.5' on a numeric attribute; returns false if the filter is not of this kind,
+// or if a value is not a number which the column can hold, so that the usual type check reports it
+static bool MakeNumericFilter ( const CSphFilterSettings & tFilter, const ISphSchema & tSchema, const CSphString & sAttrName, CSphFilterSettings & tNumeric )
+{
+	if ( !tFilter.m_bNumberStrings || ( tFilter.m_eType!=SPH_FILTER_STRING && tFilter.m_eType!=SPH_FILTER_STRING_LIST ) )
+		return false;
+
+	int iAttr = tSchema.GetAttrIndex ( sAttrName.cstr() );
+	if ( iAttr<0 || tFilter.m_eMvaFunc!=SPH_MVAFUNC_NONE )
+		return false;
+
+	bool bEquality = tFilter.m_eStrCmpDir==EStrCmpDir::EQ;
+	CSphVector<FilterNumber_t> dNumbers;
+	for ( const CSphString & sValue : tFilter.m_dStrings )
+	{
+		FilterNumber_t & tNumber = dNumbers.Add();
+		if ( !ParseFilterNumber ( sValue.cstr(), tNumber ) || !FitsNumericAttr ( tNumber, tSchema.GetAttr(iAttr), bEquality ) )
+			return false;
+	}
+
+	bool bAllIntegers = dNumbers.all_of ( [] ( const FilterNumber_t & tNumber ) { return tNumber.m_bInteger; } );
+	bool bList = tFilter.m_eType==SPH_FILTER_STRING_LIST;
+	if ( bList && !bAllIntegers )
+		return false;
+
+	tNumeric = tFilter;
+	tNumeric.m_dStrings.Reset();
+	tNumeric.m_eStrCmpDir = EStrCmpDir::EQ;
+
+	if ( bAllIntegers && bEquality )
+	{
+		tNumeric.m_eType = SPH_FILTER_VALUES;
+		for ( const auto & tNumber : dNumbers )
+			tNumeric.m_dValues.Add ( tNumber.m_iValue );
+		tNumeric.m_dValues.Uniq();
+		return true;
+	}
+
+	const FilterNumber_t & tNumber = dNumbers[0];
+	bool bGreater = tFilter.m_eStrCmpDir==EStrCmpDir::GT;
+	bool bLesser = tFilter.m_eStrCmpDir==EStrCmpDir::LT;
+	// '>=' and '<=' arrive as excluded '<' and '>', so the bound itself is never included here
+	bool bHasEqual = !bGreater && !bLesser;
+
+	if ( bAllIntegers )
+	{
+		tNumeric.m_eType = SPH_FILTER_RANGE;
+		tNumeric.m_iMinValue = bLesser ? LLONG_MIN : tNumber.m_iValue;
+		tNumeric.m_iMaxValue = bGreater ? LLONG_MAX : tNumber.m_iValue;
+	} else
+	{
+		tNumeric.m_eType = SPH_FILTER_FLOATRANGE;
+		tNumeric.m_fMinValue = bLesser ? -FLT_MAX : tNumber.m_fValue;
+		tNumeric.m_fMaxValue = bGreater ? FLT_MAX : tNumber.m_fValue;
+	}
+	tNumeric.m_bOpenLeft = bLesser;
+	tNumeric.m_bOpenRight = bGreater;
+	tNumeric.m_bHasEqualMin = bHasEqual;
+	tNumeric.m_bHasEqualMax = bHasEqual;
+	return true;
+}
+
+
 bool TransformFilters ( const CreateFilterContext_t & tCtx, CSphVector<CSphFilterSettings> & dModified, CSphVector<FilterTreeItem_t> & dModifiedTree, std::unique_ptr<ISphSchema> & pModifiedMatchSchema, const CSphVector<CSphQueryItem> & dItems, CSphString & sError, CSphVector<JsonSIFilterTransform_t> * pJsonSITransforms )
 {
 	assert(tCtx.m_pFilters);
@@ -2279,6 +2467,10 @@ bool TransformFilters ( const CreateFilterContext_t & tCtx, CSphVector<CSphFilte
 		dModified[i] = dFilters[i];
 		if ( !FixupUuidDocidFilter ( dModified[i], tCtx, sError ) )
 			return false;
+
+		CSphFilterSettings tNumeric;
+		if ( MakeNumericFilter ( dModified[i], *tCtx.m_pMatchSchema, dModified[i].m_sAttrName, tNumeric ) )
+			dModified[i] = tNumeric;
 
 		if ( !FixupFilterSettings ( dModified[i], dModified[i], tCtx, dModified[i].m_sAttrName, sError ) )
 			return false;
@@ -2625,6 +2817,10 @@ static std::unique_ptr<ISphFilter> CreateFilter ( const CSphFilterSettings & tSe
 {
 	std::unique_ptr<ISphFilter> pFilter;
 
+	CSphFilterSettings tNumeric;
+	if ( tCtx.m_pMatchSchema && MakeNumericFilter ( tSettings, *tCtx.m_pMatchSchema, sAttrName, tNumeric ) )
+		return CreateFilter ( tNumeric, sAttrName, tCtx, bHaving, sError, sWarning );
+
 	if ( !TryToCreateSpecialFilter ( pFilter, tSettings, tCtx, bHaving, sAttrName, sError ) )
 		return nullptr;
 
@@ -2643,6 +2839,8 @@ static std::unique_ptr<ISphFilter> CreateFilter ( const CSphFilterSettings & tSe
 	SetFilterSettings ( pFilter, tSettings, tFixedSettings, tCtx );
 
 	TryToCreateExcludeFilter ( pFilter, tSettings );
+	if ( ISphExpr * pLikeColumn = ParseLikeColumn ( tSettings, tCtx, sAttrName, eAttrType ) )
+		pExpr = pLikeColumn;
 	TryToCreateJsonNullFilter ( pFilter, tSettings, tCtx, eAttrType, pExpr );
 
 	return pFilter;

@@ -14,6 +14,7 @@
 
 #include "knnmisc.h"
 #include "conversion.h"
+#include "daemon/kafka_source.h"
 
 
 class DdlParser_c : public SqlParserTraits_c
@@ -114,11 +115,18 @@ public:
 
 	void	JoinClusterAt ( const SqlNode_t & tAt );
 
+	void	SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const SqlNode_t & tName );
+	void	AddSourceKey ( const SqlNode_t & tName, const SqlNode_t & tKey );
+	void	AddSourceNumber ( const SqlNode_t & tName, const SqlNode_t & tValue );
+
 	void	AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & tNode );
 	CSphString	GetTableName ( const SqlNode_t& tName ) const noexcept;
 	CSphString	GetTableName ( const SqlNode_t& tDb, const SqlNode_t& tName ) const noexcept;
 	bool		IsBacktickQuoted ( const SqlNode_t & tName ) const noexcept { return tName.m_iStart>0 && m_pBuf[tName.m_iStart-1]=='`'; }
 	bool		ValidateIdentifier ( const SqlNode_t & tName, int iMaxBytes = 0, bool bAllowCompatibilityNames = false );
+	bool		AddTableOfDb ( const SqlNode_t & tDb, const SqlNode_t & tTable );
+
+	bool		m_bDoubleQuotes = false;	///< the statement may have strings in double quotes
 
 private:
 	CSphString		m_sError;
@@ -875,6 +883,33 @@ void DdlParser_c::AddCreateTableOption ( const SqlNode_t & tName, const SqlNode_
 }
 
 
+void DdlParser_c::SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const SqlNode_t & tName )
+{
+	assert(m_pStmt);
+	CSphString sName;
+	ToString ( sName, tName ).ToLower();
+	m_pStmt->m_eStmt = eStmt;
+	m_pStmt->m_sIndex.SetSprintf ( "%s%s", szPrefix, sName.cstr() );
+}
+
+
+void DdlParser_c::AddSourceKey ( const SqlNode_t & tName, const SqlNode_t & tKey )
+{
+	assert(m_pStmt);
+	ToString ( m_pStmt->m_dCallOptNames.Add(), tName ).ToLower();
+	m_pStmt->m_dCallStrings.Add ( ToStringUnescape ( tKey ).ToLower() );
+}
+
+
+void DdlParser_c::AddSourceNumber ( const SqlNode_t & tName, const SqlNode_t & tValue )
+{
+	assert(m_pStmt);
+	NameValueStr_t & tOpt = m_pStmt->m_tCreateTable.m_dOpts.Add();
+	ToString ( tOpt.m_sName, tName ).ToLower();
+	ToString ( tOpt.m_sValue, tValue );
+}
+
+
 void DdlParser_c::JoinClusterAt ( const SqlNode_t & tAt )
 {
 	assert(m_pStmt);
@@ -898,6 +933,26 @@ void DdlParser_c::AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & 
 		tIns.m_sVal = ToStringUnescape ( tNode );
 	tIns.m_pVals = CloneMvaVecPtr ( tNode.m_iValues );
 }
+
+// tables of 'manticore', the only user database, are known by plain names; system tables keep the prefix
+bool DdlParser_c::AddTableOfDb ( const SqlNode_t & tDb, const SqlNode_t & tTable )
+{
+	const CSphString sDb = GetString ( tDb );
+	const bool bManticore = !strcasecmp ( sDb.cstr(), "manticore" );
+	const int iMaxBytes = bManticore ? SPH_MAX_TABLE_NAME_BYTES : SPH_MAX_TABLE_NAME_BYTES + SPH_MAX_GENERATED_TABLE_SUFFIX_BYTES;
+	if ( !ValidateIdentifier ( tTable, iMaxBytes ) )
+		return false;
+
+	if ( !bManticore && sDb!="system" )
+	{
+		m_sError.SetSprintf ( "unexpected db '%s', only 'system' allowed", sDb.cstr() );
+		return false;
+	}
+
+	m_pStmt->m_dStringSubkeys.Add ( bManticore ? GetTableName ( tTable ) : GetTableName ( tDb, tTable ) );
+	return true;
+}
+
 
 CSphString DdlParser_c::GetTableName ( const SqlNode_t& tName ) const noexcept
 {
@@ -954,5 +1009,5 @@ ParseResult_e ParseDdlEx ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphStri
 	if ( tParser.IsWrongSyntaxError() )
 		return ParseResult_e::PARSE_SYNTAX_ERROR;
 
-	return ( iRes || dStmt.IsEmpty() ) ? ParseResult_e::PARSE_ERROR : ParseResult_e::PARSE_OK;
+	return tParser.GetParseResult ( iRes );
 }

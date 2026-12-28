@@ -42,6 +42,8 @@ void ServeUserVars();
 
 void SphinxqlStateFlush ();
 bool InitSphinxqlState ( CSphString dStateFilePath, CSphString& sError);
+// empty if state is not stored
+const CSphString & GetSphinxqlStatePath();
 
 using NamedRefVectorPair_t = std::pair<CSphString, Uservar_t>;
 using UservarFn = std::function<void ( const NamedRefVectorPair_t & )>;

@@ -1,0 +1,162 @@
+––– comment –––
+Read and write access is checked for every table a statement names, in any letter case, and for the joined table
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+A() { MYSQL_PWD=adminpass mysql --no-defaults -uadmin -h0 -P9306 -N -B -e "$1"; }
+R() { MYSQL_PWD=readpass1 mysql --no-defaults -ureader -h0 -P9306 -N -B -e "$1" 2>&1; }
+D() { MYSQL_PWD=denypass1 mysql --no-defaults -udenied -h0 -P9306 -N -B -e "$1" 2>&1; }
+HR() { curl -s -u reader:readpass1 localhost:9308/$1 -d "$2" | grep -o "Permission denied for user '[a-z]*'\|\"total\":[0-9]*" | head -1; }
+HA() { curl -s -u admin:adminpass localhost:9308/$1 -d "$2" | grep -o "Permission denied for user '[a-z]*'\|\"total\":[0-9]*" | head -1; }
+HD() { curl -s -u denied:denypass1 localhost:9308/$1 -d "$2" | grep -o "Permission denied for user '[a-z]*'\|\"total\":[0-9]*" | head -1; }
+A "CREATE TABLE ok_1 (a int, t text); CREATE TABLE ok_2 (a int, t text); CREATE TABLE secret (a int, t text); INSERT INTO ok_1 (id,a,t) VALUES (1,42,'x'); INSERT INTO ok_2 (id,a,t) VALUES (2,42,'x'); INSERT INTO secret (id,a,t) VALUES (3,42,'x')"
+A "CREATE USER 'reader' IDENTIFIED BY 'readpass1'" > /dev/null; A "CREATE USER 'denied' IDENTIFIED BY 'denypass1'" > /dev/null
+A "GRANT read ON 'ok_*' TO 'reader'; GRANT read ON * TO 'denied'; GRANT write ON * TO 'denied'; GRANT read ON 'secret' TO 'denied' WITH ALLOW 0; GRANT write ON 'secret' TO 'denied' WITH ALLOW 0"
+––– output –––
+––– comment –––
+A list of allowed tables works, one table without access refuses the whole statement
+––– input –––
+R "SELECT id FROM ok_1, ok_2 ORDER BY id ASC"; R "SELECT id FROM ok_1, secret"; R "SELECT id FROM secret, ok_1"; R "SELECT id FROM OK_1, Secret"; D "SELECT id FROM ok_1, secret"; D "SELECT id FROM Secret"
+––– output –––
+1
+2
+ERROR 1045 (42000) at line 1: Permission denied for user 'reader'
+ERROR 1045 (42000) at line 1: Permission denied for user 'reader'
+ERROR 1045 (42000) at line 1: Permission denied for user 'reader'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+––– comment –––
+JOIN needs access to both tables
+––– input –––
+R "SELECT ok_1.id, ok_2.id FROM ok_1 LEFT JOIN ok_2 ON ok_1.a=ok_2.a"; R "SELECT ok_1.id, secret.id FROM ok_1 LEFT JOIN secret ON ok_1.a=secret.a"; R "SELECT ok_1.id FROM ok_1 INNER JOIN Secret ON ok_1.a=Secret.a"; D "SELECT ok_1.id FROM ok_1 LEFT JOIN secret ON ok_1.a=secret.a FACET a"
+––– output –––
+1	2
+ERROR 1045 (42000) at line 1: Permission denied for user 'reader'
+ERROR 1045 (42000) at line 1: Permission denied for user 'reader'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+––– comment –––
+REPLACE ... SELECT reads both tables of a JOIN
+––– input –––
+D "REPLACE INTO ok_2 (id,a) SELECT ok_1.id, secret.a FROM ok_1 LEFT JOIN secret ON ok_1.a=secret.a"; D "REPLACE INTO ok_2 (id,a) SELECT id, a FROM secret"; D "REPLACE INTO secret (id,a) SELECT id, a FROM ok_1"; D "SELECT id FROM ok_2"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+2
+––– comment –––
+The same over HTTP
+––– input –––
+HR search '{"table":"ok_1,ok_2"}'; HR search '{"table":"ok_1,secret"}'; HR search '{"table":"ok_1 secret"}'; HR search '{"table":"ok_1","join":[{"type":"left","table":"secret","on":[{"left":{"table":"ok_1","field":"a"},"operator":"eq","right":{"table":"secret","field":"a"}}]}]}'; HR search '{"table":"ok_1","join":[{"type":"left","table":"ok_2","on":[{"left":{"table":"ok_1","field":"a"},"operator":"eq","right":{"table":"ok_2","field":"a"}}]}]}'; HR sql 'query=SELECT id FROM ok_1, secret'; HD search '{"table":"Secret"}'; HD search '{"table":"ok_1,Secret"}'
+––– output –––
+"total":2
+Permission denied for user 'reader'
+Permission denied for user 'reader'
+Permission denied for user 'reader'
+"total":1
+Permission denied for user 'reader'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+––– comment –––
+Statements which write to several tables
+––– input –––
+D "UPDATE ok_1, ok_2 SET a=43 WHERE id>0"; D "UPDATE ok_1, secret SET a=44 WHERE id>0"; D "INSERT INTO Secret (id,a) VALUES (9,9)"; HD update '{"table":"Secret","id":3,"doc":{"a":1}}'; A "SELECT id, a FROM ok_1, ok_2, secret ORDER BY id ASC"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+Permission denied for user 'denied'
+1	43
+2	43
+3	42
+––– comment –––
+A search in all tables needs access to all of them
+––– input –––
+HA search '{"table":"*"}'; HA search '{"table":"_all"}'; HD search '{"table":"*"}'; HD search '{"table":"_all"}'; HR search '{"table":"*"}'
+––– output –––
+"total":3
+"total":3
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'reader'
+––– comment –––
+Users and password hashes are not readable by anyone
+––– input –––
+for t in system.auth_users system.auth_permissions SYSTEM.auth_users; do HA search "{\"table\":\"$t\"}"; HD search "{\"table\":\"ok_1,$t\"}"; done
+––– output –––
+Permission denied for user 'admin'
+Permission denied for user 'denied'
+Permission denied for user 'admin'
+Permission denied for user 'denied'
+Permission denied for user 'admin'
+Permission denied for user 'denied'
+––– comment –––
+Statements which write to a second table need access to it as well. A plain table is needed for the last one, so with access it fails later
+––– input –––
+D "ATTACH TABLE ok_2 TO TABLE secret WITH TRUNCATE"; D "ATTACH TABLE secret TO TABLE ok_2"; D "ALTER TABLE ok_1 KILLLIST_TARGET='ok_2, Secret:id'"; D "ALTER TABLE ok_1 KILLLIST_TARGET='ok_2:id'"; A "SELECT id FROM secret"; D "ATTACH TABLE ok_2 TO TABLE ok_1"; D "SELECT id FROM ok_1 ORDER BY id ASC"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1064 (42000) at line 1: 'ok_1' does not support ALTER (real-time or percolate)
+3
+1
+2
+––– comment –––
+Tables of the system database are checked under their full name
+––– input –––
+A "CREATE TABLE system.hidden (a int); INSERT INTO system.hidden (id,a) VALUES (7,1); GRANT read ON 'system.hidden' TO 'denied' WITH ALLOW 0; GRANT read ON 'system' TO 'reader'"; HA sql 'query=SELECT id FROM system.hidden'; HD sql 'query=SELECT id FROM system.hidden'; HR sql 'query=SELECT id FROM system.hidden'; HD 'sql?mode=raw' 'query=SELECT id FROM system.hidden'; HD search '{"table":"system.hidden"}'; D "SELECT id FROM system.hidden"
+––– output –––
+"total":1
+Permission denied for user 'denied'
+Permission denied for user 'reader'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+––– comment –––
+A name is checked as the statement reads it, which skips '@' and ','
+––– input –––
+for t in '@secret' '@,secret' '@@,secret' '@,system.auth_users'; do HD search "{\"table\":\"$t\"}"; done; HA search '{"table":"@,system.auth_users"}'
+––– output –––
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'admin'
+––– input –––
+D 'SELECT id FROM `@secret`'; D 'SELECT id FROM `@system`.hidden'
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+––– input –––
+for t in '@secret' '@,secret' '@@,secret'; do HD update "{\"table\":\"$t\",\"id\":3,\"doc\":{\"a\":1}}"; done; D 'UPDATE `@secret` SET a=44 WHERE id>0'; A "SELECT id, a FROM secret"
+––– output –––
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+Permission denied for user 'denied'
+ERROR 1045 (42000) at line 1: Permission denied for user 'denied'
+3	42
+––– comment –––
+System variables, system tables and user variables still work with a deny rule elsewhere
+––– input –––
+D "SELECT @@version_comment" | grep -c ERROR; D "SELECT * FROM @@system.tables" | grep -o 'ok_1\|ok_2\|secret' | sort
+––– output –––
+0
+ok_1
+ok_2
+––– input –––
+D "SET GLOBAL @x=(42,43)"; D "SELECT id FROM ok_1 WHERE a IN @x ORDER BY id ASC"
+––– output –––
+1
+2
+––– comment –––
+An agent gets a user variable over the API, which writes it by its name
+––– input –––
+A "CREATE TABLE ok_remote type='distributed' agent='127.0.0.1:9312:ok_1'"; D "SET INDEX ok_remote GLOBAL @y=(43)"; D "SELECT id FROM ok_1 WHERE a IN @y ORDER BY id ASC"
+––– output –––
+1
+2
+––– comment –––
+The name of a variable is not a table name, even when a table of that name is denied
+––– input –––
+D "SET INDEX ok_remote GLOBAL @secret=(43)"; D "SELECT id FROM ok_1 WHERE a IN @secret ORDER BY id ASC"
+––– output –––
+1
+2

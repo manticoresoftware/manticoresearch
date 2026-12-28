@@ -736,6 +736,25 @@ or distributing Manticore Search binaries.
 
 License: [GPLv2](https://raw.githubusercontent.com/codership/galera/3.x/LICENSE).
 
+## librdkafka
+
+https://github.com/confluentinc/librdkafka
+
+Source files: Manticore Search project does not modify or redistribute any source
+files from this component. However, they are used to build the module
+`lib_manticore_rdkafka`, which is distributed with Manticore Search binaries and
+which the search daemon loads at runtime for Kafka sources.
+
+Copyright:
+```
+Copyright (c) 2012-2022, Magnus Edenhill
+              2023, Confluent Inc.
+All rights reserved.
+```
+
+License: [BSD 2-Clause License](./librdkafka-license). The file also has the
+licenses of the components which librdkafka includes.
+
 ## xxHash
 
 https://xxhash.com/, https://github.com/Cyan4973/xxHash

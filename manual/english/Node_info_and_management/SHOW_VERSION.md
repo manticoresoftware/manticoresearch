@@ -5,8 +5,6 @@
 SHOW VERSION
 ```
 
-> NOTE: `SHOW VERSION` requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 `SHOW VERSION` provides detailed version information of various components of the Manticore Search instance. This command is particularly useful for administrators and developers who need to verify the version of Manticore Search they are running, along with the versions of its associated components.
 
 The output table includes two columns:
@@ -28,7 +26,6 @@ mysql> SHOW VERSION;
 | Secondary  | secondary 8.1.0 e1522a2@25100213    |
 | Knn        | knn 8.1.0 e1522a2@25100213          |
 | Embeddings | embeddings 1.0.1                    |
-| Buddy      | buddy v3.35.1+25090418-41d9811f-dev |
 +------------+-------------------------------------+
 ```
 
@@ -41,7 +38,7 @@ POST /sql?mode=raw -d "SHOW VERSION"
 ```JSON
 [
   {
-    "total": 6,
+    "total": 5,
     "error": "",
     "warning": "",
     "columns": [
@@ -76,10 +73,6 @@ POST /sql?mode=raw -d "SHOW VERSION"
       {
         "Component": "Embeddings",
         "Version": "embeddings 1.0.1"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy v3.35.1+25090418-41d9811f-dev"
       }
     ]
   }

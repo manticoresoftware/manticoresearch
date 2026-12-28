@@ -1,0 +1,47 @@
+––– comment –––
+A sharded table of a cluster whose only shard lives on one node is listed once, also on that node
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+mysql --no-defaults -h0 -P1306 -e "create table c:t(id bigint) shards='1' rf='1'"; echo $?
+––– output –––
+0
+––– input –––
+for p in 1 2; do mysql --no-defaults -h0 -P${p}306 -N -B -e "show sharding status" | cut -f1-5,7,8; echo "node $p done"; done
+––– output –––
+t	0	127.0.0.1:1312	active	c	1	ok
+node 1 done
+t	0	127.0.0.1:1312	active	c	1	ok
+node 2 done
+––– comment –––
+system.sharding_table has a row for each node of the layout
+––– input –––
+for p in 1 2; do mysql --no-defaults -h0 -P${p}306 -N -B -e "select * from system.sharding_table" | wc -l; done
+––– output –––
+2
+2
+––– comment –––
+A table like this one is a table of the cluster too, with a shard of its own
+––– input –––
+for t in x c:x; do mysql --no-defaults -h0 -P1306 -e "create table $t like t; show sharding status x"; done 2>&1 | cut -f1-5,7,8; mysql --no-defaults -h0 -P2306 -e "insert into x values (1); create table c:y like t with data" 2>&1; for p in 1 2; do mysql --no-defaults -h0 -P${p}306 -N -B -e "select count(*) from x; select count(*) from t"; done
+––– output –––
+ERROR 1064 (42000) at line 1: Local sharded tables cannot be created on a node that is part of a replication cluster ('c'). Use CREATE TABLE c:x instead.
+table	shard	node	status	cluster	rf	rf_status
+x	0	127.0.0.1:1312	active	c	1	ok
+ERROR 1064 (42000) at line 1: table 'y': CREATE TABLE failed: only a sharded table can be created in a cluster
+1
+0
+1
+0

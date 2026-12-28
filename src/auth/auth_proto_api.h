@@ -21,6 +21,7 @@ struct ApiKey_t
 };
 
 bool ApiCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, ISphOutputBuffer & tOut );
+bool ApiCheckUserVarPerms ( const CSphString & sUser, const CSphString & sVar, ISphOutputBuffer & tOut );
 // FIXME!!! add cluster name to all api replication command and check proper perms
 bool ApiCheckClusterPerms ( const CSphString & sUser, ISphOutputBuffer & tOut ); // !COMMIT
 

@@ -23,9 +23,8 @@
    - Password Policy Model
 10. SQL Commands for Authentication and Authorization (RT Mode)
 11. Authentication and Authorization in Replication Clusters
-12. Manticore Buddy Authentication and Authorization
-13. Logging
-14. Clients
+12. Logging
+13. Clients
 
 
 ### Overview
@@ -411,20 +410,15 @@ The actions `read`, `write`, `schema`, `replication` and `admin` map to specific
     - CREATE FUNCTION
     - DROP FUNCTION
     - CREATE PLUGIN
-    - CREATE BUDDY PLUGIN
     - DROP PLUGIN
-    - DELETE BUDDY PLUGIN
     - RELOAD TABLE
     - RELOAD TABLES
     - RELOAD PLUGINS
-    - ENABLE BUDDY PLUGIN
-    - DISABLE BUDDY PLUGIN
     - SHOW STATUS
     - SHOW QUERIES
     - SHOW THREADS
     - SHOW VARIABLES
     - SHOW PLUGINS
-    - SHOW BUDDY PLUGINS
 
   - Global variable changes considered schema:
     - SET GLOBAL
@@ -435,7 +429,7 @@ The actions `read`, `write`, `schema`, `replication` and `admin` map to specific
     - /sql, /cli, /cli_json endpoint with any "schema" queries
 
 - **backup**:
-  - SQL `BACKUP` commands handled through Buddy.
+  - SQL `BACKUP` commands.
   - Backup-tool support commands: `FREEZE`, `UNFREEZE`, `FLUSH ATTRIBUTES`, `SHOW TABLES`, `SHOW STATUS`, and `SHOW SETTINGS` when used by a backup operator.
   - `BACKUP` requires `backup` on `*` because it is a server-side operational action that can write local or remote backup artifacts.
   - `BACKUP TABLE <tables>`, `FREEZE <tables>`, and `UNFREEZE <tables>` also require `read` on every explicitly requested table.
@@ -1105,69 +1099,6 @@ User '<username>' is not permitted to do the "replication" action with the targe
 
 ---
 
-### Manticore Buddy Authentication and Authorization
-
-Manticore Buddy and the Manticore Search daemon communicate via a secure HTTPS channel. Authentication is handled using a standard bearer token model, where Buddy acts as a highly privileged user. The daemon uses a unified process to authenticate all requests it receives.
-
-```mermaid
-sequenceDiagram
-    participant SQLClient as SQL Client
-    participant ManticoreSearch as Manticore Search
-    participant Buddy as Manticore Buddy
-    participant EndUserClient as User's Client
-
-    Note over ManticoreSearch: On start, generates and holds BUDDY_TOKEN.
-    ManticoreSearch->>Buddy: Starts Buddy, passing BUDDY_TOKEN via env var.
-
-    alt Delegated Command Path
-        EndUserClient->>ManticoreSearch: Send request with `Authorization: Bearer <user_token>`
-        Note over ManticoreSearch: Authenticates user and resolves delegated identity (`user`)
-        ManticoreSearch->>Buddy: Delegate command with `user`
-        Buddy->>Buddy: Rewrites/prepares command for daemon
-        Buddy->>ManticoreSearch: Execute rewritten command with `Authorization: Bearer <BUDDY_TOKEN>` and optional `X-Manticore-User`
-        ManticoreSearch->>ManticoreSearch: Authenticates Buddy token, authorizes as delegated `user`, executes command
-        ManticoreSearch-->>Buddy: Return success/error
-        ManticoreSearch->>EndUserClient: Return final result
-    end
-```
-
-1. **Token Initialization for Buddy User**:
-    - When Manticore Search starts Manticore Buddy, it generates a random, unique token for Buddy user with all necessary permissions.
-    - The token is passed to Buddy using an environment variable `BUDDY_TOKEN` along with SSL materials via environment variables: `BUDDY_SSL_CERT_CONTENT`, and `BUDDY_SSL_KEY_CONTENT`.
-    - All communication between the daemon and Buddy occurs exclusively over a secure HTTPS channel.
-
-2. **Token Usage and Secure Communication**:
-   - Buddy reads the token from the environment variable during startup and stores it in memory.
-   - Buddy reads the SSL data the environment variable during startup and uses it for TLS setup.
-   - Buddy communicates with the daemon via HTTPS for enhanced security. These variables contain the full content of the certificate and key, not file paths.
-    - Buddy sends the request with an `Authorization` header containing the raw token it received at startup:
-      ```text
-      Authorization: Bearer <BUDDY_TOKEN>
-      ```
-    - The daemon authenticates this token against the `system.auth_users` table. The `manticore_buddy` user must have the required permissions for the operation to succeed.
-
-3. **Delegated Command Identity**:
-    - For commands delegated to Buddy, the daemon must first authenticate the client request and resolve the authenticated user identity.
-    - The daemon forwards this identity to Buddy in the request payload as `user`.
-    - Buddy sends rewritten/internal commands to daemon using:
-      - `Authorization: Bearer <BUDDY_TOKEN>` (always)
-      - `X-Manticore-User: <username>` only when incoming payload `user` is non-empty
-    - If incoming payload `user` is empty, Buddy must omit `X-Manticore-User`.
-
-4. **Authorization**:
-    - The daemon must authenticate Buddy-originated requests using the Buddy bearer token.
-    - If `X-Manticore-User` is present, daemon must authorize the command against that delegated user identity.
-    - If `X-Manticore-User` is absent, daemon must treat the request as a non-delegated Buddy request.
-    - The daemon must accept delegated user identity only for Buddy-authenticated requests from the internal daemon-Buddy channel.
-
-5. **Security**:
-    - The security of this model relies on protecting the plaintext token of the highly privileged Buddy user, which is guarded by the integrity of the HTTPS channel.
-    - Sensitive information, including the token and SSL materials, is not logged or stored permanently.
-    - To prevent unintended exposure, Buddy must clear the sensitive environment variables (`BUDDY_TOKEN`, `BUDDY_SSL_CERT_CONTENT`, `BUDDY_SSL_KEY_CONTENT`) from its own process environment immediately after reading them at startup. As it is impossible to clear child process environment from the parent process with c++ code.
-    - The token and SSL materials are kept in memory by Buddy only for its lifetime.
-
----
-
 ### Logging
 
 All changes and significant events related to authentication and authorization are recorded in a dedicated, human-readable log file. This log is crucial for security auditing, troubleshooting access issues, and monitoring administrative actions.
@@ -1190,7 +1121,7 @@ This setting controls the verbosity of the authentication log.
     *   `warning`: Logs errors plus failed authentication attempts.
     *   `info`: Logs warnings plus all successful administrative changes. This is the recommended level for most production environments.
     *   `all`: Logs `info` events plus successful user-facing authentication events.
-    *   `trace`: Logs `all` events plus successful internal transport authentication, such as Manticore Buddy and daemon-to-daemon API authentication.
+    *   `trace`: Logs `all` events plus successful internal transport authentication, such as daemon-to-daemon API authentication.
 
 Successful authorization allow checks are intentionally not logged at any level. Permission denials are logged, but allow checks can happen for every query and would make the authentication log noisy even in `trace` mode.
 
@@ -1221,7 +1152,7 @@ Tracks all administrative changes to the authentication system, always including
 Tracks real-time access attempts and the enforcement of permissions.
 *   **Successful user-facing authentication (`ALL`):** Records when a user successfully logs in, including the method (HTTP, MySQL, etc.) and source IP.
     *Example:* `[...][ALL] user 'admin' successfully authenticated via HTTP Basic from 127.0.0.1`
-*   **Successful internal transport authentication (`TRACE`):** Records successful Manticore Buddy and daemon-to-daemon API authentication. Failed internal authentication attempts stay at `WARN`.
+*   **Successful internal transport authentication (`TRACE`):** Records successful daemon-to-daemon API authentication. Failed internal authentication attempts stay at `WARN`.
 *   **Successful authorization allow checks:** Not logged. Only permission denials are logged.
 *   **Failed authentication (`WARN`):** Records any failed login attempt, including the reason (e.g., unknown user, invalid password).
     *Example:* `[...][WARN] failed authentication attempt for user 'admin' via HTTP Basic from 192.168.1.50: invalid password`

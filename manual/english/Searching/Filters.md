@@ -19,6 +19,16 @@ SELECT id, price*2 AS double_price FROM products WHERE double_price > 100;
 
 String comparisons follow the [collation](../Searching/Collations.md), which is `libc_ci` (case-insensitive) by default, so `WHERE city = 'london'` also matches `London`.
 
+For MySQL clients, `WHERE COALESCE(attr, '') = ''` and `<> ''` work as the same comparison of the attribute, and `WHERE CONTAINS(field, 'NEAR((word1, word2), 3)')` searches `word1 NEAR/3 word2` in that field.
+
+`LIKE` and `NOT LIKE` work on string attributes and JSON string values. A document without the JSON key matches neither of them, as with `=` and `!=`. In a `LEFT JOIN`, and in an `OR` over both tables of a join, a missing value of the second table counts as an empty string. The exception is `LIKE` on a JSON key: a row without a match in the second table is not like any pattern, not even `%`. `%` matches any number of characters, `_` matches one character, and `\%` and `\_` match these characters themselves. `LIKE` follows the collation too:
+
+```sql
+SELECT * FROM products WHERE name LIKE 'apple%';
+```
+
+A numeric attribute or the document ID can be compared with a number written as a string, with `=`, `!=`, `<`, `>`, `<=`, `>=`, `IN` and `BETWEEN`, so `WHERE id = '1'` is the same as `WHERE id = 1`. A string which is not a number gives an error. This works in SQL only, and for attributes of a joined table with `BETWEEN` only.
+
 ## HTTP JSON
 
 If you prefer the HTTP JSON interface, you can also apply filtering. It might seem more complex than SQL, but it is recommended for cases when you need to prepare a query programmatically, such as when a user fills out a form in your application.
@@ -53,6 +63,8 @@ POST /search
 
 <!-- example bool -->
 The `bool` query matches documents based on boolean combinations of other queries and/or filters. Queries and filters must be specified in `must`, `should`, or `must_not` sections and can be [nested](../Searching/Filters.md#Nested-bool-query).
+
+Each object in these sections holds one query or filter, and nothing but `match_all` can stand next to `bool`. A request that breaks these rules, or has a query type that Manticore does not support, fails with an error. This applies to searches as well as to [update](../Data_creation_and_modification/Updating_documents/UPDATE.md) and [delete](../Data_creation_and_modification/Deleting_documents.md) requests.
 
 <!-- request JSON -->
 ```json
@@ -336,6 +348,8 @@ POST /search
 }
 ```
 <!-- end -->
+
+An empty list matches no document, so `/delete` and `/update` with it change nothing.
 
 <!-- example set_any -->
 When applied to a [multi-value attribute](../Creating_a_table/Data_types.md#Multi-value-integer-%28MVA%29) you can use:

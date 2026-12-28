@@ -26,17 +26,6 @@
 		pParser->m_pLastTokenStart = yytext; \
 	}
 
-#define Q_START \
-	{ \
-		pParser->m_pLastTokenStart = yytext  + yyleng - 1; \
-	    lvalp->m_iStart = yytext  + yyleng - pParser->m_pBuf - 1; \
-	}
-
-#define Q_END \
-	{ \
-		lvalp->m_iEnd = yytext + yyleng - pParser->m_pBuf; \
-	}
-
 %}
 
 %option noyywrap
@@ -58,39 +47,71 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 
 %x ccomment
 %x acomment
-%x QSTR
 
 %%
 
-"/*"         		{ BEGIN(ccomment); }
-<ccomment>"*/"		{ BEGIN(INITIAL); return TOK_COMMENT; }
-<ccomment>[^*\n]+
-<ccomment>"*"[^/]
-<ccomment>"\n"
+"/*"         		{ pParser->m_bGotComment = true; BEGIN(ccomment); }
+<ccomment>"*/"		{ BEGIN(INITIAL); }
+<ccomment>[^*]+
+<ccomment>"*"
 
-^"--"         		{ BEGIN(acomment); }
-<acomment>"\n"		{ BEGIN(INITIAL); return TOK_COMMENT; }
-<acomment><<EOF>>   { BEGIN(INITIAL); return TOK_COMMENT; }
-<acomment>[^*\n]+
+^"--"         		{ pParser->m_bGotComment = true; BEGIN(acomment); }
+"--"[ \t]			{ pParser->m_bGotComment = true; BEGIN(acomment); }
+<acomment>"\n"		{ BEGIN(INITIAL); }
+<acomment><<EOF>>   { BEGIN(INITIAL); yyterminate(); }
+<acomment>[^\n]+
 
-'	                { Q_START; BEGIN (QSTR); }
-<QSTR>[^'\n\\]+
-<QSTR>'             {  Q_END; BEGIN(INITIAL); return TOK_QUOTED_STRING; }
+"@@SESSION"			{ STORE_BOUNDS; return TOK_SESSION_VAR; }
+'([^'\\]|\\.)*'	{ STORE_BOUNDS; return TOK_QUOTED_STRING; }
+\"([^"\\]|\\.)*\"	{ STORE_BOUNDS; return TOK_QUOTED_STRING; }
+"!="				{ STORE_BOUNDS; return TOK_NE; }
+"<>"				{ STORE_BOUNDS; return TOK_NE; }
+"<="				{ STORE_BOUNDS; return TOK_LTE; }
+">="				{ STORE_BOUNDS; return TOK_GTE; }
+"AND"				{ STORE_BOUNDS; return TOK_AND; }
+"OR"				{ STORE_BOUNDS; return TOK_OR; }
+"COLLATION"			{ STORE_BOUNDS; return TOK_COLLATION; }
+"DISTINCT"			{ STORE_BOUNDS; return TOK_DISTINCT; }
+"SELECT"			{ STORE_BOUNDS; return TOK_SELECT; }
 
+"CHARACTER"			{ STORE_BOUNDS; return TOK_CHARACTER; }
+"CHARSET"			{ STORE_BOUNDS; return TOK_CHARSET; }
+"COLLATE"			{ STORE_BOUNDS; return TOK_COLLATE; }
 "CREATE"			{ STORE_BOUNDS; return TOK_CREATE; }
 "DATABASE"			{ STORE_BOUNDS; return TOK_DATABASE; }
+"DEFAULT"			{ STORE_BOUNDS; return TOK_DEFAULT; }
+"ENGINES"			{ STORE_BOUNDS; return TOK_ENGINES; }
+"EVENTS"			{ STORE_BOUNDS; return TOK_EVENTS; }
+"EXISTS"			{ STORE_BOUNDS; return TOK_EXISTS; }
 "FIELDS"			{ STORE_BOUNDS; return TOK_FIELDS; }
 "COLUMNS"			{ STORE_BOUNDS; return TOK_COLUMNS; }
 "FLUSH" 			{ STORE_BOUNDS; return TOK_FLUSH; }
 "FROM"				{ STORE_BOUNDS; return TOK_FROM; }
+"FULL"				{ STORE_BOUNDS; return TOK_FULL; }
+"FUNCTION"			{ STORE_BOUNDS; return TOK_FUNCTION; }
 "GLOBAL"			{ STORE_BOUNDS; return TOK_GLOBAL; }
+"IF"				{ STORE_BOUNDS; return TOK_IF; }
+"IN"				{ STORE_BOUNDS; return TOK_IN; }
+"INDEX"				{ STORE_BOUNDS; return TOK_INDEX; }
+"INDEXES"			{ STORE_BOUNDS; return TOK_INDEXES; }
+"KEYS"				{ STORE_BOUNDS; return TOK_KEYS; }
 "LIKE"				{ STORE_BOUNDS; return TOK_LIKE; }
 "LOCAL"				{ STORE_BOUNDS; return TOK_LOCAL; }
 "LOCK"				{ STORE_BOUNDS; return TOK_LOCK; }
+"NOT"				{ STORE_BOUNDS; return TOK_NOT; }
+"OPEN"				{ STORE_BOUNDS; return TOK_OPEN; }
+"PRIVILEGES"		{ STORE_BOUNDS; return TOK_PRIVILEGES; }
+"PROCEDURE"			{ STORE_BOUNDS; return TOK_PROCEDURE; }
+"PROCESSLIST"		{ STORE_BOUNDS; return TOK_PROCESSLIST; }
+"QUERIES"			{ STORE_BOUNDS; return TOK_QUERIES; }
 "READ"				{ STORE_BOUNDS; return TOK_READ; }
 "RELOAD"			{ STORE_BOUNDS; return TOK_RELOAD; }
 "SAVEPOINT"			{ STORE_BOUNDS; return TOK_SAVEPOINT; }
+"SCHEMAS"			{ STORE_BOUNDS; return TOK_SCHEMAS; }
 "SESSION"			{ STORE_BOUNDS; return TOK_SESSION; }
+"SHARDING"			{ STORE_BOUNDS; return TOK_SHARDING; }
+"STATUS"			{ STORE_BOUNDS; return TOK_STATUS; }
+"MASTER"			{ STORE_BOUNDS; return TOK_MASTER; }
 "SET"				{ STORE_BOUNDS; return TOK_SET; }
 "SHOW"				{ STORE_BOUNDS; return TOK_SHOW; }
 "TABLE"				{ STORE_BOUNDS; return TOK_TABLE; }
@@ -98,6 +119,9 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 "TRIGGERS"			{ STORE_BOUNDS; return TOK_TRIGGERS; }
 "UNLOCK"			{ STORE_BOUNDS; return TOK_UNLOCK; }
 "USE"				{ STORE_BOUNDS; return TOK_USE; }
+"VARIABLES"			{ STORE_BOUNDS; return TOK_VARIABLES; }
+"VERSION"			{ STORE_BOUNDS; return TOK_VERSION; }
+"WHERE"				{ STORE_BOUNDS; return TOK_WHERE; }
 "WITH"				{ STORE_BOUNDS; return TOK_WITH; }
 "WRITE"				{ STORE_BOUNDS; return TOK_WRITE; }
 
@@ -111,9 +135,11 @@ FLOAT_CONSTANT      ({INT}\.{INT}?|{INT}?\.{INT}){EXPONENT}?
 `{ID}:{ID}`			{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_TABLE_IDENT; } // specific for table names
 `{ID}.{ID}`			{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_TABLE_IDENT; }
 `{ID}:{ID}.{ID}`	{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_TABLE_IDENT; }
+`[^`\n]+`			{ STORE_BOUNDS; ++lvalp->m_iStart; --lvalp->m_iEnd; return TOK_QUOTED_NAME; }
 
 {SPACE}+
-.					{  return yytext[0]; }
+[=<>(),.:;-]		{  return yytext[0]; }
+.					{  return TOK_OTHER; }
 
 %%
 

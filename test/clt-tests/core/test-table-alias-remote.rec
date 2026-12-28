@@ -1,0 +1,14 @@
+––– comment –––
+A table alias is resolved before the query is sent to a remote agent.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t(f text, price int); INSERT INTO t VALUES (1,'a',10), (2,'b',20); CREATE TABLE dist type='distributed' agent='127.0.0.1:9312:t'"
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT x.price FROM dist x WHERE x.price>5 ORDER BY x.price DESC; SELECT x.price AS p, x.id FROM dist AS x ORDER BY x.id ASC"
+––– output –––
+20
+10
+10	1
+20	2

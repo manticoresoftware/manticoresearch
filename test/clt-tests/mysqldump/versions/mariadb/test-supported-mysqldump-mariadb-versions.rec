@@ -20,9 +20,9 @@ docker run -it --network=test_network --entrypoint=docker-entrypoint.sh --platfo
 ––– output –––
 0
 ––– input –––
-timeout 10 docker logs -f manticore | grep -qm1 '\[BUDDY\] started' && echo 'Buddy started!' || echo 'Timeout or failed!'
+timeout 10 docker logs -f manticore | grep -qm1 'accepting connections' && echo 'Accepting connections!' || echo 'Timeout or failed!'
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 apk add curl > /dev/null 2>&1; echo $?
 ––– output –––

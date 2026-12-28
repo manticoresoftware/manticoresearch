@@ -1,0 +1,96 @@
+––– comment –––
+The node which leads a rebalance is killed in the middle of it: the next node goes on, and no row is lost
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+layout() { q $1 "show sharding status" | cut -f1-4 | sort; }
+counts() { q $1 "show sharding status" | awk -v t=$2 '$1==t && $4=="active" { c[$3]++ } END { for (n in c) print c[n] }' | sort | paste -sd' ' -; }
+ids() { for p in "$@"; do echo "node $p: $(q $p "select id from t order by id asc limit 1000" | paste -sd, -)"; done; }
+put() { q $1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' $2 $3)"; echo $?; }
+replicas() { local n=$1; shift; for s in $(seq 0 $((n-1))); do echo "shard $s: $(for p in "$@"; do q $p "select id from system.t_s$s order by id asc limit 1000" | md5sum; done | uniq | wc -l) content"; done; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='4' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+put 1 1 20
+––– output –––
+0
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+q 3 "join cluster c at '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– input –––
+timeout 60 grep -qm1 'Rebalancing due to' <(tail -n 1000 -f /var/log/manticore-1/searchd.log); echo $?
+––– output –––
+0
+––– input –––
+p1=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p1; timeout 30 tail --pid=$p1 -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+wait_for '[ "$(layout 2 | grep -cw active)" = 8 ] && [ "$(layout 2 | wc -l)" = 8 ] && ! layout 2 | grep -q 1312'; layout 2
+––– output –––
+t	0	127.0.0.1:2312	active
+t	0	127.0.0.1:3312	active
+t	1	127.0.0.1:2312	active
+t	1	127.0.0.1:3312	active
+t	2	127.0.0.1:2312	active
+t	2	127.0.0.1:3312	active
+t	3	127.0.0.1:2312	active
+t	3	127.0.0.1:3312	active
+––– input –––
+put 3 21 25
+––– output –––
+0
+––– input –––
+ids 2 3
+––– output –––
+node 2: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
+node 3: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
+––– input –––
+replicas 4 2 3
+––– output –––
+shard 0: 1 content
+shard 1: 1 content
+shard 2: 1 content
+shard 3: 1 content
+––– comment –––
+The node which was killed returns and gets shards again
+––– input –––
+export INSTANCE=1; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; wait_for "q 1 'select 1'"; echo started 1
+––– output –––
+started 1
+––– input –––
+wait_for 'layout 1 | grep -q 1312 && [ "$(layout 1 | grep -cw active)" = 8 ] && [ "$(layout 1 | wc -l)" = 8 ]'; echo $?
+––– output –––
+0
+––– input –––
+counts 1 t
+––– output –––
+2 3 3
+––– input –––
+ids 1 2 3
+––– output –––
+node 1: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
+node 2: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
+node 3: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25

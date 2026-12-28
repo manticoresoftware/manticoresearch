@@ -1,0 +1,66 @@
+A partial replace computes an auto-embedding again only when it sets a column the embedding is made from
+
+––– comment –––
+Start Manticore Search
+––– block: ../base/start-searchd –––
+––– comment –––
+Create a table with an auto-embedding of the title
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t (title TEXT, note TEXT, embedding FLOAT_VECTOR KNN_TYPE='hnsw' HNSW_SIMILARITY='l2' MODEL_NAME='sentence-transformers/all-MiniLM-L6-v2' FROM='title')"; echo $?
+––– output –––
+0
+––– comment –––
+Insert a document
+––– input –––
+mysql -h0 -P9306 -e "INSERT INTO t (id, title, note) VALUES (1, 'cooking recipes', 'first')"; echo $?
+––– output –––
+0
+––– comment –––
+Read the vector
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT embedding FROM t WHERE id=1" > /tmp/before; wc -l < /tmp/before
+––– output –––
+1
+––– comment –––
+Set a column the embedding is not made from
+––– input –––
+mysql -h0 -P9306 -e "REPLACE INTO t SET note='second' WHERE id=1"; echo $?
+––– output –––
+0
+––– comment –––
+The vector is the same
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT embedding FROM t WHERE id=1" > /tmp/other; wc -l < /tmp/other; cmp -s /tmp/before /tmp/other; echo $?
+––– output –––
+1
+0
+––– comment –––
+Set the source column
+––– input –––
+mysql -h0 -P9306 -e "REPLACE INTO t SET title='car engine repair' WHERE id=1"; echo $?
+––– output –––
+0
+––– comment –––
+The vector has changed
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT embedding FROM t WHERE id=1" > /tmp/source; wc -l < /tmp/source; cmp -s /tmp/before /tmp/source; echo $?
+––– output –––
+1
+1
+––– comment –––
+It is the vector of the new title
+––– input –––
+mysql -h0 -P9306 -e "INSERT INTO t (id, title) VALUES (2, 'car engine repair')"; echo $?; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT embedding FROM t WHERE id=2" > /tmp/fresh; cmp -s /tmp/source /tmp/fresh; echo $?
+––– output –––
+0
+0
+––– comment –––
+The other columns are kept
+––– input –––
+mysql -h0 -P9306 -e "SELECT title, note FROM t WHERE id=1"
+––– output –––
++-------------------+--------+
+| title             | note   |
++-------------------+--------+
+| car engine repair | second |
++-------------------+--------+

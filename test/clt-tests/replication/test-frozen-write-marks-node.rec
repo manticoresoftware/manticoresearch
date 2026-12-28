@@ -1,0 +1,233 @@
+––– comment –––
+A write which waits for a frozen table of a cluster is applied by the other nodes anyway. A daemon which stops during the wait marks its cluster, and at the next start copies the tables from another node
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../base/replication/create-cluster –––
+––– input –––
+mysql -h0 -P1306 -e "CREATE TABLE t (id bigint, s text, v int) rt_mem_limit='128k'; ALTER CLUSTER c ADD t; INSERT INTO c:t (id, s) VALUES (1, 'one')"; mysql -h0 -P2306 -e "JOIN CLUSTER c AT '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– comment –––
+full RAM segments: the last batch waits on node 1 and node 2 applies it
+––– input –––
+mysql -h0 -P1306 -e "FREEZE t" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+ROWS=$(printf "('one two three four five six seven %s')," $(seq 200)); for i in $(seq 200); do timeout 5 mysql -h0 -P1306 -e "INSERT INTO c:t (s) VALUES ${ROWS%,}" >/dev/null 2>&1 || break; done; [ $i -lt 200 ] && echo blocked; echo $((i*200+1)) > /tmp/want
+––– output –––
+blocked
+––– input –––
+count() { mysql -h0 -P$1 --skip-table -N -B -e "SELECT COUNT(*) FROM t"; }; W=$(cat /tmp/want); for i in $(seq 300); do [ "$(count 2306)" = $W ] && break; sleep 0.1; done; [ "$(count 2306)" = $W ] && echo "node 2 has the batch"; [ "$(count 1306)" = $((W-200)) ] && echo "node 1 waits"
+––– output –––
+node 2 has the batch
+node 1 waits
+––– input –––
+export INSTANCE=1; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped
+––– output –––
+stopped
+––– input –––
+grep -c 'was not committed here' /var/log/manticore-1/searchd.log; grep -o '"lacks_rows":true' /var/log/manticore-1/manticore.json
+––– output –––
+1
+"lacks_rows":true
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+for i in $(seq 600); do mysql -h0 -P1306 -e "SHOW STATUS LIKE 'cluster_c_node_state'\G" 2>/dev/null | grep -q synced && break; sleep 0.1; done; [ $i -lt 600 ] && echo synced
+––– output –––
+synced
+––– input –––
+W=$(cat /tmp/want); for p in 1306 2306; do [ "$(mysql -h0 -P$p --skip-table -N -B -e "SELECT COUNT(*) FROM t")" = $W ] && echo "all rows on $p"; done
+––– output –––
+all rows on 1306
+all rows on 2306
+––– comment –––
+REPLACE of a row in a disk chunk waits at once
+––– input –––
+mysql -h0 -P1306 -e "FLUSH RAMCHUNK t; FREEZE t" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+rm -f /tmp/rep; (mysql -h0 -P1306 -e "REPLACE INTO c:t (id, s) VALUES (1, 'changed')" >/dev/null 2>&1; echo $? > /tmp/rep) >/dev/null 2>&1 & sleep 3; test -e /tmp/rep || echo waiting
+––– output –––
+waiting
+––– input –––
+for p in 1306 2306; do mysql -h0 -P$p --skip-table -N -B -e "SELECT s FROM t WHERE id=1"; done
+––– output –––
+one
+changed
+––– input –––
+export INSTANCE=1; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped
+––– output –––
+stopped
+––– input –––
+grep -c 'was not committed here' /var/log/manticore-1/searchd.log; grep -o '"lacks_rows":true' /var/log/manticore-1/manticore.json
+––– output –––
+2
+"lacks_rows":true
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+for i in $(seq 600); do mysql -h0 -P1306 -e "SHOW STATUS LIKE 'cluster_c_node_state'\G" 2>/dev/null | grep -q synced && break; sleep 0.1; done; [ $i -lt 600 ] && echo synced
+––– output –––
+synced
+––– input –––
+W=$(cat /tmp/want); for p in 1306 2306; do mysql -h0 -P$p --skip-table -N -B -e "SELECT s FROM t WHERE id=1; SELECT COUNT(*) FROM t" | sed "s/^$W\$/all rows/"; done
+––– output –––
+changed
+all rows
+changed
+all rows
+––– comment –––
+UPDATE of a row in a disk chunk: the shutdown ends its wait on node 1 only
+––– input –––
+mysql -h0 -P1306 -e "FLUSH RAMCHUNK t; FREEZE t" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+rm -f /tmp/upd; (mysql -h0 -P1306 -e "UPDATE c:t SET v=7 WHERE id=1" >/dev/null 2>&1; echo $? > /tmp/upd) >/dev/null 2>&1 & sleep 3; test -e /tmp/upd || echo waiting
+––– output –––
+waiting
+––– input –––
+for p in 1306 2306; do mysql -h0 -P$p --skip-table -N -B -e "SELECT v FROM t WHERE id=1"; done
+––– output –––
+0
+7
+––– input –––
+export INSTANCE=1; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped
+––– output –––
+stopped
+––– input –––
+grep -c 'was not committed here' /var/log/manticore-1/searchd.log; grep -o '"lacks_rows":true' /var/log/manticore-1/manticore.json
+––– output –––
+3
+"lacks_rows":true
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+for i in $(seq 600); do mysql -h0 -P1306 -e "SHOW STATUS LIKE 'cluster_c_node_state'\G" 2>/dev/null | grep -q synced && break; sleep 0.1; done; [ $i -lt 600 ] && echo synced
+––– output –––
+synced
+––– input –––
+for p in 1306 2306; do mysql -h0 -P$p --skip-table -N -B -e "SELECT v FROM t WHERE id=1"; done
+––– output –––
+7
+7
+––– comment –––
+the only node of a cluster is not marked, nobody else has the write. Its files seqno moves to the write instead,
+so a node which comes back copies its tables and does not get the write by IST
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+mysql -h0 -P3306 -e "CREATE CLUSTER solo; CREATE TABLE u (s text, v int); ALTER CLUSTER solo ADD u; INSERT INTO solo:u (id, s) VALUES (1, 'one'); FLUSH RAMCHUNK u" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+export INSTANCE=4
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+mysql -h0 -P4306 -e "JOIN CLUSTER solo AT '127.0.0.1:3312'" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+export INSTANCE=4; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped
+––– output –––
+stopped
+––– input –––
+grep -o '"files_seqno":[0-9]*' /var/log/manticore-3/manticore.json | cut -d: -f2 > /tmp/seq; mysql -h0 -P3306 -e "FREEZE u" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+rm -f /tmp/solo; (mysql -h0 -P3306 -e "UPDATE solo:u SET v=7 WHERE id=1" >/dev/null 2>&1; echo $? > /tmp/solo) >/dev/null 2>&1 & sleep 3; test -e /tmp/solo || echo waiting
+––– output –––
+waiting
+––– input –––
+export INSTANCE=3; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped
+––– output –––
+stopped
+––– input –––
+grep -c 'was not committed here' /var/log/manticore-3/searchd.log; grep -c 'will copy the tables of the cluster' /var/log/manticore-3/searchd.log; grep -c '"lacks_rows"' /var/log/manticore-3/manticore.json
+––– output –––
+1
+0
+0
+––– input –––
+[ $(grep -o '"files_seqno":[0-9]*' /var/log/manticore-3/manticore.json | cut -d: -f2) -gt $(cat /tmp/seq) ] && echo moved
+––– output –––
+moved
+––– input –––
+export INSTANCE=3; stdbuf -oL searchd --new-cluster -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+for i in $(seq 600); do mysql -h0 -P3306 -e "SHOW STATUS LIKE 'cluster_solo_node_state'\G" 2>/dev/null | grep -q synced && break; sleep 0.1; done; [ $i -lt 600 ] && echo synced
+––– output –––
+synced
+––– input –––
+mysql -h0 -P3306 --skip-table -N -B -e "SHOW STATUS LIKE 'cluster_solo_status'; SELECT id FROM u"
+––– output –––
+cluster_solo_status	primary
+1
+––– input –––
+export INSTANCE=4
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+for i in $(seq 600); do mysql -h0 -P4306 -e "SHOW STATUS LIKE 'cluster_solo_node_state'\G" 2>/dev/null | grep -q synced && break; sleep 0.1; done; [ $i -lt 600 ] && echo synced
+––– output –––
+synced
+––– input –––
+for p in 3306 4306; do mysql -h0 -P$p --skip-table -N -B -e "SELECT v FROM u WHERE id=1"; done
+––– output –––
+0
+0
+––– comment –––
+a marked node which starts as the first node of its cluster has the data of the cluster: the mark goes
+––– input –––
+mysql -h0 -P1306 -e "FLUSH RAMCHUNK t; FREEZE t" >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+rm -f /tmp/last; (mysql -h0 -P1306 -e "REPLACE INTO c:t (id, s) VALUES (1, 'last')" >/dev/null 2>&1; echo $? > /tmp/last) >/dev/null 2>&1 & sleep 3; test -e /tmp/last || echo waiting
+––– output –––
+waiting
+––– input –––
+export INSTANCE=1; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped
+––– output –––
+stopped
+––– input –––
+grep -c 'was not committed here' /var/log/manticore-1/searchd.log; grep -o '"lacks_rows":true' /var/log/manticore-1/manticore.json
+––– output –––
+4
+"lacks_rows":true
+––– input –––
+export INSTANCE=2; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped
+––– output –––
+stopped
+––– input –––
+export INSTANCE=1; stdbuf -oL searchd --new-cluster-force -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; echo $?
+––– output –––
+0
+––– input –––
+for i in $(seq 600); do mysql -h0 -P1306 -e "SHOW STATUS LIKE 'cluster_c_node_state'\G" 2>/dev/null | grep -q synced && break; sleep 0.1; done; [ $i -lt 600 ] && echo synced
+––– output –––
+synced
+––– input –––
+mysql -h0 -P1306 --skip-table -N -B -e "SELECT COUNT(*) FROM t WHERE id=1"
+––– output –––
+1
+––– input –––
+export INSTANCE=1; timeout 60 searchd --stopwait -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; rc=$?; [ $rc = 0 ] || [ $rc = 2 ] && echo stopped; grep -c '"lacks_rows"' /var/log/manticore-1/manticore.json
+––– output –––
+stopped
+0

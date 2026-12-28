@@ -16,6 +16,7 @@
 #include "sphinxutils.h"
 #include "attribute.h"
 #include "sphinxint.h"
+#include "sphinxsort.h"
 #include "sphinxjson.h"
 #include "docstore.h"
 #include "coroutine.h"
@@ -3137,17 +3138,18 @@ private:
 class Expr_MinTopWeight_c : public Expr_NoLocator_c
 {
 public:
-	int IntEval ( const CSphMatch & ) const final			{ return m_pWeight ? *m_pWeight : -INT_MAX; }
-	float Eval ( const CSphMatch & ) const final			{ return m_pWeight ? (float)*m_pWeight : -FLT_MAX; }
-	int64_t Int64Eval ( const CSphMatch & ) const final	{ return m_pWeight ? *m_pWeight : -LLONG_MAX; }
+	int IntEval ( const CSphMatch & ) const final			{ const CSphMatch * pWorst = GetWorst(); return pWorst ? pWorst->m_iWeight : -INT_MAX; }
+	float Eval ( const CSphMatch & ) const final			{ const CSphMatch * pWorst = GetWorst(); return pWorst ? (float)pWorst->m_iWeight : -FLT_MAX; }
+	int64_t Int64Eval ( const CSphMatch & ) const final	{ const CSphMatch * pWorst = GetWorst(); return pWorst ? pWorst->m_iWeight : -LLONG_MAX; }
 
 	void Command ( ESphExprCommand eCmd, void * pArg ) final
 	{
-		CSphMatch * pWorst;
 		if ( eCmd!=SPH_EXPR_SET_EXTRA_DATA )
 			return;
-		if ( static_cast<ISphExtra*>(pArg)->ExtraData ( EXTRA_GET_QUEUE_WORST, (void**)&pWorst ) )
-			m_pWeight = &pWorst->m_iWeight;
+
+		const ISphMatchSorter * pSorter = nullptr;
+		if ( static_cast<ISphExtra*>(pArg)->ExtraData ( EXTRA_GET_QUEUE, (void**)&pSorter ) )
+			m_pSorter = pSorter;
 	}
 
 	uint64_t GetHash ( const ISphSchema &, uint64_t, bool & bDisable ) final
@@ -3162,7 +3164,9 @@ public:
 	}
 
 private:
-	int * m_pWeight {nullptr};
+	const ISphMatchSorter * m_pSorter {nullptr};
+
+	const CSphMatch * GetWorst() const						{ return m_pSorter ? m_pSorter->GetWorst() : nullptr; }
 };
 
 
@@ -3171,8 +3175,9 @@ class Expr_MinTopSortval_c : public Expr_NoLocator_c
 public:
 	float Eval ( const CSphMatch & ) const final
 	{
-		if ( m_pWorst && m_pWorst->m_pDynamic && m_iSortval>=0 )
-			return *(float*)( m_pWorst->m_pDynamic + m_iSortval );
+		const CSphMatch * pWorst = m_pSorter ? m_pSorter->GetWorst() : nullptr;
+		if ( pWorst && pWorst->m_pDynamic && m_iSortval>=0 )
+			return *(float*)( pWorst->m_pDynamic + m_iSortval );
 		return -FLT_MAX;
 	}
 
@@ -3181,10 +3186,10 @@ public:
 		if ( eCmd!=SPH_EXPR_SET_EXTRA_DATA )
 			return;
 		auto * p = (ISphExtra*)pArg;
-		if ( !p->ExtraData ( EXTRA_GET_QUEUE_WORST, (void**)&m_pWorst )
+		if ( !p->ExtraData ( EXTRA_GET_QUEUE, (void**)&m_pSorter )
 			|| !p->ExtraData ( EXTRA_GET_QUEUE_SORTVAL, (void**)&m_iSortval ) )
 		{
-			m_pWorst = nullptr;
+			m_pSorter = nullptr;
 		}
 	}
 
@@ -3200,8 +3205,8 @@ public:
 	}
 
 private:
-	CSphMatch *	m_pWorst {nullptr};
-	int			m_iSortval {-1};
+	const ISphMatchSorter *	m_pSorter {nullptr};
+	int						m_iSortval {-1};
 };
 
 
@@ -3855,6 +3860,9 @@ const static TokhKeyVal_t g_dKeyValTokens[] = // no order is necessary, but crea
 	{ "for",			TOKH_FOR			},
 	{ "is",				TOKH_IS				},
 	{ "null",			TOKH_NULL			},
+
+	// aliases go last, so that they do not shift the indexes in the hash
+	{ "dayofmonth",		FUNC_DAY			},
 };
 
 
@@ -3892,32 +3900,32 @@ static Tokh_e TokHashLookup ( Str_t sKey )
 
 	const static BYTE dAsso[] =
 	{
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 14, 14,
-		36, 36, 12, 4, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 14, 38, 7, 1, 1,
-		29, 26, 49, 27, 157, 52, 15, 3, 7, 43,
-		34, 49, 15, 10, 2, 42, 47, 47, 37, 22,
-		18, 157, 157, 157, 157, 49, 157, 14, 38, 7,
-		1, 1, 29, 26, 49, 27, 157, 52, 15, 3,
-		7, 43, 34, 49, 15, 10, 2, 42, 47, 47,
-		37, 22, 18, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157, 157, 157, 157, 157,
-		157, 157, 157, 157, 157, 157,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 6, 6,
+		35, 41, 10, 4, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 14, 38, 7, 1, 1,
+		29, 46, 27, 27, 167, 49, 15, 3, 7, 49,
+		53, 40, 15, 10, 2, 42, 45, 33, 40, 22,
+		38, 167, 167, 167, 167, 14, 167, 14, 38, 7,
+		1, 1, 29, 46, 27, 27, 167, 49, 15, 3,
+		7, 49, 53, 40, 15, 10, 2, 42, 45, 33,
+		40, 22, 38, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167, 167, 167, 167, 167,
+		167, 167, 167, 167, 167, 167,
 	};
 
 	const static short dIndexes[] =
@@ -3926,18 +3934,19 @@ static Tokh_e TokHashLookup ( Str_t sKey )
 		35, 63, -1, 71, 103, 94, -1, 88, -1, 101,
 		30, 95, 66, 100, 6, 12, 89, 4, 81, 47,
 		5, 62, 61, 10, 45, 74, 38, 1, 65, 107,
-		46, 70, 86, 69, -1, 42, 56, 75, 17, 39,
-		72, 57, 53, 37, 92, 51, 108, 58, 34, 25,
-		102, 76, 106, 97, 73, 77, 19, 26, 2, 59,
-		20, 40, 9, 93, 8, 78, 80, 90, 43, 41,
-		31, 87, 96, 85, 82, 22, 91, -1, 54, 79,
-		28, 13, 60, -1, 36, 49, 48, 84, 104, 11,
-		29, -1, -1, 55, 0, -1, -1, 67, 98, 21,
-		83, 23, 52, 44, -1, 16, 50, 7, 15, -1,
-		-1, -1, -1, -1, -1, 24, -1, 27, -1, -1,
-		-1, 32, -1, -1, -1, 3, -1, -1, -1, -1,
-		99, -1, -1, -1, -1, 68, 14, -1, -1, -1,
-		-1, -1, 33, -1, -1, -1, 18,
+		78, 70, 86, 69, 19, 42, 56, 75, 17, 39,
+		72, 93, 53, 37, 79, 51, 108, 58, 34, 25,
+		46, 76, 106, 97, 73, 77, 102, 59, 2, 85,
+		20, 57, 67, 26, 92, 80, 0, 90, 8, 87,
+		15, 48, 96, 60, 91, 22, 31, 21, 54, -1,
+		40, 29, 49, 16, 104, 13, 28, 43, -1, -1,
+		-1, 55, -1, 24, 36, 41, -1, 82, 23, 109,
+		9, 52, -1, 83, 98, -1, 84, -1, -1, 11,
+		-1, -1, 32, -1, -1, -1, -1, -1, -1, 68,
+		27, -1, 50, -1, -1, 7, 18, -1, -1, -1,
+		-1, -1, -1, -1, -1, -1, -1, 3, 33, -1,
+		-1, -1, 14, -1, -1, -1, -1, -1, 44, -1,
+		-1, -1, -1, -1, -1, -1, 99,
 	};
 
 	auto * s = (const BYTE*) sKey.first;

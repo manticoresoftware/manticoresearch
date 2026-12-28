@@ -1,7 +1,5 @@
 # Integration with Grafana
 
-> NOTE: Some dashboard panels and metrics require [Manticore Buddy](../Installation/Manticore_Buddy.md). If some panels appear empty, ensure that Buddy is installed.
-
 [Grafana](https://grafana.com/) is an open-source platform for data visualization and monitoring that enables the creation of interactive dashboards and charts. Manticore Search can integrate with Grafana in two primary ways:
 
 1. **Monitoring Manticore Performance**: Using Prometheus to collect metrics from Manticore and visualize them in Grafana dashboards. This approach focuses on system health, performance monitoring, and alerting for the search engine itself.
@@ -67,9 +65,7 @@ The `manticore-alerts.yml` file is designed to focus on key signals related to a
 - **ManticoreSearchdCrashesRecently** (`critical`): `manticore_searchd_crashes_total` increases in the last 10 minutes. A crash has occurred; review logs, core dumps, and OOM events.
 - **ManticoreBinlogFilesHigh** (`warning`): Binlog file count exceeds 1,000 for 10 minutes. This suggests binlogs are not rotating or cleaning properly; check binlog settings and disk usage.
 - **ManticoreSearchdFdCountHigh** (`warning`): `searchd` file descriptor count exceeds 4,096 for 10 minutes. This risks hitting OS limits; verify `ulimit -n`, connections, open files, and potential leaks.
-- **ManticoreBuddyFdCountHigh** (`warning`): Buddy file descriptor count exceeds 4,096 for 10 minutes. Similar to the above, but for the Buddy process.
 - **ManticoreSearchdAnonRssHigh** (`warning`): `searchd` anonymous RSS exceeds 8 GiB for 10 minutes. High non-file-backed memory usage; examine memory growth, query/index patterns, and container limits.
-- **ManticoreBuddyAnonRssHigh** (`warning`): Buddy anonymous RSS exceeds 8 GiB for 10 minutes. Elevated Buddy memory usage; review Buddy logs and workload.
 - **ManticoreNonServedTables** (`warning`): One or more tables listed in `manticore.json` are missing from `SHOW TABLES` for 10 minutes. This typically means tables failed to load or were dropped/moved; check startup logs and table paths.
 - **ManticoreDiskMappedCacheLow** (`warning`): Disk mapped cache ratio falls below 50% for 15 minutes. Increased disk I/O is likely, potentially slowing searches if the working set exceeds RAM.
 - **ManticoreDiskMappedCacheVeryLow** (`critical`): Disk mapped cache ratio falls below 20% for 15 minutes. Severe cache misses; anticipate heavy disk I/O and high latency.

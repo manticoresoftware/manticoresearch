@@ -108,8 +108,9 @@ private:
 	VecTraits_T<const SphAttr_t>	m_dValues;
 	bool							m_bDegenerate = false;
 
-	bool (Filter_ValuesColumnar_c::*m_fnEval)( SphAttr_t tValue ) const = nullptr;
-	bool (Filter_ValuesColumnar_c::*m_fnEvalBlock)( SphAttr_t tMin, SphAttr_t tMax ) const = nullptr;
+	// an empty list of values is never set, and it matches nothing
+	bool (Filter_ValuesColumnar_c::*m_fnEval)( SphAttr_t tValue ) const = &Filter_ValuesColumnar_c::EvalLinear;
+	bool (Filter_ValuesColumnar_c::*m_fnEvalBlock)( SphAttr_t tMin, SphAttr_t tMax ) const = &Filter_ValuesColumnar_c::EvalBlockLinear;
 
 	bool		EvalLinear ( SphAttr_t tValue ) const;
 	bool		EvalBinary ( SphAttr_t tValue ) const;

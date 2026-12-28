@@ -12,7 +12,11 @@
 
 #include "api_reply_stream.h"
 #include "auth/auth.h"
+#include "auth/auth_perms.h"
+#include "auth/auth_proto_api.h"
+#include "client_session.h"
 #include "daemon/failures_log.h"
+#include "daemon/sharding_cluster.h"
 #include "searchd_shard.h"
 #include "searchdreplication.h"
 
@@ -142,6 +146,7 @@ public:
 	const int64_t m_iLoadId;
 	const cDistributedIndexRefPtr_t m_pWrapper; // the shard table object of the first request; the commit fails the load if it was replaced
 	const ShardIndex_c & m_tShard;
+	const CSphString m_sUser; // who started the load: the calls to the targets are made as this user, also a late cancel
 	CSphVector<int> m_dCsvAttrOrder; // CSV of the shard table schema, which every target has, as SHARD_WRITE assumes
 
 	ShardBulkLoad_c ( const CSphString & sTable, cDistributedIndexRefPtr_t pWrapper );
@@ -213,6 +218,7 @@ ShardBulkLoad_c::ShardBulkLoad_c ( const CSphString & sTable, cDistributedIndexR
 	, m_iLoadId ( UidShort() )
 	, m_pWrapper ( std::move ( pWrapper ) )
 	, m_tShard ( *AsShard ( m_pWrapper.Ptr() ) )
+	, m_sUser ( session::GetUser() )
 	, m_dAgents ( m_tShard.m_dRouteTargets.GetLength() )
 {
 	GetIndexerRtBulkCsvAttrOrder ( m_tShard.m_tSchema, m_dCsvAttrOrder );
@@ -284,6 +290,7 @@ AgentConn_t * ShardBulkLoad_c::MakeTargetConn ( int iRoute, ShardBulkRequestBuil
 	pConn->m_pResult = std::make_unique<ShardBulkReply_t>();
 	if ( bHeartbeat )
 		pConn->EnableRemoteReplyHeartbeats();
+	SetAuth ( m_sUser, pConn );
 	return pConn;
 }
 
@@ -567,6 +574,10 @@ SharedBulkResult_e ShardBulkLoad_c::Publish ( bool bAdmitted, CSphString & sErro
 		dNames.Add ( Route ( iRoute ).m_sName );
 	CSphFixedVector<bool> dNameOk ( dNames.GetLength() );
 	CSphFixedVector<CSphString> dNameErrors ( dNames.GetLength() );
+	// a shard which moves to other nodes waits until what is published into it is there
+	CSphFixedVector<std::unique_ptr<ShardWrite_c>> dWrites ( dNames.GetLength() );
+	ARRAY_FOREACH ( i, dWrites )
+		dWrites[i] = std::make_unique<ShardWrite_c> ( dNames[i] );
 	CommitShardBulkTargets ( dNames, m_iLoadId, dNameOk, dNameErrors ); // EOF to every local pool first, so they build together
 	ARRAY_FOREACH ( i, tCall.m_dLocal )
 	{
@@ -699,11 +710,15 @@ struct ShardBulkRequest_c::Impl_t
 			}
 
 			auto pWrapper = GetDistr ( m_sTable );
-			if ( !AsShard ( pWrapper.Ptr() ) )
+			const ShardIndex_c * pShard = AsShard ( pWrapper.Ptr() );
+			if ( !pShard )
 			{
 				sError.SetSprintf ( "bulk_import requires an existing local RT table; table '%s' is absent or distributed", m_sTable.cstr() );
 				return SharedBulkResult_e::PRECONDITION;
 			}
+
+			if ( !CheckShardWritable ( *pShard, m_sTable, sError ) )
+				return SharedBulkResult_e::PRECONDITION;
 
 			pLoad = new ShardBulkLoad_c ( m_sTable, std::move ( pWrapper ) ); // already counts this request as admitted
 			if ( !ReplaceShardBulkLoad ( m_sTable, nullptr, pLoad ) )
@@ -816,7 +831,7 @@ SharedBulkResult_e ShardBulkRequest_c::Stage ( const SqlStmt_t & tStmt, CSphStri
 		tImpl.m_bStarted = true;
 	}
 
-	if ( !tStmt.m_bBulkImportDoc && !ValidateClusterStatement ( tStmt.m_sIndex, tLoad.m_tShard.m_sCluster, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+	if ( !tStmt.m_bBulkImportDoc && !ValidateShardCluster ( tStmt, tLoad.m_tShard ) )
 	{
 		TlsMsg::MoveError ( sError );
 		tLoad.Fail ( sError );
@@ -1023,6 +1038,10 @@ void HandleCommandShardBulk ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuff
 		return;
 	}
 
+	// any user can send this command, so the target needs the same right as for a statement
+	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::WRITE, sTable, tOut ) )
+		return;
+
 	std::optional<ApiReplyStream_c> tStream;
 	if ( bHeartbeat )
 	{
@@ -1036,7 +1055,12 @@ void HandleCommandShardBulk ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuff
 	{
 	case ShardBulkOp_e::START:	bOk = StartShardBulkTarget ( sTable, iLoadId, sShard, -1, 0, sError )==SharedBulkResult_e::STAGED; break;
 	case ShardBulkOp_e::DATA:	{ bool bRequestOnly; bOk = WriteShardBulkTarget ( sTable, iLoadId, tCsv, iRows, bRequestOnly, sError )==SharedBulkResult_e::STAGED; break; }
-	case ShardBulkOp_e::COMMIT:	bOk = CommitShardBulkTarget ( sTable, iLoadId, sError )==SharedBulkResult_e::PUBLISHED; break;
+	case ShardBulkOp_e::COMMIT:
+	{
+		ShardWrite_c tWrite ( sTable );
+		bOk = CommitShardBulkTarget ( sTable, iLoadId, sError )==SharedBulkResult_e::PUBLISHED;
+		break;
+	}
 	default:					bOk = CancelShardBulkTarget ( sTable, iLoadId, sError ); break;
 	}
 

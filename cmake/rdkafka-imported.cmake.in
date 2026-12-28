@@ -1,0 +1,22 @@
+cmake_minimum_required ( VERSION 3.17 )
+
+project ( rdkafka-prebuild NONE )
+
+# only RelWithDebInfo, as the module goes into the packages, and the cache is shared between the builds of all types.
+# Kafka sources have no options for encryption and authentication, so these parts of librdkafka are left out
+include ( ExternalProject )
+ExternalProject_Add ( rdkafka_populate
+		SOURCE_DIR @RDKAFKA_SRC@
+		CMAKE_ARGS -DCMAKE_BUILD_TYPE=RelWithDebInfo
+			-DCMAKE_PROJECT_RdKafka_INCLUDE=@MANTICORE_SOURCE_DIR@/cmake/rdkafka-module.cmake
+			-DLIB_MANTICORE_RDKAFKA=@LIB_MANTICORE_RDKAFKA@
+			-DRDKAFKA_ZSTD_SRC=@RDKAFKA_ZSTD_SRC@
+			-DRDKAFKA_BUILD_EXAMPLES=0 -DRDKAFKA_BUILD_TESTS=0
+			-DWITH_SSL=0 -DWITH_SASL=0 -DWITH_CURL=0 -DWITH_PLUGINS=0
+			-DENABLE_LZ4_EXT=0 -DWITH_SNAPPY=1 @RDKAFKA_ZLIB@
+		BUILD_COMMAND "@CMAKE_COMMAND@" --build . --config RelWithDebInfo --target rdkafka
+		INSTALL_COMMAND "@CMAKE_COMMAND@" --install . --config RelWithDebInfo --component module --prefix "@RDKAFKA_BUILD@"
+		TEST_COMMAND ""
+		)
+
+# file configured from cmake/rdkafka-imported.cmake.in

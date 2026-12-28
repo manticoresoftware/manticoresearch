@@ -16,6 +16,8 @@
 #include "hybridexecutor.h"
 #include "sphinxfilter.h"
 
+#include <cfloat>
+
 template <typename COMP>
 class ScrollSorter_T : public ISphMatchSorter 
 {
@@ -52,8 +54,6 @@ public:
 
 	bool	IsRandom() const override 										{ return m_pSorter->IsRandom(); }
 	void	SetRandom ( bool bRandom ) override								{ m_pSorter->SetRandom(bRandom); }
-
-	int		GetMatchCapacity() const override								{ return m_pSorter->GetMatchCapacity(); }
 
 	RowTagged_t					GetJustPushed() const override				{ return m_pSorter->GetJustPushed(); }
 	VecTraits_T<RowTagged_t>	GetJustPopped() const override				{ return m_pSorter->GetJustPopped(); }
@@ -180,7 +180,7 @@ void ScrollSorter_T<COMP>::SetupRefMatch()
 			break;
 
 		case SPH_ATTR_FLOAT:
-			sphSetRowAttr ( pRowData, pAttr->m_tLocator, sphF2DW(i.m_fValue) );
+			sphSetRowAttr ( pRowData, pAttr->m_tLocator, pAttr->m_eAttrType==SPH_ATTR_DOUBLE ? i.m_tValue : (SphAttr_t)sphF2DW(i.m_fValue) );
 			break;
 
 		default:
@@ -223,13 +223,49 @@ void ScrollSorter_T<COMP>::FreeDataPtrAttrs()
 
 /////////////////////////////////////////////////////////////////////
 
+// the token comes from the client, and its values are written into the columns as their types say
+bool CheckScroll ( bool bSharedQueue, const ISphSchema & tSchema, const ScrollSettings_t & tScroll, CSphString & sError )
+{
+	for ( const auto & i : tScroll.m_dAttrs )
+	{
+		if ( i.m_sSortAttr=="weight()" )
+			continue;
+
+		auto pAttr = GetSortAttr ( tSchema, i );
+		if ( !pAttr )
+			continue;
+
+		bool bStringFits = ( i.m_eType==SPH_ATTR_STRINGPTR )==( pAttr->m_eAttrType==SPH_ATTR_STRINGPTR );
+		// a token keeps a double (e.g. of AVG) either as a number or as a float
+		bool bFloatFits = i.m_eType==SPH_ATTR_FLOAT
+			? pAttr->m_eAttrType==SPH_ATTR_FLOAT || pAttr->m_eAttrType==SPH_ATTR_DOUBLE
+			: pAttr->m_eAttrType!=SPH_ATTR_FLOAT;
+		if ( !bStringFits || !bFloatFits )
+		{
+			sError = "scroll token does not match the sort order";
+			return false;
+		}
+	}
+
+	// queries which share a queue get no scroll sorter, and there is no filter to move past a string
+	if ( bSharedQueue && tScroll.m_dAttrs.GetLength() && tScroll.m_dAttrs[0].m_eType==SPH_ATTR_STRINGPTR )
+	{
+		sError = "scroll by a string attribute does not work together with FACET or aggregations";
+		return false;
+	}
+
+	return true;
+}
+
+
 static bool CanCreateScrollSorter ( bool bMulti, const ISphSchema & tSchema, const ScrollSettings_t & tScroll )
 {
 	if ( !tScroll.m_dAttrs.GetLength() )
 		return false;
 
 	// if we only have one sort attribute (id), we don't need scroll at all (a filter would be enough)
-	if ( tScroll.m_dAttrs.GetLength()==1 )
+	// but there is no range filter for a string, which a UUID id is
+	if ( tScroll.m_dAttrs.GetLength()==1 && tScroll.m_dAttrs[0].m_eType!=SPH_ATTR_STRINGPTR )
 	{
 		assert ( tScroll.m_dAttrs[0].m_sSortAttr=="id" );
 		return false;
@@ -294,24 +330,26 @@ ISphMatchSorter * CreateScrollSorter ( ISphMatchSorter * pSorter, const ISphSche
 
 CSphFilterSettings CreateScrollRangeFilter ( const ScrollAttr_t & tFirst, bool bOnlyId, const CSphString & sAttrName )
 {
+	// the same as a comparison in a statement: open at the other end. A secondary index skips rows
+	// when that end is the largest number instead
 	CSphFilterSettings tFilter;
-	tFilter.m_eType = tFirst.m_eType==SPH_ATTR_FLOAT ? SPH_FILTER_FLOATRANGE : SPH_FILTER_RANGE;
 	tFilter.m_sAttrName = sAttrName;
-	tFilter.m_bHasEqualMin = tFilter.m_bHasEqualMax = !bOnlyId;
+	tFilter.m_bOpenLeft = tFirst.m_bDesc;
+	tFilter.m_bOpenRight = !tFirst.m_bDesc;
+
+	// the next page may start with the same value, but not with the same id
+	( tFirst.m_bDesc ? tFilter.m_bHasEqualMax : tFilter.m_bHasEqualMin ) = !bOnlyId;
 
 	if ( tFirst.m_eType==SPH_ATTR_FLOAT )
 	{
-		if ( tFirst.m_bDesc )
-			tFilter.m_fMaxValue = tFirst.m_fValue;
-		else
-			tFilter.m_fMinValue = tFirst.m_fValue;
+		tFilter.m_eType = SPH_FILTER_FLOATRANGE;
+		tFilter.m_fMinValue = tFirst.m_bDesc ? -FLT_MAX : tFirst.m_fValue;
+		tFilter.m_fMaxValue = tFirst.m_bDesc ? tFirst.m_fValue : FLT_MAX;
 	}
 	else
 	{
-		if ( tFirst.m_bDesc )
-			tFilter.m_iMaxValue = tFirst.m_tValue;
-		else
-			tFilter.m_iMinValue = tFirst.m_tValue;
+		tFilter.m_eType = SPH_FILTER_RANGE;
+		( tFirst.m_bDesc ? tFilter.m_iMaxValue : tFilter.m_iMinValue ) = tFirst.m_tValue;
 	}
 
 	return tFilter;
@@ -351,12 +389,25 @@ bool ParseScroll ( CSphQuery & tQuery, const CSphString & sVal, CSphString & sEr
 		if ( !tItem.FetchStrItem ( sType, "type", sError ) )			return false;
 		if ( sType=="string" )
 		{
-			if ( !tItem.FetchStrItem ( tNew.m_sValue, "value", sError ) )	return false;
+			// an empty string is a value too
+			JsonObj_c tValue = tItem.GetStrItem ( "value", sError, true );
+			if ( !tValue )
+			{
+				if ( sError.IsEmpty() )
+					sError = "\"value\" property missing";
+				return false;
+			}
+			tNew.m_sValue = tValue.StrVal();
 			tNew.m_eType = SPH_ATTR_STRINGPTR;
 		}
 		else if ( sType=="float" )
 		{
-			if ( !tItem.FetchFltItem ( tNew.m_fValue, "value", sError ) )	return false;
+			JsonObj_c tValue = tItem.GetFltItem ( "value", sError );
+			if ( !tValue )
+				return false;
+
+			tNew.m_fValue = tValue.FltVal();
+			tNew.m_tValue = sphD2QW ( tValue.DblVal() );
 			tNew.m_eType = SPH_ATTR_FLOAT;
 		}
 		else
@@ -403,9 +454,16 @@ bool SetupScroll ( CSphQuery & tQuery, CSphString & sError )
 		return false;
 	}
 
-	if ( !tQuery.m_tScrollSettings.m_dAttrs.any_of ( []( auto & tAttr ){ return tAttr.m_sSortAttr=="id"; } ) )
+	if ( !tQuery.m_tScrollSettings.m_dAttrs.any_of ( []( auto & tAttr ){ return tAttr.m_sSortAttr=="id" || tAttr.m_sSortAttr==sphGetUuidDocidName(); } ) )
 	{
 		sError = "document id not present in scroll settings";
+		return false;
+	}
+
+	// a filter by number can't be made on a UUID id, whose column is a string
+	if ( tQuery.m_tScrollSettings.m_dAttrs.any_of ( []( auto & tAttr ){ return tAttr.m_sSortAttr==sphGetUuidDocidName() && tAttr.m_eType!=SPH_ATTR_STRINGPTR; } ) )
+	{
+		sError = "scroll token does not match the sort order";
 		return false;
 	}
 

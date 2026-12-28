@@ -1,0 +1,58 @@
+––– comment –––
+A node which starts while the other members do not run the cluster keeps its state. Both nodes of a cluster stop, the last one
+safe to restart it. The other one starts first and does not get the cluster. The last one starts next: the other node cannot
+tell which table files are current, so nothing is erased, and the cluster is restarted from it without a loss
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../base/replication/create-cluster –––
+––– block: ../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+up() { INSTANCE=$1 timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; wait_for "q $1 'select 1'"; }
+down() { INSTANCE=$1 timeout 60 searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null 2>&1; }
+state() { q $1 "show status like 'cluster_c_node_state'" | cut -f2; }
+position() { grep -h '^seqno\|^safe_to_bootstrap' /var/log/manticore-2/grastate.dat | tr -s ' ' | paste -sd,; }
+ids() { q $1 "select id from t order by id asc" | paste -sd' '; }
+––– output –––
+––– input –––
+q 1 "create table t(title text)"; q 1 "alter cluster c add t"; q 1 "insert into c:t(id) values(1)"; wait_for '[ "$(q 2 "select count(*) from t")" = 1 ]'; echo $?
+––– output –––
+0
+––– comment –––
+node 1 stops and node 2 takes one more write, so node 2 is the one which has everything
+––– input –––
+down 1; q 2 "insert into c:t(id) values(2)"; down 2; P=$(position); echo "$P" | grep -o 'safe_to_bootstrap: 1'; echo "$P" | grep -c 'seqno: -1'
+––– output –––
+safe_to_bootstrap: 1
+0
+––– input –––
+up 1; wait_for '[ "$(state 1)" = closed ]'; echo $?
+––– output –––
+0
+––– input –––
+up 2; wait_for 'grep -q "no replication address" /var/log/manticore-2/searchd.log'; echo $?; state 2; [ "$(position)" = "$P" ] && echo kept || echo "$P / $(position)"
+––– output –––
+0
+closed
+kept
+––– input –––
+q 2 "set cluster c global 'pc.bootstrap' = 1"; echo $?; wait_for '[ "$(state 2)" = synced ]'; echo $?; ids 2
+––– output –––
+0
+0
+1 2
+––– input –––
+down 1; up 1; wait_for '[ "$(state 1)" = synced ]'; echo $?; ids 1
+––– output –––
+0
+1 2

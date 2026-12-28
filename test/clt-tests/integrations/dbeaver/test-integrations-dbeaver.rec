@@ -511,6 +511,11 @@ mysql -h0 -P9306 -e "USE manticore"
 ––– input –––
 mysql -h0 -P9306 -e "SELECT COUNT(*) as table_count, 'tables' as type FROM information_schema.tables"
 ––– output –––
++-------------+--------+
+| table_count | type   |
++-------------+--------+
+|           3 | tables |
++-------------+--------+
 ––– input –––
 mysql -h0 -P9306 -e "SELECT * FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA='manticore'"
 ––– output –––

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<test>
+<name>scroll over UUID ids</name>
+
+<skip_indexer/>
+
+<requires>
+<http/>
+<force-rt/>
+</requires>
+
+<config>
+searchd
+{
+	<searchd_settings/>
+	data_dir = <data_path path="data0"/>
+}
+</config>
+
+<queries>
+<sphinxql>create table u(id uuid, a int)</sphinxql>
+<sphinxql>insert into u values ('AAAAAAAA-0000-7000-8000-000000000001',1),('bbbbbbbb-0000-7000-8000-000000000002',2),('0C000000-0000-7000-8000-000000000003',3),('9f000000-0000-7000-8000-000000000004',4),('C1000000-0000-7000-8000-000000000005',5),('1d000000-0000-7000-8000-000000000006',6)</sphinxql>
+<sphinxql>create table u1(id uuid, a int)</sphinxql>
+<sphinxql>insert into u1 values ('AAAAAAAA-0000-7000-8000-000000000001',1),('0C000000-0000-7000-8000-000000000003',3),('C1000000-0000-7000-8000-000000000005',5)</sphinxql>
+<sphinxql>create table u2(id uuid, a int)</sphinxql>
+<sphinxql>insert into u2 values ('bbbbbbbb-0000-7000-8000-000000000002',2),('9f000000-0000-7000-8000-000000000004',4),('1d000000-0000-7000-8000-000000000006',6)</sphinxql>
+<sphinxql>create table d type='distributed' local='u1' agent='<agent0_address/>:u2'</sphinxql>
+
+<!-- u, asc: three pages of two, then nothing -->
+<sphinxql>select id,a from u order by id asc limit 2</sphinxql>
+<sphinxql>show scroll</sphinxql>
+<sphinxql>select id,a from u order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiMWQwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from u order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYWFhYWFhYWEtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from u order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYzEwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+
+<!-- u, desc: three pages of two, then nothing -->
+<sphinxql>select id,a from u order by id desc limit 2</sphinxql>
+<sphinxql>show scroll</sphinxql>
+<sphinxql>select id,a from u order by id desc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBkZXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJAdXVpZF9pZCIsImRlc2MiOnRydWUsInZhbHVlIjoiYmJiYmJiYmItMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from u order by id desc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBkZXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJAdXVpZF9pZCIsImRlc2MiOnRydWUsInZhbHVlIjoiOWYwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA0IiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from u order by id desc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBkZXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJAdXVpZF9pZCIsImRlc2MiOnRydWUsInZhbHVlIjoiMGMwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAzIiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+
+<!-- d, asc: three pages of two, then nothing -->
+<sphinxql>select id,a from d order by id asc limit 2</sphinxql>
+<sphinxql>show scroll</sphinxql>
+<sphinxql>select id,a from d order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiMWQwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from d order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYWFhYWFhYWEtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from d order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYzEwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+
+<!-- d, desc: three pages of two, then nothing -->
+<sphinxql>select id,a from d order by id desc limit 2</sphinxql>
+<sphinxql>show scroll</sphinxql>
+<sphinxql>select id,a from d order by id desc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBkZXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJAdXVpZF9pZCIsImRlc2MiOnRydWUsInZhbHVlIjoiYmJiYmJiYmItMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from d order by id desc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBkZXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJAdXVpZF9pZCIsImRlc2MiOnRydWUsInZhbHVlIjoiOWYwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA0IiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+<sphinxql>select id,a from d order by id desc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBkZXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJAdXVpZF9pZCIsImRlc2MiOnRydWUsInZhbHVlIjoiMGMwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAzIiwidHlwZSI6InN0cmluZyJ9XX0='</sphinxql>
+
+<!-- the same over JSON: u -->
+<query endpoint="json/search">{"table":"u","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":true}}</query>
+<query endpoint="json/search">{"table":"u","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiMWQwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwidHlwZSI6InN0cmluZyJ9XX0="}}</query>
+<query endpoint="json/search">{"table":"u","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYWFhYWFhYWEtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidHlwZSI6InN0cmluZyJ9XX0="}}</query>
+<query endpoint="json/search">{"table":"u","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYzEwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwidHlwZSI6InN0cmluZyJ9XX0="}}</query>
+
+<!-- the same over JSON: d -->
+<query endpoint="json/search">{"table":"d","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":true}}</query>
+<query endpoint="json/search">{"table":"d","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiMWQwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwidHlwZSI6InN0cmluZyJ9XX0="}}</query>
+<query endpoint="json/search">{"table":"d","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYWFhYWFhYWEtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidHlwZSI6InN0cmluZyJ9XX0="}}</query>
+<query endpoint="json/search">{"table":"d","sort":[{"id":{"order":"asc"}}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYzEwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA1IiwidHlwZSI6InN0cmluZyJ9XX0="}}</query>
+
+<!-- with aggregations (and FACET) queries share a queue: a number still moves on by a filter -->
+<sphinxql>create table n(s string attribute indexed, a int)</sphinxql>
+<sphinxql>insert into n(id,s,a) values(1,'a',1),(2,'b',2),(3,'c',3),(4,'d',4),(5,'e',5)</sphinxql>
+<query endpoint="json/search">{"table":"n","sort":[{"id":"asc"}],"limit":2,"options":{"scroll":true},"aggs":{"g":{"terms":{"field":"a"}}}}</query>
+<query endpoint="json/search">{"table":"n","sort":[{"id":"asc"}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6ImlkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoyLCJ0eXBlIjoiaW50In1dfQ=="},"aggs":{"g":{"terms":{"field":"a"}}}}</query>
+<query endpoint="json/search">{"table":"n","sort":[{"a":"asc"},{"id":"asc"}],"limit":2,"options":{"scroll":true},"aggs":{"g":{"terms":{"field":"a"}}}}</query>
+<query endpoint="json/search">{"table":"n","sort":[{"a":"asc"},{"id":"asc"}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJhIGFzYywgaWQgYXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJhIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoyLCJ0eXBlIjoiaW50In0seyJhdHRyIjoiaWQiLCJkZXNjIjpmYWxzZSwidmFsdWUiOjIsInR5cGUiOiJpbnQifV19"},"aggs":{"g":{"terms":{"field":"a"}}}}</query>
+
+<!-- a string can not be moved past there: no token, and a token is refused -->
+<sphinxql>select id,a from u order by id asc limit 2 facet a;</sphinxql>
+<query endpoint="json/search">{"table":"n","sort":[{"s":"asc"},{"id":"asc"}],"limit":2,"options":{"scroll":true},"aggs":{"g":{"terms":{"field":"a"}}}}</query>
+<query endpoint="json/search">{"table":"u","sort":[{"id":"asc"}],"limit":2,"options":{"scroll":true},"aggs":{"g":{"terms":{"field":"a"}}}}</query>
+<query endpoint="json/search">{"table":"u","sort":[{"id":"asc"}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiMWQwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwidHlwZSI6InN0cmluZyJ9XX0="},"aggs":{"g":{"terms":{"field":"a"}}}}</query>
+<sphinxql>select id,a from u order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiMWQwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwidHlwZSI6InN0cmluZyJ9XX0=' facet a;</sphinxql>
+<sphinxql>select id,a from n order by s asc, id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJzIGFzYywgaWQgYXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJzIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiYiIsInR5cGUiOiJzdHJpbmcifSx7ImF0dHIiOiJpZCIsImRlc2MiOmZhbHNlLCJ2YWx1ZSI6MiwidHlwZSI6ImludCJ9XX0=' facet a;</sphinxql>
+
+<!-- tokens which do not fit the columns -->
+<sphinxql>select id,a from u order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjo1LCJ0eXBlIjoiaW50In1dfQ=='</sphinxql>
+<sphinxql>select id,a from n order by id asc limit 2 option scroll='eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6ImlkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoieCIsInR5cGUiOiJzdHJpbmcifV19'</sphinxql>
+<query endpoint="json/search">{"table":"u","sort":[{"id":"asc"}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6IkB1dWlkX2lkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjo1LCJ0eXBlIjoiaW50In1dfQ=="}}</query>
+<query endpoint="json/search">{"table":"n","sort":[{"id":"asc"}],"limit":2,"options":{"scroll":"eyJvcmRlcl9ieV9zdHIiOiJpZCBhc2MiLCJvcmRlcl9ieSI6W3siYXR0ciI6ImlkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoieCIsInR5cGUiOiJzdHJpbmcifV19"}}</query>
+<sphinxql>select 1</sphinxql>
+
+<!-- SHOW SCROLL in one request with the SELECT -->
+<sphinxql>select id from n order by id asc limit 2; show scroll;</sphinxql>
+<sphinxql>select 1</sphinxql>
+</queries>
+
+</test>

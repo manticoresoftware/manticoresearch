@@ -1,0 +1,47 @@
+––– comment –––
+SHOW META after a failed statement of any kind returns its error, and a second SHOW META still does
+––– block: ../base/start-searchd –––
+––– input –––
+M() { printf "%s; SHOW META LIKE 'error'; SHOW META LIKE 'error';\n" "$1" | mysql -h0 -P9306 -f -N 2>&1; }; mysql -h0 -P9306 -e "CREATE TABLE t(f text); INSERT INTO t VALUES (1,'a')"; echo $?
+––– output –––
+0
+––– input –––
+M "DROP TABLE nosuch"
+––– output –––
+ERROR 1064 (42000) at line 1: DROP TABLE failed: unknown table 'nosuch'
++-------+-------------------------------------------+
+| error | DROP TABLE failed: unknown table 'nosuch' |
++-------+-------------------------------------------+
++-------+-------------------------------------------+
+| error | DROP TABLE failed: unknown table 'nosuch' |
++-------+-------------------------------------------+
+––– input –––
+M "SET nosuch_option = 1"
+––– output –––
+ERROR 1064 (42000) at line 1: Unknown session variable 'nosuch_option' in SET statement
++-------+-----------------------------------------------------------+
+| error | Unknown session variable 'nosuch_option' in SET statement |
++-------+-----------------------------------------------------------+
++-------+-----------------------------------------------------------+
+| error | Unknown session variable 'nosuch_option' in SET statement |
++-------+-----------------------------------------------------------+
+––– input –––
+M "INSERT INTO t VALUES (1,'b')"
+––– output –––
+ERROR 1064 (42000) at line 1: duplicate id '1'
++-------+------------------+
+| error | duplicate id '1' |
++-------+------------------+
++-------+------------------+
+| error | duplicate id '1' |
++-------+------------------+
+––– input –––
+M "SELEKT 1"
+––– output –––
+ERROR 1064 (42000) at line 1: P02: syntax error, unexpected identifier near 'SELEKT 1'
++-------+----------------------------------------------------------+
+| error | P02: syntax error, unexpected identifier near 'SELEKT 1' |
++-------+----------------------------------------------------------+
++-------+----------------------------------------------------------+
+| error | P02: syntax error, unexpected identifier near 'SELEKT 1' |
++-------+----------------------------------------------------------+

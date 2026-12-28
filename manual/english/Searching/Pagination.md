@@ -91,7 +91,7 @@ When using scroll pagination, there's no need to use `offset` and `limit` togeth
 <!-- example scroll_sql_init -->
 **Initial Query with Sorting Criteria**
 
-Start by executing an initial query with your desired sorting criteria. The only requirement is that `id` must be included in the ORDER BY clause to ensure consistent pagination. The query will return both your results and a scroll token for subsequent pages.
+Start by executing an initial query with your desired sorting criteria. The only requirement is that `id` must be included in the ORDER BY clause to ensure consistent pagination. A JSON key such as `j.price` gives no scroll token; select `INTEGER(j.price) AS p` and order by `p` instead. The query will return both your results and a scroll token for subsequent pages.
 
 ```sql
 SELECT ... ORDER BY [... ,] id {ASC|DESC};

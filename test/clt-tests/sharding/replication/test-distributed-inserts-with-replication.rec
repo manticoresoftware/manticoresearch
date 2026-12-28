@@ -13,9 +13,9 @@ mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}
 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
 ––– output –––
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export INSTANCE=2
 ––– output –––
@@ -26,9 +26,9 @@ mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}
 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
 ––– output –––
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export CLUSTER_NAME=replication
 ––– output –––
@@ -75,42 +75,24 @@ Counter: cluster_replication_node_state
 mysql -h0 -P1306 -e "SHOW TABLES FROM SYSTEM\G"
 ––– output –––
 *************************** 1. row ***************************
-Table: system.sharding_queue
- Type: rt
-*************************** 2. row ***************************
-Table: system.sharding_state
- Type: rt
-*************************** 3. row ***************************
-Table: system.sharding_table
- Type: rt
-*************************** 4. row ***************************
 Table: system.test2_s0
  Type: rt
-*************************** 5. row ***************************
+*************************** 2. row ***************************
 Table: system.test2_s1
  Type: rt
-*************************** 6. row ***************************
+*************************** 3. row ***************************
 Table: system.test2_s2
  Type: rt
 ––– input –––
 mysql -h0 -P2306 -e "SHOW TABLES FROM SYSTEM\G"
 ––– output –––
 *************************** 1. row ***************************
-Table: system.sharding_queue
- Type: rt
-*************************** 2. row ***************************
-Table: system.sharding_state
- Type: rt
-*************************** 3. row ***************************
-Table: system.sharding_table
- Type: rt
-*************************** 4. row ***************************
 Table: system.test2_s0
  Type: rt
-*************************** 5. row ***************************
+*************************** 2. row ***************************
 Table: system.test2_s1
  Type: rt
-*************************** 6. row ***************************
+*************************** 3. row ***************************
 Table: system.test2_s2
  Type: rt
 ––– input –––

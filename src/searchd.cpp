@@ -9373,6 +9373,10 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 			}
 		} else
 			UpdateLastMeta ( tLastMeta, tHandler.m_dAggrResults, tHandler.m_dQueries );
+
+		// for a following SHOW SCROLL
+		if ( tHandler.m_dQueries.GetLength()==1 )
+			FormatScrollSettings ( tHandler.m_dAggrResults.First(), tHandler.m_dQueries.First(), tLastMeta.m_sScroll );
 	}
 
 	if ( !bSearchOK )
@@ -9510,6 +9514,9 @@ void HandleMysqlMultiStmt ( CSphVector<SqlStmt_t> & dStmt, CSphQueryResultMeta &
 			break;
 		case STMT_SHOW_PLAN:
 			HandleMysqlShowPlan ( dRows, tProfile, bMoreResultsFollow, ::IsDot ( dStmt[i] ) );
+			break;
+		case STMT_SHOW_SCROLL:
+			HandleMysqlShowScroll ( dRows, dStmt[i], tLastMeta, bMoreResultsFollow );
 			break;
 		default:
 			break;

@@ -1,0 +1,11 @@
+––– comment –––
+A COW snapshot is an in-memory visibility mechanism, not a new persistence
+format. Acknowledged writes to mixed RAM/disk chunks and subsequent deletes
+must survive binlog replay, including after compaction and DROP.
+––– input –––
+python3 ./test/clt-tests/scripts/issue-397-cow-recovery.py
+––– output –––
+verified 2048 rows after restart
+verified 1048 rows after restart
+verified 1000 rows after restart
+DROP recovery OK

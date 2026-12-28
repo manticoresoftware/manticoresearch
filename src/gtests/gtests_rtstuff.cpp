@@ -15,6 +15,8 @@
 #include "sphinxint.h"
 #include "attribute.h"
 #include "sphinxrt.h"
+#include "docstore.h"
+#include "killlist.h"
 #include "sphinxsort.h"
 #include "searchdaemon.h"
 #include "binlog.h"
@@ -858,4 +860,241 @@ TEST ( FastCount, Aggregate64 )
 	CSphMatch tMatch;
 	ASSERT_EQ ( pSorter->Flatten ( &tMatch ), 1 );
 	EXPECT_EQ ( tMatch.GetAttr ( pSorter->GetSchema()->GetAttr("@count")->m_tLocator ), 2*iLarge );
+}
+
+// Hold a real RT snapshot across a committed replacement and flush. No timing
+// assumptions: the same coroutine still owns the reader when the writer returns.
+TEST_F ( RT, CowPinnedDocstore )
+{
+	if ( !RtCowVisibilityEnabled() )
+		GTEST_SKIP() << "run with MANTICORE_RT_COW_VISIBILITY=1";
+
+	static constexpr const char * COW_PATH = "test_cow_pinned_docstore";
+	DeleteAttachTestFiles(COW_PATH);
+	Threads::CallCoroutine ( [&] {
+		CSphSchema tSchema;
+		CSphColumnInfo tField ( "body" );
+		tField.m_uFieldFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED;
+		tSchema.AddField(tField);
+		CSphColumnInfo tId ( "id", SPH_ATTR_BIGINT );
+		tSchema.AddAttr ( tId, false );
+
+		auto pDict = sphCreateDictionaryCRC ( tDictSettings, nullptr, pTok, "cow", false, 32, nullptr, sError );
+		ASSERT_TRUE(pDict);
+		auto pIndex = sphCreateIndexRT ( "cow_pinned_docstore", COW_PATH, tSchema, 32*1024*1024 );
+		pIndex->SetTokenizer ( pTok->Clone(SPH_CLONE_INDEX) );
+		pIndex->SetDictionary ( pDict->Clone() );
+		pIndex->PostSetup();
+		StrVec_t dWarnings;
+		ASSERT_TRUE(pIndex->Prealloc(false,nullptr,dWarnings));
+
+		auto fnReplace = [&] ( const char * szText, bool bReplace ) {
+			InsertDocData_c tDoc(pIndex->GetMatchSchema());
+			tDoc.SetID(101);
+			tDoc.m_dFields[0] = { szText, (int64_t)strlen(szText) };
+			RtAccum_t tAcc;
+			CSphString sFilter;
+			sError = "";
+			return pIndex->AddDocument(tDoc,bReplace,sFilter,sError,sWarning,&tAcc)
+				&& pIndex->Commit(nullptr,&tAcc,&sError);
+		};
+
+		ASSERT_TRUE(fnReplace("old text",false)) << sError.cstr();
+		auto pOld = pIndex->CreateReadSnapshot();
+		ASSERT_TRUE(pOld);
+
+		auto fnCheck = [&] ( const DocstoreReader_i & tReader, const char * szExpected ) {
+			DocstoreSession_c tSession;
+			tReader.CreateReader(tSession.GetUID());
+			DocstoreDoc_t tDoc;
+			ASSERT_TRUE(tReader.GetDoc(tDoc,101,nullptr,tSession.GetUID(),false));
+			ASSERT_EQ(tDoc.m_dFields.GetLength(),1);
+			const auto & dField = tDoc.m_dFields[0];
+			ASSERT_GE(dField.GetLength(),(int)strlen(szExpected));
+			EXPECT_EQ(memcmp(dField.Begin(),szExpected,strlen(szExpected)),0);
+		};
+
+		// The replacement completes while the old RAM snapshot is pinned.
+		ASSERT_TRUE(fnReplace("new text",true)) << sError.cstr();
+		fnCheck(*pOld,"old text");
+		fnCheck(*pIndex,"new text");
+
+		ASSERT_TRUE(pIndex->ForceDiskChunk());
+		auto pDisk = pIndex->CreateReadSnapshot();
+		ASSERT_TRUE(pDisk);
+		ASSERT_TRUE(fnReplace("third text",true)) << sError.cstr();
+		fnCheck(*pOld,"old text");
+		fnCheck(*pDisk,"new text");
+		fnCheck(*pIndex,"third text");
+		auto pRam = pIndex->CreateReadSnapshot();
+		ASSERT_TRUE(pRam);
+
+		// ALTER rebuilds docstores in place, unlike REPLACE or compaction.
+		// Existing readers must still interpret the original field layout.
+		ASSERT_TRUE(pIndex->AddRemoveField(true,"extra",tField.m_uFieldFlags,sError)) << sError.cstr();
+		ASSERT_TRUE(pIndex->AddRemoveField(false,"body",tField.m_uFieldFlags,sError)) << sError.cstr();
+		fnCheck(*pOld,"old text");
+		fnCheck(*pDisk,"new text");
+		fnCheck(*pRam,"third text");
+
+		CSphIndexStatus tStatus;
+		pIndex->GetStatus(&tStatus);
+		EXPECT_GT(tStatus.m_iVisibilityBytes,0);
+		EXPECT_GT(tStatus.m_iVisibilityRetiredDocstoreBytes,0);
+		pRam.reset();
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityRetiredDocstoreBytes,0);
+	});
+	DeleteAttachTestFiles(COW_PATH);
+}
+
+TEST_F ( RT, CowRetentionLimit )
+{
+	if ( !RtCowVisibilityEnabled() )
+		GTEST_SKIP() << "run with MANTICORE_RT_COW_VISIBILITY=1";
+
+	static constexpr const char * COW_PATH = "test_cow_retention_limit";
+	DeleteAttachTestFiles(COW_PATH);
+	Threads::CallCoroutine ( [&] {
+		CSphSchema tSchema;
+		CSphColumnInfo tField ( "body" );
+		tField.m_uFieldFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED;
+		tSchema.AddField(tField);
+		CSphColumnInfo tId ( "id", SPH_ATTR_BIGINT );
+		tSchema.AddAttr ( tId, false );
+
+		auto pDict = sphCreateDictionaryCRC ( tDictSettings, nullptr, pTok, "cow", false, 32, nullptr, sError );
+		ASSERT_TRUE(pDict);
+		auto pIndex = sphCreateIndexRT ( "cow_retention_limit", COW_PATH, tSchema, 128*1024 );
+		pIndex->SetTokenizer ( pTok->Clone(SPH_CLONE_INDEX) );
+		pIndex->SetDictionary ( pDict->Clone() );
+		pIndex->PostSetup();
+		StrVec_t dWarnings;
+		ASSERT_TRUE(pIndex->Prealloc(false,nullptr,dWarnings));
+
+		auto fnReplace = [&] ( const char * szText, bool bReplace ) {
+			InsertDocData_c tDoc(pIndex->GetMatchSchema());
+			tDoc.SetID(101);
+			tDoc.m_dFields[0] = { szText, (int64_t)strlen(szText) };
+			RtAccum_t tAcc;
+			CSphString sFilter;
+			sError = "";
+			return pIndex->AddDocument(tDoc,bReplace,sFilter,sError,sWarning,&tAcc)
+				&& pIndex->Commit(nullptr,&tAcc,&sError);
+		};
+
+
+		ASSERT_TRUE(fnReplace("first",false)) << sError.cstr();
+		ASSERT_TRUE(pIndex->ForceDiskChunk());
+		std::vector<std::shared_ptr<const DocstoreReader_i>> dPinned;
+		CSphString sReadError;
+		for ( int i=0; i<256; ++i )
+		{
+			auto pReader = pIndex->CreateReadSnapshot(&sReadError);
+			if ( !pReader )
+				break;
+			dPinned.push_back(std::move(pReader));
+			ASSERT_TRUE(fnReplace("next text",true)) << sError.cstr();
+		}
+		ASSERT_FALSE(dPinned.empty());
+		ASSERT_FALSE(sReadError.IsEmpty()) << "expected admission to reject a new reader";
+		CSphIndexStatus tStatus;
+		pIndex->GetStatus(&tStatus);
+		EXPECT_GT(tStatus.m_iVisibilityRetainedBytes,tStatus.m_iVisibilityRetentionLimit);
+		EXPECT_GT(tStatus.m_iVisibilityRejectedSnapshots,0);
+		// Writers still commit, even with the old snapshots alive.
+		ASSERT_TRUE(fnReplace("last text",true)) << sError.cstr();
+		EXPECT_EQ(dPinned.front()->GetSnapshotCount(),1);
+		// A bounded wait must return a retention error when no snapshot
+		// can be reclaimed, and leave no waiter behind.
+		sReadError = "";
+		EXPECT_FALSE(pIndex->CreateReadSnapshot(&sReadError,10));
+		EXPECT_FALSE(sReadError.IsEmpty());
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmissionTimeouts,1);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmissionWaiters,0);
+
+		// The second admission can acquire the latest publication once
+		// the old readers finish, without re-executing any SQL query.
+		Threads::Coro::Waitable_T<int> tReleased {0};
+		Threads::Coro::Go ( [&] {
+			Threads::Coro::SleepMsec(25);
+			dPinned.clear();
+			tReleased.SetValueAndNotifyAll(1);
+		}, Threads::Coro::CurrentScheduler() );
+		sReadError = "";
+		auto pReader = pIndex->CreateReadSnapshot(&sReadError,1000);
+		tReleased.Wait([] ( int iValue ) { return iValue==1; });
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmissionWaiters,0);
+		EXPECT_EQ(tStatus.m_iVisibilityAdmittedAfterWait,1);
+		ASSERT_TRUE(pReader) << sReadError.cstr();
+		EXPECT_EQ(pReader->GetSnapshotCount(),1);
+		DocstoreSession_c tSession;
+		pReader->CreateReader(tSession.GetUID());
+		DocstoreDoc_t tDoc;
+		ASSERT_TRUE(pReader->GetDoc(tDoc,101,nullptr,tSession.GetUID(),false));
+		ASSERT_EQ(tDoc.m_dFields.GetLength(),1);
+		ASSERT_GE(tDoc.m_dFields[0].GetLength(),9);
+		EXPECT_EQ(memcmp(tDoc.m_dFields[0].Begin(),"last text",9),0);
+	});
+	DeleteAttachTestFiles(COW_PATH);
+}
+
+TEST_F ( RT, CowReservationAdmission )
+{
+	if ( !RtCowVisibilityEnabled() )
+		GTEST_SKIP() << "run with MANTICORE_RT_COW_VISIBILITY=1";
+
+	static constexpr const char * COW_PATH = "test_cow_reservation_admission";
+	DeleteAttachTestFiles(COW_PATH);
+	Threads::CallCoroutine ( [&] {
+		CSphSchema tSchema;
+		CSphColumnInfo tField ( "body" );
+		tField.m_uFieldFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED;
+		tSchema.AddField(tField);
+		CSphColumnInfo tId ( "id", SPH_ATTR_BIGINT );
+		tSchema.AddAttr(tId,false);
+
+		auto pDict = sphCreateDictionaryCRC(tDictSettings,nullptr,pTok,"cow",false,32,nullptr,sError);
+		ASSERT_TRUE(pDict);
+		auto pIndex = sphCreateIndexRT("cow_reservation_admission",COW_PATH,tSchema,128*1024);
+		pIndex->SetTokenizer(pTok->Clone(SPH_CLONE_INDEX));
+		pIndex->SetDictionary(pDict->Clone());
+		pIndex->PostSetup();
+		StrVec_t dWarnings;
+		ASSERT_TRUE(pIndex->Prealloc(false,nullptr,dWarnings));
+
+		CSphIndexStatus tStatus;
+		pIndex->GetStatus(&tStatus);
+		// Separate opt-in integration test. A small fixed budget makes it
+		// possible to exercise refusal without large data fixtures.
+		if ( tStatus.m_iVisibilityReservationLimit!=32768 )
+			GTEST_SKIP() << "run with MANTICORE_RT_COW_TABLE_BUDGET_BYTES=32768";
+		std::vector<std::shared_ptr<const DocstoreReader_i>> dPinned;
+		CSphString sReadError;
+		for ( int i=0; i<4096; ++i )
+		{
+			auto pReader = pIndex->CreateReadSnapshot(&sReadError);
+			if ( !pReader )
+				break;
+			dPinned.push_back(std::move(pReader));
+		}
+		ASSERT_FALSE(dPinned.empty());
+		EXPECT_FALSE(sReadError.IsEmpty());
+		pIndex->GetStatus(&tStatus);
+		EXPECT_GT(tStatus.m_iVisibilityReservedBytes,0);
+		EXPECT_LE(tStatus.m_iVisibilityReservedBytes,tStatus.m_iVisibilityReservationLimit);
+		EXPECT_EQ(tStatus.m_iVisibilityRetainedBytes,0); // same publication, no retired bytes
+		EXPECT_EQ(tStatus.m_iVisibilityReservationRejects,1);
+		dPinned.pop_back();
+		auto pReader = pIndex->CreateReadSnapshot(&sReadError);
+		ASSERT_TRUE(pReader) << sReadError.cstr();
+		EXPECT_EQ(pReader->GetSnapshotCount(),0);
+		dPinned.clear();
+		pReader.reset();
+		pIndex->GetStatus(&tStatus);
+		EXPECT_EQ(tStatus.m_iVisibilityReservedBytes,0);
+	});
+	DeleteAttachTestFiles(COW_PATH);
 }

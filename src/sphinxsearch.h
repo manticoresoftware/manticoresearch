@@ -163,6 +163,7 @@ public:
 
 /// generic ranker interface
 class DeadRowMap_Disk_c;
+class DeadRowMapVersion_c;
 
 class ISphRanker : public ISphExtra
 {
@@ -171,7 +172,7 @@ public:
 	virtual int					GetMatches () = 0;
 
 	/// count matching docs without building matches; -1 means the ranker can not do it
-	virtual int64_t				CountDocs ( const DeadRowMap_Disk_c * ) { return -1; }
+	virtual int64_t				CountDocs ( const DeadRowMap_Disk_c *, const DeadRowMapVersion_c * = nullptr ) { return -1; }
 	virtual void				Reset ( const ISphQwordSetup & tSetup ) = 0;
 	virtual bool				UsedCountWindows() const { return false; }
 	virtual const char *		GetCountWindowName() const { return nullptr; }

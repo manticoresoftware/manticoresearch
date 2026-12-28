@@ -126,6 +126,7 @@ public:
 	IntVec_t						m_dCalcFilterPtrAttrs;	///< items to free after computing filter stage
 	IntVec_t						m_dCalcSortPtrAttrs;	///< items to free after computing sort stage
 
+	const DeadRowMapVersion_c * m_pDeadRowVersion = nullptr; // disk chunk query visibility
 	const void *					m_pIndexData = nullptr;	///< backend specific data
 	QueryProfile_c *				m_pProfile = nullptr;
 	const SmallStringHash_T<int64_t> * m_pLocalDocs = nullptr;

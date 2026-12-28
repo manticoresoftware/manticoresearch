@@ -42,12 +42,12 @@ public:
 
 	void						Setup ( int64_t iMaxBytes, int iThreshMsec, int iTtlSec );
 	void						Add ( const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, QcacheEntry_c * pResult, const ISphSchema & tSorterSchema );
-	QcacheEntry_c *				Find ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, const ISphSchema & tSorterSchema );
+	QcacheEntry_c *				Find ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, const ISphSchema & tSorterSchema, uint64_t uVisibilityVersion );
 	void						ClearByIndexId ( int64_t iIndexId ) EXCLUDES ( m_tLock );
 	void						ClearAll() EXCLUDES ( m_tLock );
 
 private:
-	static uint64_t				GetKey ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings );
+	static uint64_t				GetKey ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, uint64_t uVisibilityVersion );
 	bool						IsValidEntry ( int i ) { return m_hData[i]!=QCACHE_NO_ENTRY && m_hData[i]!=QCACHE_DEAD_ENTRY; }
 	void						EnforceLimits ( bool bSizeOnly ) EXCLUDES ( m_tLock );
 	void						MruToHead ( int iRes );
@@ -375,7 +375,7 @@ void Qcache_c::Add ( const CSphQuery & q, const QueryExecutionSettings_t & tQuer
 		return;	// this query can't be cached because of the nature of expressions in filters
 
 	pResult->AddRef();
-	pResult->m_Key = GetKey ( pResult->m_iIndexId, q, tQuerySettings );
+	pResult->m_Key = GetKey ( pResult->m_iIndexId, q, tQuerySettings, pResult->m_uVisibilityVersion );
 
 	ScopedMutex_t dLock (m_tLock);
 
@@ -430,7 +430,7 @@ void Qcache_c::Add ( const CSphQuery & q, const QueryExecutionSettings_t & tQuer
 	EnforceLimits ( true );
 }
 
-QcacheEntry_c * Qcache_c::Find ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, const ISphSchema & tSorterSchema )
+QcacheEntry_c * Qcache_c::Find ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, const ISphSchema & tSorterSchema, uint64_t uVisibilityVersion )
 {
 	if ( m_iMaxBytes<=0 )
 		return nullptr;
@@ -438,7 +438,7 @@ QcacheEntry_c * Qcache_c::Find ( int64_t iIndexId, const CSphQuery & q, const Qu
 	if ( !CanCacheQuery(q) )
 		return nullptr;
 
-	uint64_t uKey = GetKey ( iIndexId, q, tQuerySettings );
+	uint64_t uKey = GetKey ( iIndexId, q, tQuerySettings, uVisibilityVersion );
 
 	bool bFilterHashesCalculated = false;
 	CSphVector<uint64_t> dFilters;
@@ -464,7 +464,7 @@ QcacheEntry_c * Qcache_c::Find ( int64_t iIndexId, const CSphQuery & q, const Qu
 		}
 
 		// check that key matches
-		if ( e->m_Key!=uKey )
+		if ( e->m_Key!=uKey || e->m_iIndexId!=iIndexId || e->m_uVisibilityVersion!=uVisibilityVersion )
 			continue;
 
 		// check that filters are compatible (ie. that entry filters are a subset of query filters)
@@ -501,14 +501,17 @@ QcacheEntry_c * Qcache_c::Find ( int64_t iIndexId, const CSphQuery & q, const Qu
 	return p;
 }
 
-uint64_t Qcache_c::GetKey ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings )
+uint64_t Qcache_c::GetKey ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, uint64_t uVisibilityVersion )
 {
 	// query cache key combines a bunch of data affecting things:
 	// - index id
+	// - RT dead-row visibility version (if any)
 	// - MATCH() part
 	// - implicit boolean operator mode
 	// - ranker
 	uint64_t k = sphFNV64 ( &iIndexId, sizeof(iIndexId) );
+	if ( uVisibilityVersion )
+		k = sphFNV64 ( &uVisibilityVersion, sizeof(uVisibilityVersion), k );
 	k = sphFNV64cont ( q.m_sQuery.cstr(), k );
 	BYTE uDefaultBoolOr = tQuerySettings.m_bDefaultBoolOr;
 	k = sphFNV64 ( &uDefaultBoolOr, sizeof(uDefaultBoolOr), k );
@@ -704,9 +707,9 @@ void QcacheAdd ( const CSphQuery & q, const QueryExecutionSettings_t & tQuerySet
 	return g_Qcache.Add ( q, tQuerySettings, pResult, tSorterSchema );
 }
 
-QcacheEntry_c * QcacheFind ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, const ISphSchema & tSorterSchema )
+QcacheEntry_c * QcacheFind ( int64_t iIndexId, const CSphQuery & q, const QueryExecutionSettings_t & tQuerySettings, const ISphSchema & tSorterSchema, uint64_t uVisibilityVersion )
 {
-	return g_Qcache.Find ( iIndexId, q, tQuerySettings, tSorterSchema );
+	return g_Qcache.Find ( iIndexId, q, tQuerySettings, tSorterSchema, uVisibilityVersion );
 }
 
 std::unique_ptr<ISphRanker> QcacheRanker ( QcacheEntry_c * pEntry, const ISphQwordSetup & tSetup )

@@ -1,0 +1,107 @@
+name: RT OPTIMIZE matched control (diagnostic)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/cow-optimize-control.yml'
+      - 'test/issue397-optimize-matched.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  matched:
+    if: github.head_ref == 'wip/397-optimize-convergence'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [0, 1, 2]
+    name: OPTIMIZE matched block ${{ matrix.block }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: c64fef48931173e0a314af4a97298a9844a6a992
+          path: cow-workload
+          persist-credentials: false
+      - name: Verify the two successful source CI runs and pinned SHAs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          api="repos/${GITHUB_REPOSITORY}/actions/runs"
+          test "$(gh api "$api/51106194919" --jq .head_sha)" = d6b1f607f467b42cd24f49bc6f6827e89fd83b73
+          test "$(gh api "$api/51106194919" --jq .conclusion)" = success
+          test "$(gh api "$api/51260666020" --jq .head_sha)" = c64fef48931173e0a314af4a97298a9844a6a992
+          test "$(gh api "$api/51260666020" --jq .conclusion)" = success
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: 51106194919
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: main-artifact
+      - uses: actions/download-artifact@v4
+        with:
+          name: release_test_build
+          run-id: 51260666020
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: cow-artifact
+      - name: Verify exact executables and perform matched trials
+        run: |
+          set -euo pipefail
+          tar -xf main-artifact/artifact.tar -C main-artifact build/src/searchd
+          tar -xf cow-artifact/artifact.tar -C cow-artifact build/src/searchd
+          main=main-artifact/build/src/searchd
+          cow=cow-artifact/build/src/searchd
+          "$main" --version
+          "$cow" --version
+          echo "951954b3a1349984edc73c3cc44c4c4f771449634c183f08e459c6d0362e021e  $main" | sha256sum -c -
+          echo "5a911d31800d604f3c16e3b4a4f9bfc2ae6c4fde830176453ccee5f080a3c98b  $cow" | sha256sum -c -
+          python3 test/issue397-optimize-matched.py --main "$main" --pr "$cow" \
+            --workload cow-workload/test/issue397-cow-repeat-load.py --out results \
+            --duration 210 --block '${{ matrix.block }}' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: optimize-control-${{ matrix.block }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            results/summary.json
+            results/*.log
+            results/*/events.jsonl
+            results/*/searchd.log
+            results/*/searchd.conf
+            results/*/restart-stdout.log
+  comparison:
+    if: always() && github.head_ref == 'wip/397-optimize-convergence'
+    needs: matched
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: optimize-control-*
+          path: blocks
+      - name: Report diagnostic results, not an acceptance verdict
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob,json,statistics
+          blocks=[json.load(open(p)) for p in sorted(glob.glob('blocks/*/summary.json'))]
+          assert len(blocks)==3, 'missing diagnostic block'
+          cases=['main-2','main-8','pr-legacy-2','cow-2','cow-8']
+          print('| Block | Case | Cutoff misses under load | All >180s | Max s | SELECT refused % | Writes/s | Stored p95 ms | Peak RSS KiB | Read mismatches | Restart docs |')
+          print('|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|')
+          for b in blocks:
+              for name in cases:
+                  r=b['cases'][name]
+                  assert 'error' not in r,r
+                  print(f"| {b['block']} | {name} | {r['cutoff_misses_under_load']}/{r['optimize_under_load']} | {r['over_180s']} | {r['max_optimize_s']:.3f} | {r['select_rejection_pct']:.3f} | {r['rows_per_s']:.1f} | {r['stored_p95_ms']:.2f} | {r['rss_peak_kib']} | {r['mismatches']} | {r['restart_documents']} |")
+          for base,tuned in [('main-2','main-8'),('cow-2','cow-8')]:
+              print(f'\n{tuned} / {base}: within-runner median ratios')
+              for k in ['rows_per_s','select_ok_per_s','stored_p95_ms','slow_stored_p95_ms','rss_peak_kib']:
+                  print(k,round(statistics.median(b['cases'][tuned][k]/b['cases'][base][k] for b in blocks),4))
+          print('\nA green job means the diagnostic ran with integrity/restart checks; cutoff failures and SLO violations above remain failures of the respective performance criteria.')
+          PY

@@ -1318,6 +1318,7 @@ class CSphSource;
 struct CSphSourceStats;
 class DebugCheckError_i;
 struct AttrAddRemoveCtx_t;
+struct FieldAlter_t;
 class Docstore_i;
 class SIContainer_c;
 
@@ -1435,7 +1436,8 @@ public:
 
 	virtual bool				AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) = 0;
 
-	virtual bool				AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD, CSphString & sError ) = 0;
+	bool						AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError, const AttrAddRemoveCtx_t * pAttr=nullptr );
+	virtual bool				ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError ) = 0;
 
 	virtual void				FlushDeadRowMap ( bool bWaitComplete ) const {}
 	virtual bool				LoadKillList ( CSphFixedVector<DocID_t> * pKillList, KillListTargets_c & tTargets, CSphString & sError ) const { return true; }
@@ -1583,7 +1585,7 @@ public:
 	bool				SaveAttributes ( CSphString & ) const override { return true; }
 	DWORD				GetAttributeStatus () const override { return 0; }
 	bool				AddRemoveAttribute ( bool, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) override { return true; }
-	bool				AddRemoveField ( bool, const CSphString &, DWORD, CSphString & ) override { return true; }
+	bool				ApplyFieldAlter ( FieldAlter_t &, CSphString & ) override { return true; }
 	void				DebugDumpHeader ( FILE *, const CSphString&, bool ) override {}
 	void				DebugDumpDocids ( FILE * ) override {}
 	void				DebugDumpHitlist ( FILE * , const char * , bool ) override {}

@@ -90,16 +90,9 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 	tCtx.m_tKNNChunk = tStmt.m_tAlterKNNChunk;
 
 	if ( bIndexed || bStored )
-	{
-		if ( !pIdx->AddRemoveField ( true, sAttrToAdd, tStmt.m_uFieldFlags, sError ) )
-			return;
-		if ( bAttribute )
-			pIdx->AddRemoveAttribute ( true, tCtx, sError );
-
-	} else
-	{
+		pIdx->AddRemoveField ( true, sAttrToAdd, tStmt.m_uFieldFlags, sError, bAttribute ? &tCtx : nullptr );
+	else
 		pIdx->AddRemoveAttribute ( true, tCtx, sError );
-	}
 }
 
 static bool IsModelBackedEmbedding ( const SqlStmt_t & tStmt )

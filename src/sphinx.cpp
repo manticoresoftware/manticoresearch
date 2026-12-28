@@ -1002,7 +1002,7 @@ public:
 	DWORD				GetAttributeStatus () const final;
 
 	bool				AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) final;
-	bool				AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError ) final;
+	bool				ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError ) final;
 
 	void				FlushDeadRowMap ( bool bWaitComplete ) const final;
 	bool				LoadKillList ( CSphFixedVector<DocID_t> * pKillList, KillListTargets_c & tTargets, CSphString & sError ) const final;
@@ -1139,6 +1139,7 @@ private:
 	bool						SortDocidLookup_T ( int iFD, int nBlocks, int iMemoryLimit, int nLookupsInBlock, int nLookupsInLastBlock, CSphIndexProgress& tProgress ); // build only
 
 private:
+	FieldAlter_t *				m_pFieldAlter = nullptr;
 	bool						JuggleFile ( ESphExt eExt, CSphString & sError, bool bNeedSrc=true, bool bNeedDst=true, std::function<void ()> fnBeforeUnlink=nullptr ) const;
 	XQNode_t *					ExpandPrefix ( XQNode_t * pNode, CSphQueryResultMeta & tMeta, CSphScopedPayload * pPayloads, DWORD uQueryDebugFlags, int iQueryExpansionLimit ) const;
 
@@ -1152,7 +1153,7 @@ private:
 
 	bool						Alter_IsMinMax ( RowID_t tRowID ) const override;
 	bool						AddRemoveColumnarAttr ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const ISphSchema & tOldSchema, const ISphSchema & tNewSchema, CSphString & sError );
-	bool						AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, BuildHeader_t & tBuildHeader, WriteHeader_t & tWriteHeader );
+	bool						AlterAttributeStorage ( bool bAddAttr, const CSphColumnInfo & tAttr, const CSphColumnInfo * pLength, const CSphSchema & tNewSchema, CSphString & sError, BuildHeader_t & tBuildHeader, WriteHeader_t & tWriteHeader );
 	bool						DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, CSphString & sError );
 	bool						AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
 	bool						AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
@@ -2578,37 +2579,29 @@ bool CSphIndex_VLN::JuggleFile ( ESphExt eExt, CSphString & sError, bool bNeedSr
 	CSphString sExtNew = GetTmpFilename ( eExt );
 	CSphString sExtOld = SphSprintf ( "%s.old", sExt.cstr() );
 
-	if ( sph::rename ( sExt.cstr(), sExtOld.cstr() ) )
+	bool bHadFile = !sph::rename ( sExt.cstr(), sExtOld.cstr() );
+	if ( !bHadFile && ( bNeedSrc || errno!=ENOENT ) )
 	{
-		if ( bNeedSrc )
-		{
-			sError.SetSprintf ( "rename '%s' to '%s' failed: %s", sExt.cstr(), sExtOld.cstr(), strerror(errno) );
-			return false;
-		}
+		sError.SetSprintf ( "rename '%s' to '%s' failed: %s", sExt.cstr(), sExtOld.cstr(), strerror(errno) );
+		return false;
 	}
 
-	if ( sph::rename ( sExtNew.cstr(), sExt.cstr() ) )
+	if ( bNeedDst && sph::rename ( sExtNew.cstr(), sExt.cstr() ) )
 	{
-		if ( bNeedDst )
-		{
-			if ( bNeedSrc && !sph::rename ( sExtOld.cstr(), sExt.cstr() ) )
-			{
-				// rollback failed too!
-				sError.SetSprintf ( "rollback rename to '%s' failed: %s; TABLE UNUSABLE; FIX FILE NAMES MANUALLY", sExt.cstr(), strerror(errno) );
-			} else
-			{
-				// rollback went ok
-				sError.SetSprintf ( "rename '%s' to '%s' failed: %s", sExtNew.cstr(), sExt.cstr(), strerror(errno) );
-			}
-			return false;
-		}
+		sError.SetSprintf ( "rename '%s' to '%s' failed: %s", sExtNew.cstr(), sExt.cstr(), strerror(errno) );
+		if ( bHadFile && sph::rename ( sExtOld.cstr(), sExt.cstr() ) )
+			sError.SetSprintf ( "rollback rename to '%s' failed: %s; TABLE UNUSABLE; FIX FILE NAMES MANUALLY", sExt.cstr(), strerror(errno) );
+		return false;
 	}
 
 	if ( fnBeforeUnlink )
 		fnBeforeUnlink();
 
-	// all done
-	::unlink ( sExtOld.cstr() );
+	// RT field changes keep originals until every chunk has succeeded.
+	if ( m_pFieldAlter )
+		m_pFieldAlter->m_dFiles.Add ( { sExt, bHadFile } );
+	else if ( bHadFile )
+		::unlink ( sExtOld.cstr() );
 	return true;
 }
 
@@ -2722,25 +2715,18 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 	if ( !UpgradeDocidLookup ( sError ) )
 		return false;
 
-	AttrEngine_e eAttrEngine = CombineEngines ( m_tSettings.m_eEngine, tCtx.m_eEngine );
-	AttrAddRemoveCtx_t tNewCtx = tCtx;
-	if ( eAttrEngine==AttrEngine_e::COLUMNAR )
-		tNewCtx.m_uFlags |= CSphColumnInfo::ATTR_COLUMNAR;
-	else
-		tNewCtx.m_uFlags &= ~( CSphColumnInfo::ATTR_COLUMNAR_HASHES | CSphColumnInfo::ATTR_STORED );
-
 	CSphSchema tNewSchema = m_tSchema;
-	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tNewCtx, bAddAttr, sError ) )
+	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tCtx, m_tSettings.m_eEngine, bAddAttr, sError ) )
 		return false;
 
 	BuildHeader_t tBuildHeader;
 	WriteHeader_t tWriteHeader;
 	PrepareHeaders ( tBuildHeader, tWriteHeader );
-	return AlterAttributeStorage ( bAddAttr, tCtx.m_sName, tCtx.m_eType, tNewSchema, sError, tBuildHeader, tWriteHeader );
+	return AlterAttributeStorage ( bAddAttr, *( bAddAttr ? tNewSchema : m_tSchema ).GetAttr ( tCtx.m_sName.cstr() ), nullptr, tNewSchema, sError, tBuildHeader, tWriteHeader );
 }
 
 
-bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, BuildHeader_t & tBuildHeader, WriteHeader_t & tWriteHeader )
+bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphColumnInfo & tAttr, const CSphColumnInfo * pLength, const CSphSchema & tNewSchema, CSphString & sError, BuildHeader_t & tBuildHeader, WriteHeader_t & tWriteHeader )
 {
 	int iNewStride = tNewSchema.GetRowSize();
 	int64_t iNewMinMaxIndex = m_iDocinfo * iNewStride;
@@ -2758,7 +2744,11 @@ bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sA
 		return false;
 	}
 
-	bool bColumnar = bAddAttr ? tNewSchema.GetAttr ( sAttrName.cstr() )->IsColumnar() : m_tSchema.GetAttr ( sAttrName.cstr() )->IsColumnar();
+	const auto & sAttrName = tAttr.m_sName;
+	ESphAttr eAttrType = tAttr.m_eAttrType;
+	bool bColumnar = tAttr.IsColumnar() || ( pLength && pLength->IsColumnar() );
+	bool bRowwise = !tAttr.IsColumnar() || ( pLength && !pLength->IsColumnar() );
+	bool bHistograms = m_pHistograms && eAttrType!=SPH_ATTR_TOKENCOUNT;
 
 	// generate new .SPA, .SPB files
 	CSphWriter tSPAWriter;
@@ -2776,7 +2766,7 @@ bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sA
 	// don't open SPA file for columnar operations
 	bool bHaveNonColumnar = tNewSchema.HasNonColumnarAttrs();
 	bool bNeedToCloseSPA = false;
-	if ( !bColumnar && bHaveNonColumnar )
+	if ( bRowwise && bHaveNonColumnar )
 	{
 		if ( !tSPAWriter.OpenFile ( sSPAfile, sError ) )
 			return false;
@@ -2793,8 +2783,8 @@ bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sA
 		bHaveBlobs |= sphIsBlobAttr ( tNewSchema.GetAttr(i) );
 
 	// Columnar attributes don't use the blob pool, so don't open SPB file for columnar operations
-	bool bBlob = sphIsBlobAttr ( eAttrType );
-	bool bBlobsModified = bBlob && !bColumnar && ( bAddAttr || bHaveBlobs==bHadBlobs );
+	bool bBlob = sphIsBlobAttr ( tAttr );
+	bool bBlobsModified = bBlob && ( bAddAttr || bHaveBlobs==bHadBlobs );
 	if ( bBlobsModified )
 	{
 		if ( !tSPBWriter.OpenFile ( sSPBfile, sError ) )
@@ -2807,17 +2797,19 @@ bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sA
 	{
 		if ( !AddRemoveColumnarAttr ( bAddAttr, sAttrName, eAttrType, m_tSchema, tNewSchema, sError ) )
 			return false;
-	} else
+	}
+	if ( bRowwise )
 	{
+		const auto & sRowAttr = tAttr.IsColumnar() ? pLength->m_sName : sAttrName;
 		int64_t iTotalRows = m_iDocinfo + (m_iDocinfoIndex+1)*2;
-		if ( !Alter_AddRemoveRowwiseAttr ( m_tSchema, tNewSchema, m_tAttr.GetReadPtr(), (DWORD)iTotalRows, m_tBlobAttrs.GetReadPtr(), *pSPAWriteWrapper, *pSPBWriteWrapper, bAddAttr, sAttrName ) )
+		if ( !Alter_AddRemoveRowwiseAttr ( m_tSchema, tNewSchema, m_tAttr.GetReadPtr(), (DWORD)iTotalRows, m_tBlobAttrs.GetReadPtr(), *pSPAWriteWrapper, *pSPBWriteWrapper, bAddAttr, sRowAttr ) )
 		{
 			sError.SetSprintf ( "failed to rewrite attribute '%s'", sAttrName.cstr() );
 			return false;
 		}
 	}
 
-	if ( m_pHistograms )
+	if ( bHistograms )
 	{
 		if ( bAddAttr )
 		{
@@ -2876,7 +2868,7 @@ bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sA
 		if ( bHaveColumnar && !m_pColumnar )
 			return false;
 	}
-	else
+	if ( bRowwise )
 	{
 		if ( !JuggleFile ( SPH_EXT_SPA, sError, bHadNonColumnar, bHaveNonColumnar ) )
 			return false;
@@ -2885,13 +2877,13 @@ bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sA
 	if ( !JuggleFile ( SPH_EXT_SPH, sError ) )
 		return false;
 
-	if ( !JuggleFile ( SPH_EXT_SPHI, sError ) )
+	if ( bHistograms && !JuggleFile ( SPH_EXT_SPHI, sError ) )
 		return false;
 
 	if ( bHaveNonColumnar && !m_tAttr.Setup ( GetFilename ( SPH_EXT_SPA ), sError, true ) )
 		return false;
 
-	if ( bBlob && !bColumnar )
+	if ( bBlob )
 	{
 		m_tBlobAttrs.Reset();
 
@@ -2916,8 +2908,8 @@ bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sA
 
 			if ( !m_tBlobAttrs.Setup ( GetFilename ( SPH_EXT_SPB ), sError, true ) )
 				return false;
-		} else
-			::unlink ( GetFilename ( SPH_EXT_SPB ).cstr() );
+		} else if ( !JuggleFile ( SPH_EXT_SPB, sError, true, false ) )
+			return false;
 	}
 
 	m_tSchema = tNewSchema;
@@ -7860,48 +7852,52 @@ bool CSphIndex_VLN::AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSph
 }
 
 
-bool CSphIndex_VLN::AddRemoveField ( bool bAddField, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError )
+bool CSphIndex_VLN::ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError )
 {
-	// the header gets rewritten with the current format version below
 	if ( !UpgradeDocidLookup ( sError ) )
 		return false;
 
-	CSphSchema tOldSchema = m_tSchema;
-	CSphSchema tNewSchema = m_tSchema;
-	CSphString sLengthAttr;
-	if ( !Alter_AddRemoveFieldFromSchema ( bAddField, tNewSchema, sFieldName, uFieldFlags, m_tSettings, sLengthAttr, sError ) )
-		return false;
-
+	m_pFieldAlter = tAlter.m_bRT ? &tAlter : nullptr;
+	AT_SCOPE_EXIT ( [this] { m_pFieldAlter = nullptr; } );
+	const auto & tNewSchema = tAlter.m_tSchema;
+	const auto & sLengthAttr = tAlter.m_sLength;
+	bool bAddField = tAlter.m_bAdd;
 	BuildHeader_t tBuildHeader;
 	WriteHeader_t tWriteHeader;
 	PrepareHeaders ( tBuildHeader, tWriteHeader );
 
-	int iRemoved = bAddField ? -1 : tOldSchema.GetFieldIndex ( sFieldName.cstr() );
+	int iRemoved = bAddField ? -1 : m_tSchema.GetFieldIndex ( tAlter.m_sName.cstr() );
 	if ( !bAddField && !DeleteFieldFromDict ( iRemoved, tBuildHeader, sError ) )
 		return false;
 
-	if ( !sLengthAttr.IsEmpty() )
+	if ( tAlter.m_pAttr )
 	{
-		CSphFixedVector<int64_t> dNewFieldLengths { Max ( tOldSchema.GetFieldsCount(), tNewSchema.GetFieldsCount() ) };
-		Alter_RemapFieldLengths ( m_dFieldLens.Begin(), dNewFieldLengths.Begin(), tOldSchema.GetFieldsCount(), iRemoved );
+		CSphFixedVector<int64_t> dNewFieldLengths { 0 };
+		if ( tAlter.m_pLength )
+		{
+			dNewFieldLengths.Reset ( Max ( m_tSchema.GetFieldsCount(), tNewSchema.GetFieldsCount() ) );
+			Alter_RemapFieldLengths ( m_dFieldLens.Begin(), dNewFieldLengths.Begin(), m_tSchema.GetFieldsCount(), iRemoved );
+			tWriteHeader.m_pFieldLens = dNewFieldLengths.Begin();
+		}
 
-		// A removed (or subsequently re-added) length attribute must not use a stale secondary index.
-		if ( m_tSI.ColumnUpdated ( sLengthAttr ) && !m_tSI.SaveMeta ( sError ) )
+		bool bUpdated = m_tSI.ColumnUpdated ( tAlter.m_pAttr->m_sName );
+		if ( tAlter.m_pLength && tAlter.m_pAttr!=tAlter.m_pLength )
+			bUpdated |= m_tSI.ColumnUpdated ( sLengthAttr );
+		if ( bUpdated && !m_tSI.SaveMeta ( sError ) )
 			return false;
 
-		// Reuse the attribute migration, writing the new field schema and lengths into the same header.
-		tWriteHeader.m_pFieldLens = dNewFieldLengths.Begin();
-		if ( !AlterAttributeStorage ( bAddField, sLengthAttr, SPH_ATTR_TOKENCOUNT, tNewSchema, sError, tBuildHeader, tWriteHeader ) )
+		if ( !AlterAttributeStorage ( bAddField, *tAlter.m_pAttr, tAlter.m_pLength, tNewSchema, sError, tBuildHeader, tWriteHeader ) )
 			return false;
 
-		m_dFieldLens.SwapData ( dNewFieldLengths );
+		if ( tAlter.m_pLength )
+			m_dFieldLens.SwapData ( dNewFieldLengths );
 		return true;
 	}
 
-	m_tSchema = tNewSchema;
-	if ( !AddRemoveFromDocstore ( tOldSchema, tNewSchema, sError ) )
+	if ( !AddRemoveFromDocstore ( m_tSchema, tNewSchema, sError ) )
 		return false;
 
+	m_tSchema = tNewSchema;
 	tWriteHeader.m_pSchema = &tNewSchema;
 
 	// save the header

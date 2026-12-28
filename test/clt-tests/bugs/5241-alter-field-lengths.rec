@@ -46,6 +46,11 @@ check_alter() {
     q "SELECT id,title_len,tail_len,added_len FROM $t ORDER BY id ASC"
     q "SELECT id FROM $t WHERE MATCH('@tail cotton') ORDER BY id ASC"
     q "SHOW TABLE $t STATUS LIKE 'field_tokens_%'"
+    q "ALTER TABLE $t ADD COLUMN bothcol TEXT INDEXED ATTRIBUTE"
+    test "$(q "SELECT COUNT(*) FROM $t WHERE bothcol_len=0")" = 3
+    q "INSERT INTO $t (id,title,tail,added,bothcol) VALUES (10,'','','','two words')"
+    test "$(q "SELECT bothcol_len,bothcol FROM $t WHERE id=10")" = $'2\ttwo words'
+    q "ALTER TABLE $t DROP COLUMN bothcol; DELETE FROM $t WHERE id=10"
     q "ALTER TABLE $t ADD COLUMN middle text indexed"
     q "SELECT COUNT(*) FROM $t WHERE middle_len=0"
     q "INSERT INTO $t (id,title,tail,added,middle) VALUES (4,'red','green','gold','purple shirt')"
@@ -58,6 +63,24 @@ check_alter() {
 check_alter rowwise | tee /tmp/5241-rowwise
 check_alter columnar > /tmp/5241-columnar
 diff -u /tmp/5241-rowwise /tmp/5241-columnar
+# Fail after the first chunk has been rewritten. DROP also replaces dictionary files.
+t=t5241_rowwise
+schema=$(q "DESC $t")
+last=$(find "/var/lib/manticore/$t" -name '*.spa' | sort | tail -1)
+blocked="${last%.spa}.tmp.spa"
+for change in "ADD COLUMN extra TEXT INDEXED ATTRIBUTE" "DROP COLUMN middle"; do
+    mkdir "$blocked"
+    if q "ALTER TABLE $t $change" > /tmp/5241-error 2>&1; then
+        echo "Unexpected success: $change" >&2
+        exit 1
+    fi
+    rmdir "$blocked"
+    grep -q 'tmp.spa' /tmp/5241-error
+    diff -u <(echo "$schema") <(q "DESC $t")
+    test "$(q "SELECT id FROM $t WHERE MATCH('@middle purple')")" = 4
+    test "$(q "SELECT SUM(title_len) FROM $t")" = 7
+done
+
 BASH
 bash /tmp/alter-5241.sh
 ––– output –––

@@ -216,14 +216,16 @@ AddRemoveCtx_c::AddRemoveCtx_c ( const CSphSchema & tOldSchema, const CSphSchema
 bool AddRemoveCtx_c::AddRowwiseAttr()
 {
 	bool bKeepVal = m_tOldSchema.GetAttrIndex ( m_sAttrName.cstr() ) >= 0;
-	bool bNeedRemap = bKeepVal || m_bHadBlobs != m_bHaveBlobs || m_tNewSchema.GetAttrId_FirstFieldLen() != -1;
+	const CSphColumnInfo * pNewAttr = m_tNewSchema.GetAttr ( m_sAttrName.cstr() );
+	assert ( pNewAttr );
+	// Token counts are appended, so all existing row locators stay valid.
+	bool bNeedRemap = bKeepVal || m_bHadBlobs != m_bHaveBlobs ||
+		( m_tNewSchema.GetAttrId_FirstFieldLen()!=-1 && pNewAttr->m_eAttrType!=SPH_ATTR_TOKENCOUNT );
 
 	CSphVector<int> dAttrMap;
 	if ( bNeedRemap )
 		CreateAttrMap ( dAttrMap, m_tOldSchema, m_tNewSchema, -1 );
 
-	const CSphColumnInfo * pNewAttr = m_tNewSchema.GetAttr ( m_sAttrName.cstr() );
-	assert ( pNewAttr );
 	bool bBlob = sphIsBlobAttr ( *pNewAttr );
 
 	const CSphRowitem * pNextDocinfo = nullptr;
@@ -449,9 +451,17 @@ bool IndexAlterHelper_c::Alter_AddRemoveColumnar ( bool bAdd, const ISphSchema &
 }
 
 
-bool IndexAlterHelper_c::Alter_AddRemoveFromSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, bool bAdd, CSphString & sError ) const
+bool Alter_AddRemoveFromSchema ( CSphSchema & tSchema, AttrAddRemoveCtx_t tCtx, AttrEngine_e eEngine, bool bAdd, CSphString & sError )
 {
-	if ( bAdd && ( tCtx.m_uFlags & CSphColumnInfo::ATTR_COLUMNAR ) )
+	if ( !bAdd )
+		return RemoveFromSchema ( tSchema, tCtx.m_sName, tCtx.m_eType, sError );
+
+	if ( CombineEngines ( eEngine, tCtx.m_eEngine )==AttrEngine_e::COLUMNAR )
+		tCtx.m_uFlags |= CSphColumnInfo::ATTR_COLUMNAR;
+	else
+		tCtx.m_uFlags &= ~( CSphColumnInfo::ATTR_COLUMNAR_HASHES | CSphColumnInfo::ATTR_STORED );
+
+	if ( tCtx.m_uFlags & CSphColumnInfo::ATTR_COLUMNAR )
 	{
 		if ( !IsColumnarLibLoaded() )
 		{
@@ -466,18 +476,17 @@ bool IndexAlterHelper_c::Alter_AddRemoveFromSchema ( CSphSchema & tSchema, const
 		}
 	}
 
-	if ( bAdd )
-	{
-		AddToSchema ( tSchema, tCtx, sError );
-		return true;
-	}
-
-	return RemoveFromSchema ( tSchema, tCtx.m_sName, tCtx.m_eType, sError );
+	AddToSchema ( tSchema, tCtx, sError );
+	return true;
 }
 
 
-bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema & tSchema, const CSphString & sFieldName, DWORD uFieldFlags, const CSphIndexSettings & tSettings, CSphString & sLengthAttr, CSphString & sError )
+bool CSphIndex::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError, const AttrAddRemoveCtx_t * pAttr )
 {
+	CSphSchema tSchema = m_tSchema;
+	FieldAlter_t tAlter { bAdd, sFieldName, tSchema };
+	auto & sLengthAttr = tAlter.m_sLength;
+	const auto & tSettings = m_tSettings;
 	if ( tSettings.m_bIndexFieldLens )
 	{
 		sLengthAttr.SetSprintf ( "%s_len", sFieldName.cstr() );
@@ -511,26 +520,14 @@ bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema 
 		if ( !sLengthAttr.IsEmpty() )
 		{
 			// Token counts follow field order and must be appended after all existing attributes.
-			CSphColumnInfo tLength ( sLengthAttr.cstr(), SPH_ATTR_TOKENCOUNT );
-			auto fnContains = [&sLengthAttr] ( const StrVec_t & dNames )
+			CSphSchema tFlags = tSchema;
+			tFlags.AddAttr ( CSphColumnInfo ( sLengthAttr.cstr(), SPH_ATTR_TOKENCOUNT ), false );
+			tFlags.SetupFlags ( tSettings, false, nullptr );
+			const auto & tLength = *tFlags.GetAttr ( sLengthAttr.cstr() );
+			if ( tLength.IsColumnar() && !IsColumnarLibLoaded() )
 			{
-				return dNames.any_of ( [&sLengthAttr] ( const CSphString & sName ) { return sName=="*" || sName==sLengthAttr; } );
-			};
-			if ( fnContains ( tSettings.m_dColumnarAttrs ) )
-				tLength.m_eEngine = AttrEngine_e::COLUMNAR;
-			if ( fnContains ( tSettings.m_dRowwiseAttrs ) )
-				tLength.m_eEngine = AttrEngine_e::ROWWISE;
-			AttrEngine_e eEngine = CombineEngines ( CombineEngines ( tSettings.m_eDefaultEngine, tSettings.m_eEngine ), tLength.m_eEngine );
-			if ( eEngine==AttrEngine_e::COLUMNAR )
-			{
-				if ( !IsColumnarLibLoaded() )
-				{
-					sError = "unable to add field length attribute: columnar library not loaded";
-					return false;
-				}
-				tLength.m_uAttrFlags |= CSphColumnInfo::ATTR_COLUMNAR;
-				if ( !fnContains ( tSettings.m_dColumnarNonStoredAttrs ) )
-					tLength.m_uAttrFlags |= CSphColumnInfo::ATTR_STORED;
+				sError = "unable to add field length attribute: columnar library not loaded";
+				return false;
 			}
 			tSchema.AddAttr ( tLength, false );
 		}
@@ -542,7 +539,14 @@ bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema 
 			tSchema.RemoveAttr ( sLengthAttr.cstr(), false );
 	}
 
-	return true;
+	if ( pAttr && !Alter_AddRemoveFromSchema ( tSchema, *pAttr, tSettings.m_eEngine, bAdd, sError ) )
+		return false;
+
+	const auto & tSource = bAdd ? tSchema : m_tSchema;
+	if ( !sLengthAttr.IsEmpty() )
+		tAlter.m_pLength = tSource.GetAttr ( sLengthAttr.cstr() );
+	tAlter.m_pAttr = pAttr ? tSource.GetAttr ( sFieldName.cstr() ) : tAlter.m_pLength;
+	return ApplyFieldAlter ( tAlter, sError );
 }
 
 

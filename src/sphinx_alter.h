@@ -49,7 +49,21 @@ struct AttrAddRemoveCtx_t
 	knn::ChunkSettings_t m_tKNNChunk;
 };
 
-// common add/remove attribute/field code for both RT and plain indexes
+// Both the optional string attribute and its token count use the same schema migration.
+struct FieldAlter_t
+{
+	bool m_bAdd;
+	const CSphString & m_sName;
+	CSphSchema & m_tSchema;
+	CSphString m_sLength;
+	const CSphColumnInfo * m_pAttr = nullptr;
+	const CSphColumnInfo * m_pLength = nullptr;
+	bool m_bRT = false;
+	CSphVector<std::pair<CSphString,bool>> m_dFiles;
+};
+
+bool Alter_AddRemoveFromSchema ( CSphSchema & tSchema, AttrAddRemoveCtx_t tCtx, AttrEngine_e eEngine, bool bAdd, CSphString & sError );
+
 class IndexAlterHelper_c
 {
 public:
@@ -58,9 +72,9 @@ public:
 
 protected:
 	bool			Alter_AddRemoveRowwiseAttr ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, const CSphRowitem * pDocinfo, DWORD uNumRows, const BYTE * pBlobPool, WriteWrapper_c & tSPAWriter, WriteWrapper_c & tSPBWriter, bool bAddAttr, const CSphString & sAttrName );
-	bool 			Alter_AddRemoveFromSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, bool bAdd, CSphString & sError ) const;
+
 	bool			Alter_AddRemoveColumnar ( bool bAdd, const ISphSchema & tOldSchema, const ISphSchema & tNewSchema, columnar::Columnar_i * pColumnar, columnar::Builder_i * pBuilder, DWORD uRows, const CSphString & sIndex, CSphString & sError );
-	bool 			Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema & tSchema, const CSphString & sFieldName, DWORD uFieldFlags, const CSphIndexSettings & tSettings, CSphString & sLengthAttr, CSphString & sError );
+
 	static void		Alter_RemapFieldLengths ( const int64_t * pOld, int64_t * pNew, int iOldCount, int iRemoved );
 
 	void			Alter_AddRemoveFromDocstore ( DocstoreBuilder_i & tBuilder, const Docstore_i * pDocstore, DWORD uNumDocs, const CSphSchema & tNewSchema );

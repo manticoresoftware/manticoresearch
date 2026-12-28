@@ -12005,16 +12005,15 @@ static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphS
 		return;
 	}
 
+	AttrAddRemoveCtx_t tCtx {};
+	tCtx.m_sName = sAttrToRemove;
 	if ( pAttr )
-	{
-		AttrAddRemoveCtx_t tCtx;
-		tCtx.m_sName = sAttrToRemove;
 		tCtx.m_eType = pAttr->m_eAttrType;
-		pIdx->AddRemoveAttribute ( false, tCtx, sError );
-	}
 
 	if ( pField )
-		pIdx->AddRemoveField ( false, sAttrToRemove, 0, sError );
+		pIdx->AddRemoveField ( false, sAttrToRemove, 0, sError, pAttr ? &tCtx : nullptr );
+	else
+		pIdx->AddRemoveAttribute ( false, tCtx, sError );
 }
 
 enum class Alter_e

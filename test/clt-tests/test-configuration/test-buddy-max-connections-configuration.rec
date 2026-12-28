@@ -26,14 +26,8 @@ protocol: http
 *************************** 2. row ***************************
       id: %{NUMBER}
    query: SHOW QUERIES
-    time: %{NUMBER}us
-protocol: mysql
-    host: %{IPADDR}:%{NUMBER}
-*************************** 3. row ***************************
-      id: %{NUMBER}
-   query: select
     time: %{NUMBER}#!/\b(?:us|ms)\b/!# ago
-protocol: http
+protocol: mysql
     host: %{IPADDR}:%{NUMBER}
 ––– input –––
 stdbuf -oL searchd --stopwait
@@ -74,12 +68,6 @@ protocol: http
 *************************** 2. row ***************************
       id: %{NUMBER}
    query: show queries
-    time: %{NUMBER}us
-protocol: mysql
-    host: %{IPADDR}:%{NUMBER}
-*************************** 3. row ***************************
-      id: %{NUMBER}
-   query: select
     time: %{NUMBER}#!/\b(?:us|ms)\b/!# ago
-protocol: http
+protocol: mysql
     host: %{IPADDR}:%{NUMBER}

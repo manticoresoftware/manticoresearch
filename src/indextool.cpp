@@ -1562,6 +1562,7 @@ int main ( int argc, char ** argv )
 
 	sphCollationInit ();
 	SetupLemmatizerBase();
+	sphInitCJson();
 
 
 // buildidf/mergeidf doesn't need config file at all

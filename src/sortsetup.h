@@ -44,15 +44,10 @@ struct CSphMatchComparatorState
 
 		const BYTE * aa = (const BYTE*) a.GetAttr ( m_tLocator[iAttr] );
 		const BYTE * bb = (const BYTE*) b.GetAttr ( m_tLocator[iAttr] );
-		if ( aa==nullptr || bb==nullptr )
-		{
-			if ( aa==bb )
-				return 0;
-			if ( aa==nullptr )
-				return -1;
-			return 1;
-		}
+		if ( aa==bb )
+			return 0;
 
+		// an empty string is a null pointer, or a packed string of no length when it comes from a columnar table; the comparator takes both
 		return m_fnStrCmp ( {aa, 0}, {bb, 0}, m_eKeypart[iAttr]==SPH_KEYPART_STRINGPTR );
 	}
 };

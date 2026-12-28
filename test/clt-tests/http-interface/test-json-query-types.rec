@@ -1,0 +1,126 @@
+––– comment –––
+A query type that does not exist, or a query that would be left out, gives an error. The request would match all documents otherwise, and /delete would remove them.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t(f text, n int)"
+––– output –––
+––– input –––
+while read -r q; do echo "$q"; mysql -h0 -P9306 -e "REPLACE INTO t VALUES (1,'abc',1),(2,'def',2),(3,'abc def',3)"; curl -s localhost:9308/search -d '{"table":"t","query":'"$q"'}' | grep -oE '"total":[0-9]+|"error":.*'; curl -s localhost:9308/update -d '{"table":"t","doc":{"n":1},"query":'"$q"'}' | grep -oE '"updated":[0-9]+|"reason":"([^"\]|\\.)*"'; mysql -h0 -P9306 -e "REPLACE INTO t VALUES (1,'abc',1),(2,'def',2),(3,'abc def',3)"; curl -s localhost:9308/delete -d '{"table":"t","query":'"$q"'}' | grep -oE '"deleted":[0-9]+|"reason":"([^"\]|\\.)*"'; done <<'EOF'
+{"ids":{"values":[1]}}
+{"eqals":{"n":1}}
+{"bool":{"must":[{"ids":{"values":[1]}}]}}
+{"bool":{"filter":{"prefix":{"f":"a"}}}}
+{"bool":{"must":[{"equals":{"n":1}},{"ids":{"values":[1]}}]}}
+{"bool":{"must_not":[{"bool":{"should":[{"wildcard":{"f":"a*"}}]}}]}}
+{"equals":{"n":1},"ids":{"values":[1]}}
+{"bool":{"must":[{"range":{"n":{"gte":1}},"equals":{"n":1}}]}}
+{"bool":{"must":{"range":{"n":{"gte":1}},"match":{"f":"abc"}}}}
+{"bool":{"must":[{"range":{"n":{"gte":1}}}]},"equals":{"n":1}}
+{"bool":{"must":{"bool":{"must":{"equals":{"n":1}}}}}}
+{"bool":{"must_not":{"bool":{"must":[{"equals":{"n":1}}]}}}}
+{"bool":{"must":[{"match":{"f":"abc"}},{"equals":{"n":1}}]}}
+{"match":{"f":"abc"},"equals":{"n":1}}
+{"equals":{"n":1}}
+{"match":{"f":"abc"}}
+{"match_all":{}}
+{"bool":{"must":[{}]}}
+{"bool":{}}
+{}
+{"match_all":{},"bool":{"must":[{"equals":{"n":1}}]}}
+{"match_all":{},"bool":{"must":[{"match":{"f":"abc"}}]}}
+{"bool":{"must":[{"match":{"f":"abc"}},{"ids":{"values":[1]}}]}}
+EOF
+––– output –––
+{"ids":{"values":[1]}}
+"error":"unknown query type \"ids\""}
+"reason":"unknown query type \"ids\""
+"reason":"unknown query type \"ids\""
+{"eqals":{"n":1}}
+"error":"unknown query type \"eqals\""}
+"reason":"unknown query type \"eqals\""
+"reason":"unknown query type \"eqals\""
+{"bool":{"must":[{"ids":{"values":[1]}}]}}
+"error":"unknown query type \"ids\""}
+"reason":"unknown query type \"ids\""
+"reason":"unknown query type \"ids\""
+{"bool":{"filter":{"prefix":{"f":"a"}}}}
+"error":"unknown query type \"prefix\""}
+"reason":"unknown query type \"prefix\""
+"reason":"unknown query type \"prefix\""
+{"bool":{"must":[{"equals":{"n":1}},{"ids":{"values":[1]}}]}}
+"error":"unknown query type \"ids\""}
+"reason":"unknown query type \"ids\""
+"reason":"unknown query type \"ids\""
+{"bool":{"must_not":[{"bool":{"should":[{"wildcard":{"f":"a*"}}]}}]}}
+"error":"unknown query type \"wildcard\""}
+"reason":"unknown query type \"wildcard\""
+"reason":"unknown query type \"wildcard\""
+{"equals":{"n":1},"ids":{"values":[1]}}
+"error":"unknown query type \"ids\""}
+"reason":"unknown query type \"ids\""
+"reason":"unknown query type \"ids\""
+{"bool":{"must":[{"range":{"n":{"gte":1}},"equals":{"n":1}}]}}
+"error":"\"equals\" is not the only property of its object in a bool node, put each one into its own object"}
+"reason":"\"equals\" is not the only property of its object in a bool node, put each one into its own object"
+"reason":"\"equals\" is not the only property of its object in a bool node, put each one into its own object"
+{"bool":{"must":{"range":{"n":{"gte":1}},"match":{"f":"abc"}}}}
+"error":"\"match\" is not the only property of its object in a bool node, put each one into its own object"}
+"reason":"\"match\" is not the only property of its object in a bool node, put each one into its own object"
+"reason":"\"match\" is not the only property of its object in a bool node, put each one into its own object"
+{"bool":{"must":[{"range":{"n":{"gte":1}}}]},"equals":{"n":1}}
+"error":"\"equals\" stands next to \"bool\", put it into the bool node"}
+"reason":"\"equals\" stands next to \"bool\", put it into the bool node"
+"reason":"\"equals\" stands next to \"bool\", put it into the bool node"
+{"bool":{"must":{"bool":{"must":{"equals":{"n":1}}}}}}
+"total":1
+"updated":1
+"deleted":1
+{"bool":{"must_not":{"bool":{"must":[{"equals":{"n":1}}]}}}}
+"total":2
+"updated":2
+"deleted":2
+{"bool":{"must":[{"match":{"f":"abc"}},{"equals":{"n":1}}]}}
+"total":1
+"updated":1
+"deleted":1
+{"match":{"f":"abc"},"equals":{"n":1}}
+"total":1
+"updated":1
+"deleted":1
+{"equals":{"n":1}}
+"total":1
+"updated":1
+"deleted":1
+{"match":{"f":"abc"}}
+"total":2
+"updated":2
+"deleted":2
+{"match_all":{}}
+"total":3
+"updated":3
+"deleted":3
+{"bool":{"must":[{}]}}
+"total":3
+"updated":3
+"deleted":3
+{"bool":{}}
+"total":3
+"updated":3
+"deleted":3
+{}
+"total":3
+"updated":3
+"deleted":3
+{"match_all":{},"bool":{"must":[{"equals":{"n":1}}]}}
+"total":1
+"updated":1
+"deleted":1
+{"match_all":{},"bool":{"must":[{"match":{"f":"abc"}}]}}
+"total":2
+"updated":2
+"deleted":2
+{"bool":{"must":[{"match":{"f":"abc"}},{"ids":{"values":[1]}}]}}
+"error":"table t: query error: unknown full-text node 'ids' at '/query/bool/must/ids'"}
+"reason":"table t: table t: query error: unknown full-text node 'ids' at '/query/bool/must/ids'"
+"reason":"table t: table t: query error: unknown full-text node 'ids' at '/query/bool/must/ids'"

@@ -9058,7 +9058,7 @@ static bool CanRemoveCoveredFilters ( const CSphQuery & tQuery )
 bool CSphIndex_VLN::SetupFiltersAndContext ( CSphQueryContext & tCtx, CreateFilterContext_t & tFlx, CSphQueryResultMeta & tMeta, const ISphSchema * & pMaxSorterSchema, CSphVector<const ISphSchema *> & dSorterSchemas, CSphVector<CSphFilterSettings> & dTransformedFilters, CSphVector<FilterTreeItem_t> & dTransformedFilterTree, CSphVector<JsonSIFilterTransform_t> & dJsonSITransforms, std::unique_ptr<ISphSchema> & pModifiedMatchSchema, const VecTraits_T<ISphMatchSorter *> & dSorters, const CSphMultiQueryArgs & tArgs ) const
 {
 	// select the sorter with max schema
-	int iMaxSchemaIndex = GetMaxSchemaIndexAndMatchCapacity ( dSorters ).first;
+	int iMaxSchemaIndex = GetMaxSchemaIndex ( dSorters );
 	pMaxSorterSchema = dSorters[iMaxSchemaIndex]->GetSchema();
 	dSorterSchemas = SorterSchemas ( dSorters, iMaxSchemaIndex);
 
@@ -10201,12 +10201,28 @@ bool CSphIndex_VLN::PreallocAttributes()
 	if ( !CheckDocsCount ( m_iDocinfo, m_sLastError ) )
 		return false;
 
+	// the rows, and after them the minimums and maximums of each block and of the whole table
+	const int64_t iAttrItems = m_iMinMaxIndex + ( m_iDocinfoIndex+1 )*m_tSchema.GetRowSize()*2;
+	if ( m_tAttr.GetLength64()<iAttrItems )
+	{
+		m_sLastError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT ", expected " INT64_FMT, GetFilename ( SPH_EXT_SPA ).cstr(), m_tAttr.GetLengthBytes64(), iAttrItems*(int64_t)sizeof(CSphRowitem) );
+		return false;
+	}
+
 	m_pDocinfoIndex = m_tAttr.GetWritePtr() + m_iMinMaxIndex;
 
 	if ( m_tSchema.GetAttr ( sphGetBlobLocatorName() ) )
 	{
 		if ( !m_tBlobAttrs.Setup ( GetFilename ( SPH_EXT_SPB ), m_sLastError, true ) )
 			return false;
+
+		// the file starts with the size of its used part
+		const int64_t iBlobBytes = m_tBlobAttrs.GetLengthBytes64();
+		if ( iBlobBytes<(int64_t)sizeof(SphOffset_t) || iBlobBytes<sphUnalignedRead ( *(const SphOffset_t *)m_tBlobAttrs.GetReadPtr() ) )
+		{
+			m_sLastError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT " is less than the size of its data", GetFilename ( SPH_EXT_SPB ).cstr(), iBlobBytes );
+			return false;
+		}
 	}
 
 	return true;
@@ -12388,19 +12404,6 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	const columnar::Columnar_i * pColumnar = m_pColumnar.get();
 	pRanker->ExtraData ( EXTRA_SET_COLUMNAR, (void**)&pColumnar );
 
-	int iMatchPoolSize = 0;
-	dSorters.Apply ( [&iMatchPoolSize] ( const ISphMatchSorter * p ) { iMatchPoolSize += p->GetMatchCapacity(); } );
-
-	pRanker->ExtraData ( EXTRA_SET_POOL_CAPACITY, (void**)&iMatchPoolSize );
-
-	// check for the possible integer overflow in m_dPool.Resize
-	int64_t iPoolSize = 0;
-	if ( pRanker->ExtraData ( EXTRA_GET_POOL_SIZE, (void**)&iPoolSize ) && iPoolSize>INT_MAX )
-	{
-		tMeta.m_sError.SetSprintf ( "ranking factors pool too big (%d Mb), reduce max_matches", (int)( iPoolSize/1024/1024 ) );
-		return false;
-	}
-
 	// empty index, empty response!
 	if ( m_bIsEmpty )
 		return true;
@@ -14276,21 +14279,19 @@ CSphVector<const ISphSchema *> SorterSchemas ( const VecTraits_T<ISphMatchSorter
 	return dSchemas;
 }
 
-std::pair<int, int> GetMaxSchemaIndexAndMatchCapacity ( const VecTraits_T<ISphMatchSorter*> & dSorters )
+int GetMaxSchemaIndex ( const VecTraits_T<ISphMatchSorter*> & dSorters )
 {
 	int iMaxSchemaSize = -1;
 	int iMaxSchemaIndex = -1;
-	int iMatchPoolSize = 0;
 	ARRAY_FOREACH ( i, dSorters )
 	{
-		iMatchPoolSize += dSorters[i]->GetMatchCapacity();
 		if ( dSorters[i]->GetSchema ()->GetAttrsCount ()>iMaxSchemaSize )
 		{
 			iMaxSchemaSize = dSorters[i]->GetSchema ()->GetAttrsCount ();
 			iMaxSchemaIndex = i;
 		}
 	}
-	return {iMaxSchemaIndex, iMatchPoolSize};
+	return iMaxSchemaIndex;
 }
 
 

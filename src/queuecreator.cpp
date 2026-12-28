@@ -2844,8 +2844,13 @@ int QueueCreator_c::ReduceOrIncreaseMaxMatches() const
 				iMaxRequested = Max ( iMaxRequested, iNeeded );
 		}
 
+		// more places than the table has rows are never used; a JOIN can give several rows for one row of the table
+		const int64_t iRows = m_tSettings.m_fnGetCount ? m_tSettings.m_fnGetCount() : -1;
+		if ( iRows>=0 && !m_tSettings.m_pJoinArgs )
+			iMaxRequested = Min ( iMaxRequested, iRows );
+
 		if ( iMaxRequested > 0 )
-			return Max ( Max ( m_tSettings.m_iMaxMatches, iMaxRequested ), 1 );
+			return (int)Min ( Max ( (int64_t)m_tSettings.m_iMaxMatches, iMaxRequested ), (int64_t)INT_MAX );
 	}
 
 	if ( m_tQuery.m_bExplicitMaxMatches || m_tQuery.m_bHasOuter || !m_tSettings.m_bComputeItems )
@@ -3011,10 +3016,12 @@ bool QueueCreator_c::SetupComputeQueue ()
 
 bool QueueCreator_c::SetupGroupQueue ()
 {
+	// facets do not scroll
 	return AddGroupbyStuff ()
 		&& SetupMatchesSortingFunc ()
 		&& SetGroupSorting ()
-		&& SetupGroupConcatHelperStorage();
+		&& SetupGroupConcatHelperStorage()
+		&& ( m_tQuery.m_bFacet || CheckScroll ( m_bMulti, *m_pSorterSchema, m_tQuery.m_tScrollSettings, m_sError ) );
 }
 
 bool QueueCreator_c::ConvertColumnarToDocstore()

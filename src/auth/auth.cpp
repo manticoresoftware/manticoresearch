@@ -608,10 +608,24 @@ static CSphString GetFilterString ( const SqlStmt_t & tStmt, const char * sName 
 		return {};
 }
 
+// there are no users at all while the authorization is disabled
+static bool CheckAuthEnabled ( const char * sLogAction, CSphString & sError )
+{
+	if ( IsAuthEnabled() )
+		return true;
+
+	sError.SetSprintf ( "authorization disabled, can not %s", sLogAction );
+	AuthLog().ActionFailed ( AuthLogGetSessionCtx(), sLogAction, sError );
+	return false;
+}
+
 static int DeleteAuthDocuments ( const CSphString & sName, const SqlStmt_t & tStmt, CSphString & sError )
 {
 	bool bUser = ( sName==GetIndexNameAuthUsers() );
 	const char * sLogAction = ( bUser ? "drop user" : "revoke permission" );
+
+	if ( !CheckAuthEnabled ( sLogAction, sError ) )
+		return 0;
 
 	cServedIndexRefPtr_c pIndex { MakeDynamicAuthIndex ( sName, true ) };
 	if ( !pIndex )
@@ -1148,6 +1162,11 @@ static void CommitPerm ( const VecTraits_T<BYTE> & dData, AuthUsersMutablePtr_t 
 bool InsertAuthDocuments ( const SqlStmt_t & tStmt, CSphString & sError )
 {
 	const bool bReplace = ( tStmt.m_eStmt==STMT_REPLACE );
+	const bool bUser = ( tStmt.m_sIndex==GetIndexNameAuthUsers() );
+	const char * sLogAction = ( bUser ? "create user" : "grant permission" );
+
+	if ( !CheckAuthEnabled ( sLogAction, sError ) )
+		return false;
 
 	CSphVector<BYTE> dBuf;
 	dBuf.Reserve ( 512 );
@@ -1156,7 +1175,6 @@ bool InsertAuthDocuments ( const SqlStmt_t & tStmt, CSphString & sError )
 	CSphString sUser, sPermAction, sPermTarget;
 
 	bool bOk = false;
-	const bool bUser = ( tStmt.m_sIndex==GetIndexNameAuthUsers() );
 	if ( bUser )
 		bOk = ApplyUser ( tStmt, bReplace, tWriter, sError, sUser );
 	else
@@ -1185,7 +1203,7 @@ bool InsertAuthDocuments ( const SqlStmt_t & tStmt, CSphString & sError )
 		}
 	} else
 	{
-		AuthLog().ActionFailed ( AuthLogGetSessionCtx(), ( bUser ? "create user" : "grant permission" ), sUser, sError );
+		AuthLog().ActionFailed ( AuthLogGetSessionCtx(), sLogAction, sUser, sError );
 	}
 
 	return bOk;

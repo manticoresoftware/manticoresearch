@@ -54,6 +54,8 @@ POST /search
 <!-- example bool -->
 The `bool` query matches documents based on boolean combinations of other queries and/or filters. Queries and filters must be specified in `must`, `should`, or `must_not` sections and can be [nested](../Searching/Filters.md#Nested-bool-query).
 
+Each object in these sections holds one query or filter, and nothing but `match_all` can stand next to `bool`. A request that breaks these rules, or has a query type that Manticore does not support, fails with an error. This applies to searches as well as to [update](../Data_creation_and_modification/Updating_documents/UPDATE.md) and [delete](../Data_creation_and_modification/Deleting_documents.md) requests.
+
 <!-- request JSON -->
 ```json
 POST /search
@@ -336,6 +338,8 @@ POST /search
 }
 ```
 <!-- end -->
+
+An empty list matches no document, so `/delete` and `/update` with it change nothing.
 
 <!-- example set_any -->
 When applied to a [multi-value attribute](../Creating_a_table/Data_types.md#Multi-value-integer-%28MVA%29) you can use:

@@ -343,7 +343,7 @@ CSphGrouperMulti<PRED,HAVE_COLUMNAR>::CSphGrouperMulti ( const CSphVector<CSphCo
 	: m_dJsonKeys ( std::move(dJsonKeys) )
 	, m_eCollation ( eCollation )
 {
-	assert ( dAttrs.GetLength()>1 );
+	assert ( !dAttrs.IsEmpty() ); // one is left when the query names the same column twice
 	assert ( dAttrs.GetLength()==m_dJsonKeys.GetLength() );
 	
 	// should clone original attr expression

@@ -105,12 +105,11 @@ enum ExtraData_e
 	EXTRA_GET_DATA_PACKEDFACTORS,
 	EXTRA_GET_DATA_RANKER_STATE,
 
-	EXTRA_GET_QUEUE_WORST,
+	EXTRA_GET_QUEUE,
 	EXTRA_GET_QUEUE_SORTVAL,
 	EXTRA_GET_LAST_INSERT_ID,
 
 	EXTRA_SET_BLOBPOOL,
-	EXTRA_SET_POOL_CAPACITY,
 	EXTRA_SET_MATCHPUSHED,
 	EXTRA_SET_MATCHPOPPED,
 	EXTRA_SET_MATCHTAG,
@@ -118,7 +117,6 @@ enum ExtraData_e
 	EXTRA_SET_RANKER_PLUGIN,
 	EXTRA_SET_RANKER_PLUGIN_OPTS,
 
-	EXTRA_GET_POOL_SIZE,
 	EXTRA_SET_BOUNDARIES,
 	EXTRA_SET_ITERATOR,
 	EXTRA_SET_COLUMNAR,
@@ -153,8 +151,8 @@ enum QueryDebug_e
 // collect valid schemas from sorters, excluding one
 CSphVector<const ISphSchema *> SorterSchemas ( const VecTraits_T<ISphMatchSorter *> & dSorters, int iSkipSorter );
 
-// return index of sorter with max schema, and sum match capacity among the sorters
-std::pair<int, int> GetMaxSchemaIndexAndMatchCapacity ( const VecTraits_T<ISphMatchSorter *> & dSorters );
+// return index of sorter with max schema
+int GetMaxSchemaIndex ( const VecTraits_T<ISphMatchSorter *> & dSorters );
 
 //////////////////////////////////////////////////////////////////////////
 // MEMORY TRACKER
@@ -248,50 +246,6 @@ inline std::pair<DWORD,DWORD> MVA_BE ( const DWORD * pMva )
 	return {pMva[0], pMva[1]};
 #endif
 }
-
-class CSphFreeList
-{
-private:
-	CSphTightVector<int>	m_dFree;
-	int						m_iNextFree = 0;
-#ifndef NDEBUG
-	int						m_iSize = 0;
-#endif
-
-public:
-
-	void Reset ( int iSize )
-	{
-#ifndef NDEBUG
-		m_iSize = iSize;
-#endif
-		m_iNextFree = 0;
-		m_dFree.Reserve ( iSize );
-	}
-
-	int Get ()
-	{
-		if ( !m_dFree.IsEmpty() )
-			return m_dFree.Pop ();
-		return m_iNextFree++;
-	}
-
-	void Free ( int iIndex )
-	{
-		assert ( iIndex>=0 && iIndex<m_iSize );
-		m_dFree.Add ( iIndex );
-	}
-
-	void Swap ( CSphFreeList& rhs ) noexcept
-	{
-		m_dFree.SwapData ( rhs.m_dFree );
-		::Swap ( m_iNextFree, rhs.m_iNextFree );
-#ifndef NDEBUG
-		::Swap ( m_iSize, rhs.m_iSize );
-#endif
-	}
-};
-
 
 //////////////////////////////////////////////////////////////////////////
 // INLINES, FIND_XXX() GENERIC FUNCTIONS

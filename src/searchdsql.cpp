@@ -2972,6 +2972,7 @@ static bool SetupFacets ( CSphVector<SqlStmt_t> & dStmt, CSphString & sError )
 		}
 
 		const CSphQuery tHeadQuery = tHeadStmt.m_tQuery;
+		const CSphString sHeadIndex = tHeadStmt.m_sIndex;
 		int iFacetStart = i + 1;
 		if ( iFacetStart<dStmt.GetLength() && dStmt[iFacetStart].m_eStmt==STMT_FACET )
 		{
@@ -2986,7 +2987,10 @@ static bool SetupFacets ( CSphVector<SqlStmt_t> & dStmt, CSphString & sError )
 			tStmt.m_tQuery.m_bFacet = true;
 
 			tStmt.m_eStmt = STMT_SELECT;
+			// the whole name: a table like system.name has its second part in the subkeys
+			tStmt.m_sIndex				= sHeadIndex;
 			tStmt.m_tQuery.m_sIndexes	= tHeadQuery.m_sIndexes;
+			tStmt.m_tQuery.m_dStringSubkeys = tHeadQuery.m_dStringSubkeys;
 			tStmt.m_tQuery.m_sSelect	= tStmt.m_tQuery.m_sFacetBy;
 			tStmt.m_tQuery.m_sQuery		= tHeadQuery.m_sQuery;
 			tStmt.m_tQuery.m_iMaxMatches = tHeadQuery.m_iMaxMatches;
@@ -3674,6 +3678,7 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		return false;
 
 	bool bHaveId = false;
+	bool bStringFirst = false;
 	const CSphMatch & tMatch = dMatches.Last();
 	for ( int i = 0; i < iNumArgs; i++ )
 	{
@@ -3687,8 +3692,10 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		if ( !bWeight )
 		{
 			pAttr = &tRes.m_tSchema.GetAttr ( tState.m_dAttrs[i] );
-			bHaveId |= pAttr->m_sName=="id";
+			// a UUID id is sorted by its hidden string attribute
+			bHaveId |= pAttr->m_sName=="id" || pAttr->m_sName==sphGetUuidDocidName();
 		}
+		bStringFirst |= !i && !bWeight && pAttr->m_eAttrType==SPH_ATTR_STRINGPTR;
 
 		tAttrWithOrder.AddStr ( "attr", bWeight ? "weight()" : pAttr->m_sName );
 		tAttrWithOrder.AddBool ( "desc", tState.m_uAttrDesc & ( 1<<i ) );
@@ -3718,6 +3725,10 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 				break;
 
 			default:
+				// the attribute holds only a pointer to the value, as for a JSON key
+				if ( sphIsDataPtrAttr ( pAttr->m_eAttrType ) )
+					return false;
+
 				tAttrWithOrder.AddUint ( "value", tMatch.GetAttr ( pAttr->m_tLocator ) );
 				tAttrWithOrder.AddStr ( "type", "int" );
 				break;
@@ -3727,7 +3738,8 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 		tOrderBy.AddItem(tAttrWithOrder);
 	}
 
-	if ( !bHaveId )
+	// no token where the next page can not be selected: it would be the same page again
+	if ( !bHaveId || ( tAggrRes.m_bSharedQueue && bStringFirst ) )
 		return false;
 	
 	tJson.AddItem ( "order_by", tOrderBy );

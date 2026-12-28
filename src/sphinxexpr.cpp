@@ -16,6 +16,7 @@
 #include "sphinxutils.h"
 #include "attribute.h"
 #include "sphinxint.h"
+#include "sphinxsort.h"
 #include "sphinxjson.h"
 #include "docstore.h"
 #include "coroutine.h"
@@ -3137,17 +3138,18 @@ private:
 class Expr_MinTopWeight_c : public Expr_NoLocator_c
 {
 public:
-	int IntEval ( const CSphMatch & ) const final			{ return m_pWeight ? *m_pWeight : -INT_MAX; }
-	float Eval ( const CSphMatch & ) const final			{ return m_pWeight ? (float)*m_pWeight : -FLT_MAX; }
-	int64_t Int64Eval ( const CSphMatch & ) const final	{ return m_pWeight ? *m_pWeight : -LLONG_MAX; }
+	int IntEval ( const CSphMatch & ) const final			{ const CSphMatch * pWorst = GetWorst(); return pWorst ? pWorst->m_iWeight : -INT_MAX; }
+	float Eval ( const CSphMatch & ) const final			{ const CSphMatch * pWorst = GetWorst(); return pWorst ? (float)pWorst->m_iWeight : -FLT_MAX; }
+	int64_t Int64Eval ( const CSphMatch & ) const final	{ const CSphMatch * pWorst = GetWorst(); return pWorst ? pWorst->m_iWeight : -LLONG_MAX; }
 
 	void Command ( ESphExprCommand eCmd, void * pArg ) final
 	{
-		CSphMatch * pWorst;
 		if ( eCmd!=SPH_EXPR_SET_EXTRA_DATA )
 			return;
-		if ( static_cast<ISphExtra*>(pArg)->ExtraData ( EXTRA_GET_QUEUE_WORST, (void**)&pWorst ) )
-			m_pWeight = &pWorst->m_iWeight;
+
+		const ISphMatchSorter * pSorter = nullptr;
+		if ( static_cast<ISphExtra*>(pArg)->ExtraData ( EXTRA_GET_QUEUE, (void**)&pSorter ) )
+			m_pSorter = pSorter;
 	}
 
 	uint64_t GetHash ( const ISphSchema &, uint64_t, bool & bDisable ) final
@@ -3162,7 +3164,9 @@ public:
 	}
 
 private:
-	int * m_pWeight {nullptr};
+	const ISphMatchSorter * m_pSorter {nullptr};
+
+	const CSphMatch * GetWorst() const						{ return m_pSorter ? m_pSorter->GetWorst() : nullptr; }
 };
 
 
@@ -3171,8 +3175,9 @@ class Expr_MinTopSortval_c : public Expr_NoLocator_c
 public:
 	float Eval ( const CSphMatch & ) const final
 	{
-		if ( m_pWorst && m_pWorst->m_pDynamic && m_iSortval>=0 )
-			return *(float*)( m_pWorst->m_pDynamic + m_iSortval );
+		const CSphMatch * pWorst = m_pSorter ? m_pSorter->GetWorst() : nullptr;
+		if ( pWorst && pWorst->m_pDynamic && m_iSortval>=0 )
+			return *(float*)( pWorst->m_pDynamic + m_iSortval );
 		return -FLT_MAX;
 	}
 
@@ -3181,10 +3186,10 @@ public:
 		if ( eCmd!=SPH_EXPR_SET_EXTRA_DATA )
 			return;
 		auto * p = (ISphExtra*)pArg;
-		if ( !p->ExtraData ( EXTRA_GET_QUEUE_WORST, (void**)&m_pWorst )
+		if ( !p->ExtraData ( EXTRA_GET_QUEUE, (void**)&m_pSorter )
 			|| !p->ExtraData ( EXTRA_GET_QUEUE_SORTVAL, (void**)&m_iSortval ) )
 		{
-			m_pWorst = nullptr;
+			m_pSorter = nullptr;
 		}
 	}
 
@@ -3200,8 +3205,8 @@ public:
 	}
 
 private:
-	CSphMatch *	m_pWorst {nullptr};
-	int			m_iSortval {-1};
+	const ISphMatchSorter *	m_pSorter {nullptr};
+	int						m_iSortval {-1};
 };
 
 

@@ -1,0 +1,36 @@
+––– comment –––
+SELECT from <table>.@table, .@status and .@files of a table with several parts used to crash the daemon. The first one works
+as for other tables, and the others are refused as for a distributed table with one part.
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+EOF
+. /tmp/lib.sh; q "CREATE TABLE a(f text, n int); CREATE TABLE b(f text, n int); INSERT INTO a VALUES (1,'x',5); CREATE TABLE d type='distributed' local='a' local='b'"
+––– output –––
+––– input –––
+. /tmp/lib.sh; for t in a d; do echo "$t: $(q "SELECT * FROM $t.@table" | tr '\t' ' ' | xargs -d '\n')"; echo "$t: $(q "SELECT * FROM $t.@table WHERE id=1" | tr '\t' ' ' | xargs -d '\n')"; done; for s in status files; do q "SELECT * FROM d.@$s"; done; q "SELECT * FROM d.@nosuch"; q "SELECT COUNT(*) FROM a"
+––– output –––
+a: 1 id bigint  2 f text indexed stored 3 n uint
+a: 1 id bigint
+d: 1 a local 2 b local
+d: 1 a local
+ERROR 1064 (42000) at line 1: table a.@status: select TABLE.@status requires an existing table
+ERROR 1064 (42000) at line 1: table a.@files: FILES requires an existing local table
+ERROR 1064 (42000) at line 1: No such table a.@nosuch
+1
+––– comment –––
+FACET reads the same table as its SELECT, also when the name of the table has two parts
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE system.hidden(a int); INSERT INTO system.hidden(id,a) VALUES (1,5),(2,5),(3,6)"; q "SELECT id FROM system.hidden ORDER BY id ASC FACET a ORDER BY a ASC"
+––– output –––
+1
+2
+3
+5	2
+6	1
+––– input –––
+for m in '' '?mode=raw'; do curl -s "localhost:9308/sql$m" --data-urlencode 'query=SELECT id FROM system.hidden ORDER BY id ASC FACET a ORDER BY a ASC' | grep -oE '"(doc_count|count\(\*\))":[0-9]+' | xargs; done
+––– output –––
+doc_count:2 doc_count:1
+count(*):2 count(*):1

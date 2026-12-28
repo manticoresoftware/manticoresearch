@@ -309,21 +309,20 @@ struct ContextExtra final : public ISphExtra
 
 	bool ExtraDataImpl ( ExtraData_e eData, void ** ppArg ) final
 	{
-		if ( eData!=EXTRA_GET_QUEUE_WORST && eData!=EXTRA_GET_QUEUE_SORTVAL )
+		if ( eData!=EXTRA_GET_QUEUE && eData!=EXTRA_GET_QUEUE_SORTVAL )
 			return m_pRanker->ExtraData ( eData, ppArg );
 
 		if ( !m_pSorter )
 			return false;
 
-		const CSphMatch * pWorst = m_pSorter->GetWorst();
-		if ( !pWorst )
+		if ( !m_pSorter->GetWorst() )
 			return false;
 
-		if ( eData==EXTRA_GET_QUEUE_WORST )
+		if ( eData==EXTRA_GET_QUEUE )
 		{
-			*ppArg = (void*)pWorst;
+			*ppArg = m_pSorter;
 			return true;
-		};
+		}
 
 		assert ( eData==EXTRA_GET_QUEUE_SORTVAL );
 		const CSphMatchComparatorState & tCmp = m_pSorter->GetState();

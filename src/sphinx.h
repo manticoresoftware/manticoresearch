@@ -538,7 +538,7 @@ struct ScrollAttr_t
 	CSphString m_sSortAttr;
 	bool m_bDesc = true;
 	ESphAttr m_eType = SPH_ATTR_INTEGER;
-	SphAttr_t	m_tValue = 0;
+	SphAttr_t	m_tValue = 0;		///< an integer; for SPH_ATTR_FLOAT the same number as a double, for the columns which keep one
 	float		m_fValue = 0.0f;
 	CSphString	m_sValue;
 };

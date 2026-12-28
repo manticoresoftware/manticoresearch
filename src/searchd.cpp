@@ -1194,7 +1194,7 @@ static CSphString ApplyClusterName ( const CSphString& sIndex ) noexcept
 }
 
 // process system.table and remove 1-st subkey
-inline static void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
+void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
 {
 	auto sName = ApplyClusterName ( pStmt->m_sIndex );
 	bool bNameFromQuery = false;
@@ -7737,7 +7737,7 @@ void HandleCommandUserVar ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & 
 		return;
 	}
 
-	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::WRITE, sUserVar, tOut ) )
+	if ( !ApiCheckUserVarPerms ( session::GetUser(), sUserVar, tOut ) )
 		return;
 
 	SphAttr_t iLast = 0;
@@ -9325,13 +9325,11 @@ static bool HandleMysqlSelectStmtGroup ( CSphVector<SqlStmt_t> & dStmt, int iSta
 		{
 		case STMT_SELECT:
 			{
-				if ( !tHandler.m_pStmt )
-					tHandler.m_pStmt = &tStmt;
-
 				// no log for search queries from the buddy in the info verbosity
 				if ( session::IsQueryLogDisabled() )
 					tStmt.m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
 
+				tHandler.SetStmt ( iSelect, tStmt );
 				tHandler.SetQuery ( iSelect, tStmt.m_tQuery, std::move ( tStmt.m_pTableFunc ) );
 				tHandler.SetJoinQueryOptions ( iSelect, tStmt.m_tJoinQueryOptions );
 				++iSelect;
@@ -13236,7 +13234,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 				dStmt.Begin()->m_tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
 			tHandler.SetQuery ( 0, dStmt.Begin()->m_tQuery, std::move ( dStmt.Begin()->m_pTableFunc ) );
 			tHandler.SetJoinQueryOptions ( 0, dStmt.Begin()->m_tJoinQueryOptions );
-			tHandler.m_pStmt = pStmt;
+			tHandler.SetStmt ( 0, *pStmt );
 
 			if ( tSess.IsProfile() )
 				tHandler.SetProfile ( &m_tProfile );
@@ -13916,6 +13914,9 @@ void session::SaveLastProfile ()
 	pSession->m_tLastProfile = pSession->m_tProfile;
 }
 
+// the SQL parser writes that many bytes after the text
+constexpr int PARSER_GAP = 2;
+
 /// sphinxql command over API
 void HandleCommandSphinxql ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffer_c & tReq ) REQUIRES (HandlerThread)
 {
@@ -13925,13 +13926,14 @@ void HandleCommandSphinxql ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 	auto tReply = APIAnswer ( tOut, VER_COMMAND_SPHINXQL );
 
 	// parse and run request
-	CSphVector<BYTE> dString;
-	tReq.GetString ( dString );
+	CSphVector<BYTE> dCommand;
+	tReq.GetString ( dCommand );
+	dCommand.ReserveGap ( PARSER_GAP );
 	DWORD uApiFlags = ( uVer>=0x101 ) ? tReq.GetDword() : 0;
 
 	session::GetClientSession()->m_bShardPhysicalUpdate = ( uApiFlags & API_FLAG_SHARD_PHYSICAL_UPDATE )!=0;
 
-	RunSingleSphinxqlCommand ( dString, tOut );
+	RunSingleSphinxqlCommand ( dCommand, tOut );
 	session::GetClientSession()->m_bShardPhysicalUpdate = false;
 }
 
@@ -16530,8 +16532,8 @@ static void ConfigureAndPreloadOnStartup ( const CSphConfig & hConf, const StrVe
 			iValidIndexes += ( eAdd!=ADD_ERROR ? 1 : 0 );
 			iCounter +=  ( eAdd== ADD_NEEDLOAD ? 1 : 0 );
 		}
-	} else {
-		assert ( IsConfigless() );
+	} else if ( IsConfigless() )
+	{
 		ConfigureAndPreloadConfiglessIndexes ( iValidIndexes, iCounter );
 	}
 

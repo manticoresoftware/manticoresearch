@@ -2752,7 +2752,7 @@ apiClient.UtilsAPI.Sql(context.Background()).Body("SHOW AGENT \"192.168.0.202:67
 Manticore Search has a built-in Prometheus exporter.
 To request metrics, make sure the HTTP port is exposed and simply call the /metrics endpoint.
 
-**Note:** The exporter requires **Buddy** to be enabled.
+If [authentication](../Security/Authentication_and_authorization.md) is enabled, the request needs the same permission as `SHOW STATUS`, and tables the user can not read are left out of the reply.
 
 <!-- intro -->
 ##### HTTP:

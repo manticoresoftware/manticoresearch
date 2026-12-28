@@ -48,7 +48,7 @@ static CSphString g_sUrlBuddy;
 static CSphString g_sStartArgs;
 
 // plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
-static const char * g_dReplacedPlugins[] = { "drop", "empty-string", "flush", "knn", "optimize", "replace", "select", "show", "test", "truncate", "update" };
+static const char * g_dReplacedPlugins[] = { "cli-table", "drop", "empty-string", "flush", "knn", "metrics", "optimize", "replace", "select", "show", "test", "truncate", "update" };
 
 static const int PIPE_BUF_SIZE = 2048;
 static std::unique_ptr<boost::asio::io_context> g_pIOS;
@@ -843,20 +843,11 @@ static bool SetSessionMeta ( const JsonObj_c & tBudyyReply )
 	return true;
 }
 
-// we call it ALWAYS, because even with absolutely correct result, we still might reject it for '/cli' endpoint if buddy is not available or prohibited
+// we call it ALWAYS; it decides itself whether the result needs buddy
 bool ProcessHttpQueryBuddy ( HttpProcessResult_t & tRes, Str_t sSrcQuery, OptionsHash_t & hOptions, CSphVector<BYTE> & dResult, bool bNeedHttpResponse, http_method eRequestType )
 {
 	if ( tRes.m_bOk || !HasBuddy() || tRes.m_eEndpoint==EHTTP_ENDPOINT::INDEX || tRes.m_eEndpoint==EHTTP_ENDPOINT::TOKEN || IsBuddyQuery ( hOptions ) || tRes.m_bSkipBuddy )
 	{
-		if ( tRes.m_eEndpoint==EHTTP_ENDPOINT::CLI && !tRes.m_bSkipBuddy )
-		{
-			if ( !HasBuddy() )
-				tRes.m_sError.SetSprintf ( "can not process /cli endpoint without buddy" );
-			else if ( IsBuddyQuery ( hOptions ) )
-				tRes.m_sError.SetSprintf ( "can not process /cli endpoint with User-Agent:Manticore Buddy" );
-			sphHttpErrorReply ( dResult, EHTTP_STATUS::_501, tRes.m_sError.cstr() );
-		}
-
 		assert ( dResult.GetLength()>0 );
 		return tRes.m_bOk;
 	}
@@ -904,6 +895,11 @@ bool ProcessHttpQueryBuddy ( HttpProcessResult_t & tRes, Str_t sSrcQuery, Option
 	}
 
 	ProcessBuddyLogs ( tReplyParsed );
+
+	// Buddy sends the error back as JSON if none of its plugins knows the query; /cli keeps the text of the daemon
+	CSphString sBuddyError;
+	if ( tRes.m_eEndpoint==EHTTP_ENDPOINT::CLI && tReplyParsed.m_tMessage.IsObj() && tReplyParsed.m_tMessage.FetchStrItem ( sBuddyError, "error", sError, true ) && sBuddyError==tRes.m_sError )
+		return tRes.m_bOk;
 
 	if ( ( bHttpEndpoint && tReplyParsed.m_sType!="json response" ) || ( !bHttpEndpoint && tReplyParsed.m_sType!="sql response" ) )
 	{

@@ -1,0 +1,92 @@
+––– comment –––
+/cli runs statements in the daemon and prints them as tables.
+Columns, statements that fail, several statements at once, and the query= prefix.
+––– input –––
+export TELEMETRY=0; echo $TELEMETRY
+––– output –––
+0
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "create table t(title text, f float, m multi); insert into t values(1,'one',1.5,(1,2)),(2,'中文\ntwo',1,())"
+––– output –––
+––– input –––
+curl -s localhost:9308/cli -d 'select * from t'
+––– output –––
++----+-------+-----+-----+
+| id | title | f   | m   |
++----+-------+-----+-----+
+| 1  | one   | 1.5 | 1,2 |
+| 2  | 中文  | 1   |     |
+|    | two   |     |     |
++----+-------+-----+-----+
+2 rows in set #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s 'localhost:9308/cli?select%20id,id%20from%20t%20limit%201'
+––– output –––
++----+----+
+| id | id |
++----+----+
+| 1  | 1  |
++----+----+
+1 row in set #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s localhost:9308/cli -d 'query=select * from t where id=999'
+––– output –––
+Empty set #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s localhost:9308/cli -d "select * from t where match('query=')"
+––– output –––
+Empty set #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s localhost:9308/cli -d "insert into t(id) values(3)"
+––– output –––
+Query OK, 1 row affected #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s localhost:9308/cli -d "set @a=1; select id from t where id=3"
+––– output –––
+Query OK, 0 rows affected #!/\([0-9]+\.[0-9]{3} sec\)/!#
++----+
+| id |
++----+
+| 3  |
++----+
+1 row in set #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s -w '%{http_code}\n' localhost:9308/cli -d "select * from missing"
+––– output –––
+ERROR: unknown local table(s) 'missing' in search request
+200
+––– input –––
+curl -s localhost:9308/cli -d "select id from t where id=3; select * from missing; select * from t"
+––– output –––
++----+
+| id |
++----+
+| 3  |
++----+
+1 row in set #!/\([0-9]+\.[0-9]{3} sec\)/!#
+ERROR: unknown local table(s) 'missing' in search request
+––– input –––
+curl -s -w '\n' localhost:9308/cli -d "query="
+––– output –––
+{"error":"query missing"}
+––– comment –––
+"-- text" and "# text" are dropped as Buddy did, but not inside quotes and not "--" without a space after it
+––– comment –––
+––– input –––
+curl -s localhost:9308/cli -d "insert into t(id,title) values(10,'a -- b # c') -- the comment"
+––– output –––
+Query OK, 1 row affected #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s localhost:9308/cli --data-binary $'# first line\nselect id, title from t where id=10 # tail\n-- last line'
+––– output –––
++----+------------+
+| id | title      |
++----+------------+
+| 10 | a -- b # c |
++----+------------+
+1 row in set #!/\([0-9]+\.[0-9]{3} sec\)/!#
+––– input –––
+curl -s localhost:9308/cli -d "select id from t where id=11--1"
+––– output –––
+ERROR: P01: syntax error, unexpected '-', expecting $end near '--1'

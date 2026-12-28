@@ -509,6 +509,11 @@ struct CurlConn_t
 		// extra service options
 		SetCurlOpt ( CURLOPT_NOSIGNAL, 1 );
 
+#if _WIN32
+		// the curl which is packaged for Windows has no root certificates of its own, so take those of the system
+		SetCurlOpt ( CURLOPT_SSL_OPTIONS, (long)CURLSSLOPT_NATIVE_CA );
+#endif
+
 		// options we absolutely NEED
 		SetCurlOpt ( CURLOPT_WRITEFUNCTION, WriteCbJump );
 		SetCurlOpt ( CURLOPT_WRITEDATA, this );
@@ -646,6 +651,9 @@ public:
 
 	void Append ( const char* szHeader )
 	{
+		// the library is loaded on first use, which may be here; without it InvokeCurl reports the error
+		if ( !IsCurlAvailable() )
+			return;
 		m_pHttpHeadersList = sph_curl_slist_append ( m_pHttpHeadersList, szHeader );
 	}
 
@@ -654,10 +662,8 @@ public:
 
 bool IsCurlAvailable()
 {
-	static bool bCurlLoaded = false;
-	if ( !bCurlLoaded )
-		bCurlLoaded = InitDynamicCurl();
-
+	// the first requests may come from several threads at once
+	static const bool bCurlLoaded = InitDynamicCurl();
 	return bCurlLoaded;
 }
 
@@ -668,7 +674,11 @@ static const char * szNoCurlMsg = CURL_LIB " not found";
 
 using CurlOpt_t = std::pair<CURLoption, intptr_t>;
 
-std::pair<bool, CSphString> InvokeCurl ( CSphString sUrl, const VecTraits_T<CurlOpt_t>& dParams )
+// set by ShutdownCurl before it destroys the multi handle, so that no request starts after that
+static std::atomic<bool> g_bCurlShutdown { false };
+static const char * szCurlShutdownMsg = "Interrupted due to shutdown";
+
+static std::pair<bool, CSphString> InvokeCurl ( CSphString sUrl, const VecTraits_T<CurlOpt_t>& dParams )
 {
 	if ( !IsCurlAvailable() )
 		return { false, szNoCurlMsg };
@@ -680,12 +690,20 @@ std::pair<bool, CSphString> InvokeCurl ( CSphString sUrl, const VecTraits_T<Curl
 
 	YieldWith ( [&]() mutable {
 		Go ( [&]() REQUIRES ( CurlStrand() )  mutable {
+			if ( g_bCurlShutdown )
+			{
+				Threads::CreateWaker ( pWorker ).Wake ( true );
+				return;
+			}
 			pRequest = std::make_unique<CurlConn_t> ( std::move ( sUrl ), pWorker );
 			dParams.for_each ( [&pRequest] ( const auto tParam ) { pRequest->SetCurlOpt ( tParam.first, tParam.second ); } );
 			pRequest->RunQuery();
 		},
 			CurlStrand() );
 	} );
+
+	if ( !pRequest )
+		return { false, szCurlShutdownMsg };
 
 	if ( pRequest->m_uReturnCode != CURLE_OK )
 		return { false, pRequest->m_sError };
@@ -702,24 +720,38 @@ CSphString FetchUrl ( const CSphString& sUrl )
 	return sResult;
 }
 
-std::pair<bool, CSphString> PostToHelperUrl ( CSphString sUrl, Str_t sQuery, const VecTraits_T<CSphString>& dHeaders )
+static std::pair<bool, CSphString> PostWithHeaders ( CSphString sUrl, Str_t sQuery, const CurlHttpHeaders_c& tHeaders, int iTimeoutS )
 {
 	CSphVector<CurlOpt_t> dOptions;
 	dOptions.Add ( { CURLOPT_POST, 1 } );
 	dOptions.Add ( { CURLOPT_POSTFIELDSIZE, sQuery.second } );
 	dOptions.Add ( { CURLOPT_POSTFIELDS, (intptr_t)sQuery.first } );
 	dOptions.Add ( { (CURLoption)237, 0L } ); // CURLOPT_PIPEWAIT. If not exist, will be just ignored
-
-	CurlHttpHeaders_c tHeaders;
-	dHeaders.for_each ( [&tHeaders] ( const auto& sHeader ) { tHeaders.Append ( sHeader.cstr() ); } );
-	tHeaders.Append ( "Content-Type: application/json; charset=UTF-8" );
 	dOptions.Add ( { CURLOPT_HTTPHEADER, (intptr_t)tHeaders.CurlSlist() } );
+	if ( iTimeoutS )
+		dOptions.Add ( { CURLOPT_TIMEOUT, iTimeoutS } );
 
 	return InvokeCurl ( std::move ( sUrl ), dOptions );
 }
 
+std::pair<bool, CSphString> PostToHelperUrl ( CSphString sUrl, Str_t sQuery, const VecTraits_T<CSphString>& dHeaders )
+{
+	CurlHttpHeaders_c tHeaders;
+	dHeaders.for_each ( [&tHeaders] ( const auto& sHeader ) { tHeaders.Append ( sHeader.cstr() ); } );
+	tHeaders.Append ( "Content-Type: application/json; charset=UTF-8" );
+	return PostWithHeaders ( std::move ( sUrl ), sQuery, tHeaders, 0 );
+}
+
+std::pair<bool, CSphString> PostUrl ( CSphString sUrl, Str_t sBody, const VecTraits_T<CSphString>& dHeaders, int iTimeoutS )
+{
+	CurlHttpHeaders_c tHeaders;
+	dHeaders.for_each ( [&tHeaders] ( const auto& sHeader ) { tHeaders.Append ( sHeader.cstr() ); } );
+	return PostWithHeaders ( std::move ( sUrl ), sBody, tHeaders, iTimeoutS );
+}
+
 void ShutdownCurl()
 {
+	g_bCurlShutdown = true;
 	if ( !CurlMulti_c::IsInitialized() )
 		return;
 
@@ -729,7 +761,7 @@ void ShutdownCurl()
 		while ( !g_tCurlConnections.empty() )
 		{
 			auto& tConn = g_tCurlConnections.front();
-			strcpy ( tConn.m_sError, "Interrupted due to shutdown" );
+			strcpy ( tConn.m_sError, szCurlShutdownMsg );
 			tConn.Done ( CURLE_ABORTED_BY_CALLBACK );
 		}
 		CurlMulti().Deinit();
@@ -748,6 +780,11 @@ CSphString FetchUrl ( const CSphString& sUrl )
 
 
 std::pair<bool, CSphString> PostToHelperUrl ( CSphString sUrl, Str_t sQuery, const VecTraits_T<CSphString>& dHeaders )
+{
+	return { false, szNoCurlMsg };
+}
+
+std::pair<bool, CSphString> PostUrl ( CSphString sUrl, Str_t sBody, const VecTraits_T<CSphString>& dHeaders, int iTimeoutS )
 {
 	return { false, szNoCurlMsg };
 }

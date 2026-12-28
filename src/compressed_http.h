@@ -12,4 +12,5 @@
 #include "searchdaemon.h" // for EHTTP_STATUS
 
 bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, int iMaxDecompressed, CSphString & sError, EHTTP_STATUS & eStatus );
+bool GzipCompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes );
 bool HasGzip();

@@ -239,12 +239,13 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 
 		// Use the same name matching as ParseSysVarsAndTables and ParseSystem.
 		const auto & dSubkeys = tStmt.m_tQuery.m_dStringSubkeys;
-		if ( StrEqN ( FROMS ( "@@system" ), sTarget.cstr() ) && !dSubkeys.IsEmpty()
+		const bool bSystem = StrEqN ( FROMS ( "@@system" ), sTarget.cstr() );
+		if ( bSystem && !dSubkeys.IsEmpty()
 			&& ( StrEqN ( FROMS ( ".sessions" ), dSubkeys.First().cstr() )
 				|| StrEqN ( FROMS ( ".threads" ), dSubkeys.First().cstr() ) ) )
 			return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
-		if ( !CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError ) )
+		if ( !CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError, !bSystem ) )
 			return false;
 
 		// explicit JOIN's right-hand table is not part of sTarget/m_sIndexes

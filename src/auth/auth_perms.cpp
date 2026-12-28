@@ -9,6 +9,7 @@
 //
 
 #include "sphinxstd.h"
+#include "searchdha.h"
 
 #include "auth_common.h"
 #include "auth_log.h"
@@ -46,21 +47,32 @@ static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, con
 	return ( bAllowEmpty && bHasAllow );
 }
 
-static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
+static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, bool bTableList=true )
 {
 	assert ( IsAuthEnabled() );
 
 	AuthUsersPtr_t pUsers = GetAuth();
 	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	return pPerms && pPerms->GetLength() && ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+	if ( !pPerms || !pPerms->GetLength() )
+		return false;
+
+	// split the list the same way the statement does, so every table it touches gets checked
+	StrVec_t dTargets;
+	if ( bTableList )
+		ParseIndexList ( sTarget, dTargets );
+
+	if ( dTargets.IsEmpty() )
+		return ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+
+	return dTargets.all_of ( [&] ( const CSphString & sOne ) { return ProcessPerms ( pPerms, eAction, sOne, bAllowEmpty ); } );
 }
 
 
-bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError )
+bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError, bool bTableList )
 {
 	assert ( IsAuthEnabled() );
 
-	if ( HasPerms ( sUser, eAction, sTarget, bAllowEmpty ) )
+	if ( HasPerms ( sUser, eAction, sTarget, bAllowEmpty, bTableList ) )
 		return true;
 
 	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );

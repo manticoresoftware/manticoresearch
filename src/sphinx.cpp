@@ -7860,7 +7860,6 @@ bool CSphIndex_VLN::ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError
 	m_pFieldAlter = tAlter.m_bRT ? &tAlter : nullptr;
 	AT_SCOPE_EXIT ( [this] { m_pFieldAlter = nullptr; } );
 	const auto & tNewSchema = tAlter.m_tSchema;
-	const auto & sLengthAttr = tAlter.m_sLength;
 	bool bAddField = tAlter.m_bAdd;
 	BuildHeader_t tBuildHeader;
 	WriteHeader_t tWriteHeader;
@@ -7882,7 +7881,7 @@ bool CSphIndex_VLN::ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError
 
 		bool bUpdated = m_tSI.ColumnUpdated ( tAlter.m_pAttr->m_sName );
 		if ( tAlter.m_pLength && tAlter.m_pAttr!=tAlter.m_pLength )
-			bUpdated |= m_tSI.ColumnUpdated ( sLengthAttr );
+			bUpdated |= m_tSI.ColumnUpdated ( tAlter.m_pLength->m_sName );
 		if ( bUpdated && !m_tSI.SaveMeta ( sError ) )
 			return false;
 

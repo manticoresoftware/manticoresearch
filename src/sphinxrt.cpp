@@ -10149,14 +10149,16 @@ bool RtIndex_c::ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError )
 
 		auto fnBuilder = GetIndexFilenameBuilder();
 		auto pBuilder = fnBuilder ? fnBuilder ( GetName() ) : nullptr;
+		// Reload into fresh objects so no locators or readers from the failed schema survive.
+		auto tWriter = RtWriter();
+		tWriter.InitDiskChunks ( RtWriter_c::copy );
 		StrVec_t dWarnings;
 		for ( int i=0; i<iTouched; ++i )
 		{
-			auto & tIndex = tGuard.m_dDiskChunks[i]->CastIdx();
-			if ( !tIndex.Prealloc ( m_bPathStripped, pBuilder.get(), dWarnings ) )
-				sError.SetSprintf ( "failed to reload '%s': %s", tIndex.GetName(), tIndex.GetLastError().cstr() );
-			else
-				SetChunkRuntimeSettings ( tIndex );
+			const auto & tIndex = tGuard.m_dDiskChunks[i]->Cidx();
+			auto pIndex = PreallocDiskChunk ( tIndex.GetFilebase(), tIndex.m_iChunk, pBuilder.get(), dWarnings, sError, tIndex.GetName() );
+			if ( pIndex )
+				(*tWriter.m_pNewDiskChunks)[i] = DiskChunk_c::make ( std::move ( pIndex ) );
 		}
 		return false;
 	};

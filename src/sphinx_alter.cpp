@@ -485,7 +485,7 @@ bool CSphIndex::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD
 {
 	CSphSchema tSchema = m_tSchema;
 	FieldAlter_t tAlter { bAdd, sFieldName, tSchema };
-	auto & sLengthAttr = tAlter.m_sLength;
+	CSphString sLengthAttr;
 	const auto & tSettings = m_tSettings;
 	if ( tSettings.m_bIndexFieldLens )
 	{

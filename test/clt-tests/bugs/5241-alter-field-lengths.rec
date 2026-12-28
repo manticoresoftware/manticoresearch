@@ -39,7 +39,13 @@ check_alter() {
     diff -u <(echo "$schema") <(q "DESC $t") >&2
     q "INSERT INTO $t (id,title,middle,tail) VALUES (1,'red cotton shirt','bright blue','green'); FLUSH RAMCHUNK $t"
     q "INSERT INTO $t (id,title,middle,tail) VALUES (2,'red shirt','blue','green cotton')"
+    if [[ $engine == rowwise ]]; then
+        histogram=$(stat -c %i /var/lib/manticore/"$t"/*.sphi)
+    fi
     q "ALTER TABLE $t ADD COLUMN added text"
+    if [[ $engine == rowwise ]]; then
+        test "$histogram" = "$(stat -c %i /var/lib/manticore/"$t"/*.sphi)"
+    fi
     q "SELECT id,title_len,middle_len,tail_len,added_len FROM $t ORDER BY id ASC"
     q "INSERT INTO $t (id,title,middle,tail,added) VALUES (3,'red','sky blue','green cotton shirt','gold shirt')"
     q "ALTER TABLE $t DROP COLUMN middle"

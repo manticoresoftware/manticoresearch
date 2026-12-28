@@ -21,13 +21,13 @@ String comparisons follow the [collation](../Searching/Collations.md), which is 
 
 For MySQL clients, `WHERE COALESCE(attr, '') = ''` and `<> ''` work as the same comparison of the attribute, and `WHERE CONTAINS(field, 'NEAR((word1, word2), 3)')` searches `word1 NEAR/3 word2` in that field.
 
-`LIKE` and `NOT LIKE` work on string attributes and JSON string values. A document without the JSON key matches neither of them, as with `=` and `!=`. In a `LEFT JOIN`, and in an `OR` over both tables of a join, a missing value of the second table counts as an empty string. `%` matches any number of characters, `_` matches one character, and `\%` and `\_` match these characters themselves. `LIKE` follows the collation too:
+`LIKE` and `NOT LIKE` work on string attributes and JSON string values. A document without the JSON key matches neither of them, as with `=` and `!=`. In a `LEFT JOIN`, and in an `OR` over both tables of a join, a missing value of the second table counts as an empty string. The exception is `LIKE` on a JSON key: a row without a match in the second table is not like any pattern, not even `%`. `%` matches any number of characters, `_` matches one character, and `\%` and `\_` match these characters themselves. `LIKE` follows the collation too:
 
 ```sql
 SELECT * FROM products WHERE name LIKE 'apple%';
 ```
 
-A numeric attribute or the document ID can be compared with a number written as a string, with `=`, `!=`, `<`, `>`, `<=`, `>=`, `IN` and `BETWEEN`, so `WHERE id = '1'` is the same as `WHERE id = 1`. A string which is not a number gives an error. This works in SQL only, and not for attributes of a joined table.
+A numeric attribute or the document ID can be compared with a number written as a string, with `=`, `!=`, `<`, `>`, `<=`, `>=`, `IN` and `BETWEEN`, so `WHERE id = '1'` is the same as `WHERE id = 1`. A string which is not a number gives an error. This works in SQL only, and for attributes of a joined table with `BETWEEN` only.
 
 ## HTTP JSON
 

@@ -2014,8 +2014,9 @@ bool JoinSorter_c::SetupOnValueFilters ( CSphString & sError )
 		CSphFilterSettings & tFilter = m_tJoinQuery.m_dFilters.Add();
 		tFilter = tOnFilter;
 
+		const Str_t tColumn = GetFilterColumn ( tFilter.m_sAttrName );
 		CSphString sTable, sAttr;
-		if ( !SplitJoinedAttrName ( tFilter.m_sAttrName, sTable, sAttr, &sError ) )
+		if ( !SplitJoinedAttrName ( CSphString ( tColumn ), sTable, sAttr, &sError ) )
 			return false;
 
 		if ( sTable.ToLower()!=m_tQuery.m_sJoinIdx )
@@ -2024,7 +2025,7 @@ bool JoinSorter_c::SetupOnValueFilters ( CSphString & sError )
 			return false;
 		}
 
-		tFilter.m_sAttrName = sAttr;
+		CutFilterColumn ( tFilter.m_sAttrName, tColumn.second-sAttr.Length() );
 
 		int iFilterId = m_tJoinQuery.m_dFilters.GetLength()-1;
 		AddOnFilterToFilterTree(iFilterId);

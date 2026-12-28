@@ -2357,7 +2357,7 @@ static bool FitsNumericAttr ( const FilterNumber_t & tNumber, const CSphColumnIn
 	{
 	case SPH_ATTR_FLOAT:
 	case SPH_ATTR_DOUBLE:
-		return true;
+		return !bAboveSigned;
 
 	case SPH_ATTR_BIGINT:
 		// document ids are unsigned, but ranges over them are compared as signed

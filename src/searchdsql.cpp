@@ -2160,6 +2160,7 @@ bool SqlParser_c::SetGroupbyLimit ( int64_t iLimit )
 }
 
 static void ResolveTableAlias ( CSphString & sExpr, const CSphString & sAlias, const CSphString & sTable );
+static bool IsJoinedColumn ( const CSphQuery & tQuery, const CSphString & sColumn );
 
 // for names of one column: in alias.`column` the lexer keeps the backticks, or some of them
 static void RemoveBackticks ( CSphString & sName )
@@ -2850,7 +2851,8 @@ CSphFilterSettings * SqlParser_c::AddFilter ( const SqlNode_t & tCol, ESphFilter
 	pFilter->m_sAttrName = sCol;
 	pFilter->m_eType = eType;
 	sphColumnToLowercase ( const_cast<char *>( pFilter->m_sAttrName.cstr() ) );
-	pFilter->m_bNumberStrings = IsNumberStringsFilter ( *m_pQuery, pFilter->m_sAttrName );
+	// the filters of ON are on the joined table too, and its name is not known yet
+	pFilter->m_bNumberStrings = !m_bJoinParseMode && IsNumberStringsFilter ( *m_pQuery, pFilter->m_sAttrName );
 	return pFilter;
 }
 
@@ -3085,6 +3087,12 @@ bool SqlParser_c::AddCoalesceFilter ( const SqlNode_t & tName, const SqlNode_t &
 		return false;
 	}
 
+	if ( m_bJoinParseMode )
+	{
+		yyerror ( this, "COALESCE() is not supported in ON" );
+		return false;
+	}
+
 	if ( !ToStringUnescape ( tDefault ).IsEmpty() )
 	{
 		yyerror ( this, "COALESCE() in WHERE supports only the empty string as the default: COALESCE(attr, '')" );
@@ -3095,10 +3103,15 @@ bool SqlParser_c::AddCoalesceFilter ( const SqlNode_t & tName, const SqlNode_t &
 		return false;
 
 	// but a missing JSON key is NULL, which COALESCE() turns into ''. Columns of the joined table handle NULL themselves
-	const CSphString & sColumn = m_pQuery->m_dFilters.Last().m_sAttrName;
-	CSphString sJoined;
-	sJoined.SetSprintf ( "%s.", m_pQuery->m_sJoinIdx.scstr() );
-	if ( !strpbrk ( sColumn.cstr(), ".[" ) || sColumn.Begins ( sJoined.cstr() ) || ToStringUnescape ( tVal ).IsEmpty()==bExclude )
+	CSphString sColumn = m_pQuery->m_dFilters.Last().m_sAttrName;
+	if ( IsJoinedColumn ( *m_pQuery, sColumn ) || ToStringUnescape ( tVal ).IsEmpty()==bExclude )
+		return true;
+
+	// what is left of the name without the table tells a JSON key from a plain column
+	ResolveTableAlias ( sColumn, m_pStmt->m_sTableAlias, CSphString() );
+	if ( !m_pQuery->m_sJoinIdx.IsEmpty() )
+		ResolveTableAlias ( sColumn, m_pQuery->m_sIndexes, CSphString() );
+	if ( !strpbrk ( sColumn.cstr(), ".[" ) )
 		return true;
 
 	SqlNode_t tValue, tNull, tEither;
@@ -4411,18 +4424,17 @@ bool sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString 
 }
 
 
+static bool IsJoinedColumn ( const CSphQuery & tQuery, const CSphString & sColumn )
+{
+	const int iTable = tQuery.m_sJoinIdx.Length();
+	return iTable && sColumn.Length()>iTable && sColumn.cstr()[iTable]=='.' && !strncasecmp ( sColumn.cstr(), tQuery.m_sJoinIdx.cstr(), iTable );
+}
+
+
 bool IsNumberStringsFilter ( const CSphQuery & tQuery, const CSphString & sAttrName )
 {
-	if ( tQuery.m_eQueryType==QUERY_JSON )
-		return false;
-
-	if ( tQuery.m_sJoinIdx.IsEmpty() )
-		return true;
-
 	// attributes of a joined table keep the type check: a string compared with a number there stays an error (test_278)
-	CSphString sJoinPrefix;
-	sJoinPrefix.SetSprintf ( "%s.", tQuery.m_sJoinIdx.cstr() );
-	return !sAttrName.Begins ( sJoinPrefix.cstr() );
+	return tQuery.m_eQueryType!=QUERY_JSON && !IsJoinedColumn ( tQuery, sAttrName );
 }
 
 
@@ -4519,7 +4531,8 @@ bool PercolateParseFilters ( const char * sFilters, ESphCollation eCollation, co
 				return false;
 			}
 
-			const char * sAttrName = tFilter.m_sAttrName.cstr();
+			const CSphString sColumn ( GetFilterColumn ( tFilter.m_sAttrName ) );
+			const char * sAttrName = sColumn.cstr();
 
 			// might be a JSON.field
 			CSphString sJsonField;

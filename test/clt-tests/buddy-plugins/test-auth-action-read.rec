@@ -129,3 +129,39 @@ EXPECTED: MySQL compatibility metadata requests must not require SCHEMA/admin pe
 MYSQL_PWD=readerpass1 mysql -N -ureader -h0 -P9306 -e "SHOW VARIABLES;" >/dev/null && echo "show_variables: OK"
 ––– output –––
 show_variables: OK
+––– comment –––
+––– Setup: a second table and a user granted READ on readtest only (GHSA-92h6-qf58-cr6q) –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE jointest(secret text, tag integer);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "INSERT INTO jointest(id, secret, tag) VALUES(1, 'joined secret', 20);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "CREATE USER 'joinreader' IDENTIFIED BY 'joinreaderpass1';" >/dev/null
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON readtest TO 'joinreader';"
+––– output –––
+––– comment –––
+––– 4.1.11 Explicit JOIN's right-hand table without READ — denied –––
+EXPECTED: joinreader has READ on readtest only; the joined jointest must still be checked.
+––– comment –––
+––– input –––
+MYSQL_PWD=joinreaderpass1 mysql -ujoinreader -h0 -P9306 -e "SELECT readtest.id, jointest.secret FROM readtest JOIN jointest ON readtest.id=jointest.id;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'joinreader'
+––– comment –––
+––– 4.1.12 Explicit JOIN with READ on both tables — success –––
+EXPECTED: granting READ on the joined table too must let the same JOIN through.
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON jointest TO 'joinreader';"
+––– output –––
+––– input –––
+MYSQL_PWD=joinreaderpass1 mysql -E -ujoinreader -h0 -P9306 -e "SELECT readtest.id, jointest.secret FROM readtest JOIN jointest ON readtest.id=jointest.id;"
+––– output –––
+*************************** 1. row ***************************
+    readtest.id: 1
+jointest.secret: joined secret

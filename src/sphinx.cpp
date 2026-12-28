@@ -10201,12 +10201,28 @@ bool CSphIndex_VLN::PreallocAttributes()
 	if ( !CheckDocsCount ( m_iDocinfo, m_sLastError ) )
 		return false;
 
+	// the rows, and after them the minimums and maximums of each block and of the whole table
+	const int64_t iAttrItems = m_iMinMaxIndex + ( m_iDocinfoIndex+1 )*m_tSchema.GetRowSize()*2;
+	if ( m_tAttr.GetLength64()<iAttrItems )
+	{
+		m_sLastError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT ", expected " INT64_FMT, GetFilename ( SPH_EXT_SPA ).cstr(), m_tAttr.GetLengthBytes64(), iAttrItems*(int64_t)sizeof(CSphRowitem) );
+		return false;
+	}
+
 	m_pDocinfoIndex = m_tAttr.GetWritePtr() + m_iMinMaxIndex;
 
 	if ( m_tSchema.GetAttr ( sphGetBlobLocatorName() ) )
 	{
 		if ( !m_tBlobAttrs.Setup ( GetFilename ( SPH_EXT_SPB ), m_sLastError, true ) )
 			return false;
+
+		// the file starts with the size of its used part
+		const int64_t iBlobBytes = m_tBlobAttrs.GetLengthBytes64();
+		if ( iBlobBytes<(int64_t)sizeof(SphOffset_t) || iBlobBytes<sphUnalignedRead ( *(const SphOffset_t *)m_tBlobAttrs.GetReadPtr() ) )
+		{
+			m_sLastError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT " is less than the size of its data", GetFilename ( SPH_EXT_SPB ).cstr(), iBlobBytes );
+			return false;
+		}
 	}
 
 	return true;

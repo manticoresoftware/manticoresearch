@@ -608,10 +608,21 @@ bool Docstore_c::Init ( CSphString & sError )
 	m_tFields.Load(tReader);
 
 	DWORD uNumBlocks = tReader.GetDword();
+	if ( tReader.GetErrorFlag() )
+	{
+		sError = tReader.GetErrorMessage();
+		return false;
+	}
+
 	if ( !uNumBlocks )
 		return true;
 
 	SphOffset_t tHeaderOffset = tReader.GetOffset();
+	if ( tHeaderOffset<0 || tHeaderOffset>tReader.GetFilesize() )
+	{
+		sError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT ", header offset=" INT64_FMT, m_sFilename.cstr(), (int64_t)tReader.GetFilesize(), (int64_t)tHeaderOffset );
+		return false;
+	}
 
 	tReader.SeekTo ( tHeaderOffset, 0 );
 
@@ -636,7 +647,10 @@ bool Docstore_c::Init ( CSphString & sError )
 	m_dBlocks.Last().m_uSize = tHeaderOffset-m_dBlocks.Last().m_tOffset;
 
 	if ( tReader.GetErrorFlag() )
+	{
+		sError = tReader.GetErrorMessage();
 		return false;
+	}
 
 	tReader.Close();
 

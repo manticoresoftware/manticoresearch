@@ -546,19 +546,18 @@ bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema 
 }
 
 
-void IndexAlterHelper_c::Alter_RemapFieldLengths ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphFixedVector<int64_t> & dLengths )
+void IndexAlterHelper_c::Alter_RemapFieldLengths ( const int64_t * pOld, int64_t * pNew, int iOldCount, int iRemoved )
 {
-	// Disk headers can hold only the old field count, while RT uses SPH_MAX_FIELDS slots.
-	CSphFixedVector<int64_t> dNewLengths { SPH_MAX_FIELDS };
-	dNewLengths.ZeroVec();
-	for ( int i = 0; i < tNewSchema.GetFieldsCount(); ++i )
-	{
-		int iOldField = tOldSchema.GetFieldIndex ( tNewSchema.GetFieldName(i) );
-		if ( iOldField>=0 && iOldField<dLengths.GetLength() )
-			dNewLengths[i] = dLengths[iOldField];
-	}
-	dLengths.SwapData ( dNewLengths );
+	// ADD appends an empty field. DROP shifts the following fields left. RAM updates in place.
+	assert ( iRemoved>=-1 && iRemoved<iOldCount && ( iRemoved>=0 || iOldCount<SPH_MAX_FIELDS ) );
+	int iDst = pNew==pOld ? ( iRemoved<0 ? iOldCount : iRemoved ) : 0;
+	for ( int i = iDst; i < iOldCount; ++i )
+		if ( i!=iRemoved )
+			pNew[iDst++] = pOld[i];
+
+	pNew[iDst] = 0;
 }
+
 
 void IndexAlterHelper_c::Alter_AddRemoveFromDocstore ( DocstoreBuilder_i & tBuilder, const Docstore_i * pDocstore, DWORD uNumDocs, const CSphSchema & tNewSchema )
 {

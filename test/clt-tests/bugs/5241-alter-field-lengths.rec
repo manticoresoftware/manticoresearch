@@ -21,8 +21,8 @@ reject() {
 }
 
 q "SET GLOBAL auto_optimize=0"
-for engine in rowwise columnar; do
-    echo "$engine"
+check_alter() {
+    local engine=$1
     t=t5241_$engine
     q "CREATE TABLE $t (f1 text indexed,f2 text indexed,f3 text indexed,f4 text indexed,f5 text indexed,f6 text indexed,f7 text indexed,f8 text indexed) engine='$engine' index_field_lengths='1'"
     q "ALTER TABLE $t ADD COLUMN added text indexed"
@@ -51,35 +51,14 @@ for engine in rowwise columnar; do
     q "FLUSH RAMCHUNK $t"
     q "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC"
     q "SHOW TABLE $t STATUS LIKE 'field_tokens_%'"
-done
+}
+check_alter rowwise > /tmp/5241-rowwise
+check_alter columnar > /tmp/5241-columnar
+diff -u /tmp/5241-rowwise /tmp/5241-columnar
+cat /tmp/5241-rowwise
 BASH
 bash /tmp/alter-5241.sh
 ––– output –––
-rowwise
-1	3	1	2
-2	1	1	1
-attribute conflict_len conflicts with index_field_lengths=1; remove it
-unable to remove built-in attribute 'title_len'
-1	3	2	1	0
-2	2	1	2	0
-1	3	1	0
-2	2	2	0
-3	1	3	2
-2
-3
-field_tokens_title	6
-field_tokens_tail	6
-field_tokens_added	2
-3
-4
-1	3	1	0
-2	2	2	0
-3	1	3	0
-4	1	1	2
-field_tokens_title	7
-field_tokens_tail	7
-field_tokens_middle	2
-columnar
 1	3	1	2
 2	1	1	1
 attribute conflict_len conflicts with index_field_lengths=1; remove it
@@ -107,21 +86,12 @@ field_tokens_middle	2
 The new schema and per-chunk field lengths must survive a restart and an OPTIMIZE.
 ––– block: ../base/start-searchd –––
 ––– input –––
-set -e; for engine in rowwise columnar; do t=t5241_$engine; echo "$engine"; mysql -h0 -P9306 --batch --raw --skip-column-names -e "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC; SHOW TABLE $t STATUS LIKE 'field_tokens_%'; OPTIMIZE TABLE $t OPTION cutoff=1,sync=1; SELECT id FROM $t WHERE MATCH('@middle purple'); SHOW TABLE $t STATUS LIKE 'field_tokens_%'; DROP TABLE $t"; done
+for engine in rowwise columnar; do
+    t=t5241_$engine
+    mysql -h0 -P9306 --batch --raw --skip-column-names -e "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC; SHOW TABLE $t STATUS LIKE 'field_tokens_%'; OPTIMIZE TABLE $t OPTION cutoff=1,sync=1; SELECT id FROM $t WHERE MATCH('@middle purple'); SHOW TABLE $t STATUS LIKE 'field_tokens_%'; DROP TABLE $t" > /tmp/5241-$engine || exit 1
+done
+diff -u /tmp/5241-rowwise /tmp/5241-columnar && cat /tmp/5241-rowwise
 ––– output –––
-rowwise
-1	3	1	0
-2	2	2	0
-3	1	3	0
-4	1	1	2
-field_tokens_title	7
-field_tokens_tail	7
-field_tokens_middle	2
-4
-field_tokens_title	7
-field_tokens_tail	7
-field_tokens_middle	2
-columnar
 1	3	1	0
 2	2	2	0
 3	1	3	0

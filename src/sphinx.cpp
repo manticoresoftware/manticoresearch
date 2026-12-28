@@ -1152,7 +1152,7 @@ private:
 
 	bool						Alter_IsMinMax ( RowID_t tRowID ) const override;
 	bool						AddRemoveColumnarAttr ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const ISphSchema & tOldSchema, const ISphSchema & tNewSchema, CSphString & sError );
-	bool						AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, const int64_t * pFieldLengths = nullptr );
+	bool						AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, BuildHeader_t & tBuildHeader, WriteHeader_t & tWriteHeader );
 	bool						DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, CSphString & sError );
 	bool						AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
 	bool						AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
@@ -2733,23 +2733,20 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tNewCtx, bAddAttr, sError ) )
 		return false;
 
-	return AlterAttributeStorage ( bAddAttr, tCtx.m_sName, tCtx.m_eType, tNewSchema, sError );
+	BuildHeader_t tBuildHeader;
+	WriteHeader_t tWriteHeader;
+	PrepareHeaders ( tBuildHeader, tWriteHeader );
+	return AlterAttributeStorage ( bAddAttr, tCtx.m_sName, tCtx.m_eType, tNewSchema, sError, tBuildHeader, tWriteHeader );
 }
 
 
-bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, const int64_t * pFieldLengths )
+bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, BuildHeader_t & tBuildHeader, WriteHeader_t & tWriteHeader )
 {
 	int iNewStride = tNewSchema.GetRowSize();
 	int64_t iNewMinMaxIndex = m_iDocinfo * iNewStride;
 
-	BuildHeader_t tBuildHeader;
-	WriteHeader_t tWriteHeader;
-	PrepareHeaders ( tBuildHeader, tWriteHeader );
-
 	tBuildHeader.m_iMinMaxIndex = iNewMinMaxIndex;
 	tWriteHeader.m_pSchema = &tNewSchema;
-	if ( pFieldLengths )
-		tWriteHeader.m_pFieldLens = pFieldLengths;
 
 	// save the header
 	if ( !IndexBuildDone ( tBuildHeader, tWriteHeader, GetTmpFilename(SPH_EXT_SPH), sError ) )
@@ -7879,21 +7876,22 @@ bool CSphIndex_VLN::AddRemoveField ( bool bAddField, const CSphString & sFieldNa
 	WriteHeader_t tWriteHeader;
 	PrepareHeaders ( tBuildHeader, tWriteHeader );
 
-	if ( !bAddField && !DeleteFieldFromDict ( tOldSchema.GetFieldIndex ( sFieldName.cstr() ), tBuildHeader, sError ) )
+	int iRemoved = bAddField ? -1 : tOldSchema.GetFieldIndex ( sFieldName.cstr() );
+	if ( !bAddField && !DeleteFieldFromDict ( iRemoved, tBuildHeader, sError ) )
 		return false;
 
 	if ( !sLengthAttr.IsEmpty() )
 	{
-		CSphFixedVector<int64_t> dNewFieldLengths { 0 };
-		dNewFieldLengths.CopyFrom ( m_dFieldLens );
-		Alter_RemapFieldLengths ( tOldSchema, tNewSchema, dNewFieldLengths );
+		CSphFixedVector<int64_t> dNewFieldLengths { Max ( tOldSchema.GetFieldsCount(), tNewSchema.GetFieldsCount() ) };
+		Alter_RemapFieldLengths ( m_dFieldLens.Begin(), dNewFieldLengths.Begin(), tOldSchema.GetFieldsCount(), iRemoved );
 
 		// A removed (or subsequently re-added) length attribute must not use a stale secondary index.
 		if ( m_tSI.ColumnUpdated ( sLengthAttr ) && !m_tSI.SaveMeta ( sError ) )
 			return false;
 
 		// Reuse the attribute migration, writing the new field schema and lengths into the same header.
-		if ( !AlterAttributeStorage ( bAddField, sLengthAttr, SPH_ATTR_TOKENCOUNT, tNewSchema, sError, dNewFieldLengths.Begin() ) )
+		tWriteHeader.m_pFieldLens = dNewFieldLengths.Begin();
+		if ( !AlterAttributeStorage ( bAddField, sLengthAttr, SPH_ATTR_TOKENCOUNT, tNewSchema, sError, tBuildHeader, tWriteHeader ) )
 			return false;
 
 		m_dFieldLens.SwapData ( dNewFieldLengths );

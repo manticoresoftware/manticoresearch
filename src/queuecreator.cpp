@@ -2867,8 +2867,7 @@ int QueueCreator_c::ReduceOrIncreaseMaxMatches() const
 				iMaxRequested = Max ( iMaxRequested, iNeeded );
 		}
 
-		// more places than the table has rows are never used, and LIMIT 4294967295 asks for billions of them.
-		// A JOIN can give several rows for one row of the table
+		// more places than the table has rows are never used; a JOIN can give several rows for one row of the table
 		const int64_t iRows = m_tSettings.m_fnGetCount ? m_tSettings.m_fnGetCount() : -1;
 		if ( iRows>=0 && !m_tSettings.m_pJoinArgs )
 			iMaxRequested = Min ( iMaxRequested, iRows );

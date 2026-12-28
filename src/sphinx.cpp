@@ -9058,7 +9058,7 @@ static bool CanRemoveCoveredFilters ( const CSphQuery & tQuery )
 bool CSphIndex_VLN::SetupFiltersAndContext ( CSphQueryContext & tCtx, CreateFilterContext_t & tFlx, CSphQueryResultMeta & tMeta, const ISphSchema * & pMaxSorterSchema, CSphVector<const ISphSchema *> & dSorterSchemas, CSphVector<CSphFilterSettings> & dTransformedFilters, CSphVector<FilterTreeItem_t> & dTransformedFilterTree, CSphVector<JsonSIFilterTransform_t> & dJsonSITransforms, std::unique_ptr<ISphSchema> & pModifiedMatchSchema, const VecTraits_T<ISphMatchSorter *> & dSorters, const CSphMultiQueryArgs & tArgs ) const
 {
 	// select the sorter with max schema
-	int iMaxSchemaIndex = GetMaxSchemaIndexAndMatchCapacity ( dSorters ).first;
+	int iMaxSchemaIndex = GetMaxSchemaIndex ( dSorters );
 	pMaxSorterSchema = dSorters[iMaxSchemaIndex]->GetSchema();
 	dSorterSchemas = SorterSchemas ( dSorters, iMaxSchemaIndex);
 
@@ -12404,19 +12404,6 @@ bool CSphIndex_VLN::ParsedMultiQuery ( const CSphQuery & tQuery, const QueryExec
 	const columnar::Columnar_i * pColumnar = m_pColumnar.get();
 	pRanker->ExtraData ( EXTRA_SET_COLUMNAR, (void**)&pColumnar );
 
-	int iMatchPoolSize = 0;
-	dSorters.Apply ( [&iMatchPoolSize] ( const ISphMatchSorter * p ) { iMatchPoolSize += p->GetMatchCapacity(); } );
-
-	pRanker->ExtraData ( EXTRA_SET_POOL_CAPACITY, (void**)&iMatchPoolSize );
-
-	// check for the possible integer overflow in m_dPool.Resize
-	int64_t iPoolSize = 0;
-	if ( pRanker->ExtraData ( EXTRA_GET_POOL_SIZE, (void**)&iPoolSize ) && iPoolSize>INT_MAX )
-	{
-		tMeta.m_sError.SetSprintf ( "ranking factors pool too big (%d Mb), reduce max_matches", (int)( iPoolSize/1024/1024 ) );
-		return false;
-	}
-
 	// empty index, empty response!
 	if ( m_bIsEmpty )
 		return true;
@@ -14299,21 +14286,19 @@ CSphVector<const ISphSchema *> SorterSchemas ( const VecTraits_T<ISphMatchSorter
 	return dSchemas;
 }
 
-std::pair<int, int> GetMaxSchemaIndexAndMatchCapacity ( const VecTraits_T<ISphMatchSorter*> & dSorters )
+int GetMaxSchemaIndex ( const VecTraits_T<ISphMatchSorter*> & dSorters )
 {
 	int iMaxSchemaSize = -1;
 	int iMaxSchemaIndex = -1;
-	int iMatchPoolSize = 0;
 	ARRAY_FOREACH ( i, dSorters )
 	{
-		iMatchPoolSize += dSorters[i]->GetMatchCapacity();
 		if ( dSorters[i]->GetSchema ()->GetAttrsCount ()>iMaxSchemaSize )
 		{
 			iMaxSchemaSize = dSorters[i]->GetSchema ()->GetAttrsCount ();
 			iMaxSchemaIndex = i;
 		}
 	}
-	return {iMaxSchemaIndex, iMatchPoolSize};
+	return iMaxSchemaIndex;
 }
 
 

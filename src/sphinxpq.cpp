@@ -2259,7 +2259,7 @@ bool PercolateIndex_c::MultiScan ( CSphQueryResult & tResult, const CSphQuery & 
 
 	// select the sorter with max schema
 	// uses GetAttrsCount to get working facets (was GetRowSize)
-	int iMaxSchemaIndex = GetMaxSchemaIndexAndMatchCapacity ( dSorters ).first;
+	int iMaxSchemaIndex = GetMaxSchemaIndex ( dSorters );
 	const ISphSchema & tMaxSorterSchema = *( dSorters[iMaxSchemaIndex]->GetSchema ());
 	auto dSorterSchemas = SorterSchemas ( dSorters, iMaxSchemaIndex );
 

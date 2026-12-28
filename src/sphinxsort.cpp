@@ -93,7 +93,7 @@ class CSphMatchQueue final : public CSphMatchQueueTraits
 public:
 	/// ctor
 	explicit CSphMatchQueue ( int iSize )
-		: CSphMatchQueueTraits ( iSize )
+		: CSphMatchQueueTraits ( iSize, true )
 		, m_fnComp ( *this )
 	{
 		if constexpr ( NOTIFICATIONS )
@@ -335,12 +335,10 @@ class CSphKbufferMatchQueue : public CSphMatchQueueTraits
 public:
 	/// ctor
 	explicit CSphKbufferMatchQueue ( int iSize )
-		: CSphMatchQueueTraits ( iSize*COEFF )
+		: CSphMatchQueueTraits ( (int)Min ( (int64_t)iSize*COEFF, (int64_t)INT_MAX ), true )
 		, m_dComp ( *this )
 	{
-		m_iSize /= COEFF;
-		if constexpr ( NOTIFICATIONS )
-			m_dJustPopped.Reserve ( m_iSize*(COEFF-1) );
+		m_iSize = iSize;
 	}
 
 	bool	IsGroupby () const final	{ return false; }
@@ -374,7 +372,7 @@ public:
 		m_iMaxUsed = ResetDynamic ( m_iMaxUsed );
 
 		// clean up for the next work session
-		m_pWorst = nullptr;
+		m_iWorst = -1;
 		m_iTotal = 0;
 		m_bFinalized = false;
 		m_dIData.Resize(0);
@@ -416,8 +414,9 @@ public:
 		if ( dRhs.IsEmpty () )
 		{
 			SwapMatchQueueTraits (dRhs);
-			dRhs.m_pWorst = m_pWorst;
+			dRhs.m_iWorst = m_iWorst;
 			dRhs.m_bFinalized = m_bFinalized;
+			::Swap ( m_iMaxUsed, dRhs.m_iMaxUsed );
 			return;
 		}
 
@@ -442,7 +441,7 @@ public:
 	void				SetMerge ( bool bMerge ) final {}
 
 protected:
-	CSphMatch *			m_pWorst = nullptr;
+	int					m_iWorst = -1;	// index in m_dData, which moves when it grows
 	bool				m_bFinalized = false;
 	int					m_iMaxUsed = -1;
 
@@ -538,7 +537,7 @@ private:
 
 		// quick early rejection checks
 		++m_iTotal;
-		if ( m_pWorst && COMP::IsLess ( tEntry, *m_pWorst, m_tState ) )
+		if ( m_iWorst>=0 && COMP::IsLess ( tEntry, m_dData[m_iWorst], m_tState ) )
 			return true;
 
 		// quick check passed
@@ -552,22 +551,22 @@ private:
 		// do the initial sort once
 		if ( m_iTotal==m_iSize )
 		{
-			assert ( Used()==m_iSize && !m_pWorst );
+			assert ( Used()==m_iSize && m_iWorst<0 );
 			SortMatches();
-			m_pWorst = Last();
+			m_iWorst = m_dIData.Last();
 			m_bFinalized = true;
 			return true;
 		}
 
-		if ( Used ()<m_iSize*COEFF )
+		if ( Used ()<m_iMatchCapacity )
 			return true;
 
 		// do the sort/cut when the K-buffer is full
-		assert ( Used ()==m_iSize*COEFF );
+		assert ( Used ()==m_iMatchCapacity );
 
 		RepartitionMatches();
 		SortMatches ();
-		m_pWorst = Last ();
+		m_iWorst = m_dIData.Last ();
 		m_bFinalized = true;
 		return true;
 	}

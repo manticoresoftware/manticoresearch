@@ -740,7 +740,6 @@ public:
 	void		TransformPooled2StandalonePtrs ( GetBlobPoolFromMatch_fn fnBlobPoolFromMatch, GetColumnarFromMatch_fn fnGetColumnarFromMatch, bool bFinalizeSorters ) override { m_pSorter->TransformPooled2StandalonePtrs(fnBlobPoolFromMatch, fnGetColumnarFromMatch, bFinalizeSorters); }
 	void		SetRandom ( bool bRandom ) override									{ m_pSorter->SetRandom(bRandom); }
 	bool		IsRandom() const override											{ return m_pSorter->IsRandom(); }
-	int			GetMatchCapacity() const override									{ return m_pSorter->GetMatchCapacity(); }
 	RowTagged_t	GetJustPushed() const override										{ return m_pSorter->GetJustPushed(); }
 	VecTraits_T<RowTagged_t> GetJustPopped() const override							{ return m_pSorter->GetJustPopped(); }
 	bool		IsCutoffDisabled() const override									{ return m_pSorter->IsCutoffDisabled(); }
@@ -2470,7 +2469,6 @@ public:
 	void		TransformPooled2StandalonePtrs ( GetBlobPoolFromMatch_fn fnBlobPoolFromMatch, GetColumnarFromMatch_fn fnGetColumnarFromMatch, bool bFinalizeSorters ) override;
 	void		SetRandom ( bool bRandom ) override;
 	bool		IsRandom() const override											{ return m_dJoinSorters[0]->IsRandom(); }
-	int			GetMatchCapacity() const override									{ return m_dJoinSorters[0]->GetMatchCapacity(); }
 	RowTagged_t	GetJustPushed() const override										{ return m_dJoinSorters[0]->GetJustPushed(); }
 	VecTraits_T<RowTagged_t> GetJustPopped() const override							{ return m_dJoinSorters[0]->GetJustPopped(); }
 	bool		IsCutoffDisabled() const override									{ return m_dJoinSorters[0]->IsCutoffDisabled(); }
@@ -2881,7 +2879,6 @@ public:
 	void		TransformPooled2StandalonePtrs ( GetBlobPoolFromMatch_fn fnBlobPoolFromMatch, GetColumnarFromMatch_fn fnGetColumnarFromMatch, bool bFinalizeSorters ) override { m_pSorter->TransformPooled2StandalonePtrs(fnBlobPoolFromMatch, fnGetColumnarFromMatch, bFinalizeSorters); }
 	void		SetRandom ( bool bRandom ) override									{ m_pSorter->SetRandom(bRandom); }
 	bool		IsRandom() const override											{ return m_pSorter->IsRandom(); }
-	int			GetMatchCapacity() const override									{ return m_pSorter->GetMatchCapacity(); }
 	RowTagged_t	GetJustPushed() const override										{ return m_pSorter->GetJustPushed(); }
 	VecTraits_T<RowTagged_t> GetJustPopped() const override							{ return m_pSorter->GetJustPopped(); }
 	bool		IsCutoffDisabled() const override									{ return m_pSorter->IsCutoffDisabled(); }

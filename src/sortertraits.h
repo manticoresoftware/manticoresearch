@@ -35,8 +35,6 @@ public:
 	void				SetRandom ( bool bRandom ) override { m_bRandomize = bRandom; }
 	bool				IsRandom() const override { return m_bRandomize; }
 
-	int					GetMatchCapacity() const override { return m_iMatchCapacity; }
-
 	RowTagged_t					GetJustPushed() const override { return m_tJustPushed; }
 	VecTraits_T<RowTagged_t>	GetJustPopped() const override { return m_dJustPopped; }
 
@@ -59,7 +57,8 @@ protected:
 class CSphMatchQueueTraits : public MatchSorter_c, ISphNoncopyable
 {
 public:
-	explicit	CSphMatchQueueTraits ( int iSize );
+	// bGrow: the storage grows with the matches up to iSize; otherwise all of it is allocated at once
+	explicit	CSphMatchQueueTraits ( int iSize, bool bGrow=false );
 				~CSphMatchQueueTraits () override;
 
 	int			GetLength() override					{ return Used(); }
@@ -82,6 +81,9 @@ protected:
 
 protected:
 	virtual void	OnMatchFree ( CSphMatch & tMatch );
+
+private:
+	void			Reserve ( int iCount );
 };
 
 

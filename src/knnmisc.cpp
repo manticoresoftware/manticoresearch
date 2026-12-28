@@ -1847,8 +1847,6 @@ public:
 	bool	IsRandom() const override 										{ return m_pSorter->IsRandom(); }
 	void	SetRandom ( bool bRandom ) override								{ m_pSorter->SetRandom(bRandom); }
 
-	int		GetMatchCapacity() const override								{ return m_pSorter->GetMatchCapacity(); }
-
 	RowTagged_t					GetJustPushed() const override				{ return m_pSorter->GetJustPushed(); }
 	VecTraits_T<RowTagged_t>	GetJustPopped() const override				{ return m_pSorter->GetJustPopped(); }
 

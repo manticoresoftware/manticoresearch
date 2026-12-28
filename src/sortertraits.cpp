@@ -124,18 +124,14 @@ void MatchSorter_c::TransformPooled2StandalonePtrs ( GetBlobPoolFromMatch_fn fnB
 
 ///////////////////////////////////////////////////////////////////////////////
 
-CSphMatchQueueTraits::CSphMatchQueueTraits ( int iSize )
+CSphMatchQueueTraits::CSphMatchQueueTraits ( int iSize, bool bGrow )
 	: m_iSize ( iSize )
-	, m_dData { iSize }
+	, m_dData { 0 }
 {
 	assert ( iSize>0 );
 	m_iMatchCapacity = iSize;
-	m_dIData.Resize ( iSize );
 	m_tState.m_iNow = (DWORD) time ( nullptr );
-
-	ARRAY_FOREACH ( i, m_dIData )
-		m_dIData[i] = i;
-	m_dIData.Resize ( 0 );
+	Reserve ( bGrow ? Min ( iSize, DEFAULT_MAX_MATCHES ) : iSize );
 }
 
 /// dtor make FreeDataPtrs here, then ResetDynamic also get called on m_dData d-tr.
@@ -165,9 +161,30 @@ void CSphMatchQueueTraits::SwapMatchQueueTraits ( CSphMatchQueueTraits& rhs )
 }
 
 
+// called when all the matches are in use, so the indexes to add are only the new ones
+void CSphMatchQueueTraits::Reserve ( int iCount )
+{
+	const int iUsed = Used();
+	assert ( iUsed==m_dData.GetLength() && iUsed<iCount );
+
+	CSphFixedVector<CSphMatch> dData ( iCount );
+	ARRAY_FOREACH ( i, m_dData )
+		Swap ( dData[i], m_dData[i] );
+	m_dData.SwapData ( dData );
+
+	m_dIData.Resize ( iCount );
+	for ( int i = iUsed; i < iCount; i++ )
+		m_dIData[i] = i;
+	m_dIData.Resize ( iUsed );
+}
+
+
 CSphMatch & CSphMatchQueueTraits::Add()
 {
-	// proper ids at m_dIData already set at constructor
+	if ( Used()==m_dData.GetLength() )
+		Reserve ( (int)Min ( (int64_t)Used()*2, (int64_t)m_iMatchCapacity ) );
+
+	// proper ids at m_dIData already set at Reserve
 	// they will be same during life-span - that is why Add used like anti-Pop
 	int iLast = m_dIData.Add();
 	return m_dData[iLast];

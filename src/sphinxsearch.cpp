@@ -2154,12 +2154,12 @@ private:
 
 //////////////////////////////////////////////////////////////////////////
 
+// packed factors of the matches which the sorters keep; grows with them, as max_matches can be far above their number
 class FactorPool_c
 {
 public:
-	void			Prealloc ( int iElementSize, int nElements );
+	void			SetElementSize ( int iElementSize );
 	BYTE *			Alloc ();
-	void			Free ( BYTE * pPtr );
 	int				GetElementSize() const;
 	int				GetIntElementSize () const;
 	void			AddToHash ( const RowTagged_t & tRow, BYTE * pPacked );
@@ -2173,47 +2173,53 @@ public:
 private:
 	int				m_iElementSize = 0;
 
-	CSphFixedVector<BYTE>	m_dPool { 0 };
-	SphFactorHash_t			m_dHash { 0 };
-	CSphFreeList			m_dFree;
+	CSphVector<std::unique_ptr<BYTE[]>>	m_dChunks;
+	CSphVector<BYTE *>		m_dFree;
+	SphFactorHash_t			m_dHash { 0 };		// as long as the number of elements in all chunks
+
+	void			Grow ();
+	void			Link ( SphFactorHashEntry_t * pEntry );
 	SphFactorHashEntry_t * Find ( const RowTagged_t & tRow ) const;
 	bool			FlushEntry ( SphFactorHashEntry_t * pEntry );
 };
 
 
-void FactorPool_c::Prealloc ( int iElementSize, int nElements )
+void FactorPool_c::SetElementSize ( int iElementSize )
 {
 	m_iElementSize = iElementSize;
+}
 
-	// large query + index with many fields + max_matches could overflow int size
-	// FIXME!!! is it worth to fail such large qeury on start of the search without special explicitly set flag?
-	int64_t iPoolSize = (int64_t)nElements * GetIntElementSize();
-	m_dPool.Reset ( iPoolSize );
-	m_dHash.Reset ( nElements );
-	m_dFree.Reset ( nElements );
 
-	memset ( m_dHash.Begin(), 0, sizeof(m_dHash[0])*m_dHash.GetLength() );
+void FactorPool_c::Grow ()
+{
+	const int iOld = m_dHash.GetLength();
+	const int iAdd = iOld ? iOld : DEFAULT_MAX_MATCHES;
+
+	const int64_t iElementSize = GetIntElementSize();
+	auto & pChunk = m_dChunks.Add();
+	pChunk = std::unique_ptr<BYTE[]> ( new BYTE [ iAdd*iElementSize ] );
+	for ( int i = iAdd-1; i>=0; --i )
+		m_dFree.Add ( pChunk.get() + i*iElementSize );
+
+	SphFactorHash_t dOld ( iOld+iAdd );
+	dOld.ZeroVec();
+	dOld.SwapData ( m_dHash );
+	for ( auto * pEntry : dOld )
+		while ( pEntry )
+		{
+			auto * pNext = pEntry->m_pNext;
+			Link ( pEntry );
+			pEntry = pNext;
+		}
 }
 
 
 BYTE * FactorPool_c::Alloc ()
 {
-	int64_t iIndex = m_dFree.Get();
-	assert ( iIndex>=0 && iIndex*GetIntElementSize()<m_dPool.GetLength64() );
-	return m_dPool.Begin() + iIndex * GetIntElementSize();
-}
+	if ( m_dFree.IsEmpty() )
+		Grow();
 
-
-void FactorPool_c::Free ( BYTE * pPtr )
-{
-	if ( !pPtr )
-		return;
-
-	assert ( (pPtr-m_dPool.Begin() ) % GetIntElementSize()==0);
-	assert ( pPtr>=m_dPool.Begin() && pPtr<&( m_dPool.Last() ) );
-
-	int iIndex = int ( pPtr-m_dPool.Begin() ) / GetIntElementSize();
-	m_dFree.Free ( iIndex );
+	return m_dFree.Pop();
 }
 
 
@@ -2233,20 +2239,21 @@ void FactorPool_c::AddToHash ( const RowTagged_t & tRow, BYTE * pPacked )
 {
 	auto * pNew = (SphFactorHashEntry_t *)(pPacked+m_iElementSize);
 	pNew->m_iRefCount = 0;
-	pNew->m_pPrev = nullptr;
-	pNew->m_pNext = nullptr;
-
-	DWORD uKey = FactorPoolHash ( tRow, m_dHash.GetLength() );
-	if ( m_dHash[uKey] )
-	{
-		SphFactorHashEntry_t * pStart = m_dHash[uKey];
-		pNew->m_pNext = pStart;
-		pStart->m_pPrev = pNew;
-	}
-
 	pNew->m_pData = pPacked;
 	pNew->m_tRow = tRow;
-	m_dHash[uKey] = pNew;
+	Link ( pNew );
+}
+
+
+void FactorPool_c::Link ( SphFactorHashEntry_t * pEntry )
+{
+	SphFactorHashEntry_t * & pStart = m_dHash [ FactorPoolHash ( pEntry->m_tRow, m_dHash.GetLength() ) ];
+	pEntry->m_pPrev = nullptr;
+	pEntry->m_pNext = pStart;
+	if ( pStart )
+		pStart->m_pPrev = pEntry;
+
+	pStart = pEntry;
 }
 
 
@@ -2310,7 +2317,7 @@ bool FactorPool_c::FlushEntry ( SphFactorHashEntry_t * pEntry )
 	if ( pEntry->m_pNext )
 		pEntry->m_pNext->m_pPrev = pEntry->m_pPrev;
 
-	Free ( pEntry->m_pData );
+	m_dFree.Add ( pEntry->m_pData );
 
 	return true;
 }
@@ -2318,7 +2325,6 @@ bool FactorPool_c::FlushEntry ( SphFactorHashEntry_t * pEntry )
 
 void FactorPool_c::Flush()
 {
-	[[maybe_unused]] int iUsed = 0;
 	ARRAY_FOREACH ( i, m_dHash )
 	{
 		SphFactorHashEntry_t * pEntry = m_dHash[i];
@@ -2327,19 +2333,12 @@ void FactorPool_c::Flush()
 			SphFactorHashEntry_t * pNext = pEntry->m_pNext;
 			bool bHead = !pEntry->m_pPrev;
 
-#ifndef NDEBUG
-			if ( pEntry->m_iRefCount )
-				iUsed++;
-#endif
-
 			if ( FlushEntry(pEntry) && bHead )
 				m_dHash[i] = pNext;
 
 			pEntry = pNext;
 		}
 	}
-
-	assert ( !m_dHash.GetLength() || iUsed+MAX_BLOCK_DOCS<=m_dHash.GetLength() );
 }
 
 
@@ -2443,7 +2442,6 @@ public:
 	int					m_uLastSpanStart = 0;
 
 	FactorPool_c 		m_tFactorPool;
-	int					m_iPoolMatchCapacity = 0;
 	int					m_iMatchTag = 0;
 
 	// per-query stuff
@@ -4410,10 +4408,6 @@ bool RankerState_Expr_fn<NEED_PACKEDFACTORS, HANDLE_DUPES>::ExtraDataImpl ( Extr
 
 			return true;
 		}
-		case EXTRA_SET_POOL_CAPACITY:
-			m_iPoolMatchCapacity = *(int*)ppResult;
-			m_iPoolMatchCapacity += MAX_BLOCK_DOCS;
-			return true;
 		case EXTRA_SET_MATCHPUSHED:
 			m_tFactorPool.AddRef ( *(RowTagged_t*)ppResult );
 			return true;
@@ -4468,7 +4462,7 @@ int RankerState_Expr_fn<NEED_PACKEDFACTORS, HANDLE_DUPES>::Finalize ( const CSph
 	{
 		// pack factors
 		if ( !m_tFactorPool.IsInitialized() )
-			m_tFactorPool.Prealloc ( GetMaxPackedLength(), m_iPoolMatchCapacity );
+			m_tFactorPool.SetElementSize ( GetMaxPackedLength() );
 		m_tFactorPool.AddToHash ( RowTagged_t ( tMatch.m_tRowID, m_iMatchTag ), PackFactors() );
 	}
 

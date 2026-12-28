@@ -3278,7 +3278,11 @@ void SqlParser_c::BeginDocidConstList ( const SqlNode_t & tCol )
 
 void SqlParser_c::CheckDocidConstListItem ( uint64_t uValue, bool bNegative )
 {
-	if ( m_bCheckDocidConstList && !m_bInvalidDocidConstList )
+	if ( !m_bCheckDocidConstList )
+		return;
+
+	m_pStmt->m_bNegativeDocId |= bNegative;
+	if ( !m_bInvalidDocidConstList )
 		m_bInvalidDocidConstList = NumIsSaturated ( uValue, bNegative );
 }
 

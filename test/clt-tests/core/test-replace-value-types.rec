@@ -394,3 +394,13 @@ for t in shop.first shop.second; do mysql --no-defaults -h0 -P9306 -N -B -e "INS
 ERROR 1064 (42000) at line 1: table 'shop' absent
 ERROR 1064 (42000) at line 1: table 'shop' absent
 shop	rt
+––– comment –––
+a negative id is refused in every form
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; q "CREATE TABLE neg(n int, s string); INSERT INTO neg VALUES (1,1,'a')"; for w in "id=-5" "id IN (-5)" "id IN (1)"; do echo "$w: $(q "REPLACE INTO neg SET n=7 WHERE $w")"; done; q "SELECT * FROM neg"
+––– output –––
+id=-5: ERROR 1064 (42000) at line 1: Negative document ids are not allowed
+id IN (-5): ERROR 1064 (42000) at line 1: Negative document ids are not allowed
+id IN (1):
+1	7	a

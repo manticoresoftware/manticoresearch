@@ -1,0 +1,26 @@
+––– comment –––
+SELECT from <table>.@table, .@status and .@files of a table with several parts used to crash the daemon. The first one works
+as for other tables, and the others are refused as for a distributed table with one part.
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+EOF
+. /tmp/lib.sh; q "CREATE TABLE a(f text, n int); CREATE TABLE b(f text, n int); INSERT INTO a VALUES (1,'x',5); CREATE TABLE d type='distributed' local='a' local='b'; CREATE TABLE s(f text, n int) shards='3' rf='1'; INSERT INTO s VALUES (1,'x',5),(2,'y',6)"
+––– output –––
+––– input –––
+. /tmp/lib.sh; for t in a d s; do echo "$t: $(q "SELECT * FROM $t.@table" | tr '\t' ' ' | xargs -d '\n')"; echo "$t: $(q "SELECT * FROM $t.@table WHERE id=1" | tr '\t' ' ' | xargs -d '\n')"; done; for t in d s; do for s in status files; do q "SELECT * FROM $t.@$s"; done; done; q "SELECT * FROM d.@nosuch"; q "SELECT COUNT(*) FROM a; SELECT COUNT(*) FROM s"
+––– output –––
+a: 1 id bigint  2 f text indexed stored 3 n uint
+a: 1 id bigint
+d: 1 a local 2 b local
+d: 1 a local
+s: 1 id bigint  2 f text indexed stored 3 n uint
+s: 1 id bigint
+ERROR 1064 (42000) at line 1: table a.@status: select TABLE.@status requires an existing table
+ERROR 1064 (42000) at line 1: table a.@files: FILES requires an existing local table
+ERROR 1064 (42000) at line 1: table system.s_s0.@status: select TABLE.@status requires an existing table
+ERROR 1064 (42000) at line 1: table system.s_s0.@files: FILES requires an existing local table
+ERROR 1064 (42000) at line 1: No such table a.@nosuch
+1
+2

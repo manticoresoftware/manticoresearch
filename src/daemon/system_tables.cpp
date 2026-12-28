@@ -153,6 +153,9 @@ bool SearchHandler_c::ParseIdxSubkeys ()
 		return false;
 	}
 
+	// the answer is about the table as a whole, so its first part stands for all of them
+	m_dLocal.Resize ( 1 );
+
 	const char* szVar = m_dLocal.First().m_sName.cstr();
 	const auto & dSubkeys = m_dNQueries.First().m_dStringSubkeys;
 

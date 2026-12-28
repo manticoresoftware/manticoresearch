@@ -20,6 +20,7 @@
 struct FlushState_t
 {
 	Threads::Coro::Event_c m_tFlushFinished;
+	Threads::Coro::Mutex_c m_tCommand; // the event takes one waiter only
 	std::atomic<int> m_iDemandEvents {0}; // if worker need to set the event
 	int m_iFlushTag = 0;        ///< last flushed tag
 };
@@ -91,6 +92,7 @@ void SaveIndexesMT ()
 int CommandFlush () EXCLUDES ( MainThread )
 {
 	// force a check, and wait it until completes
+	Threads::Coro::ScopedMutex_t tLock ( g_tFlush.m_tCommand );
 	sphLogDebug ( "attrflush: forcing check, tag=%d", g_tFlush.m_iFlushTag );
 	g_tFlush.m_iDemandEvents.fetch_add ( 1, std::memory_order_relaxed );
 	Threads::StartJob ( SaveIndexesMT );

@@ -8,6 +8,7 @@ if test ! -f CTestTestfile.cmake; then exit 0; fi
 
 # clean test index data files
 rm -rf data*
+rm -rf backup-*
 rm -rf test_*
 rm -rf rt_*
 rm -rf indextool*

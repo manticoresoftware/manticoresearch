@@ -14,6 +14,7 @@
 #include "sphinxrt.h"
 #include "memio.h"
 #include "coroutine.h"
+#include "fileutils.h"
 
 static constexpr int BINLOG_WRITE_BUFFER = 256*1024;
 static constexpr int64_t BINLOG_AUTO_FLUSH = 1000000; // 1 sec
@@ -399,36 +400,12 @@ bool BinlogWriter_c::Write ( bool bRemoveUnsuccessful )
 	return true;
 }
 
-#if _WIN32
-int fsync ( int iFD )
-{
-	// map fd to handle
-	HANDLE h = (HANDLE) _get_osfhandle ( iFD );
-	if ( h==INVALID_HANDLE_VALUE )
-	{
-		errno = EBADF;
-		return -1;
-	}
-
-	// do flush
-	if ( FlushFileBuffers(h) )
-		return 0;
-
-	// error handling
-	errno = EIO;
-	if ( GetLastError()==ERROR_INVALID_HANDLE )
-		errno = EINVAL;
-	return -1;
-}
-#endif
-
-
 bool BinlogWriter_c::Fsync (int iFD)
 {
 	if ( iFD==-1 )
 		iFD = m_tFile.GetFD ();
 
-	if ( fsync ( iFD )!=0 )
+	if ( !sphFsync ( iFD ) )
 	{
 		m_sError.SetSprintf ( "failed to sync %s: %s", m_tFile.GetFilename (), strerrorm ( errno ) );
 		return false;
@@ -937,7 +914,7 @@ void SingleBinlog_c::CheckDoRestart ()
 
 	Threads::Coro::Go ( [this, iFD, bFsyncOnClose, sName] {
 		m_tFlushRunning.Wait ( [] ( int iVal ) { return iVal<1; } );
-		if ( bFsyncOnClose && fsync ( iFD )!=0 )
+		if ( bFsyncOnClose && !sphFsync ( iFD ) )
 			sphWarning ( "failed to sync %s: %d (%s)", sName.cstr(), errno, strerrorm ( errno ) );
 		::close ( iFD );
 	}, Threads::Coro::CurrentScheduler () );

@@ -675,6 +675,15 @@ bool sphWrite ( int iFD, const void * pBuf, size_t iSize )
 	return ( iSize==(size_t)::write ( iFD, pBuf, (int) iSize ) );
 }
 
+bool sphFsync ( int iFD )
+{
+#if _WIN32
+	return !_commit ( iFD );
+#else
+	return !::fsync ( iFD );
+#endif
+}
+
 bool sphWrite ( int iFD, const Str_t & dBuf )
 {
 	return ( dBuf.second==(int) ::write ( iFD, dBuf.first, (int) dBuf.second) );
@@ -747,17 +756,17 @@ StrVec_t FindFiles ( const char * szPath, bool bNeedDirs )
 	return dFilesFound;
 }
 
-bool wrap_mkdir ( const char* szPath)
+bool wrap_mkdir ( const char* szPath, [[maybe_unused]] int iMode )
 {
 	return mkdir ( szPath
 #if !_WIN32
-	, S_IRWXU
+	, iMode
 #endif
 		);
 }
 
 
-bool MkDir ( const char * szDir )
+bool MkDir ( const char * szDir, int iMode )
 {
 	if ( !szDir || !*szDir )
 		return false;
@@ -775,7 +784,7 @@ bool MkDir ( const char * szDir )
 	if ( sphDirExists ( sDir.cstr() ) )
 		return true;
 
-	if ( !wrap_mkdir ( sDir.cstr() ) )
+	if ( !wrap_mkdir ( sDir.cstr(), iMode ) )
 		return true;
 
 	if ( errno==EEXIST )
@@ -785,13 +794,18 @@ bool MkDir ( const char * szDir )
 		return false;
 
 	CSphString sParent = GetPathOnly ( sDir );
-	if ( sParent==sDir || !MkDir ( sParent.cstr() ) )
+	if ( sParent==sDir || !MkDir ( sParent.cstr(), iMode ) )
 		return false;
 
-	return !wrap_mkdir ( sDir.cstr() ) || ( errno==EEXIST && sphDirExists ( sDir.cstr() ) );
+	return !wrap_mkdir ( sDir.cstr(), iMode ) || ( errno==EEXIST && sphDirExists ( sDir.cstr() ) );
 }
 
-bool CopyFile ( const CSphString & sSource, const CSphString & sDest, CSphString & sError, int iMode )
+bool MkNewDir ( const char * szDir, int iMode )
+{
+	return !wrap_mkdir ( szDir, iMode );
+}
+
+bool CopyFile ( const CSphString & sSource, const CSphString & sDest, CSphString & sError, int iMode, bool bStopOnShutdown )
 {
 	const int BUFFER_SIZE = 1048576;
 	CSphFixedVector<BYTE> dBuffer(BUFFER_SIZE);
@@ -809,6 +823,11 @@ bool CopyFile ( const CSphString & sSource, const CSphString & sDest, CSphString
 	int64_t iRead = 0;
 	while ( ( iRead = sphRead ( iSrcFD, dBuffer.Begin(), dBuffer.GetLength() ) ) > 0 )
 	{
+		if ( bStopOnShutdown && sphInterrupted() )
+		{
+			sError = "daemon is shutting down";
+			return false;
+		}
 		if ( !sphWrite ( iDstFD, dBuffer.Begin(), iRead ) )
 		{
 			iRead = -1;

@@ -1326,7 +1326,15 @@ protected:
 	virtual void			SetStmt ( SearchHandler_c & tHandler ) {};
 	virtual bool CheckReadPerms()
 	{
-		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData );
+		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
+			return false;
+
+		// explicit JOIN's right-hand table is not part of m_sIndexes
+		const CSphString & sJoinIdx = m_tParsed.m_tQuery.m_sJoinIdx;
+		if ( sJoinIdx.IsEmpty() )
+			return true;
+
+		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, sJoinIdx, m_eHttpCode, m_sError, m_dData );
 	}
 };
 

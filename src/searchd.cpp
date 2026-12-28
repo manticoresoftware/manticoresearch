@@ -7027,6 +7027,32 @@ static bool CheckShardIntOpt ( const char * sName, const CSphString & sIndex, co
 	return false;
 }
 
+bool CheckCreateTableColumns ( const CreateTableSettings_t & tCreateTable, CSphString & sError )
+{
+	if ( !CheckAttrs ( tCreateTable.m_dAttrs, []( const CreateTableAttr_t & tAttr ) { return tAttr.m_tAttr.m_sName; }, sError ) )
+		return false;
+
+	if ( !CheckAttrs ( tCreateTable.m_dFields, []( const CSphColumnInfo & tAttr ) { return tAttr.m_sName; }, sError ) )
+		return false;
+
+	for ( auto & i : tCreateTable.m_dAttrs )
+		if ( i.m_bKNN && !i.m_tKNNModel.m_sModelName.empty() && !IsKNNEmbeddingsLibLoaded() )
+		{
+			sError.SetSprintf ( "model_name specified for '%s', but embeddings library is not loaded", i.m_tAttr.m_sName.cstr() );
+			return false;
+		}
+
+	for ( const auto & i : tCreateTable.m_dAttrs )
+		for ( const auto & j : tCreateTable.m_dFields )
+			if ( i.m_tAttr.m_sName==j.m_sName && i.m_tAttr.m_eAttrType!=SPH_ATTR_STRING )
+			{
+				sError.SetSprintf ( "duplicate attribute name '%s'", i.m_tAttr.m_sName.cstr() );
+				return false;
+			}
+
+	return true;
+}
+
 bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
 {
 	if ( !CheckExistingTables ( sIndex, tCreateTable.m_bIfNotExists, tCreateTable.m_bNameQuoted, sError ) )
@@ -7055,28 +7081,8 @@ bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t &
 			}
 	}
 
-	if ( !CheckAttrs ( tCreateTable.m_dAttrs, []( const CreateTableAttr_t & tAttr ) { return tAttr.m_tAttr.m_sName; }, sError ) )
-		return false;
-
-	if ( !CheckAttrs ( tCreateTable.m_dFields, []( const CSphColumnInfo & tAttr ) { return tAttr.m_sName; }, sError ) )
-		return false;
-
-	for ( auto & i : tCreateTable.m_dAttrs )
-		if ( i.m_bKNN && !i.m_tKNNModel.m_sModelName.empty() && !IsKNNEmbeddingsLibLoaded() )
-		{
-			sError.SetSprintf ( "model_name specified for '%s', but embeddings library is not loaded", i.m_tAttr.m_sName.cstr() );
-			return false;
-		}
-
-	for ( const auto & i : tCreateTable.m_dAttrs )
-		for ( const auto & j : tCreateTable.m_dFields )
-			if ( i.m_tAttr.m_sName==j.m_sName && i.m_tAttr.m_eAttrType!=SPH_ATTR_STRING )
-			{
-				sError.SetSprintf ( "duplicate attribute name '%s'", i.m_tAttr.m_sName.cstr() );
-				return false;
-			}
-
-	return CheckShardIntOpt ( "shards", sIndex, tCreateTable.m_dOpts, sError )
+	return CheckCreateTableColumns ( tCreateTable, sError )
+		&& CheckShardIntOpt ( "shards", sIndex, tCreateTable.m_dOpts, sError )
 		&& CheckShardIntOpt ( "rf", sIndex, tCreateTable.m_dOpts, sError );
 }
 

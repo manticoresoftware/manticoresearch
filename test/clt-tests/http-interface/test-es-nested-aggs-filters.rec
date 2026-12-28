@@ -163,3 +163,13 @@ for t in cardinality value_count stats; do agg '{"terms":{"field":"brand"},"aggs
 "error":{"type":"parse_exception","reason":"aggregation 'm' of type \"stats\" is not supported in nested \"aggs\""},"status":400}
 "error":{"type":"parse_exception","reason":"aggregation 'b' of type \"cardinality\" is not supported in nested \"aggs\""},"status":400}
 "aggregations":{"b":{"buckets":[{"key":"a","key_as_string":"a","doc_count":3,"m":{"buckets":[{"key":"red","key_as_string":"red","doc_count":2},{"key":"blue","key_as_string":"blue","doc_count":1}]}},{"key":"b","key_as_string":"b","doc_count":1,"m":{"buckets":[{"key":"red","key_as_string":"red","doc_count":1}]}}]}},"status": 200}
+––– comment –––
+with "fuzzy" an aggregation after a "filter" one counts all found documents
+––– comment –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE fz (title text, brand string) min_infix_len='2'; INSERT INTO fz VALUES (1,'apple tree','a'),(2,'apple pie','b'),(3,'apple','a'),(4,'pear tree','b')"; R='"r":{"filter":{"match":{"title":"tree"}},"aggs":{"in":{"terms":{"field":"brand","size":10}}}}'; B='"b":{"terms":{"field":"brand","size":10}}'; for a in "$R,$B" "$B,$R"; do for x in '{"match":{"title":"apple"}},"options":{"fuzzy":0}' '{"match":{"title":"aple"}},"options":{"fuzzy":1}'; do curl -s localhost:9308/search -d '{"table":"fz","size":0,"query":'"$x"',"aggs":{'"$a"'}}' | grep -o '"aggregations".*\|"error".*'; done; done
+––– output –––
+"aggregations":{"r":{"doc_count":1,"in":{"buckets":[{"key":"a","doc_count":1}]}},"b":{"buckets":[{"key":"a","doc_count":2},{"key":"b","doc_count":1}]}}}
+"aggregations":{"r":{"doc_count":1,"in":{"buckets":[{"key":"a","doc_count":1}]}},"b":{"buckets":[{"key":"a","doc_count":2},{"key":"b","doc_count":1}]}}}
+"aggregations":{"b":{"buckets":[{"key":"a","doc_count":2},{"key":"b","doc_count":1}]},"r":{"doc_count":1,"in":{"buckets":[{"key":"a","doc_count":1}]}}}}
+"aggregations":{"b":{"buckets":[{"key":"a","doc_count":2},{"key":"b","doc_count":1}]},"r":{"doc_count":1,"in":{"buckets":[{"key":"a","doc_count":1}]}}}}

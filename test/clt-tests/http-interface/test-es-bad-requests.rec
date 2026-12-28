@@ -281,3 +281,39 @@ for m in POST PUT; do curl -s -o /dev/null -w '%{http_code}\n' -X $m -H 'content
 diff <(grep -xl searchd /proc/[0-9]*/comm 2>/dev/null | sort) /tmp/pids && echo 'same processes'
 ––– output –––
 same processes
+––– comment –––
+two properties whose names differ in letter case only are one column
+––– input –––
+for p in '"Title":{"type":"text"},"title":{"type":"text"}' '"Price":{"type":"long"},"price":{"type":"long"}' '"title":{"type":"text"},"TITLE":{"type":"long"}' '"title":{"type":"text"}'; do curl -s -w ' %{http_code}\n' -X PUT -H 'content-type: application/json' localhost:9308/mapped/_mapping -d '{"properties":{'"$p"'}}'; done; mysql --no-defaults -h0 -P9306 -N -B -e "DESC mapped"
+––– output –––
+{"error":"duplicate attribute name 'title'"} 400
+{"error":"duplicate attribute name 'price'"} 400
+{"error":"duplicate attribute name 'title'"} 400
+[{"total":0,"error":"","warning":""}] 200
+id	bigint
+title	text	indexed stored
+––– comment –––
+an empty list of values matches nothing: it deleted and updated every document
+––– input –––
+for e in rowwise columnar; do mysql -h0 -P9306 -e "DROP TABLE IF EXISTS lists; CREATE TABLE lists (n int, j json, m multi) engine='$e'; INSERT INTO lists (id,n,j,m) VALUES (1,1,'{\"k\":1}',(1,2)),(2,2,'{\"k\":2}',(3)),(3,3,'{}',())"; for c in memory disk; do [ $c = disk ] && mysql -h0 -P9306 -e "FLUSH RAMCHUNK lists"; for f in id n j.k 'any(m)'; do echo "$e $c $f: $(for r in search delete update; do D=; [ $r = update ] && D='"doc":{"n":9},'; curl -s localhost:9308/$r -d "{$D"'"table":"lists","query":{"in":{"'"$f"'":[]}}}'; done | grep -o '"\(total\|deleted\|updated\)":[0-9]*' | tr '\n' ' ' | sed 's/ $//')"; done; echo "$e $c not in an empty list: $(curl -s localhost:9308/search -d '{"table":"lists","query":{"bool":{"must_not":[{"in":{"n":[]}}]}}}' | grep -o '"total":[0-9]*')"; done; done
+––– output –––
+rowwise memory id: "total":0 "deleted":0 "updated":0
+rowwise memory n: "total":0 "deleted":0 "updated":0
+rowwise memory j.k: "total":0 "deleted":0 "updated":0
+rowwise memory any(m): "total":0 "deleted":0 "updated":0
+rowwise memory not in an empty list: "total":3
+rowwise disk id: "total":0 "deleted":0 "updated":0
+rowwise disk n: "total":0 "deleted":0 "updated":0
+rowwise disk j.k: "total":0 "deleted":0 "updated":0
+rowwise disk any(m): "total":0 "deleted":0 "updated":0
+rowwise disk not in an empty list: "total":3
+columnar memory id: "total":0 "deleted":0 "updated":0
+columnar memory n: "total":0 "deleted":0 "updated":0
+columnar memory j.k: "total":0 "deleted":0 "updated":0
+columnar memory any(m): "total":0 "deleted":0 "updated":0
+columnar memory not in an empty list: "total":3
+columnar disk id: "total":0 "deleted":0 "updated":0
+columnar disk n: "total":0 "deleted":0 "updated":0
+columnar disk j.k: "total":0 "deleted":0 "updated":0
+columnar disk any(m): "total":0 "deleted":0 "updated":0
+columnar disk not in an empty list: "total":3

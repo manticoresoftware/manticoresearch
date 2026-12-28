@@ -2556,7 +2556,7 @@ bool HttpCompatHandler_c::ProcessEndpoints()
 		}
 	}
 
-	if ( ( GetRequestType()==HTTP_POST || GetRequestType()==HTTP_PUT ) && m_dUrlParts.GetLength()==3 && m_dUrlParts[1]=="_update" )
+	if ( IsPartialReplaceRequest ( GetRequestType(), m_dUrlParts ) )
 		return ProcessPartialReplace();
 
 	if ( IsInsertDocRequest ( GetRequestType(), m_dUrlParts ) )

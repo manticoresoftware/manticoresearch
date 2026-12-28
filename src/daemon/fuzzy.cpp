@@ -572,6 +572,7 @@ static bool ExpandFuzzyQuery ( CSphQuery & tQuery, CSphString & sError )
 bool ExpandFuzzyQueries ( VecTraits_T<CSphQuery> & dQueries, CSphString & sError )
 {
 	const CSphQuery * pHead = nullptr;
+	CSphString sHeadQuery, sHeadJoinQuery;	// as they came
 	for ( auto & tQuery : dQueries )
 	{
 		const FuzzySettings_t & tSettings = tQuery.m_tFuzzy;
@@ -581,8 +582,9 @@ bool ExpandFuzzyQueries ( VecTraits_T<CSphQuery> & dQueries, CSphString & sError
 			return false;
 		}
 
-		// facets and GROUP_CONCAT helpers repeat the full-text queries and the options of their head
-		if ( ( tQuery.m_bFacet || tQuery.IsGroupConcatHelper() ) && pHead )
+		// facets and GROUP_CONCAT helpers repeat the full-text queries and the options of their head.
+		// The query of a "filter" aggregation, which may stand between them, has a condition of its own
+		if ( ( tQuery.m_bFacet || tQuery.IsGroupConcatHelper() ) && pHead && tQuery.m_sQuery==sHeadQuery && tQuery.m_sJoinQuery==sHeadJoinQuery )
 		{
 			if ( !tQuery.m_sQuery.IsEmpty() )
 				ReplaceQueryText ( tQuery, pHead->m_sQuery );
@@ -594,6 +596,8 @@ bool ExpandFuzzyQueries ( VecTraits_T<CSphQuery> & dQueries, CSphString & sError
 		pHead = nullptr;
 		if ( !tSettings.m_bEnabled )
 			continue;
+		sHeadQuery = tQuery.m_sQuery;
+		sHeadJoinQuery = tQuery.m_sJoinQuery;
 		if ( !ExpandFuzzyQuery ( tQuery, sError ) )
 			return false;
 		pHead = &tQuery;

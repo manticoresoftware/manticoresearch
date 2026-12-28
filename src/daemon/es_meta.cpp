@@ -668,6 +668,9 @@ EsReply_t CreateEsMappingTable ( const CSphString & sName, Str_t sBody )
 		if ( !AddEsColumn ( tColumn.key(), tColumn.value(), tSettings, sError ) )
 			return EsError ( EHTTP_STATUS::_400, sError.cstr() );
 
+	if ( !CheckCreateTableColumns ( tSettings, sError ) )
+		return EsError ( EHTTP_STATUS::_400, sError.cstr() );
+
 	if ( !IsConfigless() )
 		return EsError ( EHTTP_STATUS::_400, "Creating tables requires RT mode" );
 

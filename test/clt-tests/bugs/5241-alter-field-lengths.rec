@@ -1,3 +1,6 @@
+––– input –––
+export MANTICORE_NO_BUDDY=1
+––– output –––
 ––– block: ../base/start-searchd –––
 ––– comment –––
 Issue #5241: field ALTER must also migrate token counts in rowwise and columnar storage.
@@ -6,15 +9,15 @@ Start with the reported crash scenario on an empty table, then exercise a table 
 cat > /tmp/alter-5241.sh <<'BASH'
 set -euo pipefail
 
-q() { mysql -h0 -P9306 --batch --raw --skip-column-names -e "$1"; }
+q() { mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "$1"; }
 reject() {
     local output
     if output=$(q "$1" 2>&1); then
-        echo "Unexpected success: $1"
+        echo "Unexpected success: $1" >&2
         exit 1
     fi
     if [[ "$output" != *"$2"* ]]; then
-        echo "$output"
+        echo "$1: $output" >&2
         exit 1
     fi
     echo "$2"
@@ -33,7 +36,7 @@ check_alter() {
     schema=$(q "DESC $t")
     reject "ALTER TABLE $t ADD COLUMN conflict text indexed attribute" "attribute conflict_len conflicts with index_field_lengths=1; remove it"
     reject "ALTER TABLE $t DROP COLUMN title_len" "unable to remove built-in attribute 'title_len'"
-    test "$(q "DESC $t")" = "$schema"
+    diff -u <(echo "$schema") <(q "DESC $t") >&2
     q "INSERT INTO $t (id,title,middle,tail) VALUES (1,'red cotton shirt','bright blue','green'); FLUSH RAMCHUNK $t"
     q "INSERT INTO $t (id,title,middle,tail) VALUES (2,'red shirt','blue','green cotton')"
     q "ALTER TABLE $t ADD COLUMN added text"
@@ -52,10 +55,9 @@ check_alter() {
     q "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC"
     q "SHOW TABLE $t STATUS LIKE 'field_tokens_%'"
 }
-check_alter rowwise > /tmp/5241-rowwise
+check_alter rowwise | tee /tmp/5241-rowwise
 check_alter columnar > /tmp/5241-columnar
 diff -u /tmp/5241-rowwise /tmp/5241-columnar
-cat /tmp/5241-rowwise
 BASH
 bash /tmp/alter-5241.sh
 ––– output –––
@@ -88,7 +90,7 @@ The new schema and per-chunk field lengths must survive a restart and an OPTIMIZ
 ––– input –––
 for engine in rowwise columnar; do
     t=t5241_$engine
-    mysql -h0 -P9306 --batch --raw --skip-column-names -e "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC; SHOW TABLE $t STATUS LIKE 'field_tokens_%'; OPTIMIZE TABLE $t OPTION cutoff=1,sync=1; SELECT id FROM $t WHERE MATCH('@middle purple'); SHOW TABLE $t STATUS LIKE 'field_tokens_%'; DROP TABLE $t" > /tmp/5241-$engine || exit 1
+    mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC; SHOW TABLE $t STATUS LIKE 'field_tokens_%'; OPTIMIZE TABLE $t OPTION cutoff=1,sync=1; SELECT id FROM $t WHERE MATCH('@middle purple'); SHOW TABLE $t STATUS LIKE 'field_tokens_%'; DROP TABLE $t" > /tmp/5241-$engine || exit 1
 done
 diff -u /tmp/5241-rowwise /tmp/5241-columnar && cat /tmp/5241-rowwise
 ––– output –––
@@ -103,3 +105,6 @@ field_tokens_middle	2
 field_tokens_title	7
 field_tokens_tail	7
 field_tokens_middle	2
+––– input –––
+unset MANTICORE_NO_BUDDY
+––– output –––

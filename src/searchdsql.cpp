@@ -349,9 +349,10 @@ void SqlParserTraits_c::ProcessParsingError ( const char* szMessage )
 {
 	// 'wrong parser' is quite empiric - we fire it when from very beginning parser sees syntax error
 	// notice: szMessage here is NOT prefixed with "PXX:"
-	if ( ( strncmp ( szMessage, "syntax error", 12 ) == 0 )
-		&& ( m_pBuf == m_pLastTokenStart || RouteToUser ( szMessage, m_pLastTokenStart ) ) )
+	const bool bSyntaxError = strncmp ( szMessage, "syntax error", 12 ) == 0;
+	if ( bSyntaxError && ( m_pBuf == m_pLastTokenStart || RouteToUser ( szMessage, m_pLastTokenStart ) ) )
 		m_bWrongParserSyntaxError = true;
+	m_bRefused = !bSyntaxError;
 
 	// the key may start before the place of the error, so the whole query is masked, not only its tail
 	CSphString sBuffer;
@@ -382,6 +383,14 @@ void SqlParserTraits_c::ProcessParsingError ( const char* szMessage )
 bool SqlParserTraits_c::IsWrongSyntaxError() const noexcept
 {
 	return m_bWrongParserSyntaxError;
+}
+
+ParseResult_e SqlParserTraits_c::GetParseResult ( int iRes ) const noexcept
+{
+	if ( !iRes && !m_dStmt.IsEmpty() )
+		return ParseResult_e::PARSE_OK;
+
+	return m_bRefused ? ParseResult_e::PARSE_REFUSED : ParseResult_e::PARSE_ERROR;
 }
 
 void SqlParserTraits_c::DefaultOk ( std::initializer_list<const char*> sList )
@@ -3674,8 +3683,7 @@ static ParseResult_e ParseNext ( Str_t sQuery, CSphVector<SqlStmt_t>& dStmt, CSp
 		if ( eRes != ParseResult_e::PARSE_OK )
 			sphLogDebugv ( "%s", sNewError.cstr() );
 		// a grammar which knows the statement but refuses a part of it says more than the syntax errors of the others
-		const bool bKnownStatement = eRes==ParseResult_e::PARSE_ERROR && !strstr ( sNewError.scstr(), ": syntax error" );
-		if ( bKnownStatement || ( eRes == ParseResult_e::PARSE_ERROR && !bKeepError ) )
+		if ( eRes == ParseResult_e::PARSE_REFUSED || ( eRes == ParseResult_e::PARSE_ERROR && !bKeepError ) )
 		{
 			sError = sNewError;
 			bKeepError = true;

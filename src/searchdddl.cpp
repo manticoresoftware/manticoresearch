@@ -1009,5 +1009,5 @@ ParseResult_e ParseDdlEx ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphStri
 	if ( tParser.IsWrongSyntaxError() )
 		return ParseResult_e::PARSE_SYNTAX_ERROR;
 
-	return ( iRes || dStmt.IsEmpty() ) ? ParseResult_e::PARSE_ERROR : ParseResult_e::PARSE_OK;
+	return tParser.GetParseResult ( iRes );
 }

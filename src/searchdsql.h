@@ -473,6 +473,14 @@ bool IsChatStatement ( Str_t sText );
 /// for debug logs of raw requests, where a key may be encoded in any way: a text which names api_key is left out
 Str_t HideKeyedData ( Str_t sData );
 
+enum class ParseResult_e
+{
+	PARSE_OK,
+	PARSE_ERROR,
+	PARSE_SYNTAX_ERROR,		///< the statement belongs to another grammar
+	PARSE_REFUSED			///< the grammar knows the statement, but refuses a part of it
+};
+
 class SqlParserTraits_c : ISphNoncopyable
 {
 public:
@@ -492,6 +500,7 @@ public:
 	float			ToFloat ( const SqlNode_t & tNode ) const { return (float) strtod ( m_pBuf+tNode.m_iStart, nullptr ); }
 	void			ProcessParsingError ( const char* szMessage );
 	bool 			IsWrongSyntaxError() const noexcept;
+	ParseResult_e	GetParseResult ( int iRes ) const noexcept;
 	virtual bool	HasMatchClause() const { return false; }
 
 	bool			TakesFraction ( const SqlNode_t & tIdent ) const;
@@ -528,6 +537,7 @@ protected:
 
 private:
 	bool m_bWrongParserSyntaxError = false;
+	bool m_bRefused = false;
 };
 
 
@@ -557,8 +567,6 @@ AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphS
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sValue, int64_t iValue, SqlStmt_e eStmt, CSphString & sError );
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, CSphVector<CSphNamedVariant> & dNamed, SqlStmt_e eStmt, CSphString & sError );
 AddOption_e AddOptionRanker ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sVal, const std::function<CSphString ()> & fnGetUnescaped, SqlStmt_e eStmt, CSphString & sError );
-
-enum class ParseResult_e { PARSE_OK, PARSE_ERROR, PARSE_SYNTAX_ERROR };
 
 struct ParsedOption_t
 {

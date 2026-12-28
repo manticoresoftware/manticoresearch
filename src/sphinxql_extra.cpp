@@ -192,5 +192,5 @@ ParseResult_e ParseExtra ( Str_t sQuery, CSphVector<SqlStmt_t>& dStmt, CSphStrin
 		iRes = 0;
 	}
 
-	return ( iRes || dStmt.IsEmpty() ) ? ParseResult_e::PARSE_ERROR : ParseResult_e::PARSE_OK;
+	return tParser.GetParseResult ( iRes );
 }

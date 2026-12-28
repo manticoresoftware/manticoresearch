@@ -245,5 +245,5 @@ ParseResult_e ParseSecond ( Str_t sQuery, CSphVector<SqlStmt_t>& dStmt, CSphStri
 	yy5_delete_buffer ( tLexerBuffer, tParser.m_pScanner );
 	yy5lex_destroy ( tParser.m_pScanner );
 
-	return ( iRes || dStmt.IsEmpty() ) ? ParseResult_e::PARSE_ERROR : ParseResult_e::PARSE_OK;
+	return tParser.GetParseResult ( iRes );
 }

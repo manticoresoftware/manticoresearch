@@ -1,7 +1,7 @@
 ––– block: ../base/start-searchd –––
 ––– comment –––
-Changing the text fields without rebuilding their internal length attributes can crash subsequent writes.
-Reject the ALTER before making any schema changes, including changes to a field that is also a string attribute.
+Issue #5241: field ALTER must also migrate token counts in rowwise and columnar storage.
+Start with the reported crash scenario on an empty table, then exercise a table with RAM and disk data.
 ––– input –––
 cat > /tmp/alter-5241.sh <<'BASH'
 set -euo pipefail
@@ -20,46 +20,116 @@ reject() {
     echo "$2"
 }
 
+q "SET GLOBAL auto_optimize=0"
 for engine in rowwise columnar; do
     echo "$engine"
-    q "CREATE TABLE t5241 (title text, body text indexed attribute) engine='$engine' index_field_lengths='1'"
-    reject "ALTER TABLE t5241 ADD COLUMN added text indexed" "adding fields to tables with index_field_lengths=1 is not supported"
-    q "INSERT INTO t5241 (id,title,body) VALUES (1,'red cotton shirt','blue'); FLUSH RAMCHUNK t5241"
-    q "INSERT INTO t5241 (id,title,body) VALUES (2,'red','blue cotton')"
-    schema=$(q "DESC t5241")
-    reject "ALTER TABLE t5241 ADD COLUMN added text indexed attribute" "adding fields to tables with index_field_lengths=1 is not supported"
-    reject "ALTER TABLE t5241 ADD COLUMN added text stored" "adding fields to tables with index_field_lengths=1 is not supported"
-    reject "ALTER TABLE t5241 DROP COLUMN title" "dropping fields from tables with index_field_lengths=1 is not supported"
-    reject "ALTER TABLE t5241 DROP COLUMN body" "dropping fields from tables with index_field_lengths=1 is not supported"
-    test "$(q "DESC t5241")" = "$schema"
-    echo "schema unchanged"
-    q "ALTER TABLE t5241 ADD COLUMN tag int; ALTER TABLE t5241 DROP COLUMN tag"
-    q "REPLACE INTO t5241 (id,title,body) VALUES (2,'red shirt','blue cotton'); SELECT id,title_len,body_len,body FROM t5241 ORDER BY id ASC"
-    q "DROP TABLE t5241"
+    t=t5241_$engine
+    q "CREATE TABLE $t (f1 text indexed,f2 text indexed,f3 text indexed,f4 text indexed,f5 text indexed,f6 text indexed,f7 text indexed,f8 text indexed) engine='$engine' index_field_lengths='1'"
+    q "ALTER TABLE $t ADD COLUMN added text indexed"
+    q "REPLACE INTO $t (id,f1,f2,f3,f4,f5,f6,f7,f8,added) VALUES (1,'red cotton shirt','red','red','red','red','red','red','red','blue cotton'),(2,'red','red','red','red','red','red','red','red','blue')"
+    q "SELECT id,f1_len,f8_len,added_len FROM $t ORDER BY id ASC"
+    q "DROP TABLE $t"
+    q "CREATE TABLE $t (title text, middle text, tail text, conflict_len int) engine='$engine' index_field_lengths='1'"
+    schema=$(q "DESC $t")
+    reject "ALTER TABLE $t ADD COLUMN conflict text indexed attribute" "attribute conflict_len conflicts with index_field_lengths=1; remove it"
+    reject "ALTER TABLE $t DROP COLUMN title_len" "unable to remove built-in attribute 'title_len'"
+    test "$(q "DESC $t")" = "$schema"
+    q "INSERT INTO $t (id,title,middle,tail) VALUES (1,'red cotton shirt','bright blue','green'); FLUSH RAMCHUNK $t"
+    q "INSERT INTO $t (id,title,middle,tail) VALUES (2,'red shirt','blue','green cotton')"
+    q "ALTER TABLE $t ADD COLUMN added text"
+    q "SELECT id,title_len,middle_len,tail_len,added_len FROM $t ORDER BY id ASC"
+    q "INSERT INTO $t (id,title,middle,tail,added) VALUES (3,'red','sky blue','green cotton shirt','gold shirt')"
+    q "ALTER TABLE $t DROP COLUMN middle"
+    q "SELECT id,title_len,tail_len,added_len FROM $t ORDER BY id ASC"
+    q "SELECT id FROM $t WHERE MATCH('@tail cotton') ORDER BY id ASC"
+    q "SHOW TABLE $t STATUS LIKE 'field_tokens_%'"
+    q "ALTER TABLE $t ADD COLUMN middle text indexed"
+    q "SELECT COUNT(*) FROM $t WHERE middle_len=0"
+    q "INSERT INTO $t (id,title,tail,added,middle) VALUES (4,'red','green','gold','purple shirt')"
+    q "SELECT id FROM $t WHERE MATCH('@middle purple')"
+    q "ALTER TABLE $t DROP COLUMN added"
+    q "FLUSH RAMCHUNK $t"
+    q "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC"
+    q "SHOW TABLE $t STATUS LIKE 'field_tokens_%'"
 done
-
-q "CREATE TABLE t5241 (title text) index_field_lengths='0'; ALTER TABLE t5241 ADD COLUMN added text indexed"
-q "INSERT INTO t5241 (id,title,added) VALUES (1,'red','blue'); SELECT id FROM t5241 WHERE MATCH('@added blue')"
-q "ALTER TABLE t5241 DROP COLUMN added; DROP TABLE t5241"
 BASH
 bash /tmp/alter-5241.sh
 ––– output –––
 rowwise
-adding fields to tables with index_field_lengths=1 is not supported
-adding fields to tables with index_field_lengths=1 is not supported
-adding fields to tables with index_field_lengths=1 is not supported
-dropping fields from tables with index_field_lengths=1 is not supported
-dropping fields from tables with index_field_lengths=1 is not supported
-schema unchanged
-1	3	1	blue
-2	2	2	blue cotton
+1	3	1	2
+2	1	1	1
+attribute conflict_len conflicts with index_field_lengths=1; remove it
+unable to remove built-in attribute 'title_len'
+1	3	2	1	0
+2	2	1	2	0
+1	3	1	0
+2	2	2	0
+3	1	3	2
+2
+3
+field_tokens_title	6
+field_tokens_tail	6
+field_tokens_added	2
+3
+4
+1	3	1	0
+2	2	2	0
+3	1	3	0
+4	1	1	2
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
 columnar
-adding fields to tables with index_field_lengths=1 is not supported
-adding fields to tables with index_field_lengths=1 is not supported
-adding fields to tables with index_field_lengths=1 is not supported
-dropping fields from tables with index_field_lengths=1 is not supported
-dropping fields from tables with index_field_lengths=1 is not supported
-schema unchanged
-1	3	1	blue
-2	2	2	blue cotton
-1
+1	3	1	2
+2	1	1	1
+attribute conflict_len conflicts with index_field_lengths=1; remove it
+unable to remove built-in attribute 'title_len'
+1	3	2	1	0
+2	2	1	2	0
+1	3	1	0
+2	2	2	0
+3	1	3	2
+2
+3
+field_tokens_title	6
+field_tokens_tail	6
+field_tokens_added	2
+3
+4
+1	3	1	0
+2	2	2	0
+3	1	3	0
+4	1	1	2
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
+––– comment –––
+The new schema and per-chunk field lengths must survive a restart and an OPTIMIZE.
+––– block: ../base/start-searchd –––
+––– input –––
+set -e; for engine in rowwise columnar; do t=t5241_$engine; echo "$engine"; mysql -h0 -P9306 --batch --raw --skip-column-names -e "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC; SHOW TABLE $t STATUS LIKE 'field_tokens_%'; OPTIMIZE TABLE $t OPTION cutoff=1,sync=1; SELECT id FROM $t WHERE MATCH('@middle purple'); SHOW TABLE $t STATUS LIKE 'field_tokens_%'; DROP TABLE $t"; done
+––– output –––
+rowwise
+1	3	1	0
+2	2	2	0
+3	1	3	0
+4	1	1	2
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
+4
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
+columnar
+1	3	1	0
+2	2	2	0
+3	1	3	0
+4	1	1	2
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
+4
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2

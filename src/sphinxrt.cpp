@@ -1839,7 +1839,7 @@ private:
 	static void					CopyWord ( RtSegment_t& tDstSeg, RtWord_t& tDstWord, RtDocWriter_c& tDstDoc, const RtSegment_t& tSrcSeg, const RtWord_t* pSrcWord, const VecTraits_T<RowID_t>& dRowMap );
 
 	void						DeleteFieldFromDict ( RtSegment_t * pSeg, int iKillField );
-	void						AddFieldToRamchunk ( const CSphString & sFieldName, DWORD uFieldFlags, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
+	void						AddFieldToRamchunk ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
 	void						RemoveFieldFromRamchunk ( const CSphString & sFieldName, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
 	void						AddRemoveFromRamDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
 	void						RebuildDocstoreFields ( const CSphSchema & tSchema );
@@ -10044,11 +10044,8 @@ void RtIndex_c::AddRemoveRowwiseAttr ( RtGuard_t & tGuard, bool bAdd, const CSph
 }
 
 // fixme! Need fine-grain locking, not const_cast!
-void RtIndex_c::AddFieldToRamchunk ( const CSphString & sFieldName, DWORD uFieldFlags, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema )
+void RtIndex_c::AddFieldToRamchunk ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema )
 {
-	if ( !(uFieldFlags & CSphColumnInfo::FIELD_STORED) )
-		return;
-
 	RebuildDocstoreFields(tNewSchema);
 	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
 }
@@ -10129,10 +10126,14 @@ bool RtIndex_c::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "AddRemoveField" );
 
+	// Field length attributes can change the row/columnar layout, just like ALTER ATTRIBUTE.
+	WaitRAMSegmentsUnlocked();
+
 	CSphSchema tOldSchema = m_tSchema;
 	CSphSchema tNewSchema = m_tSchema;
+	CSphString sLengthAttr;
 
-	if ( !Alter_AddRemoveFieldFromSchema ( bAdd, tNewSchema, sFieldName, uFieldFlags, sError ) )
+	if ( !Alter_AddRemoveFieldFromSchema ( bAdd, tNewSchema, sFieldName, uFieldFlags, m_tSettings, sLengthAttr, sError ) )
 		return false;
 
 	// the embedding sources (FROM=...) are field ids - rebuild them for the new schema (fix #4872)
@@ -10145,6 +10146,7 @@ bool RtIndex_c::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD
 	}
 
 	m_tSchema = tNewSchema;
+	m_iStride = m_tSchema.GetRowSize();
 
 	auto tGuard = RtGuard();
 
@@ -10154,8 +10156,24 @@ bool RtIndex_c::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD
 		if ( !pChunk->CastIdx().AddRemoveField ( bAdd, sFieldName, uFieldFlags, sError ) )
 			sphWarning ( "%s attribute to %s.%d: %s", bAdd ? "adding" : "removing", GetFilebase(), pChunk->Cidx().m_iChunk, sError.cstr() );
 
+	if ( !sLengthAttr.IsEmpty() )
+	{
+		const CSphColumnInfo * pLengthAttr = ( bAdd ? tNewSchema : tOldSchema ).GetAttr ( sLengthAttr.cstr() );
+		assert ( pLengthAttr );
+		if ( pLengthAttr->IsColumnar() )
+		{
+			if ( !AddRemoveColumnarAttr ( tGuard, bAdd, sLengthAttr, SPH_ATTR_TOKENCOUNT, tOldSchema, tNewSchema, sError ) )
+				return false;
+		}
+		else
+			AddRemoveRowwiseAttr ( tGuard, bAdd, sLengthAttr, SPH_ATTR_TOKENCOUNT, tOldSchema, tNewSchema, sError );
+
+		Alter_RemapFieldLengths ( tOldSchema, tNewSchema, m_dFieldLensRam );
+		RecalcFieldLens();
+	}
+
 	if ( bAdd )
-		AddFieldToRamchunk ( sFieldName, uFieldFlags, tOldSchema, tNewSchema );
+		AddFieldToRamchunk ( tOldSchema, tNewSchema );
 	else
 		RemoveFieldFromRamchunk ( sFieldName, tOldSchema, tNewSchema );
 

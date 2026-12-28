@@ -11993,7 +11993,7 @@ static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphS
 		return;
 	}
 
-	if ( pAttr && ( sAttrToRemove==sphGetDocidName () || sphIsInternalAttr ( *pAttr ) ) )
+	if ( pAttr && ( sAttrToRemove==sphGetDocidName () || sphIsInternalAttr ( *pAttr ) || pAttr->m_eAttrType==SPH_ATTR_TOKENCOUNT ) )
 	{
 		sError.SetSprintf ( "unable to remove built-in attribute '%s'", sAttrToRemove.cstr() );
 		return;
@@ -12002,13 +12002,6 @@ static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphS
 	if ( pAttr && pIdx->GetMatchSchema().GetAttrsCount()==1 )
 	{
 		sError.SetSprintf ( "unable to remove last attribute '%s'", sAttrToRemove.cstr() );
-		return;
-	}
-
-	// Reject before removing the attribute of a field that is also a string attribute.
-	if ( pField && pIdx->GetSettings().m_bIndexFieldLens )
-	{
-		sError = "dropping fields from tables with index_field_lengths=1 is not supported";
 		return;
 	}
 

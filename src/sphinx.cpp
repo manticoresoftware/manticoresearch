@@ -1152,6 +1152,7 @@ private:
 
 	bool						Alter_IsMinMax ( RowID_t tRowID ) const override;
 	bool						AddRemoveColumnarAttr ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const ISphSchema & tOldSchema, const ISphSchema & tNewSchema, CSphString & sError );
+	bool						AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, const int64_t * pFieldLengths = nullptr );
 	bool						DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, CSphString & sError );
 	bool						AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
 	bool						AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
@@ -2732,6 +2733,12 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tNewCtx, bAddAttr, sError ) )
 		return false;
 
+	return AlterAttributeStorage ( bAddAttr, tCtx.m_sName, tCtx.m_eType, tNewSchema, sError );
+}
+
+
+bool CSphIndex_VLN::AlterAttributeStorage ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tNewSchema, CSphString & sError, const int64_t * pFieldLengths )
+{
 	int iNewStride = tNewSchema.GetRowSize();
 	int64_t iNewMinMaxIndex = m_iDocinfo * iNewStride;
 
@@ -2741,6 +2748,8 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 
 	tBuildHeader.m_iMinMaxIndex = iNewMinMaxIndex;
 	tWriteHeader.m_pSchema = &tNewSchema;
+	if ( pFieldLengths )
+		tWriteHeader.m_pFieldLens = pFieldLengths;
 
 	// save the header
 	if ( !IndexBuildDone ( tBuildHeader, tWriteHeader, GetTmpFilename(SPH_EXT_SPH), sError ) )
@@ -2752,7 +2761,7 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 		return false;
 	}
 
-	bool bColumnar = bAddAttr ? tNewSchema.GetAttr ( tCtx.m_sName.cstr() )->IsColumnar() : m_tSchema.GetAttr ( tCtx.m_sName.cstr() )->IsColumnar();
+	bool bColumnar = bAddAttr ? tNewSchema.GetAttr ( sAttrName.cstr() )->IsColumnar() : m_tSchema.GetAttr ( sAttrName.cstr() )->IsColumnar();
 
 	// generate new .SPA, .SPB files
 	CSphWriter tSPAWriter;
@@ -2787,7 +2796,7 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 		bHaveBlobs |= sphIsBlobAttr ( tNewSchema.GetAttr(i) );
 
 	// Columnar attributes don't use the blob pool, so don't open SPB file for columnar operations
-	bool bBlob = sphIsBlobAttr ( tCtx.m_eType );
+	bool bBlob = sphIsBlobAttr ( eAttrType );
 	bool bBlobsModified = bBlob && !bColumnar && ( bAddAttr || bHaveBlobs==bHadBlobs );
 	if ( bBlobsModified )
 	{
@@ -2799,19 +2808,23 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 
 	if ( bColumnar )
 	{
-		if ( !AddRemoveColumnarAttr ( bAddAttr, tCtx.m_sName, tCtx.m_eType, m_tSchema, tNewSchema, sError ) )
+		if ( !AddRemoveColumnarAttr ( bAddAttr, sAttrName, eAttrType, m_tSchema, tNewSchema, sError ) )
 			return false;
 	} else
 	{
 		int64_t iTotalRows = m_iDocinfo + (m_iDocinfoIndex+1)*2;
-		Alter_AddRemoveRowwiseAttr ( m_tSchema, tNewSchema, m_tAttr.GetReadPtr(), (DWORD)iTotalRows, m_tBlobAttrs.GetReadPtr(), *pSPAWriteWrapper, *pSPBWriteWrapper, bAddAttr, tCtx.m_sName );
+		if ( !Alter_AddRemoveRowwiseAttr ( m_tSchema, tNewSchema, m_tAttr.GetReadPtr(), (DWORD)iTotalRows, m_tBlobAttrs.GetReadPtr(), *pSPAWriteWrapper, *pSPBWriteWrapper, bAddAttr, sAttrName ) )
+		{
+			sError.SetSprintf ( "failed to rewrite attribute '%s'", sAttrName.cstr() );
+			return false;
+		}
 	}
 
 	if ( m_pHistograms )
 	{
 		if ( bAddAttr )
 		{
-			std::unique_ptr<Histogram_i> pNewHistogram = CreateHistogram ( tCtx.m_sName, tCtx.m_eType );
+			std::unique_ptr<Histogram_i> pNewHistogram = CreateHistogram ( sAttrName, eAttrType );
 			if ( pNewHistogram )
 			{
 				for ( DWORD i = 0; i < m_iDocinfo; i++ )
@@ -2821,7 +2834,7 @@ bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t
 			}
 		}
 		else
-			m_pHistograms->Remove ( tCtx.m_sName );
+			m_pHistograms->Remove ( sAttrName );
 
 		if ( !m_pHistograms->Save ( sSPHIfile, sError ) )
 			return false;
@@ -7752,7 +7765,12 @@ bool CSphIndex_VLN::AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const
 		return false;
 
 	m_pDocstore.reset();
-	PreallocDocstore();
+	if ( iNewNumStored )
+	{
+		m_pDocstore = CreateDocstore ( m_iIndexId, GetFilename ( SPH_EXT_SPDS ), sError );
+		if ( !m_pDocstore )
+			return false;
+	}
 
 	return true;
 }
@@ -7853,19 +7871,36 @@ bool CSphIndex_VLN::AddRemoveField ( bool bAddField, const CSphString & sFieldNa
 
 	CSphSchema tOldSchema = m_tSchema;
 	CSphSchema tNewSchema = m_tSchema;
-	if ( !Alter_AddRemoveFieldFromSchema ( bAddField, tNewSchema, sFieldName, uFieldFlags, sError ) )
+	CSphString sLengthAttr;
+	if ( !Alter_AddRemoveFieldFromSchema ( bAddField, tNewSchema, sFieldName, uFieldFlags, m_tSettings, sLengthAttr, sError ) )
 		return false;
-
-	auto iRemoveIdx = m_tSchema.GetFieldIndex ( sFieldName.cstr () );
-	m_tSchema = tNewSchema;
 
 	BuildHeader_t tBuildHeader;
 	WriteHeader_t tWriteHeader;
 	PrepareHeaders ( tBuildHeader, tWriteHeader );
 
-	if ( !bAddField && !DeleteFieldFromDict ( iRemoveIdx, tBuildHeader, sError ) )
+	if ( !bAddField && !DeleteFieldFromDict ( tOldSchema.GetFieldIndex ( sFieldName.cstr() ), tBuildHeader, sError ) )
 		return false;
 
+	if ( !sLengthAttr.IsEmpty() )
+	{
+		CSphFixedVector<int64_t> dNewFieldLengths { 0 };
+		dNewFieldLengths.CopyFrom ( m_dFieldLens );
+		Alter_RemapFieldLengths ( tOldSchema, tNewSchema, dNewFieldLengths );
+
+		// A removed (or subsequently re-added) length attribute must not use a stale secondary index.
+		if ( m_tSI.ColumnUpdated ( sLengthAttr ) && !m_tSI.SaveMeta ( sError ) )
+			return false;
+
+		// Reuse the attribute migration, writing the new field schema and lengths into the same header.
+		if ( !AlterAttributeStorage ( bAddField, sLengthAttr, SPH_ATTR_TOKENCOUNT, tNewSchema, sError, dNewFieldLengths.Begin() ) )
+			return false;
+
+		m_dFieldLens.SwapData ( dNewFieldLengths );
+		return true;
+	}
+
+	m_tSchema = tNewSchema;
 	if ( !AddRemoveFromDocstore ( tOldSchema, tNewSchema, sError ) )
 		return false;
 

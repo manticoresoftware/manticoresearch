@@ -476,8 +476,25 @@ bool IndexAlterHelper_c::Alter_AddRemoveFromSchema ( CSphSchema & tSchema, const
 }
 
 
-bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema & tSchema, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError )
+bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema & tSchema, const CSphString & sFieldName, DWORD uFieldFlags, const CSphIndexSettings & tSettings, CSphString & sLengthAttr, CSphString & sError )
 {
+	if ( tSettings.m_bIndexFieldLens )
+	{
+		sLengthAttr.SetSprintf ( "%s_len", sFieldName.cstr() );
+		const CSphColumnInfo * pLengthAttr = tSchema.GetAttr ( sLengthAttr.cstr() );
+		if ( bAdd && pLengthAttr )
+		{
+			sError.SetSprintf ( "attribute %s conflicts with index_field_lengths=1; remove it", sLengthAttr.cstr() );
+			return false;
+		}
+
+		if ( !bAdd && ( !pLengthAttr || pLengthAttr->m_eAttrType!=SPH_ATTR_TOKENCOUNT ) )
+		{
+			sError.SetSprintf ( "missing field length attribute '%s'", sLengthAttr.cstr() );
+			return false;
+		}
+	}
+
 	if ( bAdd )
 	{
 		if ( tSchema.GetFieldsCount() >= SPH_MAX_FIELDS )
@@ -485,21 +502,63 @@ bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema 
 			sError.SetSprintf ( "Can not alter: table can't have more than %d full-text fields.", SPH_MAX_FIELDS );
 			return false;
 		}
+
 		CSphColumnInfo tField;
 		tField.m_sName = sFieldName;
 		tField.m_uFieldFlags = uFieldFlags;
-		//tField.m_bPayload = false; // fixme? support it or not?
-		tSchema.AddField(tField);
-		return true;
+		tSchema.AddField ( tField );
+
+		if ( !sLengthAttr.IsEmpty() )
+		{
+			// Token counts follow field order and must be appended after all existing attributes.
+			CSphColumnInfo tLength ( sLengthAttr.cstr(), SPH_ATTR_TOKENCOUNT );
+			auto fnContains = [&sLengthAttr] ( const StrVec_t & dNames )
+			{
+				return dNames.any_of ( [&sLengthAttr] ( const CSphString & sName ) { return sName=="*" || sName==sLengthAttr; } );
+			};
+			if ( fnContains ( tSettings.m_dColumnarAttrs ) )
+				tLength.m_eEngine = AttrEngine_e::COLUMNAR;
+			if ( fnContains ( tSettings.m_dRowwiseAttrs ) )
+				tLength.m_eEngine = AttrEngine_e::ROWWISE;
+			AttrEngine_e eEngine = CombineEngines ( CombineEngines ( tSettings.m_eDefaultEngine, tSettings.m_eEngine ), tLength.m_eEngine );
+			if ( eEngine==AttrEngine_e::COLUMNAR )
+			{
+				if ( !IsColumnarLibLoaded() )
+				{
+					sError = "unable to add field length attribute: columnar library not loaded";
+					return false;
+				}
+				tLength.m_uAttrFlags |= CSphColumnInfo::ATTR_COLUMNAR;
+				if ( !fnContains ( tSettings.m_dColumnarNonStoredAttrs ) )
+					tLength.m_uAttrFlags |= CSphColumnInfo::ATTR_STORED;
+			}
+			tSchema.AddAttr ( tLength, false );
+		}
 	}
 	else
 	{
-		auto iIdx = tSchema.GetFieldIndex ( sFieldName.cstr () );
-		tSchema.RemoveField ( iIdx );
-		return true;
+		tSchema.RemoveField ( sFieldName.cstr() );
+		if ( !sLengthAttr.IsEmpty() )
+			tSchema.RemoveAttr ( sLengthAttr.cstr(), false );
 	}
+
+	return true;
 }
 
+
+void IndexAlterHelper_c::Alter_RemapFieldLengths ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphFixedVector<int64_t> & dLengths )
+{
+	// Disk headers can hold only the old field count, while RT uses SPH_MAX_FIELDS slots.
+	CSphFixedVector<int64_t> dNewLengths { SPH_MAX_FIELDS };
+	dNewLengths.ZeroVec();
+	for ( int i = 0; i < tNewSchema.GetFieldsCount(); ++i )
+	{
+		int iOldField = tOldSchema.GetFieldIndex ( tNewSchema.GetFieldName(i) );
+		if ( iOldField>=0 && iOldField<dLengths.GetLength() )
+			dNewLengths[i] = dLengths[iOldField];
+	}
+	dLengths.SwapData ( dNewLengths );
+}
 
 void IndexAlterHelper_c::Alter_AddRemoveFromDocstore ( DocstoreBuilder_i & tBuilder, const Docstore_i * pDocstore, DWORD uNumDocs, const CSphSchema & tNewSchema )
 {

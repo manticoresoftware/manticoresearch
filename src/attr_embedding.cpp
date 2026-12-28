@@ -34,6 +34,12 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 	bool bHasField = pIdx->GetMatchSchema ().GetFieldIndex ( sAttrToAdd.cstr () )!=-1;
 	const bool bInt2Bigint = ( pHasAttr && pHasAttr->m_eAttrType==SPH_ATTR_INTEGER && pHasAttr->m_eEngine==AttrEngine_e::DEFAULT && tStmt.m_eAlterColType==SPH_ATTR_BIGINT && tStmt.m_eEngine==AttrEngine_e::DEFAULT );
 
+	if ( pHasAttr && pHasAttr->m_eAttrType==SPH_ATTR_TOKENCOUNT )
+	{
+		sError.SetSprintf ( "unable to alter built-in attribute '%s'", sAttrToAdd.cstr() );
+		return;
+	}
+
 	if ( !bIndexed && pHasAttr )
 	{
 		if ( !bModify || !bInt2Bigint )
@@ -69,13 +75,6 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 		return;
 	}
 
-	// ALTER does not rebuild the per-field token count attributes.
-	if ( ( bIndexed || bStored ) && pIdx->GetSettings().m_bIndexFieldLens )
-	{
-		sError = "adding fields to tables with index_field_lengths=1 is not supported";
-		return;
-	}
-
 	if ( !CheckAlterAddEmbedding ( bModify, sAttrToAdd, tStmt, pIdx->GetMatchSchema(), sError ) )
 		return;
 
@@ -92,7 +91,8 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 
 	if ( bIndexed || bStored )
 	{
-		pIdx->AddRemoveField ( true, sAttrToAdd, tStmt.m_uFieldFlags, sError );
+		if ( !pIdx->AddRemoveField ( true, sAttrToAdd, tStmt.m_uFieldFlags, sError ) )
+			return;
 		if ( bAttribute )
 			pIdx->AddRemoveAttribute ( true, tCtx, sError );
 

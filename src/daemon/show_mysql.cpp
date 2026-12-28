@@ -194,6 +194,19 @@ bool MatchShowRow ( const SqlStmt_t & tStmt, const VecTraits_T<CSphString> & dCo
 }
 
 
+StrVec_t ListNamesByPrefix ( const char * szPrefix )
+{
+	const int iPrefix = (int)strlen ( szPrefix );
+	StrVec_t dNames;
+	ServedSnap_t hLocal = g_pLocalIndexes->GetHash();
+	for ( const auto & tTable : *hLocal )
+		if ( tTable.first.Begins ( szPrefix ) )
+			dNames.Add ( tTable.first.SubString ( iPrefix, tTable.first.Length()-iPrefix ) );
+	dNames.Sort();
+	return dNames;
+}
+
+
 StrVec_t ShowColumns ( std::initializer_list<const char *> dNames )
 {
 	StrVec_t dColumns;

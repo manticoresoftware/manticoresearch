@@ -14,6 +14,9 @@
 
 class RowBuffer_i;
 
+/// CREATE TABLE for the tables which the daemon makes itself. It holds the name meanwhile, like the statement
+bool CreateLocalTable ( const CSphString & sTable, const CreateTableSettings_t & tSettings, CSphString & sError );
+
 // a local= or agent= list in ALTER TABLE replaces the whole definition of a distributed table
 bool IsDistrDefinitionAlter ( const SqlStmt_t & tStmt );
 

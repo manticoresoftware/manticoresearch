@@ -33,6 +33,18 @@ private:
 	Str_t								m_dCrashIndex;	///< the write sets its table there
 };
 
+/// a found row, read by the names of its columns; a column which is not there or has another type gives an empty value
+struct TableRow_t
+{
+	const ISphSchema &	m_tSchema;
+	const CSphMatch &	m_tMatch;
+
+	CSphString	GetStr ( const char * szName ) const;
+	int64_t		GetInt ( const char * szName ) const;
+	CSphString	GetJsonText ( const char * szName ) const;
+	JsonObj_c	GetJson ( const char * szName ) const { return JsonObj_c ( GetJsonText ( szName ).scstr() ); }
+};
+
 /// 'select *' of the first iLimit rows of the table
 CSphQuery AllRowsQuery ( const CSphString & sTable, int iLimit );
 

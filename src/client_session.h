@@ -83,6 +83,7 @@ public:
 	PreparedStatements m_dPreparedStatements;
 	bool m_bAuthAllowBuddy = false;
 	bool m_bAuthErrorSkipBuddy = false;
+	bool m_bSkipBuddy = false;	// the request is answered by the daemon alone
 
 public:
 	NONCOPYMOVABLE ( ClientSession_c );

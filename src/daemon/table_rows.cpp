@@ -33,6 +33,42 @@ SideSession_c::~SideSession_c()
 
 //////////////////////////////////////////////////////////////////////////
 
+CSphString TableRow_t::GetStr ( const char * szName ) const
+{
+	const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
+	if ( !pColumn || pColumn->m_eAttrType!=SPH_ATTR_STRINGPTR )
+		return "";
+
+	ByteBlob_t dValue = m_tMatch.FetchAttrData ( pColumn->m_tLocator, nullptr );
+	CSphString sValue;
+	sValue.SetBinary ( (const char *)dValue.first, dValue.second );
+	return sValue;
+}
+
+
+int64_t TableRow_t::GetInt ( const char * szName ) const
+{
+	const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
+	return pColumn && !pColumn->IsDataPtr() ? m_tMatch.GetAttr ( pColumn->m_tLocator ) : 0;
+}
+
+
+CSphString TableRow_t::GetJsonText ( const char * szName ) const
+{
+	JsonEscapedBuilder sJson;
+	const CSphColumnInfo * pColumn = m_tSchema.GetAttr ( szName );
+	if ( pColumn && pColumn->m_eAttrType==SPH_ATTR_JSON_PTR )
+	{
+		ByteBlob_t dValue = m_tMatch.FetchAttrData ( pColumn->m_tLocator, nullptr );
+		if ( dValue.second )
+			sphJsonFormat ( sJson, dValue.first );
+	}
+
+	CSphString sResult;
+	sJson.MoveTo ( sResult );
+	return sResult;
+}
+
 CSphQuery AllRowsQuery ( const CSphString & sTable, int iLimit )
 {
 	CSphQuery tQuery;

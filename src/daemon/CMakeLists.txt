@@ -3,6 +3,20 @@ cmake_minimum_required ( VERSION 3.20 )
 add_library ( daemon OBJECT
 		api_search.cpp
 		api_search.h
+		chat.cpp
+		chat.h
+		chat_history.cpp
+		chat_history.h
+		chat_model.cpp
+		chat_model.h
+		chat_routing.cpp
+		chat_routing.h
+		chat_search.cpp
+		chat_search.h
+		chat_tables.cpp
+		chat_tables.h
+		llm_client.cpp
+		llm_client.h
 		cli_table.cpp
 		cli_table.h
 		autocomplete.cpp

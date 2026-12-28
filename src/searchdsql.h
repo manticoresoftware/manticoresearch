@@ -197,6 +197,10 @@ enum SqlStmt_e : BYTE
 	STMT_SHOW_FULL_TABLES,
 	STMT_SHOW_OPEN_TABLES,
 	STMT_SHOW_TABLE_STATUS,
+	STMT_CREATE_CHAT_MODEL,
+	STMT_SHOW_CHAT_MODELS,
+	STMT_DESCRIBE_CHAT_MODEL,
+	STMT_DROP_CHAT_MODEL,
 
 	STMT_TOTAL
 };
@@ -218,7 +222,8 @@ constexpr const char* SqlStmt2Str(SqlStmt_e eStmt)
 	"cluster_index_delete", "cluster_update", "explain", "import_table", "rename_table", "freeze_indexes", "unfreeze_indexes",
 	"show_settings", "alter_rebuild_si", "kill", "show_locks", "show_scroll", "show_table_indexes", "alter_rebuild_knn", "alter_rebuild_embeddings", "lock_tables", "unlock_tables",
 	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge", "replace_set", "replace_select",
-	"show_queries", "show_version", "show_engines", "show_charset", "show_full_tables", "show_open_tables", "show_table_status"
+	"show_queries", "show_version", "show_engines", "show_charset", "show_full_tables", "show_open_tables", "show_table_status",
+	"create_chat_model", "show_chat_models", "describe_chat_model", "drop_chat_model"
 			};
 	return dNames[eStmt];
 }
@@ -448,6 +453,16 @@ public:
 };
 
 enum class Option_e : BYTE;
+
+/// the text with every value after 'api_key=' replaced by '*', for error texts and logs.
+/// The length stays; sBuffer holds the copy which is made only when there is something to hide
+Str_t HideApiKeys ( Str_t sText, CSphString & sBuffer );
+
+/// whether the text begins as CREATE, DROP, DESCRIBE, DESC or SHOW CHAT MODEL(S) or CALL CHAT, whether it parses or not
+bool IsChatStatement ( Str_t sText );
+
+/// for debug logs of raw requests, where a key may be encoded in any way: a text which names api_key is left out
+Str_t HideKeyedData ( Str_t sData );
 
 enum class ParseResult_e
 {

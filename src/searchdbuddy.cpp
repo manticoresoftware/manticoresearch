@@ -40,6 +40,7 @@
 #include "auth/auth_proto_http.h"
 #include "auth/auth_log.h"
 #include "searchdssl.h"
+#include "searchdsql.h"
 
 static std::unique_ptr<boost::process::child> g_pBuddy;
 static CSphString g_sPath;
@@ -49,9 +50,9 @@ static CSphString g_sStartArgs;
 static CSphString g_sLoggedArgs; // without the replaced plugins: a line of the log is limited, and the address of Buddy comes last
 
 // plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
-static const char * g_dReplacedPlugins[] = { "alias", "alter-column", "alter-distributed-table", "alter-rename-table", "autocomplete", "backup", "cli-table", "create-table", "drop",
-	"empty-string", "flush", "fuzzy", "insert", "knn", "metrics", "optimize", "replace", "replace-select", "select", "show", "test", "truncate",
-	"update" };
+static const char * g_dReplacedPlugins[] = { "alias", "alter-column", "alter-distributed-table", "alter-rename-table", "autocomplete", "backup", "cli-table", "conversational-search",
+	"create-table", "drop", "empty-string", "flush", "fuzzy", "insert", "knn", "metrics", "optimize", "replace", "replace-select", "select",
+	"show", "test", "truncate", "update" };
 
 static const int PIPE_BUF_SIZE = 2048;
 static std::unique_ptr<boost::asio::io_context> g_pIOS;
@@ -186,6 +187,7 @@ static void DaemonLogBuddyLine ( Str_t tLine )
 		AddTail ( tLine );
 		tLine = g_dLogBuf;
 	}
+	tLine = HideKeyedData ( tLine ); // Buddy logs the statements it gets as they are
 
 	const int LOG_LINE_HEADER = 60; // daemon adds timestamp, tid then our buddy header
 	const int iBufMax = GetDaemonLogBufSize() - LOG_LINE_HEADER;

@@ -182,7 +182,7 @@ void ScrollSorter_T<COMP>::SetupRefMatch()
 			break;
 
 		case SPH_ATTR_FLOAT:
-			sphSetRowAttr ( pRowData, pAttr->m_tLocator, sphF2DW(i.m_fValue) );
+			sphSetRowAttr ( pRowData, pAttr->m_tLocator, pAttr->m_eAttrType==SPH_ATTR_DOUBLE ? i.m_tValue : (SphAttr_t)sphF2DW(i.m_fValue) );
 			break;
 
 		default:
@@ -391,12 +391,25 @@ bool ParseScroll ( CSphQuery & tQuery, const CSphString & sVal, CSphString & sEr
 		if ( !tItem.FetchStrItem ( sType, "type", sError ) )			return false;
 		if ( sType=="string" )
 		{
-			if ( !tItem.FetchStrItem ( tNew.m_sValue, "value", sError ) )	return false;
+			// an empty string is a value too
+			JsonObj_c tValue = tItem.GetStrItem ( "value", sError, true );
+			if ( !tValue )
+			{
+				if ( sError.IsEmpty() )
+					sError = "\"value\" property missing";
+				return false;
+			}
+			tNew.m_sValue = tValue.StrVal();
 			tNew.m_eType = SPH_ATTR_STRINGPTR;
 		}
 		else if ( sType=="float" )
 		{
-			if ( !tItem.FetchFltItem ( tNew.m_fValue, "value", sError ) )	return false;
+			JsonObj_c tValue = tItem.GetFltItem ( "value", sError );
+			if ( !tValue )
+				return false;
+
+			tNew.m_fValue = tValue.FltVal();
+			tNew.m_tValue = sphD2QW ( tValue.DblVal() );
 			tNew.m_eType = SPH_ATTR_FLOAT;
 		}
 		else

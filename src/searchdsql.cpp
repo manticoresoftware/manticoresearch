@@ -4672,6 +4672,10 @@ bool FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQu
 	sSettings = EncodeBase64 ( tJson.AsString() );
 	return true;
 }
+				// the attribute holds only a pointer to the value, as for a JSON key
+				if ( sphIsDataPtrAttr ( pAttr->m_eAttrType ) )
+					return false;
+
 
 static bool AtTokenStart ( const char * pTokenStart, const char * sKeyword )
 {

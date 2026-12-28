@@ -2463,6 +2463,9 @@ void SearchHandler_c::RunSubset ( int iStart, int iEnd )
 		}
 	}
 
+	for ( auto & tResult : m_dNAggrResults )
+		tResult.m_bPartial = tResult.m_iSuccesses<m_dLocal.GetLength()+dRemotes.GetLength();
+
 	for ( int iRes=0; iRes<iQueries; ++iRes )
 	{
 		sph::StringSet hExtra = BuildExtraSchemaSet ( m_dExtraSchema );

@@ -463,6 +463,10 @@ const char * JsonTypeName ( ESphJsonType eType );
 
 struct cJSON;
 
+/// cJSON recurses over up to 1000 nested levels, more than the default stack of a coroutine holds.
+/// JSON from outside is parsed on such a stack
+inline constexpr int CJSON_STACK_SIZE = 1024*1024;
+
 /// simple cJSON wrapper
 class JsonObj_c
 {

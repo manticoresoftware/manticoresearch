@@ -77,6 +77,13 @@ CSphFilterSettings MakeDocIdFilter ( DocID_t tDocId, bool bExclude )
 
 //////////////////////////////////////////////////////////////////////////
 
+Docid_e GetDocidKind ( const CSphQuery & tQuery )
+{
+	const bool bComputed = tQuery.m_dItems.any_of ( [] ( const CSphQueryItem & tItem ) { return tItem.m_sAlias==sphGetDocidName() && tItem.m_sExpr!=sphGetDocidName() && tItem.m_sExpr!="*"; } );
+	return bComputed ? Docid_e::COMPUTED : Docid_e::STORED;
+}
+
+
 template<typename T>
 static void SetMvaValue ( SqlInsert_t & tValue, ByteBlob_t dBlob )
 {

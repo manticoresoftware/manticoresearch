@@ -451,6 +451,8 @@ public:
 	/// (i think there should be a simpler way to track these though)
 	void			SetSelect ( SqlNode_t * pStart, SqlNode_t * pEnd=NULL );
 	bool			AddSchemaItem ( SqlNode_t * pNode );
+	void			AddQuotedSchemaItem ( const SqlNode_t & tNode );
+	bool			HasQuotedColumns() const { return m_bQuotedColumns; }
 	bool			SetPartialReplace ( const SqlNode_t & tSet );
 	void			RejectSet ( const SqlNode_t & tSet );
 	bool			SetMatch ( const SqlNode_t & tValue );
@@ -545,6 +547,8 @@ public:
 	void			AddComment ( const SqlNode_t* tNode );
 
 	bool			SetupScroll ( CSphString & sError );
+	bool			StartReplaceSelect();
+	void			FinishReplaceSelect();
 
 private:
 	enum class LastWhereItem_e : BYTE
@@ -554,7 +558,11 @@ private:
 		KNN
 	};
 
+	CSphString					m_sReplaceTarget;
+	StrVec_t					m_dReplaceSubkeys;	///< the table of a target like system.t
+	CSphString					m_sReplaceCluster;
 	bool						m_bMatchClause = false;
+	bool						m_bQuotedColumns = false;
 	bool						m_bJoinMatchClause = false;
 	int							m_iTextStmt = -1;	///< the statement whose text was begun last
 	BYTE						m_uSyntaxFlags = 0;
@@ -648,6 +656,7 @@ void SqlParser_c::PushQuery ()
 	m_pQuery->m_eCollation = m_eCollation;
 
 	m_bMatchClause = false;
+	m_bQuotedColumns = false;
 	m_bCollectOrderBy = false;
 }
 
@@ -2203,6 +2212,13 @@ bool SqlParser_c::AddSchemaItem ( YYSTYPE * pNode )
 }
 
 
+void SqlParser_c::AddQuotedSchemaItem ( const SqlNode_t & tNode )
+{
+	m_bQuotedColumns = true;
+	m_pStmt->AddSchemaItem ( ToStringUnescape ( tNode ).cstr() );
+}
+
+
 bool SqlParser_c::SetMatch ( const YYSTYPE & tValue )
 {
 	if ( m_bMatchClause )
@@ -2564,6 +2580,33 @@ void SqlParser_c::AddComment ( const SqlNode_t* tNode )
 	}
 }
 
+
+// the SELECT which follows stores its source in place of the table to write, so keep that one aside
+bool SqlParser_c::StartReplaceSelect()
+{
+	if ( m_pStmt->m_eStmt!=STMT_REPLACE )
+		return false;
+
+	m_sReplaceTarget = std::move ( m_pStmt->m_sIndex );
+	m_pStmt->m_sIndex = "";
+	m_dReplaceSubkeys.SwapData ( m_pStmt->m_dStringSubkeys );
+	// a `cluster:` prefix of the source must not become the one written to
+	m_sReplaceCluster = std::move ( m_pStmt->m_sCluster );
+	m_pStmt->m_sCluster = "";
+	// the SELECT is parsed as one: its WHERE must not take the rules of a partial replace
+	m_pStmt->m_eStmt = STMT_SELECT;
+	// tells a SELECT without LIMIT apart
+	m_pQuery->m_iLimit = INT_MAX;
+	return true;
+}
+
+void SqlParser_c::FinishReplaceSelect()
+{
+	m_pStmt->m_eStmt = STMT_REPLACE_SELECT;
+	m_pStmt->m_sIndex = std::move ( m_sReplaceTarget );
+	m_pStmt->m_dStringSubkeys.SwapData ( m_dReplaceSubkeys );
+	m_pStmt->m_sCluster = std::move ( m_sReplaceCluster );
+}
 
 bool SqlParser_c::SetupScroll ( CSphString & sError )
 {

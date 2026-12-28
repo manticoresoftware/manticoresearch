@@ -56,12 +56,14 @@
 #include "daemon/show_mysql.h"
 #include "daemon/mysql_vars.h"
 #include "daemon/information_schema.h"
+#include "daemon/table_name_reservation.h"
 #include "daemon/api_commands.h"
 #include "dict/stem/sphinxstem.h"
 #include "tdigest_aggr_utils.h"
 #include "std/tdigest.h"
 #include "std/tdigest_runtime.h"
 #include "daemon/notifier.h"
+#include "daemon/replace_select.h"
 #include "facetutils.h"
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
@@ -1204,6 +1206,14 @@ static CSphString ApplyClusterName ( const CSphString& sIndex ) noexcept
 // process system.table and remove 1-st subkey
 void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept
 {
+	// the source is another table than the one written to
+	CSphQuery & tQuery = pStmt->m_tQuery;
+	if ( pStmt->m_eStmt==STMT_REPLACE_SELECT && tQuery.m_sIndexes.EqN ( "system" ) && !tQuery.m_dStringSubkeys.IsEmpty() )
+	{
+		tQuery.m_sIndexes = SphSprintf ( "system%s", tQuery.m_dStringSubkeys[0].cstr() );
+		tQuery.m_dStringSubkeys.Remove(0);
+	}
+
 	auto sName = ApplyClusterName ( pStmt->m_sIndex );
 	bool bNameFromQuery = false;
 	if ( sName.EqN ( "system" ) )
@@ -6975,7 +6985,7 @@ static int CheckShardIntOpt ( const char * sName, const CSphString & sIndex, con
 	return iPos;
 }
 
-static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
+bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
 {
 	if ( !CheckExistingTables ( sIndex, tCreateTable.m_bIfNotExists, tCreateTable.m_bNameQuoted, sError ) )
 		return false;
@@ -7044,7 +7054,10 @@ static bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSetti
 	return true;
 }
 
-static Threads::Coro::Mutex_c g_tCreateTableMutex;
+bool IsAutoSchemaEnabled()
+{
+	return IsConfigless() && g_bAutoSchema;
+}
 
 static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString & sWarning )
 {
@@ -7062,8 +7075,15 @@ static void HandleMysqlCreateTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt
 		return;
 	}
 
-	// only one create table at the time allowed and multiple concurent CREATE TABLE if not exists passes well
-	Threads::ScopedCoroMutex_t tCreateTableLock ( g_tCreateTableMutex );
+	// concurrent CREATE TABLE of one name wait for each other, so CREATE TABLE IF NOT EXISTS passes well
+	TableNameReservation_c tName;
+	if ( !tName.Reserve ( tStmt.m_sIndex, NameUse_e::CREATE, sError ) )
+	{
+		sError.SetSprintf ( "error adding table '%s': %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( !ExpandCreateTableProfiles ( tExpandedSettings, sError ) )
 	{
 		sError.SetSprintf ( "table '%s': CREATE TABLE failed: %s", tStmt.m_sIndex.cstr(), sError.cstr() );
@@ -12792,6 +12812,15 @@ void HandleMysqlImportTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphS
 		return;
 	}
 
+	// no other statement may create or drop the table while its files are copied
+	TableNameReservation_c tName;
+	if ( !tName.Reserve ( tStmt.m_sIndex, NameUse_e::IMPORT, sError ) )
+	{
+		sError.SetSprintf ( "unable to import table '%s': %s", tStmt.m_sIndex.cstr(), CSphString ( sError ).cstr() );
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
 	if ( IndexIsServed ( tStmt.m_sIndex ) )
 	{
 		sError.SetSprintf ( "table '%s' already exists", tStmt.m_sIndex.cstr() );
@@ -13307,12 +13336,19 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		HandleMysqlShowScroll ( tOut, *pStmt, m_tLastMeta, false );
 		return true;
 
+	case STMT_REPLACE_SELECT:
+		MaybeFixupIndexNameFromMysqldump ( *pStmt );
+		FreezeLastMeta();
+		HandleMysqlReplaceSelect ( tOut, *pStmt, m_tLastMeta.m_sWarning );
+		return true;
+
 	case STMT_INSERT:
 	case STMT_REPLACE:
 		{
 			StmtErrorReporter_c tErrorReporter ( tOut );
 			MaybeFixupIndexNameFromMysqldump ( *pStmt );
-			sphHandleMysqlInsert ( tErrorReporter, *pStmt );
+			if ( AutoCreateTableForSql ( *pStmt, tErrorReporter ) )
+				sphHandleMysqlInsert ( tErrorReporter, *pStmt );
 			return true;
 		}
 

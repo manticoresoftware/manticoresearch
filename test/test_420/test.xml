@@ -12,6 +12,7 @@ searchd
 	<searchd_Settings/>
 	data_dir = <data_path/>
 	binlog_path =
+	auto_schema = 0
 }
 </config>
 

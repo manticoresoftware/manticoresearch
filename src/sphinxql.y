@@ -667,7 +667,12 @@ opt_outer_limit:
 	;
 
 select_from:
-	TOK_SELECT select_items_list
+	TOK_SELECT select_body
+	;
+
+// everything after SELECT, so that REPLACE ... SELECT can act between the two
+select_body:
+	select_items_list
 	TOK_FROM target_in_select_from opt_table_alias { pParser->m_pStmt->m_eStmt = STMT_SELECT; } // set stmt here to check the option below
 	opt_join_clause
 	opt_where_clause
@@ -2089,6 +2094,13 @@ start_transaction:
 
 insert_into:
 	insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_VALUES insert_rows_list opt_option_clause
+		{
+			if ( pParser->HasQuotedColumns() )
+			{
+				yyerror ( pParser, "quoted column names are supported in REPLACE ... SELECT only" );
+				YYERROR;
+			}
+		}
 	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET replace_set_list where_clause
 		{
 			if ( !pParser->SetPartialReplace ( $4 ) )
@@ -2099,6 +2111,15 @@ insert_into:
 			pParser->RejectSet ( $4 );
 			YYABORT;
 		}
+	| insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_SELECT
+		{
+			if ( !pParser->StartReplaceSelect() )
+			{
+				yyerror ( pParser, "INSERT INTO ... SELECT is not supported, use REPLACE INTO" );
+				YYERROR;
+			}
+		}
+		select_body { pParser->FinishReplaceSelect(); }
 	;
 
 replace_set_list:
@@ -2131,6 +2152,8 @@ column_ident:
 column_list:
 	column_ident					{ if ( !pParser->AddSchemaItem ( &$1 ) ) { yyerror ( pParser, "unknown field" ); YYERROR; } }
 	| column_list ',' column_ident	{ if ( !pParser->AddSchemaItem ( &$3 ) ) { yyerror ( pParser, "unknown field" ); YYERROR; } }
+	| TOK_QUOTED_STRING				{ pParser->AddQuotedSchemaItem ( $1 ); }
+	| column_list ',' TOK_QUOTED_STRING	{ pParser->AddQuotedSchemaItem ( $3 ); }
 	;
 
 insert_rows_list:

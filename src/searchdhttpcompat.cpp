@@ -67,6 +67,7 @@ private:
 
 	void ProcessEmptyHead();
 	bool ProcessKbnTableDoc();
+	bool ProcessInsertDoc();
 	void ProcessILM();
 	void ProcessCCR();
 	void ProcessKbnTableGet();
@@ -1844,11 +1845,83 @@ void HttpCompatHandler_c::ProcessEmptyHead ()
 	BuildReplyHead ( FromStd ( sRes ), EHTTP_STATUS::_200 );
 }
 
+// POST and PUT of <table>/_doc[/<id>] and <table>/_create[/<id>]; names with '.' or '_' belong to Kibana and the ES API
+static bool IsInsertDocRequest ( int iReqType, const StrVec_t & dUrlParts )
+{
+	if ( ( iReqType!=HTTP_POST && iReqType!=HTTP_PUT ) || dUrlParts.GetLength()<2 || dUrlParts.GetLength()>3 )
+		return false;
+
+	if ( dUrlParts[0].Begins ( "." ) || dUrlParts[0].Begins ( "_" ) )
+		return false;
+
+	return dUrlParts[1]=="_doc" || dUrlParts[1]=="_create";
+}
+
 // POST or PUT of <table>/_update/<id>, with the same rule for names
 static bool IsPartialReplaceRequest ( int iReqType, const StrVec_t & dUrlParts )
 {
 	return ( iReqType==HTTP_POST || iReqType==HTTP_PUT ) && dUrlParts.GetLength()==3 && dUrlParts[1]=="_update"
 		&& !dUrlParts[0].Begins ( "." ) && !dUrlParts[0].Begins ( "_" );
+}
+
+bool HttpCompatHandler_c::ProcessInsertDoc()
+{
+	const CSphString & sTable = GetUrlParts()[0];
+	if ( !CheckIndexPerms ( AuthAction_e::WRITE, sTable ) )
+		return false;
+
+	JsonObj_c tDoc ( GetBody() );
+	if ( !tDoc || !tDoc.IsObj() )
+	{
+		ReportError ( "request body or source parameter is required", HttpErrorType_e::Parse, EHTTP_STATUS::_400 );
+		return false;
+	}
+
+	JsonObj_c tRequest;
+	tRequest.AddStr ( "table", sTable );
+	// an id which is not a number gives an automatic one
+	errno = 0;
+	int64_t iDocid = GetUrlParts().GetLength()==3 ? strtoll ( GetUrlParts()[2].cstr(), nullptr, 10 ) : 0;
+	if ( errno==ERANGE )
+	{
+		FormatError ( EHTTP_STATUS::_400, "document id '%s' is out of range", GetUrlParts()[2].cstr() );
+		return false;
+	}
+	if ( iDocid )
+		tRequest.AddInt ( "id", iDocid );
+	tRequest.AddItem ( "doc", tDoc );
+	CSphString sRequest = tRequest.AsString();
+
+	SqlStmt_t tStmt;
+	DocID_t tDocId = 0;
+	if ( !sphParseJsonInsert ( FromStr ( sRequest ), tStmt, tDocId, false, m_sError ) )
+	{
+		ReportError ( nullptr, HttpErrorType_e::Parse, EHTTP_STATUS::_400 );
+		return false;
+	}
+
+	// an insert into a missing table creates it
+	CSphString sNewTable = tStmt.m_sIndex;
+	if ( tStmt.m_sCluster.IsEmpty() && NeedsAutoSchema ( sNewTable ) && !CheckIndexPerms ( AuthAction_e::SCHEMA, sNewTable ) )
+		return false;
+
+	JsonObj_c tResult;
+	if ( !AutoCreateTableForDocument ( tStmt, FromStr ( sRequest ), true, m_sError ) || !ProcessInsert ( tStmt, tDocId, tResult, m_sError, ResultSetFormat_e::MntSearch ) )
+	{
+		ReportError ( nullptr, HttpErrorType_e::ActionRequestValidation, EHTTP_STATUS::_409, tStmt.m_sIndex.cstr() );
+		return false;
+	}
+
+	tResult.DelItem ( "id" );
+	auto dLastIdStrings = session::LastIdStrings();
+	if ( dLastIdStrings.IsEmpty() )
+		tResult.AddUint ( "_id", tDocId );
+	else
+		tResult.AddStr ( "_id", dLastIdStrings[0].cstr() );
+
+	CSphString sReply = tResult.AsString();
+	BuildReply ( FromStr ( sReply ), EHTTP_STATUS::_200 );
+	return true;
 }
 
 bool HttpCompatHandler_c::ProcessDeleteDoc()
@@ -2207,6 +2280,9 @@ bool HttpCompatHandler_c::ProcessEndpoints()
 	if ( IsPartialReplaceRequest ( GetRequestType(), m_dUrlParts ) )
 		return ProcessPartialReplace();
 
+	if ( IsInsertDocRequest ( GetRequestType(), m_dUrlParts ) )
+		return ProcessInsertDoc();
+
 	if ( GetRequestType()==HTTP_POST && m_dUrlParts.GetLength()>1 && m_dUrlParts[1]=="_search" )
 		return ProcessSearch();
 
@@ -2431,7 +2507,16 @@ CSphString HttpCompatHandler_c::m_sLogHttpFilter;
 
 std::unique_ptr<HttpHandler_c> CreateCompatHandler ( Str_t sBody, int iReqType, const SmallStringHash_T<CSphString> & hOpts )
 {
-	if ( IsLogManagementEnabled() )
+	// writing a document does not depend on log management
+	const CSphString * pEndpoint = hOpts ( "endpoint" );
+	bool bDocument = false;
+	if ( pEndpoint )
+	{
+		const StrVec_t dUrlParts = SplitURL ( *pEndpoint );
+		bDocument = IsInsertDocRequest ( iReqType, dUrlParts ) || IsPartialReplaceRequest ( iReqType, dUrlParts );
+	}
+
+	if ( IsLogManagementEnabled() || bDocument )
 		return std::make_unique<HttpCompatHandler_c>( sBody, iReqType, hOpts );
 
 	return nullptr;

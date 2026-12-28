@@ -41,7 +41,7 @@ REPLACE INTO table
 REPLACE INTO table (column1, column2, column3)
     SELECT ... FROM source
 ```
-> NOTE: This syntax requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+The selected rows are copied in batches of 1000. Without `LIMIT` all matching rows are copied, not only the first 20. With `LIMIT` but without `ORDER BY`, the rows with the lowest IDs are copied, also for a full-text search; a KNN or hybrid search keeps its own order. The columns of the result are written in the order of the column list, or in the order of the target table. A bare `SELECT *` without a column list matches the columns by name. With `SELECT *` a column can't change its type, except that an integer can widen. With listed columns, values are converted to the types of the target columns, including values from inside a JSON column (`j.name`). A float column takes the nearest float, which is not an error. A conversion which would lose data is an error: a fraction into an integer, a number which does not fit, or a string which is not a number. An empty string becomes 0. The source and the target must be different tables: a distributed or sharded table and its local members count as the same table. A source which reaches the target only through a remote agent cannot be detected and is not supported. The options `max_query_time` and `scroll` are not supported, as they would copy only a part of the rows. Also, the statement cannot be used inside a transaction. With `autocommit = 0` it works as long as no other change waits for its `COMMIT`. Each batch is committed on its own, so rows of earlier batches stay if a later one fails (for example, when an agent of a distributed source does not answer), and writes to the source during the copy may or may not be included.
 
 Read more about `UPDATE` vs. partial `REPLACE` [here](../../Data_creation_and_modification/Updating_documents/REPLACE_vs_UPDATE.md#UPDATE-vs-partial-REPLACE).
 
@@ -73,7 +73,7 @@ See the examples for more details.
     "<fieldN>": <valueN>
   }
   ```
-  > NOTE: Elasticsearch-like replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+  This URL only adds a document: it returns an error if the id already exists.
 * Partial replace:
   ```
   POST /<{table | cluster:table}>/_update/<id>
@@ -145,7 +145,11 @@ REPLACE INTO products_c (id, title, category_id)
 <!-- response REPLACE ... SELECT -->
 
 ```sql
-Query OK, 3 rows affected (0.00 sec)
++-------+---------+------------+------------------+--------------------+
+| total | batches | batch_size | duration_seconds | records_per_second |
++-------+---------+------------+------------------+--------------------+
+|     3 |       1 |       1000 | 0.004            | 750.00             |
++-------+---------+------------+------------------+--------------------+
 ```
 
 <!-- intro -->
@@ -179,60 +183,6 @@ POST /replace
   "status":200
 }
 
-```
-
-<!-- intro -->
-##### Elasticsearch-like
-
-<!-- request Elasticsearch-like -->
-
-> NOTE: Elasticsearch-like replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
-```json
-PUT /products/_doc/2
-{
-  "title": "product two",
-  "price": 20
-}
-
-POST /products/_doc/3
-{
-  "title": "product three",
-  "price": 10
-}
-```
-
-<!-- response Elasticsearch-like -->
-```json
-{
-"_id":2,
-"table":"products",
-"_primary_term":1,
-"_seq_no":0,
-"_shards":{
-    "failed":0,
-    "successful":1,
-    "total":1
-},
-"_type":"_doc",
-"_version":1,
-"result":"updated"
-}
-
-{
-"_id":3,
-"table":"products",
-"_primary_term":1,
-"_seq_no":0,
-"_shards":{
-    "failed":0,
-    "successful":1,
-    "total":1
-},
-"_type":"_doc",
-"_version":1,
-"result":"updated"
-}
 ```
 
 <!-- intro -->

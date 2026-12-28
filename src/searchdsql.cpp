@@ -134,6 +134,12 @@ uint64_t SqlInsert_t::GetValueUint() const
 }
 
 
+CSphString SqlInsert_t::IntText() const
+{
+	return m_bNegative ? SphSprintf ( INT64_FMT, GetValueInt() ) : SphSprintf ( UINT64_FMT, GetValueUint() );
+}
+
+
 void SqlInsert_t::CopyValueInt ( const SqlNode_t & tRhs )
 {
 	m_uValue = tRhs.m_uValue;
@@ -293,6 +299,14 @@ void SqlParserTraits_c::AddIndex ( const SqlNode_t& tNode ) const
 	sIndexes.MoveTo ( m_pStmt->m_sIndex );
 }
 
+// where the table list is in the query, to forward the statement to agents with their table names
+void SqlParserTraits_c::SetListPosition ( const SqlNode_t& tNode ) const
+{
+	m_pStmt->m_iListStart = tNode.m_iStart;
+	m_pStmt->m_iListEnd = tNode.m_iEnd;
+}
+
+
 int SqlParserTraits_c::AddMvaVec () noexcept
 {
 	m_dMultiValues.Add();
@@ -434,10 +448,13 @@ public:
 	/// (i think there should be a simpler way to track these though)
 	void			SetSelect ( SqlNode_t * pStart, SqlNode_t * pEnd=NULL );
 	bool			AddSchemaItem ( SqlNode_t * pNode );
+	bool			SetPartialReplace ( const SqlNode_t & tSet );
+	void			RejectSet ( const SqlNode_t & tSet );
 	bool			SetMatch ( const SqlNode_t & tValue );
 	bool			AddMatch ( const SqlNode_t & tValue, const SqlNode_t & tIndex );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
 	bool			SetKNN ( const SqlNode_t & tAttr, const SqlNode_t & tValues, const CSphVector<CSphNamedVariant> * pOpts, bool bAutoEmb );
+	bool			SetKNNByDocId ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tDocId, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			SetHybridMatch ( const SqlNode_t & tText, const SqlNode_t & tAttr, const CSphVector<CSphNamedVariant> * pOpts );
 	bool			SetHybridMatch ( const SqlNode_t & tText, const CSphVector<CSphNamedVariant> * pOpts );
 	void			AliasLastWhereItem ( const SqlNode_t & tAlias );
@@ -1369,6 +1386,36 @@ void SqlParser_c::AliasLastItem ( SqlNode_t * pAlias )
 }
 
 
+// only REPLACE ... SET ... WHERE id=N is supported; anything else fails as if SET were not known
+bool SqlParser_c::SetPartialReplace ( const SqlNode_t & tSet )
+{
+	const CSphQuery & tQuery = m_pStmt->m_tQuery;
+	const bool bOneDocId = tQuery.m_dFilters.GetLength()==1
+		&& tQuery.m_dFilterTree.GetLength()<=1
+		&& tQuery.m_sQuery.IsEmpty()
+		&& tQuery.m_dKnnSettings.IsEmpty()
+		&& tQuery.m_dFilters[0].m_sAttrName==sphGetDocidName()
+		&& tQuery.m_dFilters[0].m_eType==SPH_FILTER_VALUES
+		&& !tQuery.m_dFilters[0].m_bExclude
+		&& tQuery.m_dFilters[0].m_dValues.GetLength()==1;
+
+	if ( m_pStmt->m_eStmt!=STMT_REPLACE || !bOneDocId )
+	{
+		RejectSet ( tSet );
+		return false;
+	}
+
+	m_pStmt->m_eStmt = STMT_REPLACE_SET;
+	return true;
+}
+
+void SqlParser_c::RejectSet ( const SqlNode_t & tSet )
+{
+	m_pLastTokenStart = m_pBuf + tSet.m_iStart;
+	yyerror ( this, "syntax error, unexpected SET, expecting VALUES" );
+}
+
+
 void SqlParser_c::AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & tNode )
 {
 	SqlInsert_t & tIns = dVec.Add();
@@ -2177,6 +2224,18 @@ bool SqlParser_c::SetKNN ( const SqlNode_t & tAttr, int iK, const SqlNode_t & tV
 }
 
 
+bool SqlParser_c::SetKNNByDocId ( const SqlNode_t & tAttr, const SqlNode_t & tK, const SqlNode_t & tDocId, const CSphVector<CSphNamedVariant> * pOpts )
+{
+	SqlNode_t tNoValues;
+	tNoValues.m_iValues = -1;
+	if ( !SetKNN ( tAttr, tK, tNoValues, pOpts, false ) )
+		return false;
+
+	m_pQuery->m_dKnnSettings.Last().m_tDocId = tDocId.m_bNegative ? tDocId.GetValueInt() : (DocID_t)tDocId.GetValueUint();
+	return true;
+}
+
+
 bool SqlParser_c::SetHybridMatch ( const SqlNode_t & tText, const SqlNode_t & tAttr, const CSphVector<CSphNamedVariant> * pOpts )
 {
 	if ( !SetMatch ( tText ) )
@@ -2896,7 +2955,11 @@ void SqlParser_c::BeginDocidConstList ( const SqlNode_t & tCol )
 
 void SqlParser_c::CheckDocidConstListItem ( uint64_t uValue, bool bNegative )
 {
-	if ( m_bCheckDocidConstList && !m_bInvalidDocidConstList )
+	if ( !m_bCheckDocidConstList )
+		return;
+
+	m_pStmt->m_bNegativeDocId |= bNegative;
+	if ( !m_bInvalidDocidConstList )
 		m_bInvalidDocidConstList = NumIsSaturated ( uValue, bNegative );
 }
 

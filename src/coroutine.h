@@ -234,6 +234,10 @@ bool ContinueBool ( int iStack, HANDLER handler );
 // NOTE! even with concurrency==1 it is not sticked to the same OS thread, so avoid using thread-local storage.
 void ExecuteN ( int iConcurrency, Handler&& handler );
 
+// run jobs 0..iJobs-1, at most iConcurrency at once; no job starts after a failed one.
+// The error reported is the one of the lowest job number
+bool RunConcurrently ( int iJobs, int iConcurrency, const std::function<bool ( int iJob, CSphString & sError )> & fnJob, CSphString & sError );
+
 Scheduler_i * CurrentScheduler ();
 
 // yield (pause), and then run handler outside

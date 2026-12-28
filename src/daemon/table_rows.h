@@ -1,0 +1,49 @@
+//
+// Copyright (c) 2026, Manticore Software LTD (https://manticoresearch.com)
+// All rights reserved
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License. You should have
+// received a copy of the GPL license along with this program; if you
+// did not, you can find it at http://www.gnu.org/
+//
+
+#pragma once
+
+#include "client_session.h"
+#include "client_task_info.h"
+#include "searchdsql.h"
+#include "sphinxjson.h"
+
+#include <functional>
+
+/// reading rows of local tables from inside the daemon, and turning their values back into insert values
+
+/// stands in for the session of a client,
+/// with its user, so that a write does not join the transaction or the bulk load of that client
+class SideSession_c : public ISphNoncopyable
+{
+public:
+	SideSession_c();
+	~SideSession_c();
+
+private:
+	ClientSession_c *					m_pClient;
+	std::unique_ptr<ClientSession_c>	m_pSession = std::make_unique<ClientSession_c>();
+	Str_t								m_dCrashIndex;	///< the write sets its table there
+};
+
+/// 'select *' of the first iLimit rows of the table
+CSphQuery AllRowsQuery ( const CSphString & sTable, int iLimit );
+
+/// runs a query in the current session, without a line in the query log; fnRead gets the result, which can be empty
+bool RunUnloggedQuery ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t & )> & fnRead, CSphString & sError );
+
+CSphFilterSettings MakeDocIdFilter ( DocID_t tDocId, bool bExclude );
+
+/// whether "id" in the result of a query is something the query computes, and not the document id
+enum class Docid_e { STORED, COMPUTED };
+
+/// the value of a match as the SQL parser would pass it to the insert, for the types which a table stores;
+/// false, with tValue untouched, for any other type
+bool SetStoredValue ( SqlInsert_t & tValue, const CSphMatch & tMatch, const CSphColumnInfo & tColumn, Docid_e eDocid, bool bExactDoubles );

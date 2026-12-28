@@ -3,7 +3,6 @@
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-replace"
 ––– output –––
 Package: manticoresoftware/buddy-plugin-replace-select
-Package: manticoresoftware/buddy-plugin-replace
 ––– input –––
 mysql -h0 -P9306 -e "DROP TABLE IF EXISTS tbl;"
 ––– output –––
@@ -59,7 +58,11 @@ sed -i '/data_dir = \/var\/lib\/manticore/a\    buddy_path = manticore-executor 
 ––– input –––
 mysql -h0 -P9306 -e "REPLACE INTO tbl SET price =15000.99 WHERE id = 117; select * from tbl WHERE id = 117;"
 ––– output –––
-ERROR 1064 (42000) at line 1: P01: syntax error, unexpected SET, expecting VALUES near 'SET price =15000.99 WHERE id = 117'
++------+----------------------+------------------+---------------+--------------+--------------+------------------+------+------------+---------------+-----------------------------------------+--------------------------------------------------------------------------------+-------------------------------------+
+| id   | model                | storage_capacity | color         | release_year | price        | discounted_price | sold | date_added | product_codes | values                                  | additional_info                                                                | vector                              |
++------+----------------------+------------------+---------------+--------------+--------------+------------------+------+------------+---------------+-----------------------------------------+--------------------------------------------------------------------------------+-------------------------------------+
+|  117 | Motorola Edge 20 Pro |              256 | midnight blue |         2021 | 15000.990234 |       599.989990 |    0 | 1501096560 | 48,49,50      | 1123456764345678976,9223372036854775807 | {"features":["Qualcomm Snapdragon 870","OLED display","Triple-camera system"]} | 0.041106,0.938278,0.281892,0.094594 |
++------+----------------------+------------------+---------------+--------------+--------------+------------------+------+------------+---------------+-----------------------------------------+--------------------------------------------------------------------------------+-------------------------------------+
 ––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-replace"
 ––– output –––
@@ -140,3 +143,42 @@ mysql -h0 -P9306 -e "SHOW TABLES"
 | new_index2002 | rt   |
 | tbl           | rt   |
 +---------------+------+
+––– input –––
+mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-sharding"
+––– output –––
+Package: manticoresoftware/buddy-plugin-sharding
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE nocluster:t(id bigint) shards='2' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Cluster 'nocluster' does not exist
+––– input –––
+stdbuf -oL searchd --stopwait 2>&1 | grep -i 'SIGTERM'
+––– output –––
+[#!/[0-9a-zA-Z\:\.\s]+/!#] [#!/[0-9]+/!#] stop: successfully sent SIGTERM to pid %{NUMBER}
+––– input –––
+sed -i '/buddy_path =/c\    buddy_path = manticore-executor -n /usr/share/manticore/modules/manticore-buddy/src/main.php --log-level=debugv --skip=manticoresoftware/buddy-plugin-sharding' /etc/manticoresearch/manticore.conf
+––– output –––
+––– block: ../base/start-searchd-with-buddy –––
+––– input –––
+mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-sharding"
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE nocluster:t(id bigint) shards='2' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: P03: syntax error, unexpected $undefined, expecting $end near ':t(id bigint) shards='2' rf='1''
+––– input –––
+stdbuf -oL searchd --stopwait 2>&1 | grep -i 'SIGTERM'
+––– output –––
+[#!/[0-9a-zA-Z\:\.\s]+/!#] [#!/[0-9]+/!#] stop: successfully sent SIGTERM to pid %{NUMBER}
+––– input –––
+sed -i '/buddy_path =/c\    buddy_path = manticore-executor -n /usr/share/manticore/modules/manticore-buddy/src/main.php --log-level=debugv' /etc/manticoresearch/manticore.conf
+––– output –––
+––– block: ../base/start-searchd-with-buddy –––
+––– input –––
+mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-sharding"
+––– output –––
+Package: manticoresoftware/buddy-plugin-sharding
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE nocluster:t(id bigint) shards='2' rf='1'"
+––– output –––
+ERROR 1064 (42000) at line 1: Cluster 'nocluster' does not exist

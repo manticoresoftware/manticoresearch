@@ -13,6 +13,8 @@
 #include "searchdsql.h"
 #include "searchdhttp.h"
 #include "daemon/search_handler.h"
+#include "daemon/partial_replace.h"
+#include "daemon/table_rows.h"
 #include "nlohmann/json.hpp"
 #include "auth/auth.h"
 #include "auth/auth_proto_http.h"
@@ -52,6 +54,7 @@ public:
 private:
 	bool ProcessEndpoints();
 	bool CheckIndexPerms ( AuthAction_e eAction, const CSphString & sIndex );
+	bool ProcessPartialReplace();
 
 	void ReportMissedIndex ( const CSphString & sIndex );
 	void ReportIncorrectMethod ( const char * sAllowed );
@@ -1841,6 +1844,13 @@ void HttpCompatHandler_c::ProcessEmptyHead ()
 	BuildReplyHead ( FromStd ( sRes ), EHTTP_STATUS::_200 );
 }
 
+// POST or PUT of <table>/_update/<id>, with the same rule for names
+static bool IsPartialReplaceRequest ( int iReqType, const StrVec_t & dUrlParts )
+{
+	return ( iReqType==HTTP_POST || iReqType==HTTP_PUT ) && dUrlParts.GetLength()==3 && dUrlParts[1]=="_update"
+		&& !dUrlParts[0].Begins ( "." ) && !dUrlParts[0].Begins ( "_" );
+}
+
 bool HttpCompatHandler_c::ProcessDeleteDoc()
 {
 	CSphString sIndex;
@@ -1908,6 +1918,78 @@ bool HttpCompatHandler_c::ProcessDeleteDoc()
 	std::string sRes = tRes.dump();
 	BuildReply ( FromStd ( sRes ), EHTTP_STATUS::_200 );
 
+	return true;
+}
+
+// POST /[cluster:]table/_update/id {"doc":{...}}
+bool HttpCompatHandler_c::ProcessPartialReplace()
+{
+	SqlStmt_t tStmt;
+	tStmt.m_sIndex = GetUrlParts()[0];
+	SqlParser_SplitClusterIndex ( tStmt.m_sIndex, &tStmt.m_sCluster );
+	CanonicalizeIndexName ( tStmt.m_sIndex );
+
+	if ( !CheckIndexPerms ( AuthAction_e::READ, tStmt.m_sIndex ) || !CheckIndexPerms ( AuthAction_e::WRITE, tStmt.m_sIndex ) )
+		return false;
+
+	const char * szId = GetUrlParts()[2].cstr();
+	char * pIdEnd = nullptr;
+	errno = 0;
+	const DocID_t tDocId = (DocID_t)strtoull ( szId, &pIdEnd, 10 );
+	if ( pIdEnd==szId || *pIdEnd || errno==ERANGE )
+	{
+		FormatError ( EHTTP_STATUS::_400, "document id must be an integer, got '%s'", szId );
+		return false;
+	}
+
+	const JsonObj_c tRoot ( GetBody() );
+	const JsonObj_c tDoc = tRoot ? tRoot.GetItem ( "doc" ) : JsonNull;
+	CSphString sError;
+	if ( !tDoc || !tDoc.IsObj() )
+		sError = R"("doc" object is required)";
+
+	if ( !sError.IsEmpty() || !ParseJsonInsertSource ( tDoc, tStmt, true, sError ) )
+	{
+		FormatError ( EHTTP_STATUS::_400, "%s", sError.cstr() );
+		return false;
+	}
+
+	// the values are floats; the text keeps the digits of a double for the conversion to the type of the column
+	int iValue = 0;
+	for ( const auto & tItem : tDoc )
+	{
+		SqlInsert_t & tValue = tStmt.m_dInsertValues[iValue++];
+		if ( tValue.m_iType==SqlInsert_t::CONST_FLOAT )
+		{
+			char sNumber[64];
+			sphPrintShortest ( sNumber, sizeof(sNumber), tItem.DblVal(), false );
+			tValue.m_sVal = sNumber;
+		}
+
+		// a number above the largest bigint turns negative in a numeric column, as with INSERT; a string keeps it
+		if ( tItem.IsUint() )
+			tValue.m_sVal.SetSprintf ( UINT64_FMT, (uint64_t)tItem.IntVal() );
+	}
+
+	tStmt.m_eStmt = STMT_REPLACE_SET;
+	tStmt.m_bNegativeDocId = *szId=='-';
+	tStmt.m_sEndpoint = "_update";
+
+	tStmt.m_tQuery.m_dFilters.Add ( MakeDocIdFilter ( tDocId, false ) );
+
+	std::unique_ptr<StmtErrorReporter_i> pReporter ( CreateHttpErrorReporter() );
+	HandlePartialReplace ( *pReporter, tStmt );
+	if ( pReporter->IsError() )
+	{
+		FormatError ( EHTTP_STATUS::_400, "%s", pReporter->GetError() );
+		return false;
+	}
+
+	nljson tRes;
+	tRes["_index"] = tStmt.m_sIndex.cstr();
+	tRes["updated"] = 1;
+	const std::string sRes = tRes.dump();
+	BuildReply ( FromStd ( sRes ), EHTTP_STATUS::_200 );
 	return true;
 }
 
@@ -2121,6 +2203,9 @@ bool HttpCompatHandler_c::ProcessEndpoints()
 			return true;
 		}
 	}
+
+	if ( IsPartialReplaceRequest ( GetRequestType(), m_dUrlParts ) )
+		return ProcessPartialReplace();
 
 	if ( GetRequestType()==HTTP_POST && m_dUrlParts.GetLength()>1 && m_dUrlParts[1]=="_search" )
 		return ProcessSearch();

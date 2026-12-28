@@ -1,0 +1,280 @@
+––– comment –––
+Values of partial replaces take the types of their columns.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– comment –––
+convert
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE t(f text, sku string, n int, big bigint, fl float, b bool, js json, ts timestamp, m multi, mb multi64); INSERT INTO t(id,f) VALUES (1,'one')" 2>&1
+––– output –––
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"sku":123,"f":45,"n":"12","big":"-3000000000","fl":"2.5","b":"false","m":"1,2","mb":7}}'
+––– output –––
+{"_index":"t","updated":1}
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT sku,f,n,big,fl,b,m,mb FROM t WHERE id=1" 2>&1
+––– output –––
+123	45	12	-3000000000	2.500000	0	1,2	7
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"sku":1.5,"f":true,"n":2.7,"b":1,"m":7,"mb":[1,2],"ts":"2024-01-02T03:04:05","js":"{\"a\":1}"}}'
+––– output –––
+{"_index":"t","updated":1}
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT sku,f,n,b,m,mb,ts,js FROM t WHERE id=1" 2>&1
+––– output –––
+1.5	1	2	1	7	1,2	1704164645	{"a":1}
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"sku":[1,2],"f":{"a":1},"js":{"k":2},"ts":"1700000000","b":"true"}}'
+––– output –––
+{"_index":"t","updated":1}
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT sku,f,js,ts,b FROM t WHERE id=1" 2>&1
+––– output –––
+[1,2]	{"a":1}	{"k":2}	1700000000	1
+––– comment –––
+a value which can not be converted is an error, and the document keeps its values
+––– comment –––
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"n":"abc"}}'
+––– output –––
+{"error":"value of column 'n' can't be converted to the type of the column"}
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"js":5}}'
+––– output –––
+{"error":"value of column 'js' can't be converted to the type of the column"}
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"js":"abc"}}'
+––– output –––
+{"error":"value of column 'js' can't be converted to the type of the column"}
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"b":"yes"}}'
+––– output –––
+{"error":"value of column 'b' can't be converted to the type of the column"}
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"ts":"soon"}}'
+––– output –––
+{"error":"value of column 'ts' can't be converted to the type of the column"}
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"m":"a,b"}}'
+––– output –––
+{"error":"value of column 'm' can't be converted to the type of the column"}
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/t/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"fl":[1]}}'
+––– output –––
+{"error":"value of column 'fl' can't be converted to the type of the column"}
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT sku,f,n,b,m,fl,js,ts FROM t WHERE id=1" 2>&1
+––– output –––
+[1,2]	{"a":1}	2	1	7	2.500000	{"k":2}	1700000000
+––– comment –––
+SQL partial replace converts the same way
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO t SET sku=123, f=45, n='7' WHERE id=1" 2>&1
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT sku,f,n FROM t WHERE id=1" 2>&1
+––– output –––
+123	45	7
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO t SET n='abc' WHERE id=1" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: value of column 'n' can't be converted to the type of the column
+––– comment –––
+INSERT stays as it was: it stores an empty string for a number in a string column
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "INSERT INTO t(id,sku) VALUES (2,123)" 2>&1; curl -s -w '\n' localhost:9308/insert -d '{"table":"t","id":3,"doc":{"sku":123}}'
+––– output –––
+{"table":"t","id":3,"created":true,"result":"created","status":201}
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,sku FROM t WHERE id>1 ORDER BY id ASC" 2>&1
+––– output –––
+2
+3
+––– comment –––
+a partial update does not cut an array at the first value which is no number
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(m multi, m6 multi64, j json); INSERT INTO a VALUES (1,(5),(6),'{}')"; for d in '{"m":[10,"20",30],"m6":["40","50"]}' '{"m":[]}' '{"m6":[1,"x",3]}' '{"m6":[1,null,3]}' '{"m6":[1,18446744073709551615]}' '{"m6":[1,[2,3]]}' '{"j":[1,"x",null]}'; do curl -s -w '\n' -X POST localhost:9308/a/_update/1 -H 'Content-Type: application/json' -d "{\"doc\":$d}"; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT m, m6, j FROM a"; done
+––– output –––
+{"_index":"a","updated":1}
+10,20,30	40,50	{}
+{"_index":"a","updated":1}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"error":"value of column 'm6' can't be converted to the type of the column"}
+	40,50	{}
+{"_index":"a","updated":1}
+	40,50	[1,"x",null]
+––– comment –––
+the limits of the integer types as a JSON number, a JSON string and in SQL; () and empty lists are written first
+––– comment –––
+––– input –––
+cat > /tmp/lim.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+# the column $1 after a partial replace of it with the JSON value $2, or "error"
+u() {
+  q "REPLACE INTO l SET i=0, big=0, fl=0, b=0, s='', m=(), mb=(), ts=0 WHERE id=1" >/dev/null
+  case $(curl -s -X POST localhost:9308/l/_update/1 -H 'Content-Type: application/json' -d "{\"doc\":{\"$1\":$2}}") in
+    *updated*) q "SELECT $1 FROM l WHERE id=1";;
+    *) echo error;;
+  esac
+}
+q "CREATE TABLE l(f text, i int, big bigint, fl float, b bool, s string, m multi, mb multi64, ts timestamp); INSERT INTO l(id) VALUES (1)"
+for c in i big fl b s m mb; do
+  for v in 4294967295 4294967296 -1 9223372036854775807 9223372036854775808 -9223372036854775808; do
+    set=$v; case $c in m|mb) set="($v)";; esac
+    r=$(q "REPLACE INTO l SET i=0, big=0, fl=0, b=0, s='', m=(), mb=() WHERE id=1; REPLACE INTO l SET $c=$set WHERE id=1; SELECT $c FROM l WHERE id=1" | sed 's/^ERROR.*/error/')
+    echo "$c $v: number $(u $c $v), string $(u $c "\"$v\""), SQL $r"
+  done
+done
+EOF
+bash /tmp/lim.sh
+––– output –––
+i 4294967295: number 4294967295, string 4294967295, SQL 4294967295
+i 4294967296: number error, string error, SQL error
+i -1: number error, string error, SQL error
+i 9223372036854775807: number error, string error, SQL error
+i 9223372036854775808: number error, string error, SQL error
+i -9223372036854775808: number error, string error, SQL error
+big 4294967295: number 4294967295, string 4294967295, SQL 4294967295
+big 4294967296: number 4294967296, string 4294967296, SQL 4294967296
+big -1: number -1, string -1, SQL -1
+big 9223372036854775807: number 9223372036854775807, string 9223372036854775807, SQL 9223372036854775807
+big 9223372036854775808: number -9223372036854775808, string error, SQL error
+big -9223372036854775808: number -9223372036854775808, string -9223372036854775808, SQL -9223372036854775808
+fl 4294967295: number 4294967296.000000, string 4294967296.000000, SQL 4294967296.000000
+fl 4294967296: number 4294967296.000000, string 4294967296.000000, SQL 4294967296.000000
+fl -1: number -1.000000, string -1.000000, SQL -1.000000
+fl 9223372036854775807: number 9223372036854775808.000000, string 9223372036854775808.000000, SQL 9223372036854775808.000000
+fl 9223372036854775808: number -9223372036854775808.000000, string 9223372036854775808.000000, SQL 9223372036854775808.000000
+fl -9223372036854775808: number -9223372036854775808.000000, string -9223372036854775808.000000, SQL -9223372036854775808.000000
+b 4294967295: number 1, string 1, SQL 1
+b 4294967296: number 1, string 1, SQL 1
+b -1: number 1, string 1, SQL 1
+b 9223372036854775807: number 1, string 1, SQL 1
+b 9223372036854775808: number 1, string 1, SQL 1
+b -9223372036854775808: number 1, string 1, SQL 1
+s 4294967295: number 4294967295, string 4294967295, SQL 4294967295
+s 4294967296: number 4294967296, string 4294967296, SQL 4294967296
+s -1: number -1, string -1, SQL -1
+s 9223372036854775807: number 9223372036854775807, string 9223372036854775807, SQL 9223372036854775807
+s 9223372036854775808: number 9223372036854775808, string 9223372036854775808, SQL 9223372036854775808
+s -9223372036854775808: number -9223372036854775808, string -9223372036854775808, SQL -9223372036854775808
+m 4294967295: number 4294967295, string 4294967295, SQL 4294967295
+m 4294967296: number error, string error, SQL error
+m -1: number error, string error, SQL error
+m 9223372036854775807: number error, string error, SQL error
+m 9223372036854775808: number error, string error, SQL error
+m -9223372036854775808: number error, string error, SQL error
+mb 4294967295: number 4294967295, string 4294967295, SQL 4294967295
+mb 4294967296: number 4294967296, string 4294967296, SQL 4294967296
+mb -1: number -1, string -1, SQL -1
+mb 9223372036854775807: number 9223372036854775807, string 9223372036854775807, SQL 9223372036854775807
+mb 9223372036854775808: number -9223372036854775808, string error, SQL 9223372036854775807
+mb -9223372036854775808: number -9223372036854775808, string -9223372036854775808, SQL -9223372036854775808
+––– comment –––
+other numbers in a partial replace
+––– comment –––
+––– input –––
+cat > /tmp/more.sh <<'XX'
+source <(sed -n '/^q()/,/^}$/p' /tmp/lim.sh)
+while read -r c v; do echo "$c $v: $(u $c "$v")"; done <<'EOF'
+i " -5"
+fl " -5"
+big "\t-5"
+big "+5"
+i "0x10"
+fl "nan"
+fl "1e39"
+fl 1e39
+fl 1e-50
+fl 16777217
+i "16777217.0"
+i 16777217.0
+i "1.00000001"
+s 16777217.0
+s 16777216.0
+s 0.0000001
+s 1.5
+i 5000000000.0
+b 2.0
+b 0.5
+b 0
+b 1.0
+b "true"
+b "false"
+ts "1969-12-31T00:00:00"
+ts -1
+m [-1]
+m [4294967296]
+m [1,2]
+m []
+mb [-5]
+EOF
+XX
+bash /tmp/more.sh
+––– output –––
+i " -5": error
+fl " -5": -5.000000
+big "\t-5": -5
+big "+5": 5
+i "0x10": error
+fl "nan": error
+fl "1e39": error
+fl 1e39: error
+fl 1e-50: 0.000000
+fl 16777217: 16777216.000000
+i "16777217.0": 16777217
+i 16777217.0: 16777217
+i "1.00000001": 1
+s 16777217.0: 16777217
+s 16777216.0: 16777216
+s 0.0000001: 0.0000001
+s 1.5: 1.5
+i 5000000000.0: error
+b 2.0: 1
+b 0.5: 1
+b 0: 0
+b 1.0: 1
+b "true": 1
+b "false": 0
+ts "1969-12-31T00:00:00": 4294880896
+ts -1: error
+m [-1]: error
+m [4294967296]: error
+m [1,2]: 1,2
+m []:
+mb [-5]: -5
+––– comment –––
+a float vector takes any finite number
+––– comment –––
+––– input –––
+cat > /tmp/vec.sh <<'XX'
+source <(sed -n '/^q()/,/^}$/p' /tmp/lim.sh)
+q "CREATE TABLE v(fv float_vector); INSERT INTO v VALUES (1,(1,2))"
+for d in '[0.1,4294967295]' '[1,1e39]'; do echo "fv $d: $(curl -s -X POST localhost:9308/v/_update/1 -H 'Content-Type: application/json' -d "{\"doc\":{\"fv\":$d}}")"; q "SELECT fv FROM v"; done
+XX
+bash /tmp/vec.sh
+––– output –––
+fv [0.1,4294967295]: {"_index":"v","updated":1}
+0.100000,4294967296.000000
+fv [1,1e39]: {"error":"value of column 'fv' can't be converted to the type of the column"}
+0.100000,4294967296.000000
+––– comment –––
+a negative id is refused in every form
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; q "CREATE TABLE neg(n int, s string); INSERT INTO neg VALUES (1,1,'a')"; for w in "id=-5" "id IN (-5)" "id IN (1)"; do echo "$w: $(q "REPLACE INTO neg SET n=7 WHERE $w")"; done; q "SELECT * FROM neg"
+––– output –––
+id=-5: ERROR 1064 (42000) at line 1: Negative document ids are not allowed
+id IN (-5): ERROR 1064 (42000) at line 1: Negative document ids are not allowed
+id IN (1):
+1	7	a

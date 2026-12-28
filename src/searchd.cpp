@@ -66,6 +66,8 @@
 #include "indexer_rt_bulk.h"
 #include "searchd_shard_bulk.h"
 #include "daemon/daemon_ipc.h"
+#include "daemon/distr_maintenance.h"
+#include "daemon/partial_replace.h"
 #include "api_reply_stream.h"
 
 // services
@@ -10441,27 +10443,46 @@ void HandleMysqlFlushRtindex ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 }
 
 
-void HandleMysqlFlushRamchunk ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
+static bool FlushLocalRamchunk ( const CSphString & sIndex, CSphString & sError )
 {
-	auto pIndex = GetServed ( tStmt.m_sIndex );
+	auto pIndex = GetServed ( sIndex );
 	if ( !ServedDesc_t::IsMutable ( pIndex ) )
 	{
-		tOut.Error ( "FLUSH RAMCHUNK requires an existing RT table" );
-		return;
+		sError = "FLUSH RAMCHUNK requires an existing RT table";
+		return false;
 	}
 
 	RIdx_T<RtIndex_i*> pRt { pIndex };
 	auto eFlushResult = pRt->ForceDiskChunkResult();
 	if ( eFlushResult!=RtActionResult_e::OK )
 	{
-		CSphString sError;
 		if ( eFlushResult==RtActionResult_e::TABLE_USABLE )
-			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; metadata was not committed, table remains available, binlog retained for recovery (%s)", tStmt.m_sIndex.cstr(), pRt->GetLastError().cstr() );
+			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; metadata was not committed, table remains available, binlog retained for recovery (%s)", sIndex.cstr(), pRt->GetLastError().cstr() );
 		else
-			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; TABLE UNUSABLE (%s)", tStmt.m_sIndex.cstr(), pRt->GetLastError().cstr() );
-		tOut.Error ( sError.cstr () );
+			sError.SetSprintf ( "table '%s': FLUSH RAMCHUNK failed; TABLE UNUSABLE (%s)", sIndex.cstr(), pRt->GetLastError().cstr() );
 		if ( eFlushResult!=RtActionResult_e::TABLE_USABLE )
-			g_pLocalIndexes->Delete ( tStmt.m_sIndex );
+			g_pLocalIndexes->Delete ( sIndex );
+		return false;
+	}
+
+	return true;
+}
+
+
+void HandleMysqlFlushRamchunk ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery )
+{
+	if ( !GetServed ( tStmt.m_sIndex ) )
+		if ( const cDistributedIndexRefPtr_t pDistr = GetDistr ( tStmt.m_sIndex ) )
+		{
+			ForwardToAllMirrors ( tOut, tStmt, sQuery, *pDistr,
+				[&pDistr] ( int iLocal, CSphString & sError ) { return FlushLocalRamchunk ( pDistr->m_dLocal[iLocal], sError ); } );
+			return;
+		}
+
+	CSphString sError;
+	if ( !FlushLocalRamchunk ( tStmt.m_sIndex, sError ) )
+	{
+		tOut.Error ( sError.cstr() );
 		return;
 	}
 
@@ -10661,17 +10682,12 @@ static void HandleMysqlPurge ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 // fwd
 static bool PrepareReconfigure ( const char * szIndex, CSphReconfigureSettings & tSettings, StrVec_t * pWarnings, CSphString & sError );
 
-void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphString & sWarning )
+// bOwnCluster: take the cluster from the table itself, as the statement names a shard table, not this one
+static bool TruncateLocalTable ( const SqlStmt_t & tStmt, const CSphString & sIndex, bool bOwnCluster, StrVec_t & dWarnings, CSphString & sError )
 {
-	if ( !sphCheckWeCanModify ( tOut ) )
-		return;
-
 	bool bReconfigure = ( tStmt.m_iIntParam==1 );
 
-	auto pCmd = MakeReplicationCommand ( ReplCmd_e::TRUNCATE, tStmt.m_sIndex, tStmt.m_sCluster );
-	CSphString sError;
-	StrVec_t dWarnings;
-	const CSphString & sIndex = tStmt.m_sIndex;
+	auto pCmd = MakeReplicationCommand ( ReplCmd_e::TRUNCATE, sIndex, tStmt.m_sCluster );
 
 	if ( bReconfigure )
 	{
@@ -10680,10 +10696,7 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	}
 
 	if ( bReconfigure && !PrepareReconfigure ( sIndex.cstr(), *pCmd->m_tReconfigure, &dWarnings, sError ) )
-	{
-		tOut.Error ( sError.cstr () );
-		return;
-	}
+		return false;
 
 	// get an exclusive lock for operation
 	// but only read lock for check
@@ -10691,14 +10704,16 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	{
 		if ( !ServedDesc_t::IsMutable ( pIndex ) )
 		{
-			tOut.Error ( "TRUNCATE RTINDEX requires an existing RT table" );
-			return;
+			sError = "TRUNCATE RTINDEX requires an existing RT table";
+			return false;
 		}
 
-		if ( !ValidateClusterStatement ( sIndex, *pIndex, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
+		if ( bOwnCluster )
+			pCmd->m_sCluster = pIndex->m_sCluster;
+		else if ( !ValidateClusterStatement ( sIndex, *pIndex, tStmt.m_sCluster, IsHttpStmt ( tStmt ) ) )
 		{
-			tOut.Error ( TlsMsg::szError() );
-			return;
+			sError = TlsMsg::szError();
+			return false;
 		}
 	}
 
@@ -10706,8 +10721,8 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	Threads::Coro::ScopedWriteTable_c tWriting { pIndex->Locker() };
 	if ( !tWriting.CanWrite () )
 	{
-		tOut.Error ( "table is locked" );
-		return;
+		sError = "table is locked";
+		return false;
 	}
 
 	auto* pSession = session::GetClientSession();
@@ -10715,11 +10730,37 @@ void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStri
 	auto* pAccum = tAcc.GetAcc();
 	pAccum->m_dCmd.Add ( std::move ( pCmd ) );
 
-	sWarning = ConcatWarnings ( dWarnings );
+	if ( !HandleCmdReplicate ( *pAccum ) )
+	{
+		sError = TlsMsg::szError();
+		return false;
+	}
 
-	bool bRes = HandleCmdReplicate ( *pAccum );
-	if ( !bRes )
-		tOut.Error ( TlsMsg::szError() );
+	return true;
+}
+
+
+void HandleMysqlTruncate ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery, CSphString & sWarning )
+{
+	if ( !sphCheckWeCanModify ( tOut ) )
+		return;
+
+	StrVec_t dWarnings;
+	AT_SCOPE_EXIT ( [&] () { sWarning = ConcatWarnings ( dWarnings ); } );
+
+	if ( !GetServed ( tStmt.m_sIndex ) )
+		if ( const cDistributedIndexRefPtr_t pDistr = GetDistr ( tStmt.m_sIndex ) )
+		{
+			const bool bShard = AsShard ( pDistr )!=nullptr;
+			TruncateDistributed ( tOut, tStmt, sQuery, *pDistr, [&] ( int iLocal, CSphString & sError ) {
+				return TruncateLocalTable ( tStmt, pDistr->m_dLocal[iLocal], bShard, dWarnings, sError );
+			}, dWarnings );
+			return;
+		}
+
+	CSphString sError;
+	if ( !TruncateLocalTable ( tStmt, tStmt.m_sIndex, tStmt.m_bShardPhysicalUpdate, dWarnings, sError ) )
+		tOut.Error ( sError.cstr() );
 	else
 		tOut.Ok ( 0, dWarnings.GetLength() );
 }
@@ -10773,6 +10814,23 @@ static bool RunSynchronousOptimize ( const CSphString & sIndex, const cServedInd
 
 	sError.SetSprintf ( "OPTIMIZE TABLE did not reach the requested cutoff %d, got %d disk chunks", tTask.m_iCutoff, tStatus.m_iNumChunks );
 	return false;
+}
+
+static bool StartOptimizeWithoutWait ( const cServedIndexRefPtr_c & pIndex, int iCutoff, CSphString & sError )
+{
+	OptimizeTask_t tTask;
+	tTask.m_eVerb = OptimizeTask_t::eManualOptimize;
+	tTask.m_iCutoff = iCutoff;
+	if ( iCutoff>0 )
+		RIdx_T<RtIndex_i *> ( pIndex )->ManualOptimizeCutoff ( iCutoff );
+
+	if ( !RIdx_T<RtIndex_i *> ( pIndex )->StartOptimize ( tTask ) )
+	{
+		sError = "Can't optimize frozen table";
+		return false;
+	}
+
+	return true;
 }
 
 void BuildRemoteOptimizeRequest ( ISphOutputBuffer & tOut, DWORD uHeartbeatIntervalMs, const CSphString & sIndexes, int iCutoff )
@@ -10908,7 +10966,7 @@ void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffe
 }
 
 
-void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
+void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Str_t sQuery )
 {
 	if ( !sphCheckWeCanModify ( tOut ) )
 		return;
@@ -10919,19 +10977,15 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	const bool bSync = tStmt.m_tQuery.m_bSync;
 	if ( ServedDesc_t::IsMutable ( pIndex ) )
 	{
+		CSphString sError;
 		if ( !bSync )
 		{
-			OptimizeTask_t tTask;
-			tTask.m_eVerb = OptimizeTask_t::eManualOptimize;
-			tTask.m_iCutoff = iCutoff;
-			if ( iCutoff>0 )
-				RIdx_T<RtIndex_i *> ( pIndex )->ManualOptimizeCutoff ( iCutoff );
-			RIdx_T<RtIndex_i *> ( pIndex )->StartOptimize ( tTask );
+			// a frozen table is not reported without sync
+			StartOptimizeWithoutWait ( pIndex, iCutoff, sError );
 			tOut.Ok ();
 			return;
 		}
 
-		CSphString sError;
 		if ( !RunSynchronousOptimize ( sIndex, pIndex, iCutoff, sError ) )
 		{
 			tOut.Error ( sError.cstr() );
@@ -10950,21 +11004,11 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 	}
 	const char * szRoutedType = GetIndexTypeName ( pRouted->GetType () );
 
-	if ( !bSync )
+	if ( !bSync && pRouted->GetType()!=IndexType_e::SHARD )
 	{
-		// Keep asynchronous public-shard OPTIMIZE delegated to Buddy.
-		if ( pRouted->GetType()==IndexType_e::SHARD )
-		{
-			tOut.Error ( "OPTIMIZE TABLE requires an existing RT table" );
-			return;
-		}
-
 		tOut.ErrorEx ( "OPTIMIZE TABLE on a %s table requires OPTION sync=1", szRoutedType );
 		return;
 	}
-
-	const int iQueryTimeoutMs = pRouted->GetAgentQueryTimeoutMs ();
-	const DWORD uHeartbeatIntervalMs = CalcRemoteHeartbeatIntervalMs ( iQueryTimeoutMs );
 
 	CSphVector<cServedIndexRefPtr_c> dLocalTargets;
 	dLocalTargets.Resize ( pRouted->m_dLocal.GetLength() );
@@ -10978,6 +11022,13 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 			tOut.Error ( sError.cstr() );
 			return;
 		}
+	}
+
+	if ( !bSync )
+	{
+		ForwardToAllMirrors ( tOut, tStmt, sQuery, *pRouted,
+			[&dLocalTargets, iCutoff] ( int iLocal, CSphString & sError ) { return StartOptimizeWithoutWait ( dLocalTargets[iLocal], iCutoff, sError ); } );
+		return;
 	}
 
 	VecRefPtrsAgentConn_t dAgents;
@@ -10998,34 +11049,16 @@ void HandleMysqlOptimize ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		return;
 	}
 
+	auto fnOptimizeLocal = [&] ( int iLocal, CSphString & sError )
+	{
+		return RunSynchronousOptimize ( pRouted->m_dLocal[iLocal], dLocalTargets[iLocal], iCutoff, sError );
+	};
+
 	SearchFailuresLog_c dFailures;
-	CSphString sError;
-	ARRAY_FOREACH ( i, dLocalTargets )
-		if ( !RunSynchronousOptimize ( pRouted->m_dLocal[i], dLocalTargets[i], iCutoff, sError ) )
-			dFailures.Submit ( pRouted->m_dLocal[i], sIndex.cstr(), sError.cstr() );
-
-	if ( !dAgents.IsEmpty () )
-	{
-		SetSessionAuth ( dAgents );
-		RemoteOptimizeRequestBuilder_c tRequest ( uHeartbeatIntervalMs, iCutoff );
-		RemoteOptimizeReplyParser_c tParser;
-		PerformRemoteTasks ( dAgents, &tRequest, &tParser, 0 );
-
-		for ( const AgentConn_t * pAgent : dAgents )
-			if ( !pAgent->m_bSuccess )
-				dFailures.SubmitEx ( pAgent->m_tDesc.m_sIndexes, sIndex.cstr(), "agent %s: %s",
-					pAgent->m_tDesc.GetMyUrl().cstr(), pAgent->m_sFailure.IsEmpty() ? "remote optimize failed" : pAgent->m_sFailure.cstr() );
-	}
-
-	if ( !dFailures.IsEmpty () )
-	{
-		StringBuilder_c sReport;
-		dFailures.BuildReport ( sReport );
-		tOut.Error ( sReport.cstr() );
-		return;
-	}
-
-	tOut.Ok ();
+	RemoteOptimizeRequestBuilder_c tRequest ( CalcRemoteHeartbeatIntervalMs ( pRouted->GetAgentQueryTimeoutMs () ), iCutoff );
+	RemoteOptimizeReplyParser_c tParser;
+	RunOnDistributedParts ( sIndex, pRouted->m_dLocal, dAgents, tRequest, tParser, fnOptimizeLocal, MAINTENANCE_CONCURRENCY, dFailures );
+	SendDistributedResult ( tOut, dFailures );
 }
 
 static CSphString GetLastInsertId ( const ClientSession_c * pSession )
@@ -13271,6 +13304,14 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 			return true;
 		}
 
+	case STMT_REPLACE_SET:
+		{
+			StmtErrorReporter_c tErrorReporter ( tOut );
+			MaybeFixupIndexNameFromMysqldump ( *pStmt );
+			HandlePartialReplace ( tErrorReporter, *pStmt );
+			return true;
+		}
+
 	case STMT_DELETE:
 		{
 			StmtErrorReporter_c tErrorReporter ( tOut );
@@ -13439,7 +13480,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_FLUSH_RAMCHUNK:
-		HandleMysqlFlushRamchunk ( tOut, *pStmt );
+		HandleMysqlFlushRamchunk ( tOut, *pStmt, sQuery );
 		return true;
 
 	case STMT_SHOW_VARIABLES:
@@ -13448,11 +13489,11 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_TRUNCATE_RTINDEX:
 		m_tLastMeta.m_sWarning = "";
-		HandleMysqlTruncate ( tOut, *pStmt, m_tLastMeta.m_sWarning );
+		HandleMysqlTruncate ( tOut, *pStmt, sQuery, m_tLastMeta.m_sWarning );
 		return true;
 
 	case STMT_OPTIMIZE_INDEX:
-		HandleMysqlOptimize ( tOut, *pStmt );
+		HandleMysqlOptimize ( tOut, *pStmt, sQuery );
 		return true;
 
 	case STMT_SELECT_COLUMNS:

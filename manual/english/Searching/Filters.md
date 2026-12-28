@@ -347,6 +347,8 @@ POST /search
 ```
 <!-- end -->
 
+An empty list matches no document, so `/delete` and `/update` with it change nothing.
+
 <!-- example set_any -->
 When applied to a [multi-value attribute](../Creating_a_table/Data_types.md#Multi-value-integer-%28MVA%29) you can use:
 * `any()` (equivalent to no function) which will be positive if there's at least one match between the attribute values and the queried values;

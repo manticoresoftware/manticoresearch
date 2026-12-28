@@ -223,3 +223,45 @@ MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'sysreader' IDENTIF
 MYSQL_PWD=sysreaderpass1 mysql -usysreader -h0 -P9306 -e "SELECT * FROM @@system.tasks;" >/dev/null && echo "system_tasks: OK"
 ––– output –––
 system_tasks: OK
+––– comment –––
+––– 4.1.17 JSON /search over every table — denied when any table is denied –––
+EXPECTED: "*" and "_all" read all tables, so the explicit deny on secrettest refuses the request; without a deny it works.
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"*"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"_all"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u reader:readerpass1 -H 'Content-Type: application/json' -d '{"table":"*"}' http://127.0.0.1:9308/search
+––– output –––
+200
+––– comment –––
+––– 4.1.18 A table name in another letter case — the deny still applies –––
+EXPECTED: SECRETTEST opens secrettest, so its deny applies.
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"SECRETTEST"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 --data-urlencode 'query=SELECT secret FROM SECRETTEST' http://127.0.0.1:9308/sql
+––– output –––
+403
+––– input –––
+MYSQL_PWD=wildreaderpass1 mysql -uwildreader -h0 -P9306 -e "SELECT SECRETTEST.secret FROM readtest JOIN SECRETTEST ON readtest.id=SECRETTEST.id;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wildreader'
+––– comment –––
+––– 4.1.19 A system.name table over /sql — the whole name is checked –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON 'system.hidden' TO 'wildreader' WITH ALLOW 0;"
+––– output –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 --data-urlencode 'query=SELECT * FROM system.hidden' http://127.0.0.1:9308/sql
+––– output –––
+403

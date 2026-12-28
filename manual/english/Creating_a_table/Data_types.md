@@ -3304,9 +3304,9 @@ POST /search
   "table": "products",
   "query":
   {
-    "match_all": {},
-	"sort": [ { "product_codes":{ "order":"asc", "mode":"min" } } ]
-  }
+    "match_all": {}
+  },
+  "sort": [ { "product_codes":{ "order":"asc", "mode":"min" } } ]
 }
 ```
 
@@ -3324,7 +3324,7 @@ $table->setName('products')->search('')->sort('product_codes','asc','min')->get(
 <!-- request Python -->
 
 ```python
-searchApi.search({"table":"products","query":{"match_all":{},"sort":[{"product_codes":{"order":"asc","mode":"min"}}]}})
+searchApi.search({"table":"products","query":{"match_all":{}},"sort":[{"product_codes":{"order":"asc","mode":"min"}}]})
 ```
 
 <!-- intro -->
@@ -3333,7 +3333,7 @@ searchApi.search({"table":"products","query":{"match_all":{},"sort":[{"product_c
 <!-- request Python-asyncio -->
 
 ```python
-await searchApi.search({"table":"products","query":{"match_all":{},"sort":[{"product_codes":{"order":"asc","mode":"min"}}]}})
+await searchApi.search({"table":"products","query":{"match_all":{}},"sort":[{"product_codes":{"order":"asc","mode":"min"}}]})
 ```
 
 <!-- intro -->
@@ -3342,7 +3342,7 @@ await searchApi.search({"table":"products","query":{"match_all":{},"sort":[{"pro
 <!-- request javascript -->
 
 ```javascript
-res = await searchApi.search({"table":"products","query":{"match_all":{},"sort":[{"product_codes":{"order":"asc","mode":"min"}}]}});
+res = await searchApi.search({"table":"products","query":{"match_all":{}},"sort":[{"product_codes":{"order":"asc","mode":"min"}}]});
 ```
 
 <!-- intro -->

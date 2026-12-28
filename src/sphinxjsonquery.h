@@ -135,6 +135,8 @@ bool			sphGetResultStats ( const char * szResult, int & iAffected, int & iWarnin
 
 bool			NonEmptyQuery ( const JsonObj_c & tQuery );
 bool			CheckRootNode ( const JsonObj_c & tRoot, CSphString & sError );
+bool			IsFullText ( const CSphString & sName );				///< is it a type of a full-text query, "match" for example
+bool			HasFullTextNode ( const CSphString & sQuery );			///< does the text of a query have a full-text part
 
 CSphString JsonEncodeResultError ( const CSphString & sError, const char * sErrorType, int iStatus );
 CSphString JsonEncodeResultError ( const CSphString & sError, const char * sErrorType, int iStatus, const char * sIndex );

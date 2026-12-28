@@ -340,21 +340,27 @@ private:
 
 bool QueryParserJson_c::IsFullscan ( const CSphQuery & tQuery ) const
 {
-	const char * szQ = tQuery.m_sQuery.cstr();
-	if ( !szQ )									return true;
-	if ( strstr ( szQ, R"("match")" ) )			return false;
-	if ( strstr ( szQ, R"("terms")" ) )			return false;
-	if ( strstr ( szQ, R"("match_phrase")" ) )	return false;
-	if ( strstr ( szQ, R"("term")" ) )			return false;
-	if ( strstr ( szQ, R"("query_string")" ) )	return false;
-	if ( strstr ( szQ, R"("simple_query_string")" ) ) return false;
-
-	return true;
+	return !HasFullTextNode ( tQuery.m_sQuery );
 }
 
 
-static bool IsFullText ( const CSphString & sName );
+bool HasFullTextNode ( const CSphString & sQuery )
+{
+	const char * szQ = sQuery.cstr();
+	if ( !szQ )									return false;
+	if ( strstr ( szQ, R"("match")" ) )			return true;
+	if ( strstr ( szQ, R"("terms")" ) )			return true;
+	if ( strstr ( szQ, R"("match_phrase")" ) )	return true;
+	if ( strstr ( szQ, R"("term")" ) )			return true;
+	if ( strstr ( szQ, R"("query_string")" ) )	return true;
+	if ( strstr ( szQ, R"("simple_query_string")" ) ) return true;
+
+	return false;
+}
+
+
 static bool IsBoolNode ( const CSphString & sName );
+static bool IsFtMatchAll ( const CSphString & sName );
 
 bool CheckRootNode ( const JsonObj_c & tRoot, CSphString & sError )
 {
@@ -400,8 +406,14 @@ static JsonObj_c FindFullTextQueryNode ( const JsonObj_c & tRoot )
 {
 	for ( JsonObj_c tChild : tRoot )
 	{
-		if ( !IsFilter ( tChild ) )
-			return tChild;
+		if ( IsFilter ( tChild ) )
+			continue;
+
+		// "match_all" can stand next to "bool" and excludes nothing
+		if ( IsFtMatchAll ( tChild.Name() ) && tRoot.HasItem ( "bool" ) )
+			return tRoot.GetItem ( "bool" );
+
+		return tChild;
 	}
 
 	return tRoot[0];
@@ -1633,8 +1645,11 @@ static bool ParseJoin ( const JsonObj_c & tRoot, CSphQuery & tQuery, CSphString 
 		if ( tMatchQuery )
 		{
 			CSphQuery tStubQuery;
-			CSphString sStubError, sStubWarning;
-			if ( !ParseJsonQueryFilters ( tMatchQuery, tStubQuery, sStubError, sStubWarning ) || tStubQuery.m_dFilters.GetLength() )
+			CSphString sStubWarning;
+			if ( !ParseJsonQueryFilters ( tMatchQuery, tStubQuery, sError, sStubWarning ) )
+				return false;
+
+			if ( tStubQuery.m_dFilters.GetLength() )
 			{
 				sError = "only fulltext is allowed in joined queries; place filters in the main query";
 				return false;

@@ -1,0 +1,65 @@
+––– block: ../base/start-searchd –––
+––– comment –––
+Changing the text fields without rebuilding their internal length attributes can crash subsequent writes.
+Reject the ALTER before making any schema changes, including changes to a field that is also a string attribute.
+––– input –––
+cat > /tmp/alter-5241.sh <<'BASH'
+set -euo pipefail
+
+q() { mysql -h0 -P9306 --batch --raw --skip-column-names -e "$1"; }
+reject() {
+    local output
+    if output=$(q "$1" 2>&1); then
+        echo "Unexpected success: $1"
+        exit 1
+    fi
+    if [[ "$output" != *"$2"* ]]; then
+        echo "$output"
+        exit 1
+    fi
+    echo "$2"
+}
+
+for engine in rowwise columnar; do
+    echo "$engine"
+    q "CREATE TABLE t5241 (title text, body text indexed attribute) engine='$engine' index_field_lengths='1'"
+    reject "ALTER TABLE t5241 ADD COLUMN added text indexed" "adding fields to tables with index_field_lengths=1 is not supported"
+    q "INSERT INTO t5241 (id,title,body) VALUES (1,'red cotton shirt','blue'); FLUSH RAMCHUNK t5241"
+    q "INSERT INTO t5241 (id,title,body) VALUES (2,'red','blue cotton')"
+    schema=$(q "DESC t5241")
+    reject "ALTER TABLE t5241 ADD COLUMN added text indexed attribute" "adding fields to tables with index_field_lengths=1 is not supported"
+    reject "ALTER TABLE t5241 ADD COLUMN added text stored" "adding fields to tables with index_field_lengths=1 is not supported"
+    reject "ALTER TABLE t5241 DROP COLUMN title" "dropping fields from tables with index_field_lengths=1 is not supported"
+    reject "ALTER TABLE t5241 DROP COLUMN body" "dropping fields from tables with index_field_lengths=1 is not supported"
+    test "$(q "DESC t5241")" = "$schema"
+    echo "schema unchanged"
+    q "ALTER TABLE t5241 ADD COLUMN tag int; ALTER TABLE t5241 DROP COLUMN tag"
+    q "REPLACE INTO t5241 (id,title,body) VALUES (2,'red shirt','blue cotton'); SELECT id,title_len,body_len,body FROM t5241 ORDER BY id ASC"
+    q "DROP TABLE t5241"
+done
+
+q "CREATE TABLE t5241 (title text) index_field_lengths='0'; ALTER TABLE t5241 ADD COLUMN added text indexed"
+q "INSERT INTO t5241 (id,title,added) VALUES (1,'red','blue'); SELECT id FROM t5241 WHERE MATCH('@added blue')"
+q "ALTER TABLE t5241 DROP COLUMN added; DROP TABLE t5241"
+BASH
+bash /tmp/alter-5241.sh
+––– output –––
+rowwise
+adding fields to tables with index_field_lengths=1 is not supported
+adding fields to tables with index_field_lengths=1 is not supported
+adding fields to tables with index_field_lengths=1 is not supported
+dropping fields from tables with index_field_lengths=1 is not supported
+dropping fields from tables with index_field_lengths=1 is not supported
+schema unchanged
+1	3	1	blue
+2	2	2	blue cotton
+columnar
+adding fields to tables with index_field_lengths=1 is not supported
+adding fields to tables with index_field_lengths=1 is not supported
+adding fields to tables with index_field_lengths=1 is not supported
+dropping fields from tables with index_field_lengths=1 is not supported
+dropping fields from tables with index_field_lengths=1 is not supported
+schema unchanged
+1	3	1	blue
+2	2	2	blue cotton
+1

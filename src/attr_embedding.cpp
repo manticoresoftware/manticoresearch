@@ -69,6 +69,13 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 		return;
 	}
 
+	// ALTER does not rebuild the per-field token count attributes.
+	if ( ( bIndexed || bStored ) && pIdx->GetSettings().m_bIndexFieldLens )
+	{
+		sError = "adding fields to tables with index_field_lengths=1 is not supported";
+		return;
+	}
+
 	if ( !CheckAlterAddEmbedding ( bModify, sAttrToAdd, tStmt, pIdx->GetMatchSchema(), sError ) )
 		return;
 

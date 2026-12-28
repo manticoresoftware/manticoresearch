@@ -12005,6 +12005,13 @@ static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphS
 		return;
 	}
 
+	// Reject before removing the attribute of a field that is also a string attribute.
+	if ( pField && pIdx->GetSettings().m_bIndexFieldLens )
+	{
+		sError = "dropping fields from tables with index_field_lengths=1 is not supported";
+		return;
+	}
+
 	if ( pAttr )
 	{
 		AttrAddRemoveCtx_t tCtx;

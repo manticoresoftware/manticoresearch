@@ -280,3 +280,15 @@ sc3
 sc3
 sc4
 sc3
+––– comment –––
+columns of tables which are always empty keep the letter case of the query, each its own
+––– comment –––
+––– input –––
+for s in "EVENT_NAME, name" "EVENT_NAME AS Name, Status" "e.Event_Name, e.STATUS AS St" "Count(*) AS Total" "DISTINCT Event_Name" "'Some Text', Status"; do mysql --no-defaults -h0 -P9306 --column-type-info -e "SELECT $s FROM information_schema.events e" | head -1 | tr '\t' '|'; done
+––– output –––
+EVENT_NAME|name
+Name|Status
+Event_Name|St
+Total
+DISTINCT EVENT_NAME
+'Some Text'|Status

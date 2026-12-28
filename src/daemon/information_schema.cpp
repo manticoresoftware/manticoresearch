@@ -271,17 +271,14 @@ static void PrepareSchemaQuery ( CSphQuery & tQuery, const SchemaTable_t & tTabl
 
 
 // the column name as typed in the query; the parser has it in lower case
-static CSphString TypedName ( const CSphString & sSelect, const CSphString & sName )
+static CSphString TypedName ( const CSphQueryItem & tItem )
 {
-	CSphString sLowerSelect = sSelect;
-	CSphString sLowerName = sName;
-	const char * szFound = strstr ( sLowerSelect.ToLower().scstr(), sLowerName.ToLower().cstr() );
-	if ( !szFound )
+	const CSphString & sName = tItem.m_sAlias;
+	const int iQualifier = tItem.m_sTypedAlias.Length() - sName.Length(); // the alias has no 'e.' of 'e.Event_Name' any more
+	if ( iQualifier<0 || strcasecmp ( tItem.m_sTypedAlias.scstr()+iQualifier, sName.scstr() )!=0 )
 		return sName;
 
-	CSphString sTyped;
-	sTyped.SetBinary ( sSelect.cstr() + ( szFound - sLowerSelect.cstr() ), sName.Length() );
-	return sTyped;
+	return tItem.m_sTypedAlias.SubString ( iQualifier, sName.Length() );
 }
 
 
@@ -311,9 +308,9 @@ static StrVec_t PrepareProbeQuery ( CSphQuery & tQuery, const SchemaTable_t & tT
 		{
 			dItems.Add ( tItem ); // the daemon counts the rows, which makes it 0
 			dItems.Last().m_sExpr = "count(*)";
-			dItems.Last().m_sAlias = TypedName ( tQuery.m_sSelect, tItem.m_sAlias );
+			dItems.Last().m_sAlias = TypedName ( tItem );
 		} else
-			fnAddColumn ( TypedName ( tQuery.m_sSelect, tItem.m_sAlias ) );
+			fnAddColumn ( TypedName ( tItem ) );
 
 	tQuery.m_dItems.SwapData ( dItems );
 	tQuery.m_dFilters.Reset();

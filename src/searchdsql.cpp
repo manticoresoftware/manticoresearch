@@ -1698,6 +1698,7 @@ void SqlParser_c::AliasLastItem ( SqlNode_t * pAlias )
 	{
 		CSphQueryItem & tItem = m_pQuery->m_dItems.Last();
 		tItem.m_sAlias.SetBinary ( m_pBuf + pAlias->m_iStart, pAlias->m_iEnd - pAlias->m_iStart );
+		tItem.m_sTypedAlias = tItem.m_sAlias;
 		tItem.m_sAlias.ToLower();
 		SetSelect ( pAlias );
 	}
@@ -1771,6 +1772,7 @@ void SqlParser_c::AutoAlias ( CSphQueryItem & tItem, SqlNode_t * pStart, SqlNode
 	if ( pStart && pEnd )
 	{
 		tItem.m_sAlias.SetBinary ( m_pBuf + pStart->m_iStart, pEnd->m_iEnd - pStart->m_iStart );
+		tItem.m_sTypedAlias = tItem.m_sAlias;
 		// MySQL clients expect "@@SESSION.name" as typed, but "@@Name" in lower case
 		if ( !tItem.m_sAlias.Begins ( "@@" ) || !strchr ( tItem.m_sAlias.cstr(), '.' ) )
 			sphColumnToLowercase ( const_cast<char *>( tItem.m_sAlias.cstr() ) );

@@ -282,9 +282,14 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 			return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
 		// information_schema lists only the tables which the user can read
-		const CSphString & sJoined = tStmt.m_tQuery.m_sJoinIdx;
-		return ( IsMysqlSchema ( sTarget, dSubkeys ) || CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError ) )
-			&& ( sJoined.IsEmpty() || CheckPerms ( sUser, AuthAction_e::READ, sJoined, false, sError ) );
+		if ( !IsMysqlSchema ( sTarget, dSubkeys ) && !CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError ) )
+			return false;
+
+		// explicit JOIN's right-hand table is not part of sTarget/m_sIndexes
+		if ( !tStmt.m_tQuery.m_sJoinIdx.IsEmpty() && !CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_tQuery.m_sJoinIdx, false, sError ) )
+			return false;
+
+		return true;
 	}
 
 	case STMT_CALL:

@@ -54,6 +54,17 @@ curl -s -o /dev/null -w '%{http_code}\n' -u esauth_reader:readerpass123 -H 'Cont
 ––– output –––
 403
 ––– comment –––
+An explicit JOIN's right-hand table must be authorized too, not just the
+table named in "table" (GHSA-92h6-qf58-cr6q).
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u esauth_reader:readerpass123 -H 'Content-Type: application/json' -d '{"table":"esauth_allowed","query":{"match_all":{}},"join":[{"type":"inner","table":"esauth_private","on":[{"left":{"table":"esauth_allowed","field":"id"},"operator":"eq","right":{"table":"esauth_private","field":"id"}}]}]}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u admin:adminpass -H 'Content-Type: application/json' -d '{"table":"esauth_allowed","query":{"match_all":{}},"join":[{"type":"inner","table":"esauth_private","on":[{"left":{"table":"esauth_allowed","field":"id"},"operator":"eq","right":{"table":"esauth_private","field":"id"}}]}]}' http://127.0.0.1:9308/search
+––– output –––
+200
+––– comment –––
 The request body may override the URL index. Wildcard and comma-separated
 indices must authorize every resolved table.
 ––– input –––

@@ -1955,6 +1955,11 @@ void HandleCommandSearch ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & t
 	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, sIndex, tOut ) )
 		return;
 
+	// explicit JOIN's right-hand table is not part of sIndex/m_sIndexes
+	if ( !dQueries.IsEmpty() && !dQueries[0].m_sJoinIdx.IsEmpty()
+		&& !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, dQueries[0].m_sJoinIdx, tOut ) )
+		return;
+
 	// run queries, send response
 	SearchHandler_c tHandler { std::move (dQueries), !bAgentMode };
 	const CSphQuery & q = tHandler.m_dQueries.First();

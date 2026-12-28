@@ -19,13 +19,14 @@
 #include "docidlookup.h"
 #include "searchdha.h"
 #include "searchdsql.h"
+#include "sortsetup.h"
 #include "sphinxint.h"
 #include "sphinxjson.h"
 #include "sorterscroll.h"
 #include "sphinxquery/xqparser.h"
 #include "table_rows.h"
 
-// rows read by one SELECT and written by one REPLACE
+// rows written by one REPLACE, and read by one SELECT when the source is read in pages
 static const int REPLACE_SELECT_BATCH = 1000;
 
 namespace {
@@ -124,6 +125,13 @@ static bool CheckStatement ( const SqlStmt_t & tStmt, CSphString & sError )
 		return false;
 	}
 
+	// the copy scrolls through the source itself
+	if ( !tStmt.m_tQuery.m_tScrollSettings.m_dAttrs.IsEmpty() )
+	{
+		sError = "scroll is not supported in REPLACE SELECT";
+		return false;
+	}
+
 	StrVec_t dTarget;
 	CollectLocalTables ( tStmt.m_sIndex, dTarget );
 	for ( const CSphString & sSource : sphSplit ( tStmt.m_tQuery.m_sIndexes.cstr(), "," ) )
@@ -197,18 +205,8 @@ static const char * GetTypeName ( ESphAttr eType )
 	{
 	case SPH_ATTR_NONE: return "text";
 	case SPH_ATTR_INTEGER: return "int";
-	case SPH_ATTR_BIGINT: return "bigint";
-	case SPH_ATTR_FLOAT: return "float";
-	case SPH_ATTR_BOOL: return "bool";
-	case SPH_ATTR_STRING: return "string";
-	case SPH_ATTR_TIMESTAMP: return "timestamp";
-	case SPH_ATTR_JSON: return "json";
-	case SPH_ATTR_UINT32SET: return "mva";
-	case SPH_ATTR_INT64SET: return "mva64";
-	case SPH_ATTR_FLOAT_VECTOR: return "float_vector";
-	case SPH_ATTR_FLOAT_VECTOR_ARRAY: return "float_vector_array";
 	case SPH_ATTR_JSON_FIELD_PTR: return "json";
-	default: return "unsupported";
+	default: return sphTypeName ( eType );
 	}
 }
 
@@ -395,31 +393,75 @@ static bool WriteRows ( const SqlStmt_t & tStmt, const CopyPlan_t & tPlan, const
 	return false;
 }
 
-// the query of the first page: the rows come in a stable order, which scrolling requires to end with the id
+// without LIMIT all rows are copied, so their order does not matter
+static bool HasUserOrder ( const CSphQuery & tQuery )
+{
+	return tQuery.m_iLimit!=INT_MAX && tQuery.m_bExplicitOrderBy;
+}
+
+// what the order of the rows lacks to be the same on every page
+static StrVec_t GetMissingIds ( const CSphQuery & tQuery )
+{
+	StrVec_t dIds;
+	auto fnAdd = [&] ( const CSphString & sId )
+	{
+		if ( !HasUserOrder ( tQuery ) || !tQuery.m_dOrderByItems.Contains ( sId ) )
+			dIds.Add ( sId );
+	};
+
+	fnAdd ( sphGetDocidName() );
+	// a JOIN gives several rows with one id
+	if ( !tQuery.m_sJoinIdx.IsEmpty() )
+		fnAdd ( SphSprintf ( "%s.%s", tQuery.m_sJoinIdx.cstr(), sphGetDocidName() ) );
+
+	return dIds;
+}
+
+// A KNN or a hybrid search sorts the rows which it kept by exact distances or by ranks. A page keeps other rows than the next one,
+// so rows would be lost between them. The same goes for a random order. Pages also need room for the ids in ORDER BY
+static bool IsReadAtOnce ( const CSphQuery & tQuery )
+{
+	if ( tQuery.HasKnn() || tQuery.m_bHybridSearch || ( HasUserOrder ( tQuery ) && tQuery.m_sOrderBy=="@random" ) )
+		return true;
+
+	return HasUserOrder ( tQuery ) && tQuery.m_dOrderByItems.GetLength() + GetMissingIds ( tQuery ).GetLength() > CSphMatchComparatorState::MAX_ATTRS;
+}
+
+// the query of the first page; scrolling requires the id at the end of its order
 static CSphQuery MakePageQuery ( const CSphQuery & tSelect )
 {
 	CSphQuery tQuery = tSelect;
-	bool bLimited = tQuery.m_iLimit!=INT_MAX;
-	// without LIMIT all rows are copied, so their order does not matter
-	bool bUserOrder = bLimited && tQuery.m_bExplicitOrderBy;
-	if ( !bUserOrder )
-		tQuery.m_sOrderBy = "id asc";
-	else if ( !tQuery.m_dOrderByItems.Contains ( sphGetDocidName() ) )
-	{
-		StringBuilder_c sOrder;
-		sOrder << tQuery.m_sOrderBy.cstr() << ", id asc";
-		sOrder.MoveTo ( tQuery.m_sOrderBy );
-	}
+	StringBuilder_c sOrder ( ", " );
+	if ( HasUserOrder ( tSelect ) )
+		sOrder << tSelect.m_sOrderBy;
+	for ( const CSphString & sId : GetMissingIds ( tSelect ) )
+		sOrder.Sprintf ( "%s asc", sId.cstr() );
 
+	sOrder.MoveTo ( tQuery.m_sOrderBy );
 	tQuery.m_sSortBy = tQuery.m_sOrderBy;
-	tQuery.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
 	return tQuery;
+}
+
+static bool IsStopped ( CSphString & sError )
+{
+	if ( !session::GetKilled() && !sphInterrupted() )
+		return false;
+
+	sError = session::GetKilled() ? "query was killed" : "daemon shutdown";
+	return true;
 }
 
 static bool CopyRows ( const SqlStmt_t & tStmt, const CSphVector<Column_t> & dTarget, int64_t & iTotal, int & iBatches, CSphString & sWarning, CSphString & sError )
 {
-	CSphQuery tFirst = MakePageQuery ( tStmt.m_tQuery );
-	int64_t iLimit = tFirst.m_iLimit;
+	bool bAtOnce = IsReadAtOnce ( tStmt.m_tQuery );
+	const bool bJoin = !tStmt.m_tQuery.m_sJoinIdx.IsEmpty();
+	CSphQuery tFirst = bAtOnce ? tStmt.m_tQuery : MakePageQuery ( tStmt.m_tQuery );
+	tFirst.m_uDebugFlags |= QUERY_DEBUG_NO_LOG;
+	const int64_t iLimit = tFirst.m_iLimit;
+
+	// the size of a table limits its places in the result; for the pairs of a JOIN the first run has to count them
+	const bool bCountPairs = bAtOnce && bJoin && iLimit==INT_MAX;
+	int64_t iPageLimit = bAtOnce && !bCountPairs ? iLimit : REPLACE_SELECT_BATCH;
 
 	// each batch is committed by itself, or all copied rows would wait in memory for the COMMIT
 	const bool bAutoCommit = session::IsAutoCommit();
@@ -432,18 +474,21 @@ static bool CopyRows ( const SqlStmt_t & tStmt, const CSphVector<Column_t> & dTa
 
 	while ( true )
 	{
-		tPage.m_iLimit = (int)Min ( iLimit-iTotal, (int64_t)REPLACE_SELECT_BATCH );
-		tPage.m_iMaxMatches = (int)Min ( (int64_t)tPage.m_iOffset + REPLACE_SELECT_BATCH, (int64_t)INT_MAX );
+		tPage.m_iLimit = (int)Min ( iLimit-iTotal, iPageLimit );
+		tPage.m_iMaxMatches = (int)Min ( tPage.m_iOffset + iPageLimit, (int64_t)INT_MAX );
 		tPage.m_bExplicitMaxMatches = true;
+		if ( bAtOnce )
+		{
+			// a KNN search finds the rows of the same SELECT only with as many places, and keeps even more when their number is not given
+			tPage.m_bExplicitMaxMatches = tFirst.m_bExplicitMaxMatches || ( bJoin && tPage.m_iMaxMatches>tFirst.m_iMaxMatches );
+			tPage.m_iMaxMatches = Max ( tPage.m_iMaxMatches, tFirst.m_iMaxMatches );
+		}
 
 		SearchHandler_c tHandler ( 1, sphCreatePlainQueryParser(), QUERY_SQL, true );
 		tHandler.SetQuery ( 0, tPage, nullptr );
 		tHandler.RunQueries();
-		if ( session::GetKilled() || sphInterrupted() )
-		{
-			sError = session::GetKilled() ? "query was killed" : "daemon shutdown";
+		if ( IsStopped ( sError ) )
 			return false;
-		}
 
 		const AggrResult_t & tResult = tHandler.m_dAggrResults[0];
 		if ( !tResult.m_iSuccesses || !tResult.m_sError.IsEmpty() )
@@ -459,36 +504,61 @@ static bool CopyRows ( const SqlStmt_t & tStmt, const CSphVector<Column_t> & dTa
 			return false;
 		}
 
+		if ( bCountPairs && tResult.m_iTotalMatches>iPageLimit )
+		{
+			iPageLimit = tResult.m_iTotalMatches;
+			continue;
+		}
+
 		if ( !tResult.m_sWarning.IsEmpty() )
 			sWarning = tResult.m_sWarning;
+
+		VecTraits_T<CSphMatch> dMatches;
+		if ( !tResult.m_dResults.IsEmpty() )
+			dMatches = tResult.m_dResults.First().m_dMatches.Slice ( tResult.m_iOffset, tResult.m_iCount );
+
+		const bool bLast = bAtOnce || dMatches.GetLength()<tPage.m_iLimit || iTotal+dMatches.GetLength()>=iLimit;
+		CSphString sScroll;
+		if ( !bLast && !bJoin && !FormatScrollSettings ( tResult, tFirst, sScroll ) )
+		{
+			if ( iBatches )
+			{
+				sError.SetSprintf ( "REPLACE SELECT can not read past " INT64_FMT " rows with this ORDER BY", iTotal );
+				return false;
+			}
+
+			// scrolling does not know every order, such as the one by a JSON key
+			bAtOnce = true;
+			iPageLimit = iLimit;
+			continue;
+		}
 
 		// check the columns before the first write, even if there are no rows
 		if ( !iBatches && !MakeCopyPlan ( tStmt, tResult.m_tSchema, dTarget, tPlan, sError ) )
 			return false;
 
-		if ( tResult.m_dResults.IsEmpty() )
-			return true;
-
-		auto dMatches = tResult.m_dResults.First().m_dMatches.Slice ( tResult.m_iOffset, tResult.m_iCount );
-		if ( dMatches.IsEmpty() )
-			return true;
-
-		if ( !WriteRows ( tStmt, tPlan, tResult.m_tSchema, dMatches, sError ) )
-			return false;
-
-		iTotal += dMatches.GetLength();
-		++iBatches;
-		if ( dMatches.GetLength()<tPage.m_iLimit || iTotal>=iLimit )
-			return true;
-
-		CSphString sScroll;
-		tPage = tFirst;
-		tPage.m_iOffset = 0;
-		if ( !FormatScrollSettings ( tResult, tFirst, sScroll ) )
+		for ( int iStart = 0; iStart<dMatches.GetLength(); iStart += REPLACE_SELECT_BATCH )
 		{
-			sError.SetSprintf ( "REPLACE SELECT can not read past " INT64_FMT " rows with this ORDER BY", iTotal );
-			return false;
+			auto dBatch = dMatches.Slice ( iStart, REPLACE_SELECT_BATCH );
+			if ( IsStopped ( sError ) || !WriteRows ( tStmt, tPlan, tResult.m_tSchema, dBatch, sError ) )
+				return false;
+
+			iTotal += dBatch.GetLength();
+			++iBatches;
 		}
+
+		if ( bLast )
+			return true;
+
+		tPage = tFirst;
+		// scrolling goes on after the last id, and a JOIN has more rows with that id
+		if ( bJoin )
+		{
+			tPage.m_iOffset += (int)iTotal;
+			continue;
+		}
+
+		tPage.m_iOffset = 0;
 
 		// the same token again would read the same page again, without end
 		if ( sScroll==sPrevScroll )
@@ -508,10 +578,7 @@ static bool CopyRows ( const SqlStmt_t & tStmt, const CSphVector<Column_t> & dTa
 
 static void SendSummary ( RowBuffer_i & tOut, int64_t iTotal, int iBatches, int64_t tmElapsed )
 {
-	float fSeconds = (float)tmElapsed / 1000000.0f;
-	CSphString sDuration, sRate;
-	sDuration.SetSprintf ( "%.3f", fSeconds );
-	sRate.SetSprintf ( "%.2f", fSeconds>0.0f ? (float)iTotal/fSeconds : 0.0f );
+	const float fSeconds = (float)tmElapsed / 1000000.0f;
 
 	tOut.HeadBegin();
 	tOut.HeadColumn ( "total", MYSQL_COL_LONGLONG );
@@ -524,8 +591,8 @@ static void SendSummary ( RowBuffer_i & tOut, int64_t iTotal, int iBatches, int6
 	tOut.PutNumAsString ( iTotal );
 	tOut.PutNumAsString ( iBatches );
 	tOut.PutNumAsString ( REPLACE_SELECT_BATCH );
-	tOut.PutString ( sDuration.cstr() );
-	tOut.PutString ( sRate.cstr() );
+	tOut.PutFloatAsString ( fSeconds, "%.3f" );
+	tOut.PutFloatAsString ( fSeconds>0.0f ? (float)iTotal/fSeconds : 0.0f, "%.2f" );
 	if ( !tOut.Commit() )
 		return;
 

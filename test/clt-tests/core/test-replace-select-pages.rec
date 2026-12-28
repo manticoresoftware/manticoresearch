@@ -51,3 +51,90 @@ A page which runs out of time looks like the last one
 mysql -h0 -P9306 -e "REPLACE INTO dst SELECT * FROM src OPTION max_query_time=100"
 ––– output –––
 ERROR 1064 (42000) at line 1: max_query_time is not supported in REPLACE SELECT
+––– comment –––
+A JOIN gives more rows than its first table has: each of 600 users has 3 orders. Every order comes once, also when a page ends between two
+orders of one user
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+EOF
+. /tmp/lib.sh; q "CREATE TABLE users (name string); CREATE TABLE orders (user_id bigint, sum int); CREATE TABLE pairs (user_id bigint, name string)"; seq 600 | awk -v q="'" '{printf "%s(%d,%suser %d%s)", (NR==1?"INSERT INTO users (id,name) VALUES ":","), $1, q, $1, q}' | mysql -h0 -P9306; seq 1800 | awk '{printf "%s(%d,%d,%d)", (NR==1?"INSERT INTO orders (id,user_id,sum) VALUES ":","), $1, int(($1-1)/3)+1, $1}' | mysql -h0 -P9306
+––– output –––
+––– input –––
+. /tmp/lib.sh; J="FROM users INNER JOIN orders ON users.id=orders.user_id"; q "SELECT orders.id $J ORDER BY id ASC LIMIT 3000 OPTION max_matches=3000" | sort -u | wc -l; q "SELECT orders.sum, COUNT(*) $J GROUP BY orders.sum LIMIT 3000 OPTION max_matches=3000" | wc -l; for s in "$J" "$J ORDER BY name ASC LIMIT 1500" "$J ORDER BY orders.id DESC LIMIT 1500" "$J WHERE orders.sum>300"; do q "TRUNCATE TABLE pairs"; echo "$s: $(q "REPLACE INTO pairs (id,user_id,name) SELECT orders.id, id, name $s" | cut -f1,2 | xargs) -> $(q "SELECT COUNT(*), MIN(id), MAX(id), SUM(user_id) FROM pairs" | xargs)"; done
+––– output –––
+1800
+1800
+FROM users INNER JOIN orders ON users.id=orders.user_id: 1800 2 -> 1800 1 1800 540900
+FROM users INNER JOIN orders ON users.id=orders.user_id ORDER BY name ASC LIMIT 1500: 1500 2 -> 1500 1 1647 442440
+FROM users INNER JOIN orders ON users.id=orders.user_id ORDER BY orders.id DESC LIMIT 1500: 1500 2 -> 1500 301 1800 525750
+FROM users INNER JOIN orders ON users.id=orders.user_id WHERE orders.sum>300: 1500 2 -> 1500 301 1800 525750
+––– comment –––
+Orders which can not be read page by page: a JSON key, five columns, and a random one, which has to give different rows
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE o (n int, a int, b int, c int, j json)"; seq 3000 | awk -v q="'" '{printf "%s(%d,%d,%d,%d,%d,%s{\"k\":%d,\"s\":\"v%d\"}%s)", (NR==1?"INSERT INTO o (id,n,a,b,c,j) VALUES ":","), $1, $1%10, $1%2, $1%3, $1%5, q, ($1*7919)%3001, $1%900, q}' | mysql -h0 -P9306; copy() { q "TRUNCATE TABLE dst"; echo "$1: $(q "REPLACE INTO dst (id,n) SELECT id, n FROM o ORDER BY $1 LIMIT 2500" | cut -f1,2 | xargs) -> $(q "SELECT COUNT(*) FROM dst")"; }; same() { copy "$1"; diff <(q "SELECT id FROM o ORDER BY $1$2 LIMIT 2500 OPTION max_matches=2500" | sort) <(q "SELECT id FROM dst LIMIT 2500 OPTION max_matches=2500" | sort) >/dev/null && echo 'the rows of SELECT'; }; same "j.k ASC" ", id ASC"; same "j.s DESC" ", id ASC"; same "n DESC, a ASC, b ASC, c ASC, id DESC"; same "n DESC, a ASC, b ASC, c ASC, j.k ASC"; copy "RAND()"
+––– output –––
+j.k ASC: 2500 3 -> 2500
+the rows of SELECT
+j.s DESC: 2500 3 -> 2500
+the rows of SELECT
+n DESC, a ASC, b ASC, c ASC, id DESC: 2500 3 -> 2500
+the rows of SELECT
+n DESC, a ASC, b ASC, c ASC, j.k ASC: 2500 3 -> 2500
+the rows of SELECT
+RAND(): 2500 3 -> 2500
+––– comment –––
+A scroll by a JSON key has no token: its next page can not be found. One by a function of the key has
+––– input –––
+for s in '"id"' '{"j.k":"asc"},"id"' '{"x":"asc"},"id"'; do curl -s localhost:9308/search -d '{"table":"o","limit":2,"_source":["n"],"expressions":{"x":"integer(j.k)"},"sort":['"$s"'],"options":{"scroll":true}}' | grep -o '"_id":[0-9]*\|"scroll"' | xargs; done
+––– output –––
+_id:1 _id:2 scroll
+_id:1088 _id:1877
+_id:1088 _id:2176 scroll
+––– comment –––
+A page may end with an empty string, or with a double which no float can hold. The next page goes on after it, also on a remote agent
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE e (s string, j json); CREATE TABLE remote type='distributed' agent='127.0.0.1:9312:e'; CREATE TABLE copied (d float)"; seq 2000 | awk -v q="'" '{printf "%s(%d,%s%s%s,%s{\"d\":%.12f}%s)", (NR==1?"INSERT INTO e (id,s,j) VALUES ":","), $1, q, ($1%4?"":"s" $1%9), q, q, ($1*7919%2003)/7e9, q}' | mysql -h0 -P9306; for t in e remote; do for o in "s ASC" "s DESC" "d ASC" "d DESC"; do S="SELECT id, double(j.d) d FROM $t ORDER BY $o, id ASC"; q "TRUNCATE TABLE copied"; q "REPLACE INTO copied (id,d) $S LIMIT 1800" >/dev/null; q "$S LIMIT 1800 OPTION max_matches=1800" | cut -f1 > /tmp/select; q "SELECT id FROM copied LIMIT 2000 OPTION max_matches=2000" | sort > /tmp/copy; : > /tmp/pages; T=; for i in 1 2 3; do q "$S LIMIT 600$T; SHOW SCROLL" > /tmp/page; T=" OPTION scroll='$(tail -1 /tmp/page)'"; head -n -1 /tmp/page | cut -f1 >> /tmp/pages; done; echo "$t $o: $(cmp -s <(sort /tmp/select) /tmp/copy && echo 'copy as SELECT'), $(cmp -s /tmp/select /tmp/pages && echo 'pages as SELECT')"; done; done
+––– output –––
+e s ASC: copy as SELECT, pages as SELECT
+e s DESC: copy as SELECT, pages as SELECT
+e d ASC: copy as SELECT, pages as SELECT
+e d DESC: copy as SELECT, pages as SELECT
+remote s ASC: copy as SELECT, pages as SELECT
+remote s DESC: copy as SELECT, pages as SELECT
+remote d ASC: copy as SELECT, pages as SELECT
+remote d DESC: copy as SELECT, pages as SELECT
+––– comment –––
+A copy reads all pages itself, so it takes no scroll token
+––– input –––
+. /tmp/lib.sh; T=$(q "SELECT id FROM o ORDER BY id ASC LIMIT 5; SHOW SCROLL" | tail -1); q "TRUNCATE TABLE dst"; q "SELECT id FROM o ORDER BY id ASC LIMIT 2 OPTION scroll='$T'"; q "REPLACE INTO dst (id,n) SELECT id, n FROM o ORDER BY id ASC LIMIT 2 OPTION scroll='$T'"; q "SELECT COUNT(*) FROM dst"
+––– output –––
+6
+7
+ERROR 1064 (42000) at line 1: scroll is not supported in REPLACE SELECT
+0
+––– comment –––
+A KNN search sorts what it found by exact distances, also when the index has quantized vectors. Every row it finds is copied once
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE vec (f text, v float_vector knn_type='hnsw' knn_dims='8' hnsw_similarity='l2' quantization='1bit', n int); CREATE TABLE near (n int)"; seq 3000 | awk -v q="'" 'function r() { x=(x*16807)%2147483647; return x/2147483647-0.5 } BEGIN {x=42} {printf "%s(%d,%s%s%s,(%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f),%d)", (NR==1?"INSERT INTO vec (id,f,v,n) VALUES ":","), $1, q, ($1%2?"red":"blue"), q, r(), r(), r(), r(), r(), r(), r(), r(), $1}' | mysql -h0 -P9306; q "FLUSH RAMCHUNK vec"
+––– output –––
+––– input –––
+. /tmp/lib.sh; K="(0.1,0.2,-0.1,0.3,-0.2,0.1,0.4,-0.3)"; J="FROM vec INNER JOIN orders ON vec.id=orders.user_id"; check() { q "TRUNCATE TABLE near"; q "REPLACE INTO near (id,n) SELECT $1, n $2" >/dev/null; q "SELECT $1 $2 $3" | sort -u > /tmp/select; q "SELECT id FROM near LIMIT 5000 OPTION max_matches=5000" | sort > /tmp/copy; echo "$(cmp -s /tmp/select /tmp/copy && echo 'the rows of SELECT' || echo different) $([ $(wc -l < /tmp/copy) -gt 1000 ] && echo 'more than 1000')"; }; ALL="LIMIT 5000 OPTION max_matches=5000"; check id "FROM vec WHERE knn(v, $K)" "$ALL"; check id "FROM vec WHERE knn(v, 500, $K)" "$ALL"; check id "FROM vec WHERE knn(v, 500, $K) AND n>100" "$ALL"; check id "FROM vec WHERE knn(v, 500, $K) LIMIT 1200" ""; check id "FROM vec WHERE MATCH('red') AND knn(v, 500, $K) LIMIT 5000 OPTION fusion_method='rrf'" ", max_matches=5000"; check orders.id "$J WHERE knn(v, 1000, $K)" "$ALL"; check orders.id "$J WHERE knn(v, $K) LIMIT 1500" "OPTION max_matches=1500"
+––– output –––
+the rows of SELECT more than 1000
+the rows of SELECT more than 1000
+the rows of SELECT more than 1000
+the rows of SELECT more than 1000
+the rows of SELECT more than 1000
+the rows of SELECT more than 1000
+the rows of SELECT more than 1000
+––– comment –––
+Over HTTP the numbers of the reply are numbers
+––– input –––
+curl -s localhost:9308/sql?mode=raw -d "query=REPLACE INTO near (id,n) SELECT id, n FROM vec LIMIT 5" | grep -oE '"(total|batches|batch_size|duration_seconds|records_per_second)":[0-9]+' | sed 's/:.*/: a number/' | LC_ALL=C sort -u
+––– output –––
+"batch_size": a number
+"batches": a number
+"duration_seconds": a number
+"records_per_second": a number
+"total": a number

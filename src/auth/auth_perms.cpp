@@ -47,6 +47,23 @@ static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, con
 	return ( bAllowEmpty && bHasAllow );
 }
 
+static bool IsDenied ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sTable )
+{
+	for ( const auto & tPerm : *pPerms )
+	{
+		if ( tPerm.m_eAction!=eAction || tPerm.m_bAllow )
+			continue;
+
+		if ( !tPerm.m_bTargetWildcard && tPerm.m_sTarget==sTable )
+			return true;
+
+		if ( tPerm.m_bTargetWildcard && sphWildcardMatch ( sTable.cstr(), tPerm.m_sTarget.cstr() ) )
+			return true;
+	}
+
+	return false;
+}
+
 static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, bool bTableList=true )
 {
 	assert ( IsAuthEnabled() );
@@ -56,21 +73,38 @@ static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSp
 	if ( !pPerms || !pPerms->GetLength() )
 		return false;
 
-	// split the list the same way the statement does, so every table it touches gets checked
+	// split the list the same way the statement does; a cluster name is not a table
 	StrVec_t dTargets;
-	if ( bTableList )
+	if ( bTableList && eAction!=AuthAction_e::REPLICATION )
 		ParseIndexList ( sTarget, dTargets );
 
 	if ( dTargets.IsEmpty() )
 		return ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
 
-	return dTargets.all_of ( [&] ( const CSphString & sOne ) { return ProcessPerms ( pPerms, eAction, sOne, bAllowEmpty ); } );
+	for ( CSphString & sTable : dTargets )
+	{
+		if ( !ProcessPerms ( pPerms, eAction, sTable, bAllowEmpty ) )
+			return false;
+
+		// the statement opens the lower-case table if there is no exact match, so a deny on either name counts
+		sTable.ToLower();
+
+		// auth storage is for the daemon only, no grant opens it
+		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || IsDenied ( pPerms, eAction, sTable ) )
+			return false;
+	}
+
+	return true;
 }
 
 
 bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError, bool bTableList )
 {
 	assert ( IsAuthEnabled() );
+
+	// "*" reads every table, so a deny on any of them counts
+	if ( eAction==AuthAction_e::READ && sTarget=="*" )
+		return CheckUnrestrictedPerms ( sUser, eAction, sError );
 
 	if ( HasPerms ( sUser, eAction, sTarget, bAllowEmpty, bTableList ) )
 		return true;

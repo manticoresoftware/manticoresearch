@@ -19,21 +19,15 @@ mysql -P9306 -h0 -e "CREATE TABLE IF NOT EXISTS t (id INT); INSERT INTO t (id) V
 ––– output –––
 *************************** 1. row ***************************
       id: %{NUMBER}
-   query: SHOW QUERIES
-    time: %{NUMBER}us
-protocol: mysql
-    host: %{IPADDR}:%{NUMBER}
-*************************** 2. row ***************************
-      id: %{NUMBER}
-   query: select
-    time: %{NUMBER}#!/\b(?:us|ms)\b/!# ago
-protocol: http
-    host: %{IPADDR}:%{NUMBER}
-*************************** 3. row ***************************
-      id: %{NUMBER}
    query: show_settings
     time: %{NUMBER}us
 protocol: http
+    host: %{IPADDR}:%{NUMBER}
+*************************** 2. row ***************************
+      id: %{NUMBER}
+   query: SHOW QUERIES
+    time: %{NUMBER}#!/\b(?:us|ms)\b/!# ago
+protocol: mysql
     host: %{IPADDR}:%{NUMBER}
 ––– input –––
 stdbuf -oL searchd --stopwait
@@ -67,19 +61,13 @@ for n in 1 2; do mysql -P9306 -h0 -e "CREATE TABLE IF NOT EXISTS b${n} (id INT);
 ––– output –––
 *************************** 1. row ***************************
       id: %{NUMBER}
-   query: show queries
-    time: %{NUMBER}us
-protocol: mysql
-    host: %{IPADDR}:%{NUMBER}
-*************************** 2. row ***************************
-      id: %{NUMBER}
-   query: select
-    time: %{NUMBER}#!/\b(?:us|ms)\b/!# ago
-protocol: http
-    host: %{IPADDR}:%{NUMBER}
-*************************** 3. row ***************************
-      id: %{NUMBER}
    query: show_settings
     time: %{NUMBER}us
 protocol: http
+    host: %{IPADDR}:%{NUMBER}
+*************************** 2. row ***************************
+      id: %{NUMBER}
+   query: show queries
+    time: %{NUMBER}#!/\b(?:us|ms)\b/!# ago
+protocol: mysql
     host: %{IPADDR}:%{NUMBER}

@@ -394,14 +394,6 @@ void AutoSchema_c::RemoveNullColumns ( SqlStmt_t & tStmt ) const
 	}
 }
 
-static void AddAutoAttr ( CreateTableSettings_t & tCreateTable, const CSphString & sName, ESphAttr eType, bool bIndexed=false )
-{
-	CreateTableAttr_t & tAttr = tCreateTable.m_dAttrs.Add();
-	tAttr.m_tAttr.m_sName = sName;
-	tAttr.m_tAttr.m_eAttrType = eType;
-	tAttr.m_bIndexed = bIndexed;
-}
-
 bool AutoSchema_c::MakeCreateTable ( CreateTableSettings_t & tCreateTable, CSphString & sError ) const
 {
 	// there would be nothing to insert into the new table
@@ -430,21 +422,21 @@ bool AutoSchema_c::MakeCreateTable ( CreateTableSettings_t & tCreateTable, CSphS
 
 		switch ( tColumn.m_eType )
 		{
-		case AutoType_e::BOOL: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_BOOL ); break;
-		case AutoType_e::INTEGER: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_INTEGER ); break;
-		case AutoType_e::BIGINT: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_BIGINT ); break;
-		case AutoType_e::FLOAT: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_FLOAT ); break;
-		case AutoType_e::TIMESTAMP: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_TIMESTAMP ); break;
-		case AutoType_e::MVA: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_UINT32SET ); break;
-		case AutoType_e::MVA64: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_INT64SET ); break;
-		case AutoType_e::JSON: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_JSON ); break;
-		case AutoType_e::INDEXED_JSON: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_JSON, true ); break;
-		case AutoType_e::STRING: AddAutoAttr ( tCreateTable, sName, SPH_ATTR_STRING ); break;
+		case AutoType_e::BOOL: tCreateTable.AddAttr ( sName, SPH_ATTR_BOOL ); break;
+		case AutoType_e::INTEGER: tCreateTable.AddAttr ( sName, SPH_ATTR_INTEGER ); break;
+		case AutoType_e::BIGINT: tCreateTable.AddAttr ( sName, SPH_ATTR_BIGINT ); break;
+		case AutoType_e::FLOAT: tCreateTable.AddAttr ( sName, SPH_ATTR_FLOAT ); break;
+		case AutoType_e::TIMESTAMP: tCreateTable.AddAttr ( sName, SPH_ATTR_TIMESTAMP ); break;
+		case AutoType_e::MVA: tCreateTable.AddAttr ( sName, SPH_ATTR_UINT32SET ); break;
+		case AutoType_e::MVA64: tCreateTable.AddAttr ( sName, SPH_ATTR_INT64SET ); break;
+		case AutoType_e::JSON: tCreateTable.AddAttr ( sName, SPH_ATTR_JSON ); break;
+		case AutoType_e::INDEXED_JSON: tCreateTable.AddAttr ( sName, SPH_ATTR_JSON ).m_bIndexed = true; break;
+		case AutoType_e::STRING: tCreateTable.AddAttr ( sName, SPH_ATTR_STRING ); break;
 		case AutoType_e::INDEXED_STRING:
-			AddAutoAttr ( tCreateTable, sName, SPH_ATTR_STRING );
+			tCreateTable.AddAttr ( sName, SPH_ATTR_STRING );
 			tCreateTable.AddField ( sName, CSphColumnInfo::FIELD_INDEXED );
 			break;
-		case AutoType_e::TEXT: tCreateTable.AddField ( sName, CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED ); break;
+		case AutoType_e::TEXT: tCreateTable.AddField ( sName ); break;
 		case AutoType_e::NONE: break;
 		}
 	}

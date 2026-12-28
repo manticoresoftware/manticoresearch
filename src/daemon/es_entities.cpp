@@ -100,11 +100,7 @@ static bool CreateEsSystemTable ( const char * szTable, const VecTraits_T<const 
 	for ( const EsColumn_t & tColumn : dColumns )
 	{
 		if ( tColumn.m_eAttr!=SPH_ATTR_NONE )
-		{
-			auto & tAttr = tSettings.m_dAttrs.Add().m_tAttr;
-			tAttr.m_sName = tColumn.m_szName;
-			tAttr.m_eAttrType = tColumn.m_eAttr;
-		}
+			tSettings.AddAttr ( tColumn.m_szName, tColumn.m_eAttr );
 		if ( tColumn.m_bField )
 			tSettings.AddField ( tColumn.m_szName, CSphColumnInfo::FIELD_INDEXED | ( tColumn.m_eAttr==SPH_ATTR_NONE ? CSphColumnInfo::FIELD_STORED : 0 ) );
 	}

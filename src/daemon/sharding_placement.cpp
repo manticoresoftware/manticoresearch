@@ -152,7 +152,8 @@ int64_t StampOfTakenBackCopy ( int64_t iStamp, int64_t iVersion )
 }
 
 
-bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond )
+// the same set of nodes, in whatever order
+static bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond )
 {
 	return dFirst.GetLength()==dSecond.GetLength() && dFirst.all_of ( [&dSecond] ( const CSphString & sNode ) { return dSecond.Contains ( sNode ); } );
 }

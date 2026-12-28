@@ -643,7 +643,7 @@ static bool AddEsColumn ( const std::string & sColumn, const EsJson_t & tColumn,
 		tSettings.AddField ( sName, CSphColumnInfo::FIELD_INDEXED );
 	else if ( eAttr==SPH_ATTR_NONE )
 	{
-		tSettings.AddField ( sName, CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED );
+		tSettings.AddField ( sName );
 		return true;
 	}
 
@@ -651,9 +651,7 @@ static bool AddEsColumn ( const std::string & sColumn, const EsJson_t & tColumn,
 	if ( sName==sphGetDocidName() )
 		return true;
 
-	CreateTableAttr_t & tAttr = tSettings.m_dAttrs.Add();
-	tAttr.m_tAttr.m_sName = sName;
-	tAttr.m_tAttr.m_eAttrType = bKeywordText ? SPH_ATTR_STRING : eAttr;
+	CreateTableAttr_t & tAttr = tSettings.AddAttr ( sName, bKeywordText ? SPH_ATTR_STRING : eAttr );
 	return eAttr!=SPH_ATTR_FLOAT_VECTOR || SetEsKnn ( tColumn, tAttr, sError );
 }
 

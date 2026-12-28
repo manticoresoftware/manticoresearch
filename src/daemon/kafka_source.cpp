@@ -485,45 +485,31 @@ static bool DropKafkaTable ( const CSphString & sTable, CSphString & sError )
 	return DropIndexInt ( sTable, true, false, sError );
 }
 
-static void AddSystemAttr ( CreateTableSettings_t & tSettings, const char * szName, ESphAttr eType )
-{
-	CreateTableAttr_t & tAttr = tSettings.m_dAttrs.Add();
-	tAttr.m_tAttr.m_sName = szName;
-	tAttr.m_tAttr.m_eAttrType = eType;
-}
-
-static void AddSystemField ( CreateTableSettings_t & tSettings, const char * szName, DWORD uFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED )
-{
-	CSphColumnInfo & tField = tSettings.m_dFields.Add();
-	tField.m_sName = szName;
-	tField.m_uFieldFlags = uFlags;
-}
-
 // a format contract: sources and views already stored in these columns must keep working
 static CreateTableSettings_t SourceTableSettings()
 {
 	CreateTableSettings_t tSettings;
-	AddSystemField ( tSettings, "type" );
-	AddSystemAttr ( tSettings, "name", SPH_ATTR_STRING );
-	AddSystemField ( tSettings, "name", CSphColumnInfo::FIELD_INDEXED );
-	AddSystemField ( tSettings, "full_name" );
-	AddSystemField ( tSettings, "buffer_table" );
-	AddSystemAttr ( tSettings, "attrs", SPH_ATTR_JSON );
-	AddSystemAttr ( tSettings, "custom_mapping", SPH_ATTR_JSON );
-	AddSystemField ( tSettings, "original_query" );
+	tSettings.AddField ( "type" );
+	tSettings.AddAttr ( "name", SPH_ATTR_STRING );
+	tSettings.AddField ( "name", CSphColumnInfo::FIELD_INDEXED );
+	tSettings.AddField ( "full_name" );
+	tSettings.AddField ( "buffer_table" );
+	tSettings.AddAttr ( "attrs", SPH_ATTR_JSON );
+	tSettings.AddAttr ( "custom_mapping", SPH_ATTR_JSON );
+	tSettings.AddField ( "original_query" );
 	return tSettings;
 }
 
 static CreateTableSettings_t ViewTableSettings()
 {
 	CreateTableSettings_t tSettings;
-	AddSystemAttr ( tSettings, "name", SPH_ATTR_STRING );
-	AddSystemField ( tSettings, "name", CSphColumnInfo::FIELD_INDEXED );
-	AddSystemField ( tSettings, "source_name" );
-	AddSystemField ( tSettings, "destination_name" );
-	AddSystemField ( tSettings, "query" );
-	AddSystemField ( tSettings, "original_query" );
-	AddSystemAttr ( tSettings, "suspended", SPH_ATTR_BOOL );
+	tSettings.AddAttr ( "name", SPH_ATTR_STRING );
+	tSettings.AddField ( "name", CSphColumnInfo::FIELD_INDEXED );
+	tSettings.AddField ( "source_name" );
+	tSettings.AddField ( "destination_name" );
+	tSettings.AddField ( "query" );
+	tSettings.AddField ( "original_query" );
+	tSettings.AddAttr ( "suspended", SPH_ATTR_BOOL );
 	return tSettings;
 }
 

@@ -138,16 +138,9 @@ bool CreateChatTable ( const CSphString & sTable, std::initializer_list<ChatColu
 	for ( const ChatColumn_t & tColumn : dColumns )
 	{
 		if ( tColumn.m_eType==SPH_ATTR_NONE )
-		{
-			CSphColumnInfo & tField = tSettings.m_dFields.Add();
-			tField.m_sName = tColumn.m_szName;
-			tField.m_uFieldFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED;
-		} else
-		{
-			CSphColumnInfo & tAttr = tSettings.m_dAttrs.Add().m_tAttr;
-			tAttr.m_sName = tColumn.m_szName;
-			tAttr.m_eAttrType = tColumn.m_eType;
-		}
+			tSettings.AddField ( tColumn.m_szName );
+		else
+			tSettings.AddAttr ( tColumn.m_szName, tColumn.m_eType );
 	}
 
 	return CreateLocalTable ( sTable, tSettings, sError );

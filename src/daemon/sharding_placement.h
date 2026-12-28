@@ -194,10 +194,7 @@ CSphVector<ShardAction_t> PlanClusterRestarts ( const ShardLayout_t & dLayout, c
 
 // what the planning of a takeover shares with the rest
 
-/// the same set of nodes, in whatever order
-bool SameNodes ( const StrVec_t & dFirst, const StrVec_t & dSecond );
-
-/// shard by shard
+/// shard by shard, the nodes of a shard in whatever order
 bool IsSameRouting ( const CSphVector<StrVec_t> & dFirst, const CSphVector<StrVec_t> & dSecond );
 
 /// null when the node did not answer or does not have the cluster

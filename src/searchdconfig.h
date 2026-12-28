@@ -13,6 +13,7 @@
 
 #include "sphinxutils.h"
 #include "indexsettings.h"
+#include "coroutine.h"
 
 enum class IndexType_e
 {
@@ -96,6 +97,13 @@ bool		LoadConfigInt ( const CSphConfig & hConf, const CSphString & sConfigFile, 
 bool		SaveConfigInt ( CSphString & sError );
 // names of all tables of manticore.json, both served and not
 StrVec_t	GetSavedTableNames();
+
+
+// ALTER CLUSTER changes the cluster of a table without the lock of the table, and RENAME checks it under this one
+extern Threads::Coro::Mutex_c g_tClusterAssignLock;
+
+bool		CheckCreateTableSettings ( const CreateTableSettings_t & tCreateTable, CSphString & sError );
+bool		CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bNameQuoted, CSphString & sError );
 bool		CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError );
 struct DistributedIndex_t;
 IndexDescDistr_t GetDistributedDesc ( const DistributedIndex_t & tDist );
@@ -116,6 +124,8 @@ const CSphVector<ClusterDesc_t> & GetClustersInt();
 
 struct DistributedIndex_t;
 struct ShardIndex_c;
+class ServedIndex_c;
+using cServedIndexRefPtr_c = CSphRefcountedPtr<const ServedIndex_c>;
 CSphString	BuildCreateTableDistr ( const CSphString & sName, const DistributedIndex_t & tDistr );
 CSphString	BuildCreateTableShard ( const CSphString & sName, const ShardIndex_c & tShard, ExtFilesFormat_e eExt, bool bShowTopology = false );
 bool		SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSphString & sError );
@@ -124,7 +134,14 @@ bool		LoadShardMeta ( const char * szIndexName, const CSphString & sIndexPath, S
 bool		CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError );
 bool		AddExistingIndexConfigless ( const CSphString & sIndex, IndexType_e eType, StrVec_t & dWarnings, CSphString & sError );
 bool		DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning=nullptr );
-bool		CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError );
+/// remove the files and the directory of a table, its meta file last
+bool		DeleteTableDirFiles ( const CSphString & sDir, CSphString & sError );
+// bLink: files that are not rewritten become hard links, not copies
+bool		CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError, bool bLink=false );
+// copy or rename of a mutable table by its files; the source must be frozen, so that they do not change
+class FrozenTable_c;
+bool		CopyTableFiles ( FrozenTable_c & tFrom, const CSphString & sTo, StrVec_t & dWarnings, CSphString & sError );
+bool		MoveTableFiles ( const CSphString & sFrom, cServedIndexRefPtr_c & pFrom, const CSphString & sTo, StrVec_t & dWarnings, CSphString & sError );
 bool		IsDistrTableHasSystem ( const DistributedIndex_t & tDistr, bool bForce );
 
 enum RunIdx_e : int {

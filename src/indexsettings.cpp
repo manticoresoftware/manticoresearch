@@ -1499,6 +1499,19 @@ struct ExtFiles_t
 	CSphString	m_sListVals;			// values set from _list option
 };
 
+CSphString GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile )
+{
+	CSphString sDstFile;
+	do
+	{
+		sDstFile.SetSprintf ( "%s/%s_chunk%d_%d.txt", sDestPath.cstr(), sKeyName, iSuffix, iFile );
+		iFile++;
+
+	} while ( sphIsReadable ( sDstFile.cstr() ) );
+
+	return sDstFile;
+}
+
 class IndexSettingsContainer_c : public IndexSettingsContainer_i
 {
 public:
@@ -1542,7 +1555,6 @@ private:
 	StrVec_t 		GetFiles();
 	bool			CopyExternalFiles ( const ExtFiles_t & tExt, const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile );
 	bool			CopyExternalFile ( const CSphString & sSrcFile, const CSphString & sDestPath, const char * sKeyName, int iSuffix, StringBuilder_c & sFilesOpt, int & iFile );
-	CSphString		GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile );
 	bool			CopyListFiles ( const ExtFiles_t & tExt, const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile, StringBuilder_c & sFilesOpt );
 };
 
@@ -2166,19 +2178,6 @@ bool IndexSettingsContainer_c::CopyExternalFiles ( const CSphString & sIndexPath
 	}
 
 	return true;
-}
-
-CSphString IndexSettingsContainer_c::GetExternalName ( const CSphString & sDestPath, const char * sKeyName, int iSuffix, int & iFile )
-{
-	CSphString sDstFile;
-	do
-	{
-		sDstFile.SetSprintf ( "%s/%s_chunk%d_%d.txt", sDestPath.cstr(), sKeyName, iSuffix, iFile );
-		iFile++;
-
-	} while ( sphIsReadable ( sDstFile.cstr() ) );
-
-	return sDstFile;
 }
 
 bool IndexSettingsContainer_c::CopyExternalFile ( const CSphString & sSrcFile, const CSphString & sDestPath, const char * sKeyName, int iSuffix, StringBuilder_c & sFilesOpt, int & iFile )

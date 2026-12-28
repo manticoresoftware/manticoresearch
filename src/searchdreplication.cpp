@@ -1120,7 +1120,7 @@ static bool CheckIndexesExists ( const CSphString & sIndex )
 }
 
 // set cluster name into index desc for fast rejects
-bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sCluster )
+static bool AssignClusterToIndexUnl ( const CSphString & sIndex, const CSphString & sCluster )
 {
 	TlsMsg::ResetErr();
 	cServedIndexRefPtr_c pServed = GetServed ( sIndex );
@@ -1136,7 +1136,9 @@ bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sClust
 
 		ServedIndexRefPtr_c pClone = MakeFullClone ( pServed );
 		pClone->m_sCluster = sCluster;
-		g_pLocalIndexes->Replace ( pClone, sIndex );
+		// a clone of a table which was dropped or renamed meanwhile must not take its name back
+		if ( !g_pLocalIndexes->Replace ( pClone, sIndex, pServed.Ptr() ) )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
 	} else
 	{
 		if ( pDist->m_sCluster==sCluster )
@@ -1144,10 +1146,20 @@ bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sClust
 
 		DistributedIndexRefPtr_t pNewDist ( pDist->Clone() );
 		pNewDist->m_sCluster = sCluster;
-		g_pDistIndexes->Replace ( pNewDist, sIndex );
+		if ( !g_pDistIndexes->Replace ( pNewDist, sIndex, pDist.Ptr() ) )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
 	}
 
 	return true;
+}
+
+bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sCluster )
+{
+	return Threads::CallCoroutineRes ( [&]
+	{
+		Threads::ScopedCoroMutex_t tLock ( g_tClusterAssignLock );
+		return AssignClusterToIndexUnl ( sIndex, sCluster );
+	});
 }
 
 bool AssignClusterToIndexes ( const VecTraits_T<CSphString> & dIndexes, const CSphString & sCluster )
@@ -1232,7 +1244,10 @@ bool HandleCmdReplicated ( RtAccum_t & tAcc ) NO_THREAD_SAFETY_ANALYSIS
 	if ( tCmd.m_eCommand == ReplCmd_e::TRUNCATE )
 	{
 		RPL_TNX << "truncate-commit, table '" << tCmd.m_sIndex.cstr() << "'";
-		return WIdx_T<RtIndex_i*> ( pServed )->Truncate ( sError, RtIndex_i::TRUNCATE )
+		WIdx_T<RtIndex_i*> pRt { pServed };
+		if ( !IsStillServed ( tCmd.m_sIndex, pServed ) )
+			return TlsMsg::Err ( "unknown table '%s' for replication, command %d, cluster '%s'", tCmd.m_sIndex.cstr(), (int)tCmd.m_eCommand, tCmd.m_sCluster.cstr() );
+		return pRt->Truncate ( sError, RtIndex_i::TRUNCATE )
 			|| TlsMsg::Err ( "%s", sError.cstr() );
 	}
 

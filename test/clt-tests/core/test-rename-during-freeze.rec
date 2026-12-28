@@ -1,0 +1,50 @@
+––– comment –––
+A FREEZE or UNFREEZE which comes during RENAME makes it fail: the table stays as it was and no directory of the new name is left.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { timeout 60 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+d=/var/lib/manticore
+# the wordforms file of a table becomes a pipe: whoever copies the table waits there until the file is fed
+slow_table() {
+  echo 'foo => bar' >/tmp/wf
+  q "CREATE TABLE $1(f text) wordforms='/tmp/wf'; INSERT INTO $1 VALUES (1,'foo'),(2,'baz')"
+  f=$(ls $d/$1/*.txt | head -1); cp $f /tmp/wf.keep; rm $f; mkfifo $f; chmod 666 $f; echo $f >/tmp/pipe
+}
+start() { rm -f /tmp/st.rc; ( q "$1" >/tmp/st.out; echo $? >/tmp/st.rc ) & sleep 1; }
+running() { test -e /tmp/st.rc || echo "still runs"; }
+finish() {
+  f=$(cat /tmp/pipe)
+  for i in $(seq 100); do [ -e /tmp/st.rc ] && break; [ -p $f ] && timeout 1 sh -c "cat /tmp/wf.keep >$f"; sleep 0.1; done
+  cat /tmp/st.out; echo "rc=$(cat /tmp/st.rc)"
+}
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; slow_table a; start "ALTER TABLE a RENAME b"; q "FREEZE a" >/tmp/frozen; wc -l </tmp/frozen | grep -cv "^0"; running
+––– output –––
+1
+still runs
+––– input –––
+. /tmp/lib.sh; finish | sed 's/.*: //'; ls /var/lib/manticore | grep -cx b; q "SELECT count(*) FROM a"
+––– output –––
+table 'a' is frozen, can not issue RENAME
+rc=1
+0
+2
+––– input –––
+. /tmp/lib.sh; q "UNFREEZE a"; rm $(cat /tmp/pipe); cp /tmp/wf.keep $(cat /tmp/pipe); slow_table c; start "ALTER TABLE c RENAME e"; q "UNFREEZE c"; running
+––– output –––
+still runs
+––– input –––
+. /tmp/lib.sh; finish | sed 's/.*: //'; ls /var/lib/manticore | grep -cx e; q "SELECT count(*) FROM c"
+––– output –––
+table 'c' was unfrozen during the RENAME
+rc=1
+0
+2
+––– input –––
+. /tmp/lib.sh; q "ALTER TABLE a RENAME b"; q "SELECT count(*) FROM b"
+––– output –––
+2

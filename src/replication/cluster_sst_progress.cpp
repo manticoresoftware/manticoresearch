@@ -139,8 +139,9 @@ void SstProgress_c::CollectFilesStats ( const VecTraits_T<CSphString> & dIndexes
 
 		RIdx_T<RtIndex_i*> pIndex { pServed };
 		StrVec_t dFiles;
-		pIndex->LockFileState ( dFiles );
-		pIndex->EnableSave();
+		// a table which RENAME takes away is not locked and must not be released
+		if ( pIndex->LockFileState ( dFiles ).m_bLocked )
+			pIndex->EnableSave();
 
 		tStat.m_uFiles = dFiles.GetLength();
 

@@ -1,0 +1,47 @@
+––– comment –––
+RENAME keeps the external files of the RAM part and of every disk chunk, also when they differ and when two tables were
+created from one file.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+echo one > /tmp/s1.txt; echo two > /tmp/s2.txt; echo "three => 3" > /tmp/w.txt
+––– output –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t(f text) stopwords='/tmp/s1.txt'; CREATE TABLE u(f text) stopwords='/tmp/s1.txt'; INSERT INTO t VALUES (1,'one two three'); FLUSH RAMCHUNK t; ALTER TABLE t stopwords='/tmp/s2.txt' wordforms='/tmp/w.txt'; INSERT INTO t VALUES (2,'one two three'); FLUSH RAMCHUNK t; INSERT INTO t VALUES (3,'one two three'); INSERT INTO u VALUES (1,'one two')"
+––– output –––
+––– input –––
+cat > /tmp/search.sh <<'EOF'
+for w in one two three 3; do echo "$w: $(mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id FROM $1 WHERE MATCH('$w') ORDER BY id ASC" | tr -dc '0-9\n' | tr '\n' ' ')"; done
+EOF
+bash /tmp/search.sh t > /tmp/before; cat /tmp/before
+––– output –––
+one: 2 3
+two: 1
+three: 1 2 3
+3: 2 3
+––– input –––
+mysql -h0 -P9306 -e "ALTER TABLE t RENAME t2; ALTER TABLE u RENAME u2"
+––– output –––
+––– input –––
+bash /tmp/search.sh t2 | diff /tmp/before - && echo same
+––– output –––
+same
+––– input –––
+cd /var/lib/manticore; ls t2 u2 | grep txt; cd /
+––– output –––
+stopwords_chunk0_1.txt
+stopwords_chunk0_2.txt
+wordforms_chunk0_1.txt
+stopwords_chunk0_1.txt
+––– input –––
+rm /var/log/manticore/searchd.log; stdbuf -oL searchd --stopwait > /dev/null; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; sleep 5
+––– output –––
+––– input –––
+grep -c WARNING.*stopwords\\\|WARNING.*wordforms\\\|failed\ to /var/log/manticore/searchd.log; bash /tmp/search.sh t2 | diff /tmp/before - && echo same; bash /tmp/search.sh u2
+––– output –––
+0
+same
+one:
+two: 1
+three:
+3:

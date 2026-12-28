@@ -1,0 +1,67 @@
+––– comment –––
+Rows committed by BEGIN or SET autocommit=1 while the table is renamed are in the renamed table, or the statement fails.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { timeout 30 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+n() { q "SELECT COUNT(*) FROM $1" | tr -dc '0-9'; }
+fill() { q "CREATE TABLE $1(f text)" >/dev/null; q "INSERT INTO $1 VALUES (1,'a'),(2,'b'),(3,'c')" >/dev/null; q "FLUSH RAMCHUNK $1" >/dev/null; }
+race() { ( sleep 0.0$((RANDOM % 4))$((RANDOM % 10)); q "$1" >/tmp/one.out; echo $? >/tmp/one.rc ) & ( sleep 0.0$((RANDOM % 4))$((RANDOM % 10)); q "$2" >/tmp/two.out; echo $? >/tmp/two.rc ) & wait; one=$(cat /tmp/one.rc); two=$(cat /tmp/two.rc); }
+stuck() { [ $one = 124 ] || [ $two = 124 ]; }
+EOF
+echo ok
+––– output –––
+ok
+––– input –––
+cat > /tmp/test.sh <<'EOF'
+. /tmp/lib.sh
+bad=0; hang=0
+for i in $(seq 1 60); do
+fill a$i
+if [ $((i % 2)) = 0 ]; then end="BEGIN;"; else end="SET autocommit=1;"; fi
+( { echo "SET autocommit=0;"; echo "INSERT INTO a$i VALUES (4,'d'),(5,'e');"; sleep 0.1; echo "$end"; } | timeout 30 mysql --no-defaults --force -h0 -P9306 >/tmp/two.out 2>&1; echo $? >/tmp/two.rc ) &
+( sleep 0.$((RANDOM % 3))$((RANDOM % 10)); q "ALTER TABLE a$i RENAME r$i" >/tmp/one.out; echo $? >/tmp/one.rc ) &
+wait; one=$(cat /tmp/one.rc); two=$(cat /tmp/two.rc)
+stuck && { echo "round $i: hung $one $two"; hang=1; break; }
+t=a$i; [ $one = 0 ] && t=r$i
+if grep -q ERROR /tmp/two.out; then :; else [ "$(n $t)" = 5 ] || { bad=$((bad+1)); echo "round $i: $end confirmed, rows $(n $t)"; }; fi
+q "DROP TABLE $t" >/dev/null
+done
+echo "lost=$bad hung=$hang"
+EOF
+bash /tmp/test.sh
+––– output –––
+lost=0 hung=0
+––– comment –––
+A table locked for reading after the INSERT: BEGIN, SET autocommit=1 and COMMIT are refused, the pending rows are dropped
+and the autocommit mode stays.
+––– comment –––
+––– input –––
+cat > /tmp/locked.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+for end in "BEGIN;" "SET autocommit=1;" "COMMIT;"; do
+  echo "== $end"
+  q "DROP TABLE IF EXISTS l; CREATE TABLE l(f text); INSERT INTO l VALUES (1,'a'),(2,'b'),(3,'c')"
+  ( sleep 1; { echo "LOCK TABLES l READ;"; sleep 3; } | mysql --no-defaults -h0 -P9306 >/dev/null 2>&1 ) &
+  { echo "SET autocommit=0;"; echo "INSERT INTO l VALUES (7,'g');"; sleep 2; echo "SHOW LOCKS;"; echo "$end"; echo "SELECT @@autocommit;"; sleep 3; echo "COMMIT;"; echo "SELECT COUNT(*) FROM l;"; } | mysql --no-defaults --force -n -h0 -P9306 -N -B 2>&1
+  wait
+done
+EOF
+bash /tmp/locked.sh
+––– output –––
+== BEGIN;
+rt	l	read	Count: 1
+ERROR 1064 (42000) at line 4: table 'l' is locked
+0
+3
+== SET autocommit=1;
+rt	l	read	Count: 1
+ERROR 1064 (42000) at line 4: table 'l' is locked
+0
+3
+== COMMIT;
+rt	l	read	Count: 1
+ERROR 1064 (42000) at line 4: table 'l' is locked
+0
+3

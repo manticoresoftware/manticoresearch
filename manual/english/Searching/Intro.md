@@ -17,7 +17,7 @@ Searching is a core feature of Manticore Search. You can:
 ```sql
 SELECT
     select_expr [, select_expr] ...
-    [FROM tbl_name [, tbl_name ...]
+    [FROM tbl_name [, tbl_name ...] [[AS] tbl_alias]
         [{INNER | LEFT} JOIN tbl2_name]
         [WHERE where_condition]
         [GROUP BY {col_name | expr}, ... ]
@@ -30,6 +30,8 @@ SELECT
     [FACET {expr_list} [BY {expr_list}] [DISTINCT {field_name}] [ORDER BY {expr | FACET()} {ASC | DESC}] [LIMIT [offset,] count]]
 
 ```
+
+A table alias can qualify column names in any clause, for example `SELECT p.id FROM products p WHERE p.price>10 ORDER BY p.price`. In a `JOIN` it stands for the name of the table in `FROM`. If a JSON attribute has the same name as the alias, `alias.name` means the column `name`.
 
 The clauses must appear in this order. For example, `LIMIT` placed after `OPTION` fails with `P01: syntax error, unexpected LIMIT, expecting $end`, and `OPTION` placed after `FACET` fails with `P01: syntax error, unexpected OPTION, expecting $end`.
 

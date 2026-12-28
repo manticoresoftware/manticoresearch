@@ -1,0 +1,33 @@
+––– comment –––
+Every row confirmed before CREATE TABLE ... WITH DATA is in the copy, while rows keep coming into the source.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(n int) rt_mem_limit='256k'" 2>&1
+––– output –––
+––– input –––
+cat > /tmp/test.sh <<'EOF'
+q() { timeout 60 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+echo 0 >/tmp/last
+( i=0; while [ ! -e /tmp/stop ]; do
+    i=$((i+1))
+    q "INSERT INTO a VALUES ($i,$i)" >/tmp/ins || { echo "insert $i: $(cat /tmp/ins)"; break; }
+    echo $i >/tmp/last.new; mv /tmp/last.new /tmp/last
+    [ $((i % 97)) != 0 ] || q "FLUSH RAMCHUNK a" >/dev/null
+  done ) &
+bad=0
+for r in $(seq 200); do
+  before=$(cat /tmp/last)
+  out=$(q "CREATE TABLE c LIKE a WITH DATA") || { bad=$((bad+1)); echo "round $r: $out"; continue; }
+  got=$(q "SELECT count(*) FROM c WHERE n<=$before")
+  [ "$got" = "$before" ] || { bad=$((bad+1)); echo "round $r: $got of $before rows"; }
+  q "DROP TABLE c" >/dev/null
+done
+touch /tmp/stop; wait
+[ $(cat /tmp/last) -gt 20 ] && echo "writer went on"
+echo "bad=$bad"
+EOF
+bash /tmp/test.sh
+––– output –––
+writer went on
+bad=0

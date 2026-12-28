@@ -916,10 +916,17 @@ void SleepMsec ( int iMsec )
 	if ( iMsec < 0 )
 		return;
 
-	MiniTimer_c tWait { "SleepMsec", [tWaker = Worker()->CreateWaker()] { tWaker.Wake(); } };
+	auto tWaker = Worker()->CreateWaker();
+	MiniTimer_c tWait { "SleepMsec", [tWaker] { tWaker.Wake(); } };
 
 	// suspend this fiber
-	Coro::YieldWith ( [&tWait, iMsec](){ tWait.Engage ( iMsec ); });
+	Coro::YieldWith ( [&tWait, iMsec, tWaker]()
+	{
+		// a timer which is not started never wakes: the daemon is stopping, or the period is 0.
+		// The fiber may run again as soon as it is woken, so nothing of it is touched after that
+		if ( tWait.Engage ( iMsec )<=0 )
+			tWaker.Wake();
+	});
 }
 
 Event_c::~Event_c ()
@@ -1243,6 +1250,21 @@ bool ReadTableLock_c::TryWriteAllowReaders() noexcept
 		return false;
 	m_bWriteAllowReaders = true;
 	return true;
+}
+
+bool ReadTableLock_c::TryBlockWrites() noexcept
+{
+	sph::Spinlock_lock tLock { m_tInternalMutex };
+	if ( m_uReads || m_bWriteAllowReaders || m_bFreezeTransition )
+		return false;
+	m_bWriteAllowReaders = true;
+	return true;
+}
+
+bool ReadTableLock_c::HasWrites() const noexcept
+{
+	sph::Spinlock_lock tLock { m_tInternalMutex };
+	return m_uWrites>0;
 }
 
 bool ReadTableLock_c::TryFreezeTransition() noexcept

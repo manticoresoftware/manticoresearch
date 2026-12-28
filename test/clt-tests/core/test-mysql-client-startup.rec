@@ -217,7 +217,7 @@ curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW COLLATION'; echo
 statements over HTTP keep their semicolons, and an expression without an alias has a column of its own
 ––– comment –––
 ––– input –––
-for q in 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;' 'SET GLOBAL TRANSACTION READ ONLY; ' 'FLUSH LOGS;;' 'SHOW SCHEMAS;;' 'SHOW TABLES;;' 'SELECT 1 AS a;;' 'CREATE TABLE sc(a int);' 'ALTER TABLE sc ADD COLUMN b int;' 'CREATE TABLE sc3 LIKE sc;;' 'CREATE TABLE sc4 LIKE sc;' 'SHOW CREATE TABLE sc4;' 'FREEZE sc4;' 'UNFREEZE sc4;' 'KILL 999999;' 'DROP TABLE sc;;' 'CREATE CLUSTER sc;' 'DELETE CLUSTER sc;' 'SHOW TABLES;;;x'; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"error":"[^"]*"')"; done
+for q in 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;' 'SET GLOBAL TRANSACTION READ ONLY; ' 'FLUSH LOGS;;' 'SHOW SCHEMAS;;' 'SHOW TABLES;;' 'SELECT 1 AS a;;' 'CREATE TABLE sc(a int);' 'ALTER TABLE sc ADD COLUMN b int;' 'ALTER TABLE sc RENAME sc2;' 'CREATE TABLE sc3 LIKE sc2;;' 'CREATE TABLE sc4 LIKE sc2 WITH DATA;' 'SHOW CREATE TABLE sc4;' 'FREEZE sc4;' 'UNFREEZE sc4;' 'KILL 999999;' 'DROP TABLE sc2;;' 'CREATE CLUSTER sc;' 'DELETE CLUSTER sc;' 'SHOW TABLES;;;x'; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"error":"[^"]*"')"; done
 ––– output –––
 SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; "error":""
 SET GLOBAL TRANSACTION READ ONLY;  "error":""
@@ -227,13 +227,14 @@ SHOW TABLES;; "error":""
 SELECT 1 AS a;; "error":""
 CREATE TABLE sc(a int); "error":""
 ALTER TABLE sc ADD COLUMN b int; "error":""
-CREATE TABLE sc3 LIKE sc;; "error":""
-CREATE TABLE sc4 LIKE sc; "error":""
+ALTER TABLE sc RENAME sc2; "error":""
+CREATE TABLE sc3 LIKE sc2;; "error":""
+CREATE TABLE sc4 LIKE sc2 WITH DATA; "error":""
 SHOW CREATE TABLE sc4; "error":""
 FREEZE sc4; "error":""
 UNFREEZE sc4; "error":""
 KILL 999999; "error":"Unknown connection id: 999999"
-DROP TABLE sc;; "error":""
+DROP TABLE sc2;; "error":""
 CREATE CLUSTER sc; "error":""
 DELETE CLUSTER sc; "error":""
 SHOW TABLES;;;x "error":"P01: syntax error, unexpected identifier, expecting $end near 'x'"

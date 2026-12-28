@@ -361,6 +361,12 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError )
 			&& CheckKillListTargetPerms ( sUser, tStmt, sError );
 
+	case STMT_RENAME_TABLE:
+		for ( const CSphString & sTable : { tStmt.m_sIndex, tStmt.m_sStringParam } )
+			if ( DenyInternalAuthStorageTarget ( sUser, sTable, sError ) || !CheckPerms ( sUser, AuthAction_e::SCHEMA, sTable, false, sError ) )
+				return false;
+		return true;
+
 	case STMT_FLUSH_INDEX:
 		return CheckPermsOrBackup ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );
 
@@ -400,8 +406,17 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_FLUSH_LOGS:
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );
 
-	case STMT_CREATE_TABLE:
 	case STMT_CREATE_TABLE_LIKE:
+		// WITH DATA also reads the source table
+		if ( tStmt.m_tCreateTable.m_bWithData )
+		{
+			const CSphString & sSource = tStmt.m_tCreateTable.m_sLike;
+			if ( DenyInternalAuthStorageTarget ( sUser, sSource, sError ) || !CheckPerms ( sUser, AuthAction_e::READ, sSource, false, sError ) )
+				return false;
+		}
+		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError );
+
+	case STMT_CREATE_TABLE:
 	case STMT_DROP_TABLE:
 	case STMT_CREATE_FUNCTION:
 	case STMT_DROP_FUNCTION:

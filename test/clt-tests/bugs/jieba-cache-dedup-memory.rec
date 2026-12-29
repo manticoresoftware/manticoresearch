@@ -1,0 +1,85 @@
+––– block: ../base/start-searchd –––
+––– input –––
+printf '人工智能系统 100 n\n分布式检索 100 n\n中文分词引擎 100 n\n' > /tmp/jieba_dedup_shared.txt
+printf '甲乙丙丁 100 nz\n' > /tmp/jieba_dedup_a.txt
+printf '甲乙 100 nz\n丙丁 100 nz\n' > /tmp/jieba_dedup_b.txt
+printf '甲乙丙丁 100 nz\n' > /tmp/jieba_dedup_update.txt
+––– output –––
+––– comment –––
+5 RT tables sharing the same jieba_user_dict_path (copied per table) must share one Jieba instance and keep custom segmentation active.
+––– input –––
+pid=$(pgrep -x searchd | head -n 1)
+idle_kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)
+for i in 1 2 3 4 5; do
+  mysql -h0 -P9306 -e "CREATE TABLE jieba_shared_$i (title TEXT) morphology='jieba_chinese' jieba_mode='accurate' charset_table='cont,non_cont' jieba_user_dict_path='/tmp/jieba_dedup_shared.txt'; INSERT INTO jieba_shared_$i (id, title) VALUES (1, '分布式检索人工智能系统中文分词引擎');"
+done
+ok=1
+for i in 1 2 3 4 5; do
+  cnt=$(mysql -N -B -h0 -P9306 -e "SELECT COUNT(*) FROM jieba_shared_$i WHERE MATCH('分布式检索');")
+  if [ "$cnt" != "1" ]; then ok=0; echo "FAIL_MATCH table=jieba_shared_$i cnt=$cnt"; fi
+done
+after_kb=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)
+delta_mb=$(( (after_kb - idle_kb) / 1024 ))
+if [ "$ok" -eq 1 ] && { [ "$idle_kb" -eq 0 ] || [ "$delta_mb" -lt 350 ]; }; then
+  echo OK_SHARED_5_TABLES
+else
+  echo "FAIL_SHARED_5_TABLES ok=$ok idle_kb=$idle_kb after_kb=$after_kb delta_mb=$delta_mb"
+fi
+––– output –––
+OK_SHARED_5_TABLES
+––– comment –––
+Different user dict contents must never collide in cache.
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE jieba_diff_a (title TEXT) morphology='jieba_chinese' jieba_mode='accurate' charset_table='cont,non_cont' jieba_user_dict_path='/tmp/jieba_dedup_a.txt'; CREATE TABLE jieba_diff_b (title TEXT) morphology='jieba_chinese' jieba_mode='accurate' charset_table='cont,non_cont' jieba_user_dict_path='/tmp/jieba_dedup_b.txt';"
+tok_a=$(mysql -N -B -h0 -P9306 -e "CALL KEYWORDS('甲乙丙丁', 'jieba_diff_a');" | wc -l)
+tok_b=$(mysql -N -B -h0 -P9306 -e "CALL KEYWORDS('甲乙丙丁', 'jieba_diff_b');" | wc -l)
+if [ "$tok_a" -eq 1 ] && [ "$tok_b" -eq 2 ]; then
+  echo OK_DISTINCT_DICTS
+else
+  echo "FAIL_DISTINCT_DICTS tok_a=$tok_a tok_b=$tok_b"
+fi
+––– output –––
+OK_DISTINCT_DICTS
+––– comment –––
+Updating a user dict file in place and recreating a table must not serve a stale cached dictionary.
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE jieba_upd (title TEXT) morphology='jieba_chinese' jieba_mode='accurate' charset_table='cont,non_cont' jieba_user_dict_path='/tmp/jieba_dedup_update.txt';"
+before_tok=$(mysql -N -B -h0 -P9306 -e "CALL KEYWORDS('甲乙丙丁', 'jieba_upd');" | wc -l)
+mysql -h0 -P9306 -e "DROP TABLE jieba_upd;"
+printf '甲乙 100 nz\n丙丁 100 nz\n' > /tmp/jieba_dedup_update.txt
+mysql -h0 -P9306 -e "CREATE TABLE jieba_upd (title TEXT) morphology='jieba_chinese' jieba_mode='accurate' charset_table='cont,non_cont' jieba_user_dict_path='/tmp/jieba_dedup_update.txt';"
+after_tok=$(mysql -N -B -h0 -P9306 -e "CALL KEYWORDS('甲乙丙丁', 'jieba_upd');" | wc -l)
+if [ "$before_tok" -eq 1 ] && [ "$after_tok" -eq 2 ]; then
+  echo OK_UPDATED_DICT
+else
+  echo "FAIL_UPDATED_DICT before=$before_tok after=$after_tok"
+fi
+––– output –––
+OK_UPDATED_DICT
+––– comment –––
+Concurrent table creation with the same user dict path must serialize initialization per cache key without duplicate loads.
+––– input –––
+for i in 1 2 3 4 5; do
+  mysql -h0 -P9306 -e "DROP TABLE IF EXISTS jieba_shared_$i;"
+done
+for i in 1 2 3 4 5; do
+  mysql -h0 -P9306 -e "CREATE TABLE jieba_conc_$i (title TEXT) morphology='jieba_chinese' jieba_mode='accurate' charset_table='cont,non_cont' jieba_user_dict_path='/tmp/jieba_dedup_shared.txt'; INSERT INTO jieba_conc_$i (id, title) VALUES (1, '分布式检索测试');" &
+done
+wait
+ok=1
+for i in 1 2 3 4 5; do
+  cnt=$(mysql -N -B -h0 -P9306 -e "SELECT COUNT(*) FROM jieba_conc_$i WHERE MATCH('分布式检索');")
+  if [ "$cnt" != "1" ]; then ok=0; echo "FAIL_CONC_MATCH table=jieba_conc_$i cnt=$cnt"; fi
+done
+if [ "$ok" -eq 1 ]; then echo OK_CONCURRENT_5_TABLES; else echo FAIL_CONCURRENT_5_TABLES; fi
+––– output –––
+OK_CONCURRENT_5_TABLES
+––– input –––
+for i in 1 2 3 4 5; do
+  mysql -h0 -P9306 -e "DROP TABLE IF EXISTS jieba_conc_$i;"
+done
+mysql -h0 -P9306 -e "DROP TABLE IF EXISTS jieba_diff_a; DROP TABLE IF EXISTS jieba_diff_b; DROP TABLE IF EXISTS jieba_upd;"
+rm -f /tmp/jieba_dedup_shared.txt /tmp/jieba_dedup_a.txt /tmp/jieba_dedup_b.txt /tmp/jieba_dedup_update.txt
+echo OK_CLEANUP
+––– output –––
+OK_CLEANUP

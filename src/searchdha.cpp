@@ -3805,7 +3805,12 @@ public:
 		const bool bRemoveClosingFromEpoll = (NETPOLL_TYPE == NETPOLL_EPOLL) && (iTimeoutUS<0) && pConnection->InNetLoop ();
 
 		if ( bRemoveClosingFromEpoll )
+		{
+			// a change which still waits, as the end of writes, would be made instead of the removal. The removal would come
+			// after the socket is closed, and hit a new connection which got the same number
+			pTask->m_uIOChanged = TaskNet_t::NO;
 			events_change_io (pTask);
+		}
 
 		AddToQueue ( pTask, pConnection->InNetLoop () );
 	}

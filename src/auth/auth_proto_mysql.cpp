@@ -11,6 +11,7 @@
 #include "sphinxutils.h"
 
 #include "searchdsql.h"
+#include "searchdha.h"
 #include "client_session.h"
 #include "searchdssl.h"
 #include "auth_common.h"
@@ -196,6 +197,55 @@ static bool CheckBackupStmtPerms ( const CSphString & sUser, const SqlStmt_t & t
 }
 
 
+// A distributed table passes reads and writes on to its local tables, and only its own name is checked then.
+// So whoever creates it needs both permissions on every local table.
+static bool CheckLocalTablesPerms ( const CSphString & sUser, const StrVec_t & dLocals, CSphString & sError )
+{
+	return dLocals.all_of ( [&sUser, &sError] ( const CSphString & sLocal )
+		{
+			// the table creation reports an empty name itself
+			return sLocal.IsEmpty() || ( CheckPerms ( sUser, AuthAction_e::READ, sLocal, false, sError ) && CheckPerms ( sUser, AuthAction_e::WRITE, sLocal, false, sError ) );
+		} );
+}
+
+
+static bool CheckCreateTablePerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	if ( !CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError ) )
+		return false;
+
+	StrVec_t dLocals;
+	for ( const NameValueStr_t & tOpt : tStmt.m_tCreateTable.m_dOpts )
+		if ( tOpt.m_sName=="local" )
+			sphSplit ( dLocals, tOpt.m_sValue.cstr(), " \t," ); // same as ConfigureDistributedIndex()
+
+	return CheckLocalTablesPerms ( sUser, dLocals, sError );
+}
+
+
+static bool CheckCreateTableLikePerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	const CSphString & sLike = tStmt.m_tCreateTable.m_sLike;
+	if ( !CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError ) || !CheckPerms ( sUser, AuthAction_e::READ, sLike, false, sError ) )
+		return false;
+
+	// the new distributed table gets the local tables of the source one
+	auto pDist = GetDistr ( sLike );
+	return !pDist || CheckLocalTablesPerms ( sUser, pDist->m_dLocal, sError );
+}
+
+
+// the rows leave the source table and get into the target one
+static bool CheckAttachPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	const CSphString & sFrom = tStmt.m_sIndex;
+	const CSphString & sTo = tStmt.m_sStringParam;
+	return CheckPerms ( sUser, AuthAction_e::WRITE, sFrom, false, sError )
+		&& CheckPerms ( sUser, AuthAction_e::READ, sFrom, false, sError )
+		&& CheckPerms ( sUser, AuthAction_e::WRITE, sTo, false, sError );
+}
+
+
 static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
 {
 	// handle SQL query
@@ -265,13 +315,15 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_REPLACE:
 	case STMT_DELETE:
 	case STMT_UPDATE:
-	case STMT_ATTACH_INDEX:
 	case STMT_FLUSH_RTINDEX:
 	case STMT_FLUSH_RAMCHUNK:
 	case STMT_TRUNCATE_RTINDEX:
 	case STMT_OPTIMIZE_INDEX:
 	case STMT_ALTER_KLIST_TARGET:
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
+
+	case STMT_ATTACH_INDEX:
+		return CheckAttachPerms ( sUser, tStmt, sError );
 
 	case STMT_FLUSH_INDEX:
 		return CheckPermsOrBackup ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );
@@ -308,7 +360,11 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );
 
 	case STMT_CREATE_TABLE:
+		return CheckCreateTablePerms ( sUser, tStmt, sError );
+
 	case STMT_CREATE_TABLE_LIKE:
+		return CheckCreateTableLikePerms ( sUser, tStmt, sError );
+
 	case STMT_DROP_TABLE:
 	case STMT_CREATE_FUNCTION:
 	case STMT_DROP_FUNCTION:

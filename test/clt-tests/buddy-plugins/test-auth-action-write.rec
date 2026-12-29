@@ -110,6 +110,59 @@ MYSQL_PWD=writerpass1 mysql -uwriter -h0 -P9306 -e "UPDATE writetest, denytest S
 |   55 |
 +------+
 ––– comment –––
+––– 4.2.9 ATTACH TABLE into a table without WRITE — denied –––
+EXPECTED: both tables keep their rows, also WITH TRUNCATE.
+Refs: GHSA-2wj3-6j2q-6mrh
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE attach_from(content text, tag integer); CREATE TABLE attach_to(content text, tag integer); INSERT INTO attach_from(id, content, tag) VALUES(1, 'from', 1); INSERT INTO attach_to(id, content, tag) VALUES(2, 'to', 2);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'attacher' IDENTIFIED BY 'attacherpass1';" >/dev/null; MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT write ON 'attach_from' TO 'attacher'; GRANT read ON 'attach_from' TO 'attacher';"
+––– output –––
+––– input –––
+MYSQL_PWD=attacherpass1 mysql -uattacher -h0 -P9306 -e "ATTACH TABLE attach_from TO TABLE attach_to;"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'attacher'
+––– input –––
+MYSQL_PWD=attacherpass1 mysql -uattacher -h0 -P9306 -e "ATTACH TABLE attach_from TO TABLE attach_to WITH TRUNCATE;"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'attacher'
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "SELECT tag FROM attach_to;"
+––– output –––
++------+
+| tag  |
++------+
+|    2 |
++------+
+––– comment –––
+––– 4.2.10 ATTACH TABLE from a table without READ — denied –––
+EXPECTED: the rows would become readable under the name of the target
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "REVOKE read ON 'attach_from' FROM 'attacher'; GRANT write ON 'attach_to' TO 'attacher';"
+––– output –––
+––– input –––
+MYSQL_PWD=attacherpass1 mysql -uattacher -h0 -P9306 -e "ATTACH TABLE attach_from TO TABLE attach_to;"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'attacher'
+––– comment –––
+––– 4.2.11 ATTACH TABLE with READ and WRITE on the source and WRITE on the target — success –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON 'attach_from' TO 'attacher';"
+––– output –––
+––– input –––
+MYSQL_PWD=attacherpass1 mysql -uattacher -h0 -P9306 -e "ATTACH TABLE attach_from TO TABLE attach_to;" && MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "SELECT tag FROM attach_to ORDER BY id ASC;"
+––– output –––
++------+
+| tag  |
++------+
+|    1 |
+|    2 |
++------+
+––– comment –––
 ––– 4.2.8 FREEZE with a denied table in the list — denied –––
 EXPECTED: neither table is frozen. Kept last: a table frozen by mistake would block later writes.
 ––– comment –––

@@ -142,6 +142,12 @@ Server-wide diagnostics that show other users' connections and queries, `SHOW TH
 
 A JSON `/search` request over all tables, `"table": "*"` or `"_all"`, requires unrestricted `read` on `*`: any `read` deny rule prevents it.
 
+Statements that use another table need permissions on that table too:
+
+* `CREATE TABLE ... type='distributed' local='<table>'`, and `ALTER TABLE` that changes the local tables of a distributed table, require `read` and `write` on every local table in addition to `schema` on the distributed table. Later queries and writes through the distributed table are checked against the name of the distributed table only, so a permission on it also opens its local tables.
+* `CREATE TABLE <new> LIKE <source>` requires `schema` on the new table and `read` on the source table. If the source is a distributed table, `read` and `write` on its local tables are required as well.
+* `ATTACH TABLE <source> TO TABLE <target>` requires `read` and `write` on the source table and `write` on the target table.
+
 No permission means default deny. The `admin` and `backup` actions must target `*`. The `admin` action does not imply `read`, `write`, `schema`, `backup`, or `replication`; grant those actions explicitly when needed.
 
 `BACKUP` is a server-side operational action. `BACKUP TABLE <tables>` requires `backup` on `*` and `read` on every requested table. `BACKUP` without an explicit table list requires `backup` on `*` and unrestricted `read` on `*`; any `read` deny rule prevents the full backup. Backup-tool support commands `FREEZE` and `UNFREEZE` require `backup` on `*` and `read` on the requested table; `FLUSH ATTRIBUTES`, `SHOW TABLES`, `SHOW STATUS`, and `SHOW SETTINGS` are authorized by either their regular permission or `backup` on `*`. `admin`, `schema`, or `read` alone do not authorize `BACKUP`.

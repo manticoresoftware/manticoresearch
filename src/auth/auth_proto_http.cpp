@@ -217,12 +217,21 @@ bool CheckAuth ( const SmallStringHash_T<CSphString> & hOptions, HttpProcessResu
 		return false;
 
 	
-	// user from Buddy - only accept acting user override when request is authenticated as Buddy and marked as Buddy-originated
-	if ( IsBuddyQuery ( hOptions ) && sUser==GetAuthBuddyName() )
+	// only Buddy holds the token of its user, so the token alone makes the acting user trusted
+	if ( sUser==GetAuthBuddyName() )
 	{
-		const CSphString * pBuddySubstUser = hOptions ( "x-manticore-user" );
-		if ( pBuddySubstUser && !pBuddySubstUser->IsEmpty() )
-			sUser = *pBuddySubstUser;
+		const CSphString * pActingUser = hOptions ( "x-manticore-user" );
+
+		// Buddy drops its user agent when it sends a client's statement back, so that request must name the client
+		if ( pActingUser ? pActingUser->IsEmpty() : !IsBuddyQuery ( hOptions ) )
+		{
+			tRes.m_sError = "Buddy request has no acting user";
+			AuthLog().AuthFailure ( sUser, AccessMethod_e::HTTP_BEARER, session::szClientName(), "acting user is missing" );
+			return FailAuth ( tRes, dReply );
+		}
+
+		if ( pActingUser )
+			sUser = *pActingUser;
 	}
 
 	return true;

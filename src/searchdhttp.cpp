@@ -531,6 +531,7 @@ void HttpRequestParser_c::Reinit()
 	m_sEndpoint = "";
 	m_sCurField.Clear();
 	m_sCurValue.Clear();
+	m_bHasCurValue = false;
 	m_hOptions.Reset();
 	m_eType = HTTP_GET;
 	m_sUrl.Clear();
@@ -819,12 +820,14 @@ inline int HttpRequestParser_c::ParserHeaderField ( Str_t sData )
 inline int HttpRequestParser_c::ParserHeaderValue ( Str_t sData )
 {
 	m_sCurValue << sData;
+	m_bHasCurValue = true;
 	return 0;
 }
 
 inline void HttpRequestParser_c::FinishParserKeyVal()
 {
-	if ( m_sCurValue.IsEmpty() )
+	// the value can be empty, only a missing one means the field name is not complete yet
+	if ( !m_bHasCurValue )
 		return;
 
 	CSphString sField = (CSphString)m_sCurField;
@@ -832,6 +835,7 @@ inline void HttpRequestParser_c::FinishParserKeyVal()
 	m_hOptions.Add ( (CSphString)m_sCurValue, sField );
 	m_sCurField.Clear();
 	m_sCurValue.Clear();
+	m_bHasCurValue = false;
 }
 
 inline int HttpRequestParser_c::ParserBody ( Str_t sData )

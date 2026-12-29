@@ -1,0 +1,92 @@
+––– comment –––
+Test permissions of statements sent to the /cli endpoint.
+Spec: https://github.com/manticoresoftware/manticoresearch/blob/main/src/auth/spec.md
+Admin credentials: admin / adminpass (bootstrap via auth.json)
+
+Per spec: /cli needs the same permissions as /sql and /cli_json. Buddy sends the
+statement back to the daemon, and the daemon runs it as the user who sent it.
+––– comment –––
+––– block: ../base/start-searchd-with-auth –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE cli_open(title TEXT); CREATE TABLE cli_closed(title TEXT); INSERT INTO cli_open(id,title) VALUES(1,'open row'); INSERT INTO cli_closed(id,title) VALUES(1,'closed row'); CREATE USER 'clireader' IDENTIFIED BY 'clipass1234'; GRANT read ON 'cli_open' TO 'clireader';" > /dev/null; echo "prepared"
+––– output –––
+prepared
+––– comment –––
+––– 1. The user reads the granted table –––
+EXPECTED: the row is returned
+––– comment –––
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "SELECT title FROM cli_open" | grep -o "open row"
+––– output –––
+open row
+––– comment –––
+––– 2. The user has no other permission –––
+EXPECTED: no row of the other table, no list of users
+––– comment –––
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "SELECT title FROM cli_closed" | grep -c "closed row"
+––– output –––
+0
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "SHOW USERS" | grep -c "admin"
+––– output –––
+0
+––– comment –––
+EXPECTED: the statements change nothing
+––– comment –––
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "INSERT INTO cli_open(id,title) VALUES(2,'new')" > /dev/null
+––– output –––
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "DELETE FROM cli_open WHERE id=1" > /dev/null
+––– output –––
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "CREATE TABLE cli_new(title TEXT)" > /dev/null
+––– output –––
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "CREATE USER 'cliuser' IDENTIFIED BY 'clipass1234'" > /dev/null
+––– output –––
+––– input –––
+curl -s -u clireader:clipass1234 http://127.0.0.1:9308/cli -d "GRANT read ON 'cli_closed' TO 'clireader'" > /dev/null
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "SELECT id, title FROM cli_open; SHOW TABLES; SHOW USERS;"
+––– output –––
++------+----------+
+| id   | title    |
++------+----------+
+|    1 | open row |
++------+----------+
++------------+------+
+| Table      | Type |
++------------+------+
+| cli_closed | rt   |
+| cli_open   | rt   |
++------------+------+
++--------------+
+| username     |
++--------------+
+| admin        |
+| system.buddy |
+| clireader    |
++--------------+
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "SHOW PERMISSIONS FOR 'clireader';" | grep -c "cli_closed"
+––– output –––
+0
+––– comment –––
+––– 3. The administrator is not limited –––
+EXPECTED: the row is returned
+––– comment –––
+––– input –––
+curl -s -u admin:adminpass http://127.0.0.1:9308/cli -d "SELECT title FROM cli_closed" | grep -o "closed row"
+––– output –––
+closed row
+––– comment –––
+––– 4. A header with an empty value does not hide the next header –––
+EXPECTED: 200 OK, the Authorization header is seen
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Empty;' -H 'Authorization: Basic YWRtaW46YWRtaW5wYXNz' 'http://127.0.0.1:9308/sql?mode=raw' -d 'query=SHOW TABLES'
+––– output –––
+200

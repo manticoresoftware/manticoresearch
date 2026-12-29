@@ -1157,7 +1157,9 @@ sequenceDiagram
 4. **Authorization**:
     - The daemon must authenticate Buddy-originated requests using the Buddy bearer token.
     - If `X-Manticore-User` is present, daemon must authorize the command against that delegated user identity.
-    - If `X-Manticore-User` is absent, daemon must treat the request as a non-delegated Buddy request.
+    - The `User-Agent` header must not affect this: Buddy omits it when it sends a client's statement back, for example for `/cli`.
+    - If `X-Manticore-User` is absent and `User-Agent` starts with `Manticore Buddy`, daemon must treat the request as a non-delegated Buddy request.
+    - If `X-Manticore-User` is empty, or both headers are absent, daemon must reject the request with `401`.
     - The daemon must accept delegated user identity only for Buddy-authenticated requests from the internal daemon-Buddy channel.
 
 5. **Security**:

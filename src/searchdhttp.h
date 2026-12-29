@@ -66,6 +66,7 @@ private:
 	StringBuilder_c m_sUrl;
 	StringBuilder_c m_sCurField;
 	StringBuilder_c m_sCurValue;
+	bool m_bHasCurValue = false;
 	OptionsHash_t m_hOptions;
 
 	http_method m_eType = HTTP_GET;

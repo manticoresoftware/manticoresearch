@@ -36,6 +36,7 @@ CSphString GetColumnarFullpath();
 CSphString GetSecondaryFullpath();
 CSphString GetKNNFullpath();
 CSphString GetKNNEmbeddingsFullpath();
+CSphString GetRdKafkaFullpath();
 
 // return value of asked ENV
 [[nodiscard]] bool env_exists ( const char* szEnvName ) noexcept; // when just presence of an env is important; value doesn't matter.

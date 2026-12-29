@@ -51,7 +51,7 @@ static CSphString g_sLoggedArgs; // without the replaced plugins: a line of the 
 
 // plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
 static const char * g_dReplacedPlugins[] = { "alias", "alter-column", "alter-distributed-table", "alter-rename-table", "autocomplete", "backup", "cli-table", "conversational-search",
-	"create-table", "drop", "empty-string", "emulate-elastic", "flush", "fuzzy", "insert", "knn", "metrics", "optimize", "replace",
+	"create-table", "drop", "empty-string", "emulate-elastic", "flush", "fuzzy", "insert", "knn", "metrics", "optimize", "queue", "replace",
 	"replace-select", "select", "show", "test", "truncate", "update" };
 
 static const int PIPE_BUF_SIZE = 2048;

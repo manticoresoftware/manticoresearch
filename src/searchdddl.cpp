@@ -14,6 +14,7 @@
 
 #include "knnmisc.h"
 #include "conversion.h"
+#include "daemon/kafka_source.h"
 
 
 class DdlParser_c : public SqlParserTraits_c
@@ -114,12 +115,18 @@ public:
 
 	void	JoinClusterAt ( const SqlNode_t & tAt );
 
+	void	SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const SqlNode_t & tName );
+	void	AddSourceKey ( const SqlNode_t & tName, const SqlNode_t & tKey );
+	void	AddSourceNumber ( const SqlNode_t & tName, const SqlNode_t & tValue );
+
 	void	AddInsval ( CSphVector<SqlInsert_t> & dVec, const SqlNode_t & tNode );
 	CSphString	GetTableName ( const SqlNode_t& tName ) const noexcept;
 	CSphString	GetTableName ( const SqlNode_t& tDb, const SqlNode_t& tName ) const noexcept;
 	bool		IsBacktickQuoted ( const SqlNode_t & tName ) const noexcept { return tName.m_iStart>0 && m_pBuf[tName.m_iStart-1]=='`'; }
 	bool		ValidateIdentifier ( const SqlNode_t & tName, int iMaxBytes = 0, bool bAllowCompatibilityNames = false );
 	bool		AddTableOfDb ( const SqlNode_t & tDb, const SqlNode_t & tTable );
+
+	bool		m_bDoubleQuotes = false;	///< the statement may have strings in double quotes
 
 private:
 	CSphString		m_sError;
@@ -873,6 +880,33 @@ void DdlParser_c::AddCreateTableOption ( const SqlNode_t & tName, const SqlNode_
 	ToString ( tOpt.m_sName, tName );
 	tOpt.m_sValue = ToStringUnescape(tValue);
 	tOpt.m_sName.ToLower();
+}
+
+
+void DdlParser_c::SetKafkaStmt ( SqlStmt_e eStmt, const char * szPrefix, const SqlNode_t & tName )
+{
+	assert(m_pStmt);
+	CSphString sName;
+	ToString ( sName, tName ).ToLower();
+	m_pStmt->m_eStmt = eStmt;
+	m_pStmt->m_sIndex.SetSprintf ( "%s%s", szPrefix, sName.cstr() );
+}
+
+
+void DdlParser_c::AddSourceKey ( const SqlNode_t & tName, const SqlNode_t & tKey )
+{
+	assert(m_pStmt);
+	ToString ( m_pStmt->m_dCallOptNames.Add(), tName ).ToLower();
+	m_pStmt->m_dCallStrings.Add ( ToStringUnescape ( tKey ).ToLower() );
+}
+
+
+void DdlParser_c::AddSourceNumber ( const SqlNode_t & tName, const SqlNode_t & tValue )
+{
+	assert(m_pStmt);
+	NameValueStr_t & tOpt = m_pStmt->m_tCreateTable.m_dOpts.Add();
+	ToString ( tOpt.m_sName, tName ).ToLower();
+	ToString ( tOpt.m_sValue, tValue );
 }
 
 

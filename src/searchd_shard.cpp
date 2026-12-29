@@ -1612,6 +1612,7 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 	dStmtDocIDs.Reserve ( tStmt.m_iRowsAffected );
 
 	AttributeConverter_c tConverter ( tSchema, dFieldAttrs, sError, sWarning );
+	bool bValueRefused = false;
 
 	for ( int iRow = 0; iRow < tStmt.m_iRowsAffected; ++iRow )
 	{
@@ -1634,7 +1635,10 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 		}
 
 		if ( !bOk )
+		{
+			bValueRefused = true;
 			break;
+		}
 
 		for ( int i = 0; i < tSchema.GetFieldsCount() && bOk; ++i )
 		{
@@ -1646,7 +1650,10 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 		}
 
 		if ( !bOk )
+		{
+			bValueRefused = true;
 			break;
+		}
 
 		tConverter.Finalize();
 
@@ -1701,7 +1708,10 @@ bool AddDocumentShard ( const SqlStmt_t & tStmt, const ShardIndex_c & tShard, St
 	if ( !sError.IsEmpty() )
 	{
 		RollbackShardTxn ( tShardTxn );
-		tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
+		if ( bValueRefused )
+			tOut.ValueError ( sError.cstr() );
+		else
+			tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
 		return false;
 	}
 

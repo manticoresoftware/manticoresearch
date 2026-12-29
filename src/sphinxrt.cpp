@@ -1560,13 +1560,14 @@ public:
 	}
 
 	// sleep and return true when state is enabled.
-	// sleep and return false if index's shutdown happened.
+	// sleep and return false if index's shutdown happened, or the daemon shuts down while the state is locked,
+	// or the writer is told to stop (pStop; NotifyWaiters() makes a sleeping one look at it).
 	// A discarded table is not waited for: its DROP waits until the writer lets the table go
-	bool WaitEnabledOrShutdown () const noexcept
+	bool WaitEnabledOrShutdown ( const std::atomic<bool> * pStop=nullptr ) const noexcept
 	{
-		auto fnGiveUp = [] ( const Value_t & tVal )
+		auto fnGiveUp = [pStop] ( const Value_t & tVal )
 		{
-			return tVal.m_bShutdown || tVal.m_eValue==States_e::DISCARD || sphInterrupted();
+			return tVal.m_bShutdown || tVal.m_eValue==States_e::DISCARD || sphInterrupted() || ( pStop && *pStop );
 		};
 		while (true) {
 			auto tVal = m_tValue.WaitForMs ( [&] ( const Value_t& tVal ) {
@@ -2714,6 +2715,20 @@ DocstoreBuilder_i::Doc_t * RtIndex_c::FetchDocFields ( DocstoreBuilder_i::Doc_t 
 }
 
 
+bool CheckKnnDims ( const CSphColumnInfo & tAttr, int iDims, CSphString & sError )
+{
+	if ( !tAttr.IsIndexedKNN() || !tAttr.m_tKNN.m_iDims || !iDims || iDims==tAttr.m_tKNN.m_iDims )
+		return true;
+
+	if ( tAttr.m_eAttrType==SPH_ATTR_FLOAT_VECTOR_ARRAY )
+		sError.SetSprintf ( "KNN error: vectors have %d values, index '%s' needs %d values", iDims, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
+	else if ( !tAttr.m_tKNNModel.m_sModelName.empty() )
+		sError.SetSprintf ( "attribute '%s' has model_name=%s specified, but vector contents with %d values is provided", tAttr.m_sName.cstr(), tAttr.m_tKNNModel.m_sModelName.c_str(), iDims );
+	else
+		sError.SetSprintf ( "KNN error: data has %d values, index '%s' needs %d values", iDims, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
+	return false;
+}
+
 bool RtIndex_c::VerifyKNN ( InsertDocData_c & tDoc, CSphString & sError ) const
 {
 	int iMva = 0;
@@ -2732,36 +2747,17 @@ bool RtIndex_c::VerifyKNN ( InsertDocData_c & tDoc, CSphString & sError ) const
 		if ( !tAttr.IsIndexedKNN() )
 			continue;
 
+		if ( bDefault || !iNumValues )
+			continue;
+
+		int iDims = 0;
 		if ( tAttr.m_eAttrType==SPH_ATTR_FLOAT_VECTOR_ARRAY )
-		{
-			if ( !bDefault && iNumValues )
-			{
-				FloatVecArrayMVA_t tArray = ParseFloatVecArrayMVA ( pMva, iNumValues );
-				if ( tArray.m_iDims!=tAttr.m_tKNN.m_iDims )
-				{
-					sError.SetSprintf ( "KNN error: vectors have %d values, index '%s' needs %d values", tArray.m_iDims, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
-					return false;
-				}
-			}
-			continue;
-		}
+			iDims = ParseFloatVecArrayMVA ( pMva, iNumValues ).m_iDims;
+		else if ( tAttr.m_eAttrType==SPH_ATTR_FLOAT_VECTOR )
+			iDims = iNumValues;
 
-		if ( tAttr.m_eAttrType!=SPH_ATTR_FLOAT_VECTOR )
-			continue;
-
-		if ( m_dAttrsWithModels.GetLength() && m_dAttrsWithModels[i].m_pModel )
-		{
-			if ( !bDefault && iNumValues && iNumValues!=tAttr.m_tKNN.m_iDims )
-			{
-				sError.SetSprintf ( "attribute '%s' has model_name=%s specified, but vector contents with %d values is provided", tAttr.m_sName.cstr(), tAttr.m_tKNNModel.m_sModelName.c_str(), iNumValues );
-				return false;
-			}
-		}
-		else if ( !bDefault && iNumValues && iNumValues!=tAttr.m_tKNN.m_iDims )
-		{
-			sError.SetSprintf ( "KNN error: data has %d values, index '%s' needs %d values", iNumValues, tAttr.m_sName.cstr(), tAttr.m_tKNN.m_iDims );
+		if ( !CheckKnnDims ( tAttr, iDims, sError ) )
 			return false;
-		}
 	}
 
 	return true;
@@ -4091,7 +4087,7 @@ int RtIndex_c::ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist )
 				if ( bNeedWait )
 				{
 					bNeedWait = false;
-					bEnabled = m_tSaving.WaitEnabledOrShutdown();
+					bEnabled = m_tSaving.WaitEnabledOrShutdown ( session::GetStopLockWait() );
 				}
 				return bEnabled;
 			});
@@ -4437,7 +4433,8 @@ static void CalcFieldLengths ( const RtSegment_t * pSeg, const CSphSchema & tSch
 // tGate is let go for a wait: FREEZE needs it, and an ALTER which waits for it has locked the table, so nobody could read
 bool RtIndex_c::WaitWriteAllowed ( bool bNewSegment, const VecTraits_T<DocID_t> & dKlist, std::optional<SccRL_t> & tGate, CSphString & sError )
 {
-	// a daemon which stops does not wait for UNFREEZE
+	// a daemon which stops, or a writer which is told to stop, does not wait for UNFREEZE
+	const std::atomic<bool> * pStop = session::GetStopLockWait();
 	const int iDefinitionChanges = m_iDefinitionChanges;
 	while ( true )
 	{
@@ -4452,13 +4449,13 @@ bool RtIndex_c::WaitWriteAllowed ( bool bNewSegment, const VecTraits_T<DocID_t> 
 		// a frozen table saves nothing, so its segments may stay at the limit until UNFREEZE
 		bool bGiveUp = false;
 		if ( bFull )
-			m_tUnLockedSegments.Wait ( [this,&bGiveUp] ( int iVals )
+			m_tUnLockedSegments.Wait ( [this,pStop,&bGiveUp] ( int iVals )
 			{
-				bGiveUp = iVals>=MAX_SEGMENTS && IsLockedForGood();
+				bGiveUp = iVals>=MAX_SEGMENTS && ( IsLockedForGood() || ( m_tSaving.GetNumOfLocks()>0 && pStop && *pStop ) );
 				return iVals<MAX_SEGMENTS || bGiveUp;
 			});
 
-		if ( bGiveUp || ( bBlocked && !m_tSaving.WaitEnabledOrShutdown() ) )
+		if ( bGiveUp || ( bBlocked && !m_tSaving.WaitEnabledOrShutdown ( pStop ) ) )
 		{
 			const char * szReason = bGiveUp ? "table is frozen and its RAM segments are full" : "table is frozen";
 			sError.SetSprintf ( "%s, the transaction is not applied", IsLockedForGood() ? GetLockReason() : szReason );

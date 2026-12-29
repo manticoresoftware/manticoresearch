@@ -101,6 +101,16 @@ bool RunUnloggedQuery ( const CSphQuery & tQuery, const std::function<bool ( con
 }
 
 
+bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t &, const VecTraits_T<CSphMatch> & )> & fnRead, CSphString & sError )
+{
+	DaemonSession_c tSession;
+	return RunUnloggedQuery ( tQuery, [&fnRead] ( const AggrResult_t & tRes )
+	{
+		return tRes.IsEmpty() || fnRead ( tRes, tRes.m_dResults.First().m_dMatches.Slice ( tRes.m_iOffset, tRes.m_iCount ) );
+	}, sError );
+}
+
+
 CSphFilterSettings MakeDocIdFilter ( DocID_t tDocId, bool bExclude )
 {
 	CSphFilterSettings tFilter;

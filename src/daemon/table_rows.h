@@ -15,11 +15,28 @@
 #include "searchdsql.h"
 #include "sphinxjson.h"
 
+#include <atomic>
 #include <functional>
 
 /// reading rows of local tables from inside the daemon, and turning their values back into insert values
 
-/// stands in for the session of a client,
+// statement handlers work within a client session
+class DaemonSession_c
+{
+public:
+	explicit DaemonSession_c ( const std::atomic<bool> * pStop=nullptr )
+	{
+		m_tInfo->SetClientSession ( m_pSession.get() );
+		m_tInfo->m_pStopLockWait = pStop;
+	}
+	~DaemonSession_c()	{ m_tInfo->SetClientSession ( nullptr ); }
+
+private:
+	std::unique_ptr<ClientSession_c>	m_pSession = std::make_unique<ClientSession_c>();
+	ScopedInfo_T<ClientTaskInfo_t>		m_tInfo { new ClientTaskInfo_t };
+};
+
+/// DaemonSession_c gives a whole task to work which has no client; this one stands in for the session of a client,
 /// with its user, so that a write does not join the transaction or the bulk load of that client
 class SideSession_c : public ISphNoncopyable
 {
@@ -50,6 +67,9 @@ CSphQuery AllRowsQuery ( const CSphString & sTable, int iLimit );
 
 /// runs a query in the current session, without a line in the query log; fnRead gets the result, which can be empty
 bool RunUnloggedQuery ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t & )> & fnRead, CSphString & sError );
+
+/// in a session of its own; calls fnRead with the found rows, if there are any
+bool SelectRows ( const CSphQuery & tQuery, const std::function<bool ( const AggrResult_t &, const VecTraits_T<CSphMatch> & )> & fnRead, CSphString & sError );
 
 CSphFilterSettings MakeDocIdFilter ( DocID_t tDocId, bool bExclude );
 

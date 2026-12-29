@@ -341,6 +341,13 @@ endif ()
 # These targets remain in their split components, but bundle builds stage the
 # same payload into the bundle component too via install_component_and_bundle().
 install_component_and_bundle ( searchd TARGETS searchd RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} )
+if (WIN32)
+	set ( _modules_dir "${CMAKE_INSTALL_DATADIR}/modules" )
+else ()
+	set ( _modules_dir "${CMAKE_INSTALL_DATADIR}/manticore/modules" )
+endif ()
+install_component_and_bundle ( searchd PROGRAMS $<TARGET_FILE:RdKafka::rdkafka> DESTINATION ${_modules_dir} )
+unset ( _modules_dir )
 if (NOT STATIC_BINARY)
 	install_component_and_bundle ( tools TARGETS indexer indextool spelldump wordbreaker RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} )
 	install_component_and_bundle ( converter TARGETS index_converter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} )

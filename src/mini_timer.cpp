@@ -81,6 +81,7 @@ class TinyTimer_c
 	// management
 	OneshotEvent_c m_tSignal;
 	std::atomic<bool> m_bInterrupted { true };
+	bool m_bStopped GUARDED_BY ( m_tTimeoutsGuard ) = false; // the thread has made its last tick: no new timer fires
 
 	// thread
 	SphThread_t m_tCounterThread;
@@ -93,14 +94,18 @@ private:
 		return m_bInterrupted.load(std::memory_order_relaxed) || sphInterrupted(); // aliased, as we can override it in tests while mocking
 	}
 
-	void Enqueue ( MiniTimer_c& tTask ) noexcept EXCLUDES ( m_tTimeoutsGuard )
+	// false when the task is refused, as it would never fire
+	bool Enqueue ( MiniTimer_c& tTask ) noexcept EXCLUDES ( m_tTimeoutsGuard )
 	{
 		DEBUGT << "enqueue " << &tTask;
 		{
 			ScopedMutex_t tTimeoutsLock { m_tTimeoutsGuard };
+			if ( m_bStopped )
+				return false;
 			m_dTimeouts.Change ( &tTask );
 		}
 		Kick();
+		return true;
 	}
 
 	[[nodiscard]] int GetNextWaitPeriodMs() const noexcept REQUIRES ( TimerThread ) EXCLUDES ( m_tTimeoutsGuard )
@@ -160,6 +165,11 @@ private:
 			DEBUGT << "awakened, reason=" << ( bWasKicked ? "kicked" : "timeout or error" );
 		}
 		g_bTimerActive = false;
+		{
+			// under the guard: a task is then either aborted below or refused
+			ScopedMutex_t tTimeoutsLock { m_tTimeoutsGuard };
+			m_bStopped = true;
+		}
 		AbortScheduled();
 		m_pCounterThread.store ( nullptr, std::memory_order_relaxed );
 	}
@@ -222,21 +232,20 @@ public:
 		m_tSignal.SetEvent();
 	}
 
-	void EngageAt ( int64_t iTimeStampUS, MiniTimer_c& tTimer ) noexcept EXCLUDES ( m_tTimeoutsGuard )
+	bool EngageAt ( int64_t iTimeStampUS, MiniTimer_c& tTimer ) noexcept EXCLUDES ( m_tTimeoutsGuard )
 	{
 		if ( tTimer.m_iTimeoutIdx >= 0 && tTimer.m_iTimeoutTimeUS == iTimeStampUS )
-			return; // no need to re-engage if no changes
+			return true; // no need to re-engage if no changes
 
 		tTimer.m_iTimeoutTimeUS = iTimeStampUS;
 		DEBUGT << "Engage task: " << &tTimer << " after " << timestamp_t ( iTimeStampUS );
-		Enqueue ( tTimer );
+		return Enqueue ( tTimer );
 	}
 
 	int64_t Engage ( int64_t iTimePeriodUS, MiniTimer_c& tTimer ) noexcept EXCLUDES ( m_tTimeoutsGuard )
 	{
-		if ( iTimePeriodUS < 0 || IsInterrupted() )
+		if ( iTimePeriodUS < 0 || IsInterrupted() || !EngageAt ( MicroTimerImpl() + iTimePeriodUS, tTimer ) )
 			return -1;
-		EngageAt ( MicroTimerImpl() + iTimePeriodUS, tTimer );
 		return tTimer.m_iTimeoutTimeUS;
 	}
 

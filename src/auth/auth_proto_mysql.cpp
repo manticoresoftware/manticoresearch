@@ -181,16 +181,6 @@ static CSphString GetSearchTarget ( const CSphString & sIndexes, const StrVec_t 
 }
 
 
-static bool DenyInternalAuthStorageTarget ( const CSphString & sUser, const CSphString & sTarget, CSphString & sError )
-{
-	if ( !strstr ( sTarget.cstr(), GetPrefixAuth().cstr() ) )
-		return false;
-
-	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
-	return true;
-}
-
-
 static bool IsSessionOnlySetExtra ( const SqlStmt_t & tStmt )
 {
 	if ( tStmt.m_eSet!=SET_EXTRA )
@@ -212,9 +202,6 @@ static bool CheckBackupPerms ( const CSphString & sUser, const CSphString & sTar
 	if ( !CheckPerms ( sUser, AuthAction_e::BACKUP, "*", false, sError ) )
 		return false;
 
-	if ( sTarget=="*" )
-		return CheckUnrestrictedPerms ( sUser, AuthAction_e::READ, sError );
-
 	return CheckPerms ( sUser, AuthAction_e::READ, sTarget, bAllowEmpty, sError );
 }
 
@@ -225,13 +212,8 @@ static bool CheckBackupStmtPerms ( const CSphString & sUser, const SqlStmt_t & t
 		return CheckBackupPerms ( sUser, "*", false, sError );
 
 	for ( const CSphString & sTable : tStmt.m_dCallStrings )
-	{
-		if ( DenyInternalAuthStorageTarget ( sUser, sTable, sError ) )
-			return false;
-
 		if ( !CheckBackupPerms ( sUser, sTable, false, sError ) )
 			return false;
-	}
 
 	return true;
 }
@@ -270,8 +252,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	{
 		const auto & dSubkeys = tStmt.m_tQuery.m_dStringSubkeys;
 		const CSphString sTarget = GetSearchTarget ( tStmt.m_sIndex.IsEmpty() ? tStmt.m_tQuery.m_sIndexes : tStmt.m_sIndex, dSubkeys );
-		if ( DenyInternalAuthStorageTarget ( sUser, sTarget, sError ) )
-			return false;
 
 		// Use the same name matching as ParseSysVarsAndTables and ParseSystem.
 		if ( StrEqN ( FROMS ( "@@system" ), sTarget.cstr() ) && !dSubkeys.IsEmpty()
@@ -317,9 +297,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 
 	case STMT_REPLACE_SET:
 		// the rest of the document is read to be written back
-		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
-			return false;
-
 		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, false, sError )
 			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 
@@ -331,9 +308,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_FLUSH_RAMCHUNK:
 	case STMT_TRUNCATE_RTINDEX:
 	case STMT_OPTIMIZE_INDEX:
-		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
-			return false;
-
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 
 	case STMT_ATTACH_INDEX:
@@ -349,9 +323,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 
 	case STMT_FREEZE:
 	case STMT_UNFREEZE:
-		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
-			return false;
-
 		return CheckPermsOrBackup ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError, AuthAction_e::READ );
 
 	case STMT_BACKUP:
@@ -365,8 +336,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 			if ( sSetName!="bulk_import" || tStmt.m_sIndex.IsEmpty() )
 				return true;
 
-			if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
-				return false;
 			return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 		}
 		if ( IsSessionOnlySetExtra ( tStmt ) )

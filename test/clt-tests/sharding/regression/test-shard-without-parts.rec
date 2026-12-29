@@ -15,6 +15,6 @@ mysql -h0 -P1306 -e "create table s0(id bigint); create table s1(id bigint); cre
 ––– output –––
 0
 ––– input –––
-searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null; rm -rf /var/log/manticore-1/s0 /var/log/manticore-1/s1; : > /var/log/manticore-1/searchd.log; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; timeout 60 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-1/searchd.log); grep -q "table 'd': .*no such local table 's0' - NOT SERVING" /var/log/manticore-1/searchd.log; echo $?
+searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null; rm -rf /var/log/manticore-1/s0 /var/log/manticore-1/s1; rm -f /var/log/manticore-1/searchd.log; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; timeout 60 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-1/searchd.log); grep -q "table 'd': .*no such local table 's0' - NOT SERVING" /var/log/manticore-1/searchd.log; echo $?
 ––– output –––
 0

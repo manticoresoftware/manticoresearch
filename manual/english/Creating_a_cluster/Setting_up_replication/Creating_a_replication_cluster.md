@@ -127,7 +127,7 @@ utils_api.sql("CREATE CLUSTER click_query '/var/data/click_query/' as path, 'cli
 
 <!-- end -->
 
-If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, the effective replication user must have `replication` permission on the cluster target. You can specify that user in the `CREATE CLUSTER` statement:
+If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, both the current session user and the effective replication user must have `replication` permission on the cluster target. You can specify the effective replication user in the `CREATE CLUSTER` statement:
 
 ```sql
 GRANT replication ON 'posts' TO 'repl_user';

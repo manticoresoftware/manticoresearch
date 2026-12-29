@@ -104,7 +104,7 @@ utils_api.sql("ALTER CLUSTER posts UPDATE nodes", Some(true)).await;
 
 <!-- end -->
 
-If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, `ALTER CLUSTER ... UPDATE nodes`, `ALTER CLUSTER ... ADD`, and `ALTER CLUSTER ... DROP` use the stored cluster user. To change the stored cluster user, grant `replication` permission to the new user and run:
+If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, `ALTER CLUSTER ... UPDATE nodes`, `ALTER CLUSTER ... ADD`, and `ALTER CLUSTER ... DROP` use the stored cluster user for the calls between the nodes. The current session user must have `replication` permission on the cluster too. To change the stored cluster user, grant `replication` permission to the new user and run:
 
 ```sql
 ALTER CLUSTER posts UPDATE user 'repl_user'

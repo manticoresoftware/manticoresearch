@@ -293,6 +293,8 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 
 			return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 		}
+		if ( tStmt.m_eSet==SET_CLUSTER_UVAR )
+			return CheckPerms ( sUser, AuthAction_e::REPLICATION, tStmt.m_sIndex, false, sError );
 		if ( IsSessionOnlySetExtra ( tStmt ) )
 			return true;
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );
@@ -334,10 +336,14 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_CLUSTER_ALTER_DROP:
 	case STMT_CLUSTER_ALTER_UPDATE:
 	{
-		CSphString sAuthUser;
-		if ( !ReplicationResolveUser ( tStmt, sUser, sAuthUser, sError ) )
+		// the cluster user only signs the calls between the nodes, so its permission does not cover the user who runs the statement
+		if ( !CheckPerms ( sUser, AuthAction_e::REPLICATION, tStmt.m_sCluster, false, sError ) )
 			return false;
-		return CheckPerms ( sAuthUser, AuthAction_e::REPLICATION, tStmt.m_sCluster, false, sError );
+
+		CSphString sClusterUser;
+		if ( !ReplicationResolveUser ( tStmt, sUser, sClusterUser, sError ) )
+			return false;
+		return CheckPerms ( sClusterUser, AuthAction_e::REPLICATION, tStmt.m_sCluster, false, sError );
 	}
 
 

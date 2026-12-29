@@ -7,7 +7,7 @@ Admin credentials: admin / adminpass (bootstrap via auth.json)
 Per spec:
 - CREATE/JOIN CLUSTER support user option as "'<username>' AS user"
 - DELETE CLUSTER and ALTER CLUSTER ADD/DROP/UPDATE nodes do not support statement user option
-- Effective user must have REPLICATION permission
+- Session user and effective user must both have REPLICATION permission
 - ALTER CLUSTER supports "UPDATE user '<username>'"
 ––– comment –––
 ––– block: ../base/start-searchd-with-auth –––
@@ -45,6 +45,17 @@ generated_at: #!/([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}|[A-Z][a-
 MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON * TO 'norepluser';"
 ––– output –––
 ––– comment –––
+––– 8.2.0 CREATE CLUSTER by a session user without replication permission –––
+EXPECTED: Denied for the session user, although the named user has the permission
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE CLUSTER mycluster 'repluser' AS user;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'admin'
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT replication ON * TO 'admin';"
+––– output –––
+––– comment –––
 ––– 8.2.1 CREATE CLUSTER with explicit effective user: valid replication user –––
 EXPECTED: Command accepted
 ––– comment –––
@@ -74,6 +85,22 @@ EXPECTED: Command accepted for valid user
 ––– input –––
 MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "ALTER CLUSTER mycluster UPDATE user 'repluser2';" 2>&1
 ––– output –––
+––– comment –––
+––– 8.2.4a Cluster statements by a session user without replication permission –––
+EXPECTED: Every statement is denied for the session user, and an unknown cluster
+gives the same answer as an existing one
+––– comment –––
+––– input –––
+for q in "ALTER CLUSTER mycluster UPDATE nodes" "ALTER CLUSTER mycluster ADD testtable" "ALTER CLUSTER mycluster DROP testtable" "ALTER CLUSTER mycluster UPDATE user 'repluser'" "ALTER CLUSTER nosuchcluster UPDATE nodes" "SET CLUSTER mycluster GLOBAL 'pc.bootstrap' = 1" "JOIN CLUSTER testcluster AT '127.0.0.1:9312' 'repluser' AS user" "DELETE CLUSTER mycluster"; do MYSQL_PWD=norepluser1 mysql -unorepluser -h0 -P9306 -e "$q" 2>&1; done
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
 ––– comment –––
 ––– 8.2.5 JOIN CLUSTER with explicit effective user: no replication permission –––
 EXPECTED: Error - user lacks replication permission

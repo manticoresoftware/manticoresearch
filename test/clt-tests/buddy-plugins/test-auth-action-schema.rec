@@ -56,3 +56,72 @@ EXPECTED: Success (GRANT should apply immediately)
 ––– input –––
 MYSQL_PWD=schemapass1 mysql -uschemauser -h0 -P9306 -e "DROP TABLE schematest;"
 ––– output –––
+––– comment –––
+––– Setup: a user with all permissions on dist*, and a table outside of that pattern –––
+Refs: GHSA-jjjq-vj9p-5vmh, GHSA-9gx6-x693-3w39
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE privtest(content text, tag integer); CREATE TABLE dist_part(content text, tag integer); INSERT INTO privtest(id, content, tag) VALUES(1, 'private', 10); INSERT INTO dist_part(id, content, tag) VALUES(1, 'own', 20); CREATE TABLE dist_admin type='distributed' local='privtest';"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'distowner' IDENTIFIED BY 'distownerpass1';" >/dev/null; MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT schema ON 'dist*' TO 'distowner'; GRANT read ON 'dist*' TO 'distowner'; GRANT write ON 'dist*' TO 'distowner';"
+––– output –––
+––– comment –––
+––– 4.3.5 CREATE TABLE distributed over a table without permissions — denied –––
+EXPECTED: every local table is checked, over SQL and HTTP
+––– comment –––
+––– input –––
+MYSQL_PWD=distownerpass1 mysql -udistowner -h0 -P9306 -e "CREATE TABLE dist_a type='distributed' local='privtest';"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'distowner'
+––– input –––
+MYSQL_PWD=distownerpass1 mysql -udistowner -h0 -P9306 -e "CREATE TABLE dist_a type='distributed' local='dist_part' local='privtest';"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'distowner'
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u distowner:distownerpass1 --data-urlencode "query=CREATE TABLE dist_a type='distributed' local='dist_part,privtest'" 'http://127.0.0.1:9308/sql?mode=raw'
+––– output –––
+403
+––– comment –––
+––– 4.3.6 CREATE TABLE LIKE with a source or its local table without permissions — denied –––
+––– comment –––
+––– input –––
+MYSQL_PWD=distownerpass1 mysql -udistowner -h0 -P9306 -e "CREATE TABLE dist_a LIKE privtest;"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'distowner'
+––– input –––
+MYSQL_PWD=distownerpass1 mysql -udistowner -h0 -P9306 -e "CREATE TABLE dist_a LIKE dist_admin;"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'distowner'
+––– comment –––
+––– 4.3.7 A distributed table created by the admin still opens its local table –––
+––– comment –––
+––– input –––
+MYSQL_PWD=distownerpass1 mysql -udistowner -h0 -P9306 -e "SELECT tag FROM dist_admin;"
+––– output –––
++------+
+| tag  |
++------+
+|   10 |
++------+
+––– comment –––
+––– 4.3.8 CREATE TABLE distributed and LIKE over permitted tables — success –––
+––– comment –––
+––– input –––
+MYSQL_PWD=distownerpass1 mysql -udistowner -h0 -P9306 -e "CREATE TABLE dist_a type='distributed' local='dist_part'; CREATE TABLE dist_b LIKE dist_a; UPDATE dist_b SET tag=21 WHERE id=1; SELECT tag FROM dist_a;"
+––– output –––
++------+
+| tag  |
++------+
+|   21 |
++------+
+––– comment –––
+––– 4.3.9 Read permission alone is not enough, because writes pass through the table too — denied –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON 'privtest' TO 'distowner';"
+––– output –––
+––– input –––
+MYSQL_PWD=distownerpass1 mysql -udistowner -h0 -P9306 -e "CREATE TABLE dist_c type='distributed' local='privtest';"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'distowner'

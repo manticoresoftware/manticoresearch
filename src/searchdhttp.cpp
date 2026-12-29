@@ -531,11 +531,13 @@ void HttpRequestParser_c::Reinit()
 	m_sEndpoint = "";
 	m_sCurField.Clear();
 	m_sCurValue.Clear();
+	m_bHasCurValue = false;
 	m_hOptions.Reset();
 	m_eType = HTTP_GET;
 	m_sUrl.Clear();
 	m_bHeaderDone = false;
 	m_bBodyDone = false;
+	m_bForeignPageRequest = false;
 	m_dParsedBodies.Reset();
 	m_iParsedBodyLength = 0;
 	m_iLastParsed = 0;
@@ -588,6 +590,11 @@ const char* HttpRequestParser_c::Error() const
 bool HttpRequestParser_c::IsBuddyQuery () const
 {
 	return ::IsBuddyQuery ( m_hOptions );
+}
+
+bool HttpRequestParser_c::IsForeignPageRequest() const
+{
+	return m_bForeignPageRequest;
 }
 
 inline int Char2Hex ( BYTE uChar )
@@ -819,12 +826,14 @@ inline int HttpRequestParser_c::ParserHeaderField ( Str_t sData )
 inline int HttpRequestParser_c::ParserHeaderValue ( Str_t sData )
 {
 	m_sCurValue << sData;
+	m_bHasCurValue = true;
 	return 0;
 }
 
 inline void HttpRequestParser_c::FinishParserKeyVal()
 {
-	if ( m_sCurValue.IsEmpty() )
+	// the value can be empty, only a missing one means the field name is not complete yet
+	if ( !m_bHasCurValue )
 		return;
 
 	CSphString sField = (CSphString)m_sCurField;
@@ -832,6 +841,42 @@ inline void HttpRequestParser_c::FinishParserKeyVal()
 	m_hOptions.Add ( (CSphString)m_sCurValue, sField );
 	m_sCurField.Clear();
 	m_sCurValue.Clear();
+	m_bHasCurValue = false;
+}
+
+// A browser sends such a request to another site right away. Any other method or content type needs
+// a CORS preflight first; searchd never approves it, so only a proxy in front of searchd can allow it.
+static bool IsSentWithoutPreflight ( http_method eType, const OptionsHash_t & hHeaders )
+{
+	if ( eType!=HTTP_GET && eType!=HTTP_HEAD && eType!=HTTP_POST )
+		return false;
+
+	const CSphString * pContentType = hHeaders ( "content-type" );
+	if ( !pContentType || pContentType->IsEmpty() )
+		return true;
+
+	CSphString sType = pContentType->SubString ( 0, (int)strcspn ( pContentType->cstr(), ";" ) );
+	sType.Trim();
+	return StrEqN ( FROMS ( "application/x-www-form-urlencoded" ), sType.cstr() )
+		|| StrEqN ( FROMS ( "multipart/form-data" ), sType.cstr() )
+		|| StrEqN ( FROMS ( "text/plain" ), sType.cstr() );
+}
+
+// Browsers set these headers themselves and a page can not change them; other clients do not send them.
+static bool IsFromForeignPage ( const OptionsHash_t & hHeaders )
+{
+	const CSphString * pFetchSite = hHeaders ( "sec-fetch-site" );
+	if ( pFetchSite )
+		return !StrEqN ( FROMS ( "same-origin" ), pFetchSite->cstr() ) && !StrEqN ( FROMS ( "none" ), pFetchSite->cstr() );
+
+	// browsers omit Sec-Fetch-Site for plain HTTP to a non-local address
+	const CSphString * pOrigin = hHeaders ( "origin" );
+	if ( !pOrigin )
+		return false;
+
+	const CSphString * pHost = hHeaders ( "host" );
+	const char * szOriginHost = strstr ( pOrigin->scstr(), "://" );
+	return !pHost || !szOriginHost || !StrEqN ( FromStr ( szOriginHost+3 ), pHost->cstr() );
 }
 
 inline int HttpRequestParser_c::ParserBody ( Str_t sData )
@@ -873,6 +918,8 @@ inline int HttpRequestParser_c::ParseHeaderCompleted ()
 	m_eType = (http_method)m_tParser.method;
 
 	FinishParserKeyVal();
+	// check before the URL parameters get into the same hash
+	m_bForeignPageRequest = IsSentWithoutPreflight ( m_eType, m_hOptions ) && IsFromForeignPage ( m_hOptions );
 	FinishParserUrl();
 	m_bHeaderDone = true;
 	return 0;

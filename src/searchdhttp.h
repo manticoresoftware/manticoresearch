@@ -31,6 +31,7 @@ public:
 	bool KeepAlive() const;
 	const char* Error() const;
 	bool IsBuddyQuery () const;
+	bool IsForeignPageRequest() const;
 
 	static void ParseList ( Str_t sData, OptionsHash_t & hOptions );
 
@@ -66,11 +67,13 @@ private:
 	StringBuilder_c m_sUrl;
 	StringBuilder_c m_sCurField;
 	StringBuilder_c m_sCurValue;
+	bool m_bHasCurValue = false;
 	OptionsHash_t m_hOptions;
 
 	http_method m_eType = HTTP_GET;
 	bool m_bHeaderDone = false;
 	bool m_bBodyDone = false;
+	bool m_bForeignPageRequest = false;
 	CSphVector<Str_t> m_dParsedBodies;
 	int m_iParsedBodyLength;
 	int m_iLastParsed = 0;

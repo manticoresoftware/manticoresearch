@@ -48,80 +48,74 @@ static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, con
 	return ( bAllowEmpty && bHasAllow );
 }
 
-// every table is allowed, and no table is denied
-static bool HasUnrestrictedPerms ( const UserPerms_t & dPerms, AuthAction_e eAction )
+static bool IsDenied ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sTable )
 {
-	bool bHasGlobalAllow = false;
-	for ( const auto & tPerm : dPerms )
+	for ( const auto & tPerm : *pPerms )
 	{
-		if ( tPerm.m_eAction!=eAction )
+		if ( tPerm.m_eAction!=eAction || tPerm.m_bAllow )
 			continue;
-		if ( !tPerm.m_bAllow )
-			return false;
-		bHasGlobalAllow |= tPerm.m_bTargetWildcardAll;
-	}
-	return bHasGlobalAllow;
-}
 
-static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
-{
-	assert ( IsAuthEnabled() );
+		if ( !tPerm.m_bTargetWildcard && tPerm.m_sTarget==sTable )
+			return true;
 
-	AuthUsersPtr_t pUsers = GetAuth();
-	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	if ( !pPerms || pPerms->IsEmpty() )
-		return false;
-
-	// the client may name several tables, in any letter case. Take the names the same way as the statement does,
-	// so that it can not reach a table which was not checked
-	StrVec_t dTables;
-	// @@system is read by its whole name. A list of tables reads it as the table 'system', so not when there is one
-	const bool bSystemVars = eAction==AuthAction_e::READ && sTarget.EqN ( "@@system" ) && !GetServed ( "system" ) && !GetDistr ( "system" );
-	if ( ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE ) && !bSystemVars )
-	{
-		// a search in all tables
-		if ( sTarget=="*" )
-			return HasUnrestrictedPerms ( *pPerms, eAction );
-
-		ParseIndexList ( sTarget, dTables );
+		if ( tPerm.m_bTargetWildcard && sphWildcardMatch ( sTable.cstr(), tPerm.m_sTarget.cstr() ) )
+			return true;
 	}
 
-	if ( dTables.IsEmpty() )
-		return ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
-
-	for ( CSphString & sTable : dTables )
-	{
-		CanonicalizeIndexName ( sTable );
-		// users and their password hashes are changed by statements like CREATE USER only, and are never shown
-		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || !ProcessPerms ( pPerms, eAction, sTable, bAllowEmpty ) )
-			return false;
-	}
-	return true;
-}
-
-static bool Deny ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, CSphString & sError )
-{
-	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
-	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTarget );
 	return false;
 }
 
-
-bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError )
-{
-	assert ( IsAuthEnabled() );
-
-	return HasPerms ( sUser, eAction, sTarget, bAllowEmpty ) || Deny ( sUser, eAction, sTarget, sError );
-}
-
-
-bool CheckUserVarPerms ( const CSphString & sUser, const CSphString & sVar, CSphString & sError )
+static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, bool bTableList=true )
 {
 	assert ( IsAuthEnabled() );
 
 	AuthUsersPtr_t pUsers = GetAuth();
 	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	return ( pPerms && ProcessPerms ( pPerms, AuthAction_e::WRITE, sVar, false ) ) || Deny ( sUser, AuthAction_e::WRITE, sVar, sError );
+	if ( !pPerms || !pPerms->GetLength() )
+		return false;
+
+	// split the list the same way the statement does; a cluster name is not a table
+	StrVec_t dTargets;
+	// @@system is read by its whole name. A list of tables reads it as the table 'system', so not when there is one
+	const bool bSystemVars = eAction==AuthAction_e::READ && sTarget.EqN ( "@@system" ) && !GetServed ( "system" ) && !GetDistr ( "system" );
+	if ( bTableList && eAction!=AuthAction_e::REPLICATION && !bSystemVars )
+		ParseIndexList ( sTarget, dTargets );
+
+	if ( dTargets.IsEmpty() )
+		return ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+
+	for ( CSphString & sTable : dTargets )
+	{
+		if ( !ProcessPerms ( pPerms, eAction, sTable, bAllowEmpty ) )
+			return false;
+
+		// the statement opens the lower-case table if there is no exact match, so a deny on either name counts
+		sTable.ToLower();
+
+		// auth storage is for the daemon only, no grant opens it
+		if ( sTable.Begins ( GetPrefixAuth().cstr() ) || IsDenied ( pPerms, eAction, sTable ) )
+			return false;
+	}
+
+	return true;
+}
+
+
+bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError, bool bTableList )
+{
+	assert ( IsAuthEnabled() );
+
+	// "*" reads every table, so a deny on any of them counts
+	if ( eAction==AuthAction_e::READ && sTarget=="*" )
+		return CheckUnrestrictedPerms ( sUser, eAction, sError );
+
+	if ( HasPerms ( sUser, eAction, sTarget, bAllowEmpty, bTableList ) )
+		return true;
+
+	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
+	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTarget );
+
+	return false;
 }
 
 
@@ -146,7 +140,18 @@ bool CheckUnrestrictedPerms ( const CSphString & sUser, AuthAction_e eAction, CS
 
 	AuthUsersPtr_t pUsers = GetAuth();
 	const UserPerms_t * pPerms = pUsers->m_hUserPerms ( sUser );
-	if ( pPerms && HasUnrestrictedPerms ( *pPerms, eAction ) )
+	bool bHasGlobalAllow = false;
+	bool bHasDeny = false;
+	if ( pPerms )
+		for ( const auto & tPerm : *pPerms )
+		{
+			if ( tPerm.m_eAction!=eAction )
+				continue;
+			bHasDeny |= !tPerm.m_bAllow;
+			bHasGlobalAllow |= tPerm.m_bAllow && tPerm.m_bTargetWildcardAll;
+		}
+
+	if ( bHasGlobalAllow && !bHasDeny )
 		return true;
 
 	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );

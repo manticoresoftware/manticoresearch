@@ -93,3 +93,19 @@ EXPECTED: The qualified name parses, then the internal auth storage guard denies
 MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "OPTIMIZE TABLE system.auth_users;" 2>&1
 ––– output –––
 ERROR 1045 (42000) at line 1: Permission denied for user 'admin'
+––– comment –––
+––– 6.1.9 JSON /search cannot read system.auth_* either –––
+EXPECTED: 403 for a user with READ ON * and for the admin
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u regular:regular1234 -H 'Content-Type: application/json' -d '{"table":"system.auth_users"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u regular:regular1234 -H 'Content-Type: application/json' -d '{"table":"system.auth_permissions"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u admin:adminpass -H 'Content-Type: application/json' -d '{"table":"system.auth_users"}' http://127.0.0.1:9308/search
+––– output –––
+403

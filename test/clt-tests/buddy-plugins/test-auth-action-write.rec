@@ -69,3 +69,51 @@ EXPECTED: Success (GRANT should apply immediately)
 ––– input –––
 MYSQL_PWD=writerpass1 mysql -uwriter -h0 -P9306 -e "TRUNCATE TABLE writetest;"
 ––– output –––
+––– comment –––
+––– Setup: a user with a wildcard WRITE and an explicit deny on denytest (GHSA-jgmx-q4fg-p6v6) –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE denytest(content text, tag integer); INSERT INTO denytest(id, content, tag) VALUES(1, 'protected', 10); INSERT INTO writetest(id, content, tag) VALUES(1, 'initial', 10);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'wildwriter' IDENTIFIED BY 'wildwriterpass1';" >/dev/null; MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT write ON * TO 'wildwriter'; GRANT write ON 'denytest' TO 'wildwriter' WITH ALLOW 0;"
+––– output –––
+––– comment –––
+––– 4.2.6 UPDATE and JSON update/delete with a denied table in the list — denied –––
+EXPECTED: every listed table is checked, denytest stays unchanged.
+––– comment –––
+––– input –––
+MYSQL_PWD=wildwriterpass1 mysql -uwildwriter -h0 -P9306 -e "UPDATE writetest, denytest SET tag=77 WHERE id=1;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wildwriter'
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildwriter:wildwriterpass1 -H 'Content-Type: application/json' -d '{"table":"writetest,denytest","id":1,"doc":{"tag":77}}' http://127.0.0.1:9308/update
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildwriter:wildwriterpass1 -H 'Content-Type: application/json' -d '{"table":"writetest,denytest","id":1}' http://127.0.0.1:9308/delete
+––– output –––
+403
+––– input –––
+MYSQL_PWD=adminpass mysql -N -uadmin -h0 -P9306 -e "SELECT tag FROM denytest WHERE id=1;"
+––– output –––
++------+
+|   10 |
++------+
+––– comment –––
+––– 4.2.7 UPDATE of a list with WRITE on every table — success –––
+––– comment –––
+––– input –––
+MYSQL_PWD=writerpass1 mysql -uwriter -h0 -P9306 -e "UPDATE writetest, denytest SET tag=55 WHERE id=1;" && MYSQL_PWD=adminpass mysql -N -uadmin -h0 -P9306 -e "SELECT tag FROM denytest WHERE id=1;"
+––– output –––
++------+
+|   55 |
++------+
+––– comment –––
+––– 4.2.8 FREEZE with a denied table in the list — denied –––
+EXPECTED: neither table is frozen. Kept last: a table frozen by mistake would block later writes.
+––– comment –––
+––– input –––
+MYSQL_PWD=wildwriterpass1 mysql -uwildwriter -h0 -P9306 -e "FREEZE writetest, denytest;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wildwriter'

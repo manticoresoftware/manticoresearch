@@ -1949,10 +1949,16 @@ void HandleCommandSearch ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & t
 		if ( !ParseSearchQuery ( tReq, tOut, dQuery, uVer, uMasterVer ) )
 			return;
 
+	// queries of one batch may use different tables
 	for ( const CSphQuery & tQuery : dQueries )
-		if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sIndexes, tOut )
-			|| ( !tQuery.m_sJoinIdx.IsEmpty() && !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sJoinIdx, tOut ) ) )
+	{
+		if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sIndexes, tOut ) )
 			return;
+
+		// explicit JOIN's right-hand table is not part of m_sIndexes
+		if ( !tQuery.m_sJoinIdx.IsEmpty() && !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, tQuery.m_sJoinIdx, tOut ) )
+			return;
+	}
 
 	// run queries, send response
 	SearchHandler_c tHandler { std::move (dQueries), !bAgentMode };

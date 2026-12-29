@@ -3,8 +3,8 @@ remote OpenAI auto-embedding float_vector columns. SHOW CREATE TABLE intentional
 omits api_key, so a rename must not take the settings of the table from its output.
 
 ––– comment –––
-Start Manticore Search with Buddy because ALTER TABLE ... RENAME is handled there.
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search
+––– block: ../base/start-searchd –––
 ––– block: ./base –––
 ––– comment –––
 Create and use the source table with the same real OpenAI API-key pattern as other

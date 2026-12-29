@@ -1,7 +1,7 @@
 ––– comment –––
 Test Content-Type headers for HTTP endpoints with Buddy enabled
 Verifies correct Content-Type headers including Buddy-specific endpoints
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Install jq for JSON processing in Buddy tests
 ––– input –––

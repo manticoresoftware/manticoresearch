@@ -4,7 +4,7 @@ https://github.com/manticoresoftware/manticoresearch-buddy/issues/569
 Bug: Fuzzy search fails to merge single-letter words with adjacent words,
 even when preserve=1 is set. The query '30 W' should match '30W' but doesn't.
 
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create table with min_infix_len='2' required for fuzzy search
 ––– input –––

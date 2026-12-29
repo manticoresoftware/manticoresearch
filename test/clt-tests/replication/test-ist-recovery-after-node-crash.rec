@@ -25,9 +25,9 @@ mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}
 stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
 ––– output –––
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export INSTANCE=2
 ––– output –––
@@ -38,9 +38,9 @@ mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}
 stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
 ––– output –––
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export INSTANCE=3
 ––– output –––
@@ -51,9 +51,9 @@ mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}
 stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null
 ––– output –––
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export CLUSTER_NAME=test
 ––– output –––
@@ -120,9 +120,9 @@ stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible
 ––– output –––
 Daemon on node1 restarted!
 ––– input –––
-timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-1/searchd.log) && echo "Node1: Buddy restarted!"
+timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-1/searchd.log) && echo "Node1: Accepting connections!"
 ––– output –––
-Node1: Buddy restarted!
+Node1: Accepting connections!
 ––– input –––
 for i in 1 2 3; do if grep -q "falling back to SST" /var/log/manticore-$i/searchd.log; then echo "SST detected on manticore-$i!" && exit 1; else echo "No SST on manticore-$i"; fi; done
 ––– output –––
@@ -178,9 +178,9 @@ searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf
 ––– output –––
 Daemon on node3 restarted!
 ––– input –––
-timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-3/searchd.log) && echo "Node3: Buddy restarted!"
+timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-3/searchd.log) && echo "Node3: Accepting connections!"
 ––– output –––
-Node3: Buddy restarted!
+Node3: Accepting connections!
 ––– input –––
 for i in 1 2 3; do if grep -q "falling back to SST" /var/log/manticore-$i/searchd.log; then echo "SST detected on manticore-$i!" && exit 1; else echo "No SST on manticore-$i"; fi; done
 ––– output –––
@@ -216,9 +216,9 @@ stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible
 ––– output –––
 Daemon on node1 restarted!
 ––– input –––
-timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-1/searchd.log) && echo "Node1: Buddy restarted!"
+timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-1/searchd.log) && echo "Node1: Accepting connections!"
 ––– output –––
-Node1: Buddy restarted!
+Node1: Accepting connections!
 ––– input –––
 for i in 1 2 3; do if grep -q "falling back to SST" /var/log/manticore-$i/searchd.log; then echo "SST detected on manticore-$i!" && exit 1; else echo "No SST on manticore-$i"; fi; done
 ––– output –––
@@ -257,9 +257,9 @@ searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf
 ––– output –––
 Daemon on node3 restarted!
 ––– input –––
-timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-3/searchd.log) && echo "Node3: Buddy restarted!"
+timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-3/searchd.log) && echo "Node3: Accepting connections!"
 ––– output –––
-Node3: Buddy restarted!
+Node3: Accepting connections!
 ––– input –––
 for i in 1 2 3; do if grep -q "falling back to SST" /var/log/manticore-$i/searchd.log; then echo "SST detected on manticore-$i!" && exit 1; else echo "No SST on manticore-$i"; fi; done
 ––– output –––

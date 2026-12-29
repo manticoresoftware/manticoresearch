@@ -450,8 +450,7 @@ bool AutoSchema_c::MakeCreateTable ( CreateTableSettings_t & tCreateTable, CSphS
 // so that the next request finds the table which the first one created
 bool NeedsAutoSchema ( CSphString & sIndex )
 {
-	// Buddy expects the daemon's own error
-	if ( session::GetBuddy() || ( IsConfigless() && !IsAutoSchemaEnabled() ) || IndexIsServed ( sIndex ) )
+	if ( ( IsConfigless() && !IsAutoSchemaEnabled() ) || IndexIsServed ( sIndex ) )
 		return false;
 
 	sIndex.ToLower();

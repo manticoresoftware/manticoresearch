@@ -24,7 +24,7 @@ echo ok
 ––– output –––
 ok
 ––– input –––
-for i in 1 2 3; do export INSTANCE=$i; mkdir -p /var/{run,lib,log}/manticore-$i; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; done; for i in 1 2 3; do timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-$i/searchd.log) && echo "node $i started"; done
+for i in 1 2 3; do export INSTANCE=$i; mkdir -p /var/{run,lib,log}/manticore-$i; stdbuf -oL searchd --logreplication -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; done; for i in 1 2 3; do timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-$i/searchd.log) && echo "node $i started"; done
 ––– output –––
 node 1 started
 node 2 started

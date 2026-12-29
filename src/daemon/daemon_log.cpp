@@ -49,12 +49,6 @@ void LogTimeZoneStartup ( const CSphString & sWarning )
 }
 
 
-int GetDaemonLogBufSize () noexcept
-{
-	return LOG_BUF_SIZE;
-}
-
-
 void SetLogFilter ( const CSphString & sFilter ) noexcept
 {
 	int iLen = sFilter.Length();

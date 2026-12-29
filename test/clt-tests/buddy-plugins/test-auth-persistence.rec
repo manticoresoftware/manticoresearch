@@ -39,9 +39,9 @@ content: persistent data
 ––– Restart searchd –––
 ––– comment –––
 ––– input –––
-searchd --stopwait > /dev/null 2>&1; sleep 2; rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
+searchd --stopwait > /dev/null 2>&1; sleep 2; rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd $SEARCHD_FLAGS > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– comment –––
 ––– 6.2.1 User exists after restart –––
 EXPECTED: persist_user still visible in SHOW USERS

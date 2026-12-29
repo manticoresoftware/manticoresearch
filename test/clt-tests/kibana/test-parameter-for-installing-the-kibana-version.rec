@@ -7,9 +7,9 @@ echo -e "searchd {\n  listen = 9306:mysql\n  listen = 9312\n  listen = 9308:http
 ––– comment –––
 Restarting searchd with the new config
 ––– input –––
-pkill -9 searchd; stdbuf -oL searchd -c /tmp/manticore.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
+pkill -9 searchd; stdbuf -oL searchd -c /tmp/manticore.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– comment –––
 Verifying kibana_version_string in SHOW SETTINGS
 ––– input –––
@@ -25,9 +25,9 @@ echo -e "searchd {\n  listen = 9306:mysql\n  listen = 9312\n  listen = 9308:http
 ––– comment –––
 Restarting searchd
 ––– input –––
-pkill -9 searchd; stdbuf -oL searchd -c /tmp/manticore.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
+pkill -9 searchd; stdbuf -oL searchd -c /tmp/manticore.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– comment –––
 Checking updated kibana_version_string
 ––– input –––
@@ -43,9 +43,9 @@ echo -e "searchd {\n  listen = 9306:mysql\n  listen = 9312\n  listen = 9308:http
 ––– comment –––
 Restarting searchd with an empty value
 ––– input –––
-pkill -9 searchd; stdbuf -oL searchd -c /tmp/manticore.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
+pkill -9 searchd; stdbuf -oL searchd -c /tmp/manticore.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– comment –––
 Verifying the empty kibana_version_string
 ––– input –––

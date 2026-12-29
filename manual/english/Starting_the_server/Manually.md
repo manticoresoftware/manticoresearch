@@ -173,7 +173,7 @@ Note that in Windows searchd will default to `--console` mode, unless you instal
 
 ## Plugin dir
 
-Manticore utilizes the [plugin_dir](../Server_settings/Common.md#plugin_dir) for storing and using Manticore Buddy plugins. By default, this value is accessible to the "manticore" user in a standard installation. However, if you start the searchd daemon manually with a different user, the daemon might not have access to the `plugin_dir`. To address this problem, ensure you specify a `plugin_dir` in the common section that the user running the searchd daemon can write to.
+Manticore utilizes the [plugin_dir](../Server_settings/Common.md#plugin_dir) for storing and loading [user-defined functions and plugins](../Extensions/UDFs_and_Plugins/UDFs_and_Plugins.md). By default, this value is accessible to the "manticore" user in a standard installation. However, if you start the searchd daemon manually with a different user, the daemon might not have access to the `plugin_dir`. To address this problem, ensure you specify a `plugin_dir` in the common section that the user running the searchd daemon can write to.
 
 ## Signals
 

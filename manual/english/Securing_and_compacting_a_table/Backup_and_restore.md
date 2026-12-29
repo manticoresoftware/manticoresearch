@@ -372,8 +372,6 @@ Manticore supports the `mysqldump` client from MySQL up to 26.10 and the `mariad
 
 <!-- example mysqldump_backup -->
 
-> NOTE: some versions of `mysqldump` / `mariadb-dump` require [Manticore Buddy](../Installation/Manticore_Buddy.md). If the dump isn't working, make sure Buddy is installed.
-
 To create a backup of your Manticore Search database, you can use the `mysqldump` command. We will use the default port and host in the examples.
 
 Note, `mysqldump` is supported only for real-time tables.

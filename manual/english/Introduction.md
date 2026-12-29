@@ -64,8 +64,8 @@ You can execute Elasticsearch-compatible [insert](Data_creation_and_modification
 #### Declarative and imperative schema management
 Easily create, update, and delete tables online or through a configuration file.
 
-#### The benefits of C++ and the convenience of PHP
-The Manticore Search daemon is developed in C++, offering fast start times and efficient memory utilization. Low-level optimizations further enhance performance. Another crucial component, called [Manticore Buddy](https://github.com/manticoresoftware/manticoresearch-buddy), is written in PHP and is utilized for high-level functionality that does not require lightning-fast response times or extremely high processing power. Although contributing to the C++ code may pose a challenge, adding a new SQL/JSON command using Manticore Buddy should be a straightforward process.
+#### One server process
+Full-text search, data changes and features such as autocomplete and chat with your data are all parts of the Manticore Search daemon (`searchd`), which is written in C++.
 
 #### Real-Time inserts
 Newly added or updated documents can be immediately read.

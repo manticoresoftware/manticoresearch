@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "show version\G;"
 ––– output –––
@@ -17,6 +17,3 @@ Component: Knn
 *************************** 5. row ***************************
 Component: Embeddings
   Version: embeddings %{VERSION}
-*************************** 6. row ***************************
-Component: Buddy
-  Version: buddy %{VERSION}

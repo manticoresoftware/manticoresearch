@@ -247,7 +247,7 @@ malformed_sql_column_rejected
 ––– comment –––
 Switch to Plain mode with UTF-8 table names and UTF-8 fields in config-defined real-time, percolate, and plain tables
 ––– input –––
-searchd --stopwait >/dev/null; rm -rf /tmp/test4770_cfg_rt /tmp/test4770_cfg_pq /tmp/test4770_cfg_plain*; printf '%s\n' '1,Клавиатура,Мышь,100' '2,Мышь,Клавиатура,60' > /tmp/test4770.csv; printf '%s\n' 'source test4770_source {' '  type = csvpipe' '  csvpipe_command = cat /tmp/test4770.csv' '  csvpipe_field = название' '  csvpipe_field = описание' '  csvpipe_attr_uint = цена' '}' '' 'table таблица4770_rt {' '  type = rt' '  path = /tmp/test4770_cfg_rt' '  rt_field = название' '  rt_field = описание' '  rt_attr_uint = цена' '}' '' 'table правила4770_cfg {' '  type = percolate' '  path = /tmp/test4770_cfg_pq' '  rt_field = название' '  rt_field = описание' '  rt_attr_uint = цена' '}' '' 'table обычная4770 {' '  type = plain' '  source = test4770_source' '  path = /tmp/test4770_cfg_plain' '}' '' 'searchd {' '  listen = 127.0.0.1:9306:mysql' '  listen = 127.0.0.1:9308:http' '  log = /var/log/manticore/searchd.log' '  query_log = /var/log/manticore/query.log' '  pid_file = /run/manticore/searchd.pid' '  buddy_path =' '}' > /tmp/test4770-plain-mode.conf; indexer --quiet --config /tmp/test4770-plain-mode.conf --all >/dev/null 2>&1 && echo plain_table_indexed
+searchd --stopwait >/dev/null; rm -rf /tmp/test4770_cfg_rt /tmp/test4770_cfg_pq /tmp/test4770_cfg_plain*; printf '%s\n' '1,Клавиатура,Мышь,100' '2,Мышь,Клавиатура,60' > /tmp/test4770.csv; printf '%s\n' 'source test4770_source {' '  type = csvpipe' '  csvpipe_command = cat /tmp/test4770.csv' '  csvpipe_field = название' '  csvpipe_field = описание' '  csvpipe_attr_uint = цена' '}' '' 'table таблица4770_rt {' '  type = rt' '  path = /tmp/test4770_cfg_rt' '  rt_field = название' '  rt_field = описание' '  rt_attr_uint = цена' '}' '' 'table правила4770_cfg {' '  type = percolate' '  path = /tmp/test4770_cfg_pq' '  rt_field = название' '  rt_field = описание' '  rt_attr_uint = цена' '}' '' 'table обычная4770 {' '  type = plain' '  source = test4770_source' '  path = /tmp/test4770_cfg_plain' '}' '' 'searchd {' '  listen = 127.0.0.1:9306:mysql' '  listen = 127.0.0.1:9308:http' '  log = /var/log/manticore/searchd.log' '  query_log = /var/log/manticore/query.log' '  pid_file = /run/manticore/searchd.pid' '}' > /tmp/test4770-plain-mode.conf; indexer --quiet --config /tmp/test4770-plain-mode.conf --all >/dev/null 2>&1 && echo plain_table_indexed
 ––– output –––
 plain_table_indexed
 ––– input –––
@@ -296,7 +296,7 @@ conf="source s {\n type = csvpipe\n csvpipe_command = printf '1,needle\\n'\n csv
 conf+=f"table {names['plain']} {{\n type = plain\n source = s\n path = /tmp/test4770-len-200-plain\n}}\n"
 conf+=f"table {names['rt']} {{\n type = rt\n path = /tmp/test4770-len-200-rt\n rt_field = body\n}}\n"
 conf+=f"table {names['pq']} {{\n type = percolate\n path = /tmp/test4770-len-200-pq\n rt_field = body\n}}\n"
-searchd="searchd {\n listen = 127.0.0.1:19306:mysql\n log = /tmp/test4770-len.log\n query_log = /tmp/test4770-len-query.log\n pid_file = /tmp/test4770-len.pid\n buddy_path =\n}\n"
+searchd="searchd {\n listen = 127.0.0.1:19306:mysql\n log = /tmp/test4770-len.log\n query_log = /tmp/test4770-len-query.log\n pid_file = /tmp/test4770-len.pid\n}\n"
 Path('/tmp/test4770-len-200.conf').write_text(conf+searchd)
 for kind,suffix in [('plain','n'),('rt','r'),('pq','p')]:
  name='a'*200+suffix

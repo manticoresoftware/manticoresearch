@@ -1,0 +1,14 @@
+––– comment –––
+Queries of HTTP clients are written to the query log, also when the client sends no User-Agent and when the query fails.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE test (id BIGINT, model TEXT)"; curl -s -X POST http://localhost:9308/insert -d '{"index":"test","id":1,"doc":{"model":"Test message"}}' | grep -o '"result":"[a-z]*"'
+––– output –––
+"result":"created"
+––– input –––
+added() { N=$(wc -l < /var/log/manticore/query.log); curl -s "$@" 'localhost:9308/sql?mode=raw' > /dev/null; tail -n +$((N+1)) /var/log/manticore/query.log | grep -ic 'non_existent_table\|select \* from test'; }; added -H 'User-Agent:' -d 'query=select * from test'; added -d 'query=select * from test'; added -d 'query=select * from non_existent_table'
+––– output –––
+1
+1
+1

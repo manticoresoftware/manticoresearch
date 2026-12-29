@@ -649,7 +649,7 @@ jobs:
           delimiter: "-"
           target: ${{ needs.pack.outputs.target }}
 
-  # Test Windows installer without Docker/Buddy on GitHub Actions
+  # Test the Windows installer on GitHub Actions
   test_windows_installer:
     name: Test Windows NSIS installer
     needs: [publish_windows, pack]
@@ -680,7 +680,7 @@ jobs:
         echo "=== INSTALLING MANTICORE ==="
         echo "Installing from: $($installerFile.FullName)"
         
-        $process = Start-Process -FilePath $installerFile.FullName -ArgumentList "/S /NOEXECUTOR" -Wait -PassThru -NoNewWindow
+        $process = Start-Process -FilePath $installerFile.FullName -ArgumentList "/S" -Wait -PassThru -NoNewWindow
         echo "Installation process exited with code: $($process.ExitCode)"
         
         # Wait for installation to complete
@@ -716,15 +716,6 @@ jobs:
         echo "indexer.exe found at: $indexerPath"
         
         & $searchdPath --version
-        
-        # Disable Buddy before starting Manticore
-        $configPath = "$installPath\etc\manticoresearch\manticore.conf"
-        if (Test-Path $configPath) {
-          $config = Get-Content $configPath -Raw
-          # Add buddy_path with empty value to disable it
-          $config = $config -replace "(searchd\s*\{)", "`$1`n    buddy_path = "
-          Set-Content -Path $configPath -Value $config -Force
-        }
         
         echo "=== STARTING MANTICORE SERVICE ==="
         

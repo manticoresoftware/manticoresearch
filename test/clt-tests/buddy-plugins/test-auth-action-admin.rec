@@ -48,4 +48,3 @@ MYSQL_PWD=subadminpass mysql -E -usubadmin -h0 -P9306 -e "SHOW USERS;" | grep "u
 username: admin
 username: newuser
 username: subadmin
-username: system.buddy

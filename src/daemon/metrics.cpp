@@ -115,7 +115,6 @@ const MetricDef_t g_dMetricDefs[] =
 	{ "dist_queries", "dist_queries_count", "counter", "Count of queries to agent-based distributed table since start" },
 	{ "workers_total", "workers_total_count", "gauge", "Number of worker threads" },
 	{ "workers_clients", "current_connections_count", "gauge", "Current connections count" },
-	{ "workers_clients_buddy", "workers_clients_buddy_count", "gauge", "Current connections count From buddy" },
 	{ "query_wall", "query_wall_seconds", "counter", "Query wall time in seconds since start" },
 	{ "dist_wall", "dist_wall_seconds", "counter", "Wall time in seconds spent on distributed queries since start" },
 	{ "dist_local", "dist_local_seconds", "counter", "Wall time in seconds spent searching local tables in distributed queries since start" },

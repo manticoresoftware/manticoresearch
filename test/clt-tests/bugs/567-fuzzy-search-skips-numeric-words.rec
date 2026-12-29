@@ -6,7 +6,7 @@ Bug: Fuzzy search skips words starting with numbers which results in wrong weigh
 The query 'abc 12a' should process both 'abc' and '12a' but only processes 'abc'.
 This causes identical weights for documents that should have different scores.
 
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create table with min_infix_len='2' required for fuzzy search
 ––– input –––

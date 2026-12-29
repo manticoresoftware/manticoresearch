@@ -1,0 +1,80 @@
+––– comment –––
+A failed HTTP request keeps its connection open, unless a part of its body is still unread:
+the next request would then start in the middle of the failed one
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE ka (f text); INSERT INTO ka VALUES (1, 'first')"; echo $?
+––– output –––
+0
+––– input –––
+cat > /tmp/keepalive.py <<'PY'
+import gzip, json, socket
+
+def request(path, body, headers=''):
+    if isinstance(body, str):
+        body = body.encode()
+    if 'chunked' in headers:
+        half = len(body) // 2
+        parts = [body[:half], body[half:]]
+        body = b''.join(b'%x\r\n%s\r\n' % (len(p), p) for p in parts) + b'0\r\n\r\n'
+    else:
+        headers += 'Content-Length: %d\r\n' % len(body)
+    return ('POST %s HTTP/1.1\r\nHost: localhost\r\n%s\r\n' % (path, headers)).encode() + body
+
+# 'failed' or 'ok' by what the reply says, as /cli and /_bulk report errors with status 200
+def reply(stream):
+    status = stream.readline().split()
+    if not status:
+        return 'closed'
+    length = 0
+    for line in iter(stream.readline, b'\r\n'):
+        name, _, value = line.partition(b':')
+        if name.lower() == b'content-length':
+            length = int(value)
+    text = stream.read(length)
+    failed = status[1] != b'200' or b'error' in text.lower()
+    return 'failed' if failed else 'ok'
+
+# one request at a time: the daemon does not split requests which arrive together
+def run(name, *requests):
+    with socket.create_connection(('127.0.0.1', 9308), 10) as conn:
+        stream = conn.makefile('rb')
+        result = []
+        for r in requests:
+            try:
+                conn.sendall(r)
+                result.append(reply(stream))
+            except ConnectionError:
+                result.append('closed')
+        print(name + ':', *result)
+
+NDJSON = 'Content-Type: application/x-ndjson\r\n'
+GZIP = 'Content-Encoding: gzip\r\n'
+CHUNKED = 'Transfer-Encoding: chunked\r\n'
+good = request('/search', '{"table":"ka"}')
+missing = '{"table":"nosuch"}'
+duplicate = '{"table":"ka","id":1,"doc":{"f":"again"}}'
+
+run('missing table', request('/search', missing), good)
+run('duplicate id', request('/insert', duplicate), good)
+run('unknown endpoint', request('/nosuch/endpoint/here', 'some body'), good)
+run('bad sql on /cli', request('/cli', 'selec nothing'), good)
+run('_bulk with a failed document', request('/_bulk', '{"create":{"_index":"ka","_id":"1"}}\n{"f":"again"}\n', NDJSON), good)
+run('chunked', request('/insert', duplicate, CHUNKED), good)
+run('gzip', request('/insert', gzip.compress(duplicate.encode()), GZIP), good)
+run('body left unread', request('/insert', gzip.compress(duplicate.encode()), GZIP + CHUNKED), good)
+PY
+echo ok
+––– output –––
+ok
+––– input –––
+python3 /tmp/keepalive.py
+––– output –––
+missing table: failed ok
+duplicate id: failed ok
+unknown endpoint: failed ok
+bad sql on /cli: failed ok
+_bulk with a failed document: failed ok
+chunked: failed ok
+gzip: failed ok
+body left unread: failed closed

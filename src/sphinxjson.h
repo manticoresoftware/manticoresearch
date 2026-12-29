@@ -369,20 +369,6 @@ public:
 		NameNE ( sName );
 		AppendString ( sValue, '"' );
 	}
-
-	template<typename STR, typename T>
-	void NamedValNE ( STR sName, T tValue )
-	{
-		NameNE ( sName );
-		*this << tValue;
-	}
-
-	template<typename STR, typename T>
-	void NamedValNonNull ( STR sName, T&& tValue )
-	{
-		if ( tValue )
-			NamedValNE ( sName, std::forward<T&&> ( tValue ) );
-	}
 };
 
 /// parse JSON, convert it into SphinxBSON blob

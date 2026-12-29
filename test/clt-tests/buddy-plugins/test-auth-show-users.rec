@@ -15,7 +15,6 @@ EXPECTED: List of all users
 MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "SHOW USERS;" | grep "username:" | sort
 ––– output –––
 username: admin
-username: system.buddy
 ––– input –––
 MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "CREATE USER 'testuser' IDENTIFIED BY 'testpass1234';"
 ––– output –––
@@ -27,7 +26,6 @@ generated_at: #!/([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}|[A-Z][a-
 MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "SHOW USERS;" | grep "username:" | sort
 ––– output –––
 username: admin
-username: system.buddy
 username: testuser
 ––– comment –––
 ––– 2.7.2 Error without ADMIN permission –––

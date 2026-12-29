@@ -13,7 +13,6 @@
 
 std::atomic<int> ClientTaskInfo_t::m_iClients { 0 };
 std::atomic<int> ClientTaskInfo_t::m_iVips { 0 };
-std::atomic<int> ClientTaskInfo_t::m_iBuddy { 0 };
 
 DEFINE_RENDER ( ClientTaskInfo_t )
 {
@@ -101,19 +100,6 @@ void ClientTaskInfo_t::SetClientSession ( ClientSession_c* pSession )
 ClientSession_c* ClientTaskInfo_t::GetClientSession()
 {
 	return m_pSession;
-}
-
-void ClientTaskInfo_t::SetBuddy ( bool bBuddy )
-{
-	if ( bBuddy==m_bBuddy )
-		return;
-
-	m_bBuddy = bBuddy;
-	// a non-VIP connection moves between ordinary clients and Buddy
-	int iDelta = bBuddy ? 1 : -1;
-	m_iBuddy.fetch_add ( iDelta, std::memory_order_relaxed );
-	if ( !m_bVip )
-		m_iClients.fetch_sub ( iDelta, std::memory_order_relaxed );
 }
 
 namespace {

@@ -16,7 +16,6 @@
 #include "auth/auth_perms.h"
 #include "columnarlib.h"
 #include "knnlib.h"
-#include "searchdbuddy.h"
 #include "searchdconfig.h"
 #include "searchdha.h"
 #include "secondarylib.h"
@@ -102,7 +101,6 @@ void HandleShowVersion ( RowBuffer_i & tOut )
 		{ "Secondary", "secondary", GetSecondaryVersionStr() },
 		{ "Knn", "knn", GetKNNVersionStr() },
 		{ "Embeddings", "embeddings", GetKNNEmbeddingsVersionStr() },
-		{ "Buddy", "buddy", GetBuddyVersion() }
 	};
 
 	tOut.HeadTuplet ( "Component", "Version" );

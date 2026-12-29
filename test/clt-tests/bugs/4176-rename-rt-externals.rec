@@ -3,7 +3,7 @@ Issue #4176: ALTER TABLE RENAME with external files migration from old to new fo
 Test case verifies that ALL external file types (stopwords, wordforms, exceptions) in old format
 are correctly converted to new format (stopwords_chunkX_X.txt, wordforms_chunkX_X.txt, exceptions_chunkX_X.txt)
 during ALTER TABLE RENAME operation
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Step 1: Create table with ALL external file types: stopwords, wordforms, exceptions
 ––– input –––
@@ -85,9 +85,9 @@ ALL old format files (stop1.txt, wf1.txt, exc1.txt) should be loaded successfull
 rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd > /dev/null 2>&1 &
 ––– output –––
 ––– input –––
-sleep 2; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started'; fi
+sleep 2; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections'; fi
 ––– output –––
-Buddy started
+Accepting connections
 ––– comment –––
 CRITICAL CHECK: Verify NO warnings about missing external files in daemon log
 ––– input –––
@@ -119,9 +119,9 @@ ALL files should be in new format after rename
 rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd --stopwait > /dev/null 2>&1; stdbuf -oL searchd > /dev/null 2>&1 &
 ––– output –––
 ––– input –––
-sleep 2; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy restarted'; fi
+sleep 2; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections'; fi
 ––– output –––
-Buddy restarted
+Accepting connections
 ––– comment –––
 CRITICAL CHECK: Verify NO warnings about missing external files after rename and restart
 This confirms the fix for issue #4176 works for ALL external file types

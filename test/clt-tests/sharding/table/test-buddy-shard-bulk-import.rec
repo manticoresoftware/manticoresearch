@@ -6,7 +6,7 @@ count of the runner.
 ––– input –––
 sed -i '/^searchd *{/a threads = 8' /etc/manticoresearch/manticore.conf
 ––– output –––
-––– block: ../../base/start-searchd-with-buddy –––
+––– block: ../../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE bb (title TEXT, gid INT, price FLOAT, tags MULTI, j JSON) shards='4' rf='1'"; echo $?
 ––– output –––

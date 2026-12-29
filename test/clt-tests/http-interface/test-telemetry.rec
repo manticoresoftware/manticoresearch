@@ -3,7 +3,7 @@ Telemetry, checked with a local TLS listener in place of the real endpoint.
 Any opt-out wins: TELEMETRY=0 switches it off although the config says telemetry = 1.
 ––– comment –––
 ––– input –––
-echo '127.0.0.1 telemetry.manticoresearch.com' >> /etc/hosts; cd /tmp; openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout key.pem -out cert.pem -subj /CN=telemetry.manticoresearch.com -addext subjectAltName=DNS:telemetry.manticoresearch.com 2>/dev/null; cp cert.pem /usr/local/share/ca-certificates/telemetry.crt; update-ca-certificates > /dev/null 2>&1; cd - > /dev/null; sed -i -e '/^searchd/a\    telemetry = 1' -e '/^searchd/a\    buddy_path =' /etc/manticoresearch/manticore.conf; echo ready
+echo '127.0.0.1 telemetry.manticoresearch.com' >> /etc/hosts; cd /tmp; openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout key.pem -out cert.pem -subj /CN=telemetry.manticoresearch.com -addext subjectAltName=DNS:telemetry.manticoresearch.com 2>/dev/null; cp cert.pem /usr/local/share/ca-certificates/telemetry.crt; update-ca-certificates > /dev/null 2>&1; cd - > /dev/null; sed -i '/^searchd/a\    telemetry = 1' /etc/manticoresearch/manticore.conf; echo ready
 ––– output –––
 ready
 ––– input –––
@@ -39,3 +39,48 @@ table_rt_count_total
 rt_field_text_count_total
 1
 0
+––– input –––
+grep '^invocation_total' /tmp/body | sed 's/^[^{]*{//; s/}[^}]*$//' | grep -oE '(^|, )[a-z_]+="' | sed 's/^, //; s/="$//' | sort
+––– output –––
+collector
+columnar_version
+dockerized
+embeddings_version
+knn_version
+machine_id
+machine_type
+manticore_accurate_aggregation_enabled
+manticore_auto_optimize_enabled
+manticore_binlog_enabled
+manticore_distinct_precision_threshold
+manticore_max_allowed_packet
+manticore_mode
+manticore_pseudo_sharding_enabled
+manticore_query_log_format
+manticore_secondary_indexes_enabled
+manticore_version
+official_docker
+os_name
+os_release_name
+os_release_version
+secondary_version
+––– input –––
+grep '^invocation_total' /tmp/body | sed 's/^[^{]*{//; s/}[^}]*$//' | grep -oE '[a-z_]+="[^"]*"' | grep '_version=\|_enabled=\|docker\|_mode=\|^os_\|_format=' | LC_ALL=C sort
+––– output –––
+columnar_version="%{VERSION}"
+dockerized="#!/(unknown|yes)/!#"
+embeddings_version="%{VERSION}"
+knn_version="%{VERSION}"
+manticore_accurate_aggregation_enabled="#!/(no|yes)/!#"
+manticore_auto_optimize_enabled="#!/(no|yes)/!#"
+manticore_binlog_enabled="#!/(no|yes)/!#"
+manticore_mode="#!/[A-Za-z]+/!#"
+manticore_pseudo_sharding_enabled="#!/(no|yes)/!#"
+manticore_query_log_format="#!/[A-Za-z]+/!#"
+manticore_secondary_indexes_enabled="#!/(no|yes)/!#"
+manticore_version="%{VERSION}"
+official_docker="#!/(no|yes)/!#"
+os_name="Linux"
+os_release_name="Ubuntu"
+os_release_version="%{SEMVER} LTS (#!/[A-Za-z]+\s[A-Za-z]+/!#)"
+secondary_version="%{VERSION}"

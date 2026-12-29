@@ -1,5 +1,5 @@
 
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 apt-get install jq -y > /dev/null; echo $?
 ––– output –––
@@ -318,10 +318,6 @@ curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "query=SHOW VERSION" | j
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
     ],
     "total": %{NUMBER},
@@ -366,10 +362,6 @@ curl -s "http://localhost:9308/sql?mode=raw&query=SHOW%20VERSION" | jq '.[0].dat
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
     ],
     "total": %{NUMBER},
@@ -414,10 +406,6 @@ curl -s -X POST "http://localhost:9308/sql?raw_response=true" -d "query=SHOW VER
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
     ],
     "total": %{NUMBER},
@@ -462,10 +450,6 @@ curl -s "http://localhost:9308/sql?raw_response=true&query=SHOW%20VERSION" | jq 
       {
         "Component": "Embeddings",
         "Version": "embeddings %{VERSION}"
-      },
-      {
-        "Component": "Buddy",
-        "Version": "buddy %{VERSION}"
       }
     ],
     "total": %{NUMBER},

@@ -386,16 +386,16 @@ void HandleWaitStatus ( RowBuffer_i& tOutBuf, const DebugCmd::DebugCommand_t& tC
 {
 	auto iTimeoutS = tCmd.iOpt ( "timeout" );
 	auto sCluster = tCmd.m_sParam;
-	auto iTxn = (int)tCmd.m_iPar1;
+	const int64_t iTxn = tCmd.m_iPar1;
 	auto iTime = -sphMicroTimer();
 	auto tAchieved = WaitClusterCommit ( sCluster, iTxn, iTimeoutS );
 	iTime += sphMicroTimer();
 	VectorLike tOut { tCmd.sOpt ( "like" ) };
 	tOut.SetColName ( "name" );
 	tOut.MatchTuplet ( "cluster", sCluster.cstr() );
-	tOut.MatchTupletf ( "wanted", "%d", iTxn );
+	tOut.MatchTupletf ( "wanted", INT64_FMT, iTxn );
 	if ( tAchieved.first>=0 )
-		tOut.MatchTupletf ( "state", "%d", tAchieved.first );
+		tOut.MatchTupletf ( "state", INT64_FMT, tAchieved.first );
 	else
 		tOut.MatchTuplet ( "achieved", tAchieved.second.cstr() );
 	tOut.MatchTupletf ( "time", "%.2t", iTime );

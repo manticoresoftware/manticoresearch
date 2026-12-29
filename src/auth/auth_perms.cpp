@@ -17,6 +17,7 @@
 #include "auth.h"
 
 #include "auth_perms.h"
+#include "daemon/sharding_cluster.h"
 
 static bool ProcessPerms ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty )
 {
@@ -104,6 +105,17 @@ static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSp
 
 	for ( CSphString & sTable : dTargets )
 	{
+		// the shards of a sharded table go with the rights on the table: who reads or writes it reaches them by its nodes.
+		// The right to change the table does not include its shards, which only the daemon creates and drops
+		if ( eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE )
+		{
+			CSphString sOpened = sTable;
+			CanonicalizeIndexName ( sOpened );
+			CSphString sSharded = GetShardedTableName ( sOpened );
+			if ( !sSharded.IsEmpty() )
+				sTable = sSharded;
+		}
+
 		if ( !AllowsName ( pPerms, eAction, sTable, bAllowEmpty, bDirect ) )
 			return false;
 

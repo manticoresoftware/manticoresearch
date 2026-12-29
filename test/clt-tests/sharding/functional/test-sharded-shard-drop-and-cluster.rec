@@ -41,6 +41,10 @@ for n in system.u_s0 system.u_s1 u; do q "alter cluster c add $n"; done; q "show
 ––– output –––
 system.u_s0,system.u_s1,u
 ––– input –––
+q "drop table u"
+––– output –––
+ERROR 1064 (42000) at line 1: can not drop table 'u' because it contains system table
+––– input –––
 for n in u system.u_s0 system.u_s1; do q "alter cluster c drop $n"; done; q "drop table u"; echo "rc:$? dirs:$(dirs u)"
 ––– output –––
 rc:0 dirs:0

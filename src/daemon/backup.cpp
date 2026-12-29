@@ -328,7 +328,7 @@ bool Backup_c::SelectTables ( const StrVec_t & dNames, CSphString & sError )
 bool Backup_c::Store ( CSphString & sError )
 {
 	// copying and compression must not occupy the threads which serve queries
-	WorkerSharedPtr_t pPool = MakeThreadPool ( BACKUP_COPY_THREADS, "backup" );
+	WorkerSharedPtr_t pPool = MakeListedThreadPool ( BACKUP_COPY_THREADS, "backup" );
 	Scheduler_i * pCaller = Coro::CurrentScheduler();
 	Coro::MoveTo ( pPool );
 	const bool bStored = StoreFiles ( sError );

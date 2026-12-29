@@ -3961,7 +3961,6 @@ bool RtIndex_c::Commit ( int * pDeleted, RtAccum_t * pAcc, CSphString * pError )
 	if ( !CheckAccGeneration ( pAcc, pError ) || !BindAccum ( pAcc, pError ) )
 		return false;
 
-
 	// phase 0, build a new segment
 	// accum and segment are thread local; so no locking needed yet
 	// segment might be NULL if we're only killing rows this txn
@@ -5765,6 +5764,7 @@ RtActionResult_e RtIndex_c::SaveDiskChunk ( bool bForced, bool bEmergent ) REQUI
 
 	RTSAVELOG << "SaveDiskChunk process " << dSegments.GetLength() << " segments. Active jobs " << m_tNSavesNow.GetValue() << ", op " << iSaveOp
 		<< " RAM visible+retired/locked/acquired " << iNotMyOpRAM + iMyOpRAM << "+" << m_iRamChunksAllocatedRAM.load ( std::memory_order_relaxed )- iNotMyOpRAM - iMyOpRAM << "/" << iNotMyOpRAM << "/" << iMyOpRAM;
+
 	auto iTID = m_iTID;
 	m_tSaveTIDS.ModifyValue ( [iTID] ( CSphVector<int64_t>& dSaves ) { dSaves.Add ( iTID ); } );
 	auto tFinallyRemoveTID = AtScopeExit ( [this, iTID] { m_tSaveTIDS.ModifyValueAndNotifyAll ( [iTID] ( CSphVector<int64_t>& dSaves ) { dSaves.RemoveValue ( iTID ); } ); } );
@@ -10134,6 +10134,7 @@ int RtIndex_c::CheckThenUpdateAttributes ( AttrUpdateInc_t& tUpd, bool& bCritica
 	// an update waits for the unlock before it gets here; only shutdown lets it through, and it must change nothing
 	if ( sphInterrupted() && !IsSaveEnabled() )
 	{
+		tUpd.m_pUpdate->m_bGivenUp = true;
 		sError.SetSprintf ( "%s, the update is not confirmed", GetLockReason() );
 		return -1;
 	}
@@ -10174,6 +10175,7 @@ int RtIndex_c::CheckThenUpdateAttributes ( AttrUpdateInc_t& tUpd, bool& bCritica
 	// not every caller waits for the unlock before: the update stops here, unwritten to the binlog
 	if ( !bDiskUpdated && IsLockedForGood() )
 	{
+		tUpd.m_pUpdate->m_bGivenUp = true;
 		sError.SetSprintf ( "%s, the update is not confirmed", GetLockReason() );
 		return -1;
 	}

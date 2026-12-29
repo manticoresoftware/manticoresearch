@@ -184,6 +184,9 @@ using WorkerSharedPtr_t = SharedPtr_t<Worker_i>;
 WorkerSharedPtr_t MakeThreadPool ( size_t iThreadCount, const char* szName = "" );
 WorkerSharedPtr_t MakeAloneThread ( size_t iOrderNum, const char* szName = "" );
 
+// a pool which is made and ended while the daemon runs; SHOW THREADS lists its threads
+WorkerSharedPtr_t MakeListedThreadPool ( size_t iThreadCount, const char* szName );
+
 // Alone scheduler works on top of another scheduler and provides sequental execution of the tasks (each time only one
 // task may be performed, no concurrent execution). It also gives FIFO ordering of the tasks.
 SchedulerSharedPtr_t MakeAloneScheduler ( Scheduler_i* pBase, const char* szName = nullptr );

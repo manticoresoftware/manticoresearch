@@ -81,6 +81,10 @@ same settings
 s: 1 car one
 s4: 1 car one
 1
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE cl:r3 LIKE r WITH DATA" | sed 's/.*: //'; q "SHOW TABLES LIKE 'r3'"
+––– output –––
+only a sharded table can be created in a cluster
 ––– comment –––
 a copy which shares the shards of its source, as older versions made it, is dropped without them
 ––– comment –––

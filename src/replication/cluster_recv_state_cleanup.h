@@ -17,6 +17,7 @@
 struct RecvStateCleanupRequest_t : ClusterRequest_t
 {
 	CSphString m_sIndex;
+	uint64_t m_uJoinId = 0; // of the join of the receiving node which asked for the table, see CheckJoinId()
 };
 
 void operator<< ( ISphOutputBuffer & tOut, const RecvStateCleanupRequest_t & tReq );

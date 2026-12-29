@@ -1,0 +1,67 @@
+––– comment –––
+A node is killed and then started with --new-cluster-force while the others run without a primary view. They know no
+other place for it than the one it had, so it has to listen there again, and they join it by themselves
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../base/replication/create-cluster –––
+––– block: ../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 200); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+of() { q $1 "show status like 'cluster_c_$2'" | cut -f2; }
+state() { for p in "$@"; do echo "$(of $p status)/$(of $p node_state)"; done | paste -sd' '; }
+port() { of 1 nodes_view | grep -oP '127\.0\.0\.1:1312,127\.0\.0\.1:\K[0-9]+'; }
+––– output –––
+––– input –––
+q 1 "create table t(id bigint)"; q 1 "alter cluster c add t"; q 1 "insert into c:t(id) values (1),(2),(3)"; echo $?
+––– output –––
+0
+––– comment –––
+Node 1 counts as most of the cluster, so the others are not primary once it is gone
+––– input –––
+q 1 "set cluster c global 'pc.weight'=10"; echo $?; before=$(port); echo $before
+––– output –––
+0
+%{NUMBER}
+––– input –––
+pid=$(cat /var/log/manticore-1/searchd.pid); kill -9 $pid; timeout 30 tail --pid=$pid -f /dev/null; wait_for '[ "$(state 2 3 | grep -o non-primary | wc -l)" = 2 ]'; echo $?
+––– output –––
+0
+––– input –––
+INSTANCE=1 timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --new-cluster-force >/dev/null; wait_for "q 1 'select 1'"; echo $?
+––– output –––
+0
+––– input –––
+wait_for '[ "$(state 1 2 3)" = "primary/synced primary/synced primary/synced" ]'; echo $?
+––– output –––
+0
+––– input –––
+echo "the same port: $([ "$(port)" = "$before" ] && echo yes || echo "no, $before before and $(port) now")"
+––– output –––
+the same port: yes
+––– input –––
+q 2 "insert into c:t(id) values (4)"; for p in 1 2 3; do echo "node $p: $(q $p 'select count(*) from t')"; done
+––– output –––
+node 1: 4
+node 2: 4
+node 3: 4
+––– comment –––
+no node ended in a crash
+––– input –––
+grep -h "killed dirtily\|FATAL: CRASH" /var/log/manticore-[123]/searchd.log | wc -l
+––– output –––
+0

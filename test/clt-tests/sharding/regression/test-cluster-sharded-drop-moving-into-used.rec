@@ -1,0 +1,53 @@
+––– comment –––
+The second of two tables which are rebalanced moves its shards into shard clusters which the first one uses already.
+DROP TABLE in the middle of that does not wait for its time limit, and nothing of the table is left on any node
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 100 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+left() { q $1 "show tables; show tables from system" | cut -f1 | grep -w -e $2 -e "system.$2_s[0-9]*"; ls /var/log/manticore-$1/*.shard_change 2>/dev/null; }
+––– output –––
+––– input –––
+for t in t1 t2; do q 1 "create table c:$t(id bigint) shards='4' rf='2'"; echo $?; q 1 "insert into c:$t(id) values $(seq -s, -f '(%.0f)' 1 40)"; echo $?; done
+––– output –––
+0
+0
+0
+0
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+q 3 "join cluster c at '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– comment –––
+The second change has just started when the first table is done
+––– input –––
+done_first=$(timeout 90 grep -m1 -o 'Rebalancing completed for table t[12]' <(tail -n +1 -f /var/log/manticore-1/searchd.log) | awk '{print $NF}'); other=$([ "$done_first" = t1 ] && echo t2 || echo t1); s=$(date +%s); q 2 "drop table c:$other"; echo $?; [ $(($(date +%s)-s)) -lt 60 ] && echo in time
+––– output –––
+0
+in time
+––– input –––
+wait_for '[ -z "$(left 1 $other; left 2 $other; left 3 $other)" ]'; echo $?
+––– output –––
+0
+––– input –––
+for p in 1 2 3; do q $p "select count(*) from $done_first"; done
+––– output –––
+40
+40
+40

@@ -26,6 +26,8 @@ void operator<< ( ISphOutputBuffer& tOut, const ClusterSyncedRequest_t& tReq )
 	tOut.SendString ( tReq.m_sMsg.cstr() );
 	tOut << tReq.m_dIndexes;
 	tOut.SendByte ( tReq.m_bIst );
+	if ( tReq.m_uJoinId )
+		tOut.SendUint64 ( tReq.m_uJoinId );
 }
 
 StringBuilder_c& operator<< ( StringBuilder_c& tOut, const ClusterSyncedRequest_t& tReq )
@@ -50,18 +52,22 @@ void operator>> ( InputBuffer_c& tIn, ClusterSyncedRequest_t& tReq )
 	tReq.m_sMsg = tIn.GetString();
 	tIn >> tReq.m_dIndexes;
 	tReq.m_bIst = !!tIn.GetByte();
+	if ( tIn.HasBytes()>0 )
+		tReq.m_uJoinId = tIn.GetUint64();
 }
 
 void operator<< ( ISphOutputBuffer& tOut, const ClusterSyncedReply_t& tReply )
 {
 	tOut.SendByte ( tReply.m_bAccepted );
 	tOut.SendString ( tReply.m_sReason.cstr() );
+	tOut.SendByte ( tReply.m_bOutOfDate );
 }
 
 StringBuilder_c& operator<< ( StringBuilder_c& tOut, const ClusterSyncedReply_t& tReply )
 {
 	tOut << "accepted:" << (BYTE)tReply.m_bAccepted;
 	tOut << "reason:" << tReply.m_sReason;
+	tOut << "outofdate:" << (BYTE)tReply.m_bOutOfDate;
 	return tOut;
 }
 
@@ -69,13 +75,14 @@ void operator>> ( InputBuffer_c& tIn, ClusterSyncedReply_t& tReply )
 {
 	tReply.m_bAccepted = !!tIn.GetByte();
 	tReply.m_sReason = tIn.GetString();
+	tReply.m_bOutOfDate = !!tIn.GetByte();
 }
 
 // API command to remote node to issue cluster synced callback
 using ClusterSynced_c = ClusterCommand_T<E_CLUSTER::SYNCED, ClusterSyncedRequest_t, ClusterSyncedReply_t>;
 
 // API command to remote node to issue cluster synced callback
-bool SendClusterSynced ( const VecAgentDesc_t & dDesc, const ClusterSyncedRequest_t & tRequest, const CSphString & sUser )
+bool SendClusterSynced ( const VecAgentDesc_t & dDesc, const ClusterSyncedRequest_t & tRequest, const CSphString & sUser, bool & bOutOfDate )
 {
 	ClusterSynced_c tReq;
 	auto dNodes = tReq.MakeAgents ( dDesc, sUser, ReplicationTimeoutQuery(), tRequest );
@@ -85,6 +92,7 @@ bool SendClusterSynced ( const VecAgentDesc_t & dDesc, const ClusterSyncedReques
 	for ( const AgentConn_t * pAgent : dNodes )
 	{
 		const ClusterSyncedReply_t & tReply = ClusterSynced_c::GetRes ( *pAgent );
+		bOutOfDate = tReply.m_bOutOfDate;
 		if ( !tReply.m_bAccepted )
 			return TlsMsg::Err ( "'%s:%d' refused the state transfer: %s", pAgent->m_tDesc.m_sAddr.cstr(), pAgent->m_tDesc.m_iPort, tReply.m_sReason.cstr() );
 	}

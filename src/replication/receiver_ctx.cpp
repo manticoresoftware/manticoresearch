@@ -173,6 +173,15 @@ bool ReceiverCtx_c::ApplyWriteset ( ByteBlob_t tData, bool bIsolated )
 			RPL_TNX << "cluster-alter-update-user, user '" << pCmd->m_sIndex.cstr() << "'";
 			break;
 
+		case ReplCmd_e::SHARD_PREPARE:
+		case ReplCmd_e::SHARD_ACTIVATE:
+		case ReplCmd_e::SHARD_CANCEL:
+		case ReplCmd_e::SHARD_DROP:
+			pCmd->m_bCheckIndex = false;
+			pCmd->m_dShardChange.Append ( tReq.first, tReq.second );
+			RPL_TNX << "shard-change, table '" << pCmd->m_sIndex.cstr() << "'";
+			break;
+
 		case ReplCmd_e::BULK_IMPORT_ATTACH:
 			pCmd->m_uBulkChunkId = MemoryReader_c ( tReq ).GetVal<uint64_t>();
 			RPL_TNX << "bulk-import-attach, table '" << pCmd->m_sIndex.cstr() << "', chunk " << pCmd->m_uBulkChunkId;
@@ -238,20 +247,29 @@ bool ReceiverCtx_c::Commit ( const void* pHndTrx, uint32_t uFlags, const Wsrep::
 
 	bool bOk = true;
 	bool bIsolated = ( m_tAcc.m_dCmd[0]->m_bIsolated );
+	const bool bUpdate = m_tAcc.IsUpdateCommand();
+	const AttrUpdateSharedPtr_t pUpdate = m_tAcc.m_dCmd[0]->m_pUpdateAPI; // the commit drops the command
 	m_tAcc.CleanReplicated();
 	for ( auto & pCmd : m_tAcc.m_dCmd )
 		pCmd->m_iOrderSeqNo = pMeta->m_tGtid.m_iSeqNo;
 
-	if ( bIsolated || !m_pProvider->GetApplier() ) {
-		bOk = HandleCmdReplicated ( m_tAcc );
-	} else
-	{
+	const bool bPreCommit = !bIsolated && m_pProvider->GetApplier();
+	if ( bPreCommit )
 		m_pProvider->GetApplier()->ApplierPreCommit ( pHndTrx );
-		bOk = HandleCmdReplicated ( m_tAcc );
-		m_pProvider->GetApplier()->ApplierInterimPostCommit ( pHndTrx );
-	}
+	bOk = HandleCmdReplicated ( m_tAcc );
 	if ( TlsMsg::HasErr () )
 		sphWarning ( "%s", TlsMsg::szError () );
+
+	// TOI commands and wrong updates fail on every node; anything else is a write which this node now lacks.
+	// Marked before the commit order is released: after that a later write saves its position
+	if ( !bOk && !bIsolated && ( !bUpdate || ( pUpdate && pUpdate->m_bGivenUp ) ) )
+	{
+		CSphString sWhat;
+		sWhat.SetSprintf ( "a write of another node was not applied here (%s)", TlsMsg::szError() );
+		MarkClusterLacksRows ( m_sName, sWhat.cstr(), pMeta->m_tGtid.m_iSeqNo );
+	}
+	if ( bPreCommit )
+		m_pProvider->GetApplier()->ApplierInterimPostCommit ( pHndTrx );
 
 	if ( bOk )
 		m_pProvider->GetCluster()->OnSeqnoCommited ( m_tAcc.m_tCmdReplicated, pMeta->m_tGtid.m_iSeqNo );

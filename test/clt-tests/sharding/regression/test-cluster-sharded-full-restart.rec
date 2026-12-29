@@ -1,0 +1,134 @@
+––– comment –––
+A finished CREATE survives the kill of all nodes, started again in either order, with and without --new-cluster
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+mysql --no-defaults -h0 -P1306  -e "create table c:t(id bigint) shards='4' rf='2'"; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P1306  -e "insert into c:t(id) values (1),(2),(3),(4),(5)"; echo $?
+––– output –––
+0
+––– input –––
+sleep 15; for p in 1 2; do echo "node $p: $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'select count(*) from t' 2>&1 | cut -c1-60) rows, $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 5 rows, 4 shards
+node 2: 5 rows, 4 shards
+––– input –––
+p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+p=$(cat /var/log/manticore-2/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 2
+––– output –––
+killed 2
+––– input –––
+export INSTANCE=1; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --new-cluster > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 1
+––– output –––
+started 1
+––– input –––
+export INSTANCE=2; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf  > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P2306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 2
+––– output –––
+started 2
+––– input –––
+sleep 15; for p in 1 2; do echo "node $p: $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'select count(*) from t' 2>&1 | cut -c1-60) rows, $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 5 rows, 4 shards
+node 2: 5 rows, 4 shards
+––– input –––
+p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+p=$(cat /var/log/manticore-2/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 2
+––– output –––
+killed 2
+––– input –––
+export INSTANCE=2; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --new-cluster > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P2306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 2
+––– output –––
+started 2
+––– input –––
+export INSTANCE=1; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf  > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 1
+––– output –––
+started 1
+––– input –––
+sleep 15; for p in 1 2; do echo "node $p: $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'select count(*) from t' 2>&1 | cut -c1-60) rows, $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 5 rows, 4 shards
+node 2: 5 rows, 4 shards
+––– input –––
+p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+p=$(cat /var/log/manticore-2/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 2
+––– output –––
+killed 2
+––– input –––
+export INSTANCE=1; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf  > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 1
+––– output –––
+started 1
+––– input –––
+export INSTANCE=2; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf  > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P2306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 2
+––– output –––
+started 2
+––– input –––
+sleep 15; for p in 1 2; do echo "node $p: $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'select count(*) from t' 2>&1 | cut -c1-60) rows, $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 5 rows, 4 shards
+node 2: 5 rows, 4 shards
+––– input –––
+p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+p=$(cat /var/log/manticore-2/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 2
+––– output –––
+killed 2
+––– input –––
+export INSTANCE=2; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf  > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P2306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 2
+––– output –––
+started 2
+––– input –––
+export INSTANCE=1; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf  > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 1
+––– output –––
+started 1
+––– input –––
+sleep 15; for p in 1 2; do echo "node $p: $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'select count(*) from t' 2>&1 | cut -c1-60) rows, $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 5 rows, 4 shards
+node 2: 5 rows, 4 shards
+––– input –––
+p=$(cat /var/log/manticore-1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 1
+––– output –––
+killed 1
+––– input –––
+p=$(cat /var/log/manticore-2/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; echo killed 2
+––– output –––
+killed 2
+––– input –––
+export INSTANCE=2; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf  > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P2306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 2
+––– output –––
+started 2
+––– input –––
+export INSTANCE=1; timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --new-cluster > /dev/null; for n in $(seq 100); do timeout 5 mysql --no-defaults -h0 -P1306 -e "select 1" >/dev/null 2>&1 && break; sleep 0.3; done; echo started 1
+––– output –––
+started 1
+––– input –––
+sleep 15; for p in 1 2; do echo "node $p: $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'select count(*) from t' 2>&1 | cut -c1-60) rows, $(timeout 10 mysql --no-defaults -h0 -P${p}306 -N -B -e 'show tables from system' | grep -c '_s[0-9]') shards"; done
+––– output –––
+node 1: 5 rows, 4 shards
+node 2: 5 rows, 4 shards

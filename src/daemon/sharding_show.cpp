@@ -14,6 +14,7 @@
 #include "searchdsql.h"
 #include "auth/auth_perms.h"
 #include "replication/configuration.h"
+#include "sharding_cluster.h"
 #include "sharding_ddl.h"
 
 struct LocalShardedTable_t
@@ -37,12 +38,24 @@ struct ShardStatusRow_t
 };
 
 
+// whether the rows of the table come from its cluster, though the parts of a node which holds all its shards look like
+// those of a local one. A table which ALTER CLUSTER ADD took there with its shards is listed as one of its node
+static bool IsListedByCluster ( const ShardIndex_c * pShard )
+{
+	return pShard && !pShard->m_sCluster.IsEmpty() && !IsAddedWithShards ( *pShard );
+}
+
+
 static CSphVector<LocalShardedTable_t> GetLocalShardedTables()
 {
 	CSphVector<LocalShardedTable_t> dTables;
 	auto pDistributed = g_pDistIndexes->GetHash();
 	for ( const auto & tIt : *pDistributed )
 	{
+		const ShardIndex_c * pShard = AsShard ( tIt.second.Ptr() );
+		if ( IsListedByCluster ( pShard ) && !GetPlacedLayout ( *pShard ).IsEmpty() )
+			continue;
+
 		std::optional<CSphVector<int>> dShards = GetLocalShards ( tIt.first );
 		if ( !dShards )
 			continue;
@@ -68,17 +81,20 @@ static CSphVector<LocalShardedTable_t> GetVisibleShardedTables()
 }
 
 
-// sharded tables of a cluster are Buddy's, which answers when the daemon does not
-static bool RefuseForBuddyCluster ( RowBuffer_i & tOut )
+// sharded tables of a cluster which the user can read, sorted by name
+static CSphVector<std::pair<CSphString, cDistributedIndexRefPtr_t>> GetVisibleClusterTables()
 {
-	CSphString sCluster = GetBuddyShardingCluster();
-	if ( sCluster.IsEmpty() )
-		return false;
+	CSphVector<std::pair<CSphString, cDistributedIndexRefPtr_t>> dTables;
+	auto pDistributed = g_pDistIndexes->GetHash();
+	for ( const auto & tIt : *pDistributed )
+	{
+		const ShardIndex_c * pShard = AsShard ( tIt.second.Ptr() );
+		if ( IsListedByCluster ( pShard ) && CanReadTable ( tIt.first ) )
+			dTables.Add ( { tIt.first, tIt.second } );
+	}
 
-	CSphString sError;
-	sError.SetSprintf ( "sharded tables of cluster '%s' are managed by Buddy", sCluster.cstr() );
-	tOut.Error ( sError.cstr() );
-	return true;
+	dTables.Sort ( Lesser ( [] ( const auto & a, const auto & b ) { return strcmp ( a.first.cstr(), b.first.cstr() )<0; } ) );
+	return dTables;
 }
 
 
@@ -99,11 +115,68 @@ static void AddLocalShardRows ( const LocalShardedTable_t & tTable, CSphVector<S
 }
 
 
+// rows of a sharded table of a cluster; asks the nodes which of its shards they serve
+static void AddClusterShardRows ( const CSphString & sTable, const ShardIndex_c & tShard, CSphVector<ShardStatusRow_t> & dRows )
+{
+	// a table which is only prepared has no layout yet
+	bool bPending = tShard.m_dLayout.IsEmpty();
+	const ShardLayout_t & dLayout = GetPlacedLayout ( tShard );
+
+	StrVec_t dView = GetShardingNodes ( tShard.m_sCluster );
+	StrVec_t dAsked;
+	for ( const auto & tNode : dLayout )
+		if ( dView.Contains ( tNode.m_sNode ) )
+			dAsked.Add ( tNode.m_sNode );
+
+	CSphVector<ShardReport_t> dReports = AskShardNodes ( tShard.m_sCluster, sTable, GetShardCount ( dLayout ), dAsked );
+	CSphVector<StrVec_t> dHolders = GetShardHolders ( dLayout );
+
+	// a copy of a shard with replicas takes writes only through a cluster which is synced
+	auto fnServes = [&dReports, &dHolders] ( const CSphString & sNode, int iShard )
+	{
+		return dReports.any_of ( [&] ( const ShardReport_t & tReport )
+		{
+			const ShardNodeState_t & tState = tReport.m_tState;
+			return tState.m_sNode==sNode && tState.m_dCopies.any_of ( [&] ( const ShardCopy_t & tCopy )
+			{
+				return tCopy.m_iShard==iShard && ( ( tCopy.m_sCluster.IsEmpty() && dHolders[iShard].GetLength()==1 )
+					|| tState.m_dClusters.any_of ( [&tCopy] ( const ShardClusterState_t & tCluster ) { return tCluster.m_sName==tCopy.m_sCluster && tCluster.m_bSynced; } ) );
+			});
+		});
+	};
+
+	// a node which answered and has no table of the shard
+	auto fnLacks = [&dReports] ( const CSphString & sNode, int iShard )
+	{
+		return dReports.any_of ( [&] ( const ShardReport_t & tReport )
+		{
+			return tReport.m_tState.m_sNode==sNode && !tReport.m_tState.m_dCopies.any_of ( [iShard] ( const ShardCopy_t & tCopy ) { return tCopy.m_iShard==iShard; } );
+		});
+	};
+
+	ARRAY_FOREACH ( iShard, dHolders )
+	{
+		const StrVec_t & dNodes = dHolders[iShard];
+		int iServing = dNodes.count_of ( [&] ( const CSphString & sNode ) { return fnServes ( sNode, iShard ); } );
+		CSphString sReplicationCluster = ShardClusterName ( dNodes );
+		for ( const auto & sNode : dNodes )
+		{
+			ShardStatusRow_t & tRow = dRows.Add();
+			tRow.m_sTable = sTable;
+			tRow.m_iShard = iShard;
+			tRow.m_sNode = sNode;
+			tRow.m_szStatus = bPending ? "pending" : ( fnLacks ( sNode, iShard ) ? "missing" : ( fnServes ( sNode, iShard ) ? "active" : "inactive" ) );
+			tRow.m_sCluster = tShard.m_sCluster;
+			tRow.m_sReplicationCluster = sReplicationCluster;
+			tRow.m_iReplicas = dNodes.GetLength();
+			tRow.m_szReplicaStatus = iServing==dNodes.GetLength() ? "ok" : ( iServing ? "degraded" : "broken" );
+		}
+	}
+}
+
+
 void HandleShowShardingStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 {
-	if ( RefuseForBuddyCluster ( tOut ) )
-		return;
-
 	tOut.HeadBegin();
 	tOut.HeadColumn ( "table" );
 	tOut.HeadColumn ( "shard", MYSQL_COL_LONGLONG );
@@ -126,7 +199,11 @@ void HandleShowShardingStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 		if ( fnWanted ( tTable.m_sName, "" ) )
 			AddLocalShardRows ( tTable, dRows );
 
-	// a daemon with no listener to name it by has an empty node name
+	for ( const auto & [sTable, pDist] : GetVisibleClusterTables() )
+		if ( fnWanted ( sTable, pDist->m_sCluster ) )
+			AddClusterShardRows ( sTable, *AsShard ( pDist.Ptr() ), dRows );
+
+	// local and cluster tables together. A daemon with no listener to name it by has an empty node name
 	dRows.Sort ( Lesser ( [] ( const ShardStatusRow_t & a, const ShardStatusRow_t & b )
 	{
 		int iTable = strcmp ( a.m_sTable.scstr(), b.m_sTable.scstr() );
@@ -154,10 +231,13 @@ void HandleShowShardingStatus ( RowBuffer_i & tOut, const SqlStmt_t & tStmt )
 }
 
 
-// the node which leads changes: this one. Empty when there is no sharded table
+// the node which leads changes: of the cluster, or this one when there are only local sharded tables. Empty when there is no sharded table
 static CSphString GetShardingMaster ( StrVec_t & dNodes )
 {
-	if ( !GetVisibleShardedTables().IsEmpty() )
+	auto dClusterTables = GetVisibleClusterTables();
+	if ( !dClusterTables.IsEmpty() )
+		dNodes = GetShardingNodes ( dClusterTables[0].second->m_sCluster );
+	else if ( !GetVisibleShardedTables().IsEmpty() )
 		dNodes.Add ( szIncomingProto() );
 
 	return dNodes.IsEmpty() ? CSphString() : dNodes[0];
@@ -166,9 +246,6 @@ static CSphString GetShardingMaster ( StrVec_t & dNodes )
 
 void HandleShowShardingMaster ( RowBuffer_i & tOut )
 {
-	if ( RefuseForBuddyCluster ( tOut ) )
-		return;
-
 	tOut.HeadBegin();
 	tOut.HeadColumn ( "node" );
 	tOut.HeadColumn ( "status" );
@@ -214,6 +291,12 @@ static void FeedShardingTable ( RowBuffer_i & tOut )
 	for ( const auto & tTable : GetVisibleShardedTables() )
 		if ( !fnRow ( "", szIncomingProto(), tTable.m_sName, tTable.m_dShards ) )
 			return;
+
+	for ( const auto & [sTable, pDist] : GetVisibleClusterTables() )
+		for ( const auto & tNode : AsShard ( pDist.Ptr() )->m_dLayout )
+			if ( !fnRow ( pDist->m_sCluster, tNode.m_sNode, sTable, tNode.m_dShards ) )
+				return;
+
 	tOut.Eof();
 }
 

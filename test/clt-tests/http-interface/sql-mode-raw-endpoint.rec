@@ -40,19 +40,14 @@ curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show version" | jq '.[0
 curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show buddy plugins" | jq '.[0].data | .[0:3] | .[] | {Plugin, Type, Info}'
 ––– output –––
 {
-  "Plugin": "create-cluster",
-  "Type": "core",
-  "Info": "Enable CREATE CLUSTER IF NOT EXISTS statements"
-}
-{
   "Plugin": "plugin",
   "Type": "core",
   "Info": "Core logic for plugin support and helpers. Also handles `create buddy plugin`, `delete buddy plugin`, and `show buddy plugins`"
 }
 {
-  "Plugin": "modify-table",
+  "Plugin": "plugins-auth-permissions",
   "Type": "core",
-  "Info": "Assists in standardizing options in create and alter table statements to show option=1 for integers."
+  "Info": "GRANT/REVOKE plugin resource permissions"
 }
 ––– input –––
 curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "select * from t where match('exmaple') option fuzzy=1" | jq '.[0].data'

@@ -190,8 +190,6 @@ POST /replace
 
 <!-- request Elasticsearch-like partial -->
 
-> NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 ```json
 POST /products/_update/55
 {

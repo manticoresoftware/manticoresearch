@@ -220,6 +220,12 @@ void HandleMysqlCopyTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStr
 	const CSphString & sFrom = tStmt.m_tCreateTable.m_sLike;
 	const CSphString & sTo = tStmt.m_sIndex;
 
+	if ( !tStmt.m_sCluster.IsEmpty() )
+	{
+		tOut.ErrorEx ( "table '%s': CREATE TABLE failed: only a sharded table can be created in a cluster", sTo.cstr() );
+		return;
+	}
+
 	if ( !IndexIsServed ( sFrom ) )
 	{
 		tOut.ErrorEx ( "Source table %s not exists", sFrom.cstr() );

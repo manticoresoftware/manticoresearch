@@ -14,8 +14,10 @@
 #include "searchdconfig.h"
 #include "searchdha.h"
 #include "replication/configuration.h"
+#include "sharding_cluster.h"
 #include "sharding_recovery.h"
 
+static constexpr int64_t DEFAULT_TIMEOUT_SEC = 30;
 // the replies of the nodes are waited for in milliseconds, and those have to fit an int
 static constexpr int64_t MAX_TIMEOUT_SEC = INT_MAX/1000;
 static constexpr int64_t IMPORT_WAIT_SEC = 10;
@@ -78,7 +80,7 @@ static bool CheckTimeout ( const std::optional<int64_t> & iTimeoutSec, CSphStrin
 }
 
 
-static bool CheckShardingOptions ( const ShardingOptions_t & tOptions, CSphString & sError )
+static bool CheckShardingOptions ( const ShardingOptions_t & tOptions, bool bCluster, CSphString & sError )
 {
 	if ( !tOptions.m_iShards )
 		sError = "option 'rf' needs 'shards'";
@@ -86,12 +88,29 @@ static bool CheckShardingOptions ( const ShardingOptions_t & tOptions, CSphStrin
 		sError.SetSprintf ( "Shard count cannot be greater than %d", MAX_SHARDS );
 	else if ( !tOptions.m_iReplicas )
 		sError = "Sharded table requires `rf=n`";
-	else if ( *tOptions.m_iReplicas>1 )
+	else if ( !bCluster && *tOptions.m_iReplicas>1 )
 		sError = "You cannot set rf greater than 1 when creating single node sharded table.";
 	else if ( CheckTimeout ( tOptions.m_iTimeoutSec, sError ) && ( *tOptions.m_iReplicas<1 || *tOptions.m_iShards<1 ) )
 		sError = "Invalid shards or rf options are set";
 
 	return sError.IsEmpty();
+}
+
+
+bool ParseShardingDropOptions ( const CSphVector<NameValueStr_t> & dOpts, std::optional<int64_t> & iTimeoutSec, CSphString & sError )
+{
+	ShardingOptions_t tOptions;
+	if ( !ParseShardingOptions ( dOpts, tOptions, sError ) )
+		return false;
+
+	iTimeoutSec = tOptions.m_iTimeoutSec;
+	if ( dOpts.any_of ( [] ( const NameValueStr_t & tOpt ) { return tOpt.m_sName!="timeout"; } ) )
+	{
+		sError = "DROP TABLE takes no option but timeout";
+		return false;
+	}
+
+	return CheckTimeout ( iTimeoutSec, sError );
 }
 
 
@@ -179,10 +198,15 @@ std::optional<CSphVector<int>> GetLocalShards ( const CSphString & sTable )
 }
 
 
-CSphString GetBuddyShardingCluster()
+// the replication cluster which has sharded tables, or empty
+static CSphString GetShardingCluster()
 {
-	auto pServed = GetServed ( "system.sharding_table" );
-	return pServed ? pServed->m_sCluster : CSphString();
+	auto pDistributed = g_pDistIndexes->GetHash();
+	for ( const auto & tIt : *pDistributed )
+		if ( AsShard ( tIt.second.Ptr() ) && !tIt.second->m_sCluster.IsEmpty() )
+			return tIt.second->m_sCluster;
+
+	return CSphString();
 }
 
 
@@ -206,6 +230,7 @@ bool StampShard ( const CSphString & sShard, int64_t iVersion, CSphString & sErr
 // dCreated gets what the statement has made so far, the wrapper first
 static bool CreateLocalShards ( const CSphString & sTable, const CreateTableSettings_t & tCreateTable, const ShardLayout_t & dLayout, StrVec_t & dCreated, StrVec_t & dWarnings, CSphString & sError )
 {
+	int64_t iFirstVersion = sphMicroTimer();
 	CreateTableSettings_t tShard = WithoutShardingOptions ( tCreateTable );
 	// an existing table must be an error, not a table that this statement takes for its own
 	tShard.m_bIfNotExists = false;
@@ -218,17 +243,23 @@ static bool CreateLocalShards ( const CSphString & sTable, const CreateTableSett
 			return false;
 
 		dCreated.Add ( sShard );
-		if ( !StampShard ( sShard, FIRST_LAYOUT_VERSION, sError ) )
+		if ( !StampShard ( sShard, iFirstVersion, sError ) )
 			return false;
 
 		tWrapper.m_dOpts.Add ( { "local", sShard } );
 	}
 
-	if ( !CreateNewIndexConfigless ( sTable, tWrapper, dWarnings, sError, false, &dLayout ) )
+	ShardLayouts_t tLayouts { dLayout, {}, iFirstVersion };
+	if ( !CreateNewIndexConfigless ( sTable, tWrapper, dWarnings, sError, false, &tLayouts ) )
 		return false;
 
 	dCreated.Insert ( 0, sTable );
-	return SaveConfigInt ( sError );
+	if ( !SaveConfigInt ( sError ) )
+		return false;
+
+	// only now: a daemon which dies earlier leaves a directory which the next table of the name may throw away
+	KeepTableDir ( sTable );
+	return true;
 }
 
 
@@ -273,8 +304,9 @@ static bool CreateMarkedShards ( const CSphString & sTable, const CreateTableSet
 	}
 
 	// if this fails too, the mark stays and the next start tries again
+	ConfigChange_c tChange;
 	CSphString sRemoveError;
-	if ( RemoveTables ( dCreated, sRemoveError ) && SaveConfigInt ( sRemoveError ) )
+	if ( tChange.IsAllowed ( sRemoveError ) && RemoveTables ( dCreated, sRemoveError ) && SaveConfigInt ( sRemoveError ) )
 		UnmarkShardingChange ( sTable );
 	else
 		sphWarning ( "failed to remove the remains of sharded table '%s': %s", sTable.cstr(), sRemoveError.cstr() );
@@ -283,11 +315,11 @@ static bool CreateMarkedShards ( const CSphString & sTable, const CreateTableSet
 }
 
 
-void CreateShardedTable ( RowBuffer_i & tOut, const CSphString & sTable, const CreateTableSettings_t & tCreateTable, TableNameReservation_c & tName, CSphString & sWarning )
+void CreateShardedTable ( RowBuffer_i & tOut, const CSphString & sTable, const CSphString & sCluster, const CreateTableSettings_t & tCreateTable, TableNameReservation_c & tName, CSphString & sWarning )
 {
 	CSphString sError;
 	ShardingOptions_t tOptions;
-	if ( !ParseShardingOptions ( tCreateTable.m_dOpts, tOptions, sError ) || !CheckShardingOptions ( tOptions, sError ) || !CheckShardedOptions ( tCreateTable.m_dOpts, sError ) )
+	if ( !ParseShardingOptions ( tCreateTable.m_dOpts, tOptions, sError ) || !CheckShardingOptions ( tOptions, !sCluster.IsEmpty(), sError ) || !CheckShardedOptions ( tCreateTable.m_dOpts, sError ) )
 	{
 		tOut.Error ( sError.cstr() );
 		return;
@@ -300,7 +332,26 @@ void CreateShardedTable ( RowBuffer_i & tOut, const CSphString & sTable, const C
 		return;
 	}
 
-	CSphString sShardingCluster = GetBuddyShardingCluster();
+	if ( !sCluster.IsEmpty() )
+	{
+		ClusterShardedCreate_t tCreate;
+		tCreate.m_sTable = sTable;
+		tCreate.m_sCluster = sCluster;
+		tCreate.m_tShardSettings = WithoutShardingOptions ( tCreateTable );
+		tCreate.m_iShards = (int)*tOptions.m_iShards;
+		tCreate.m_iReplicas = *tOptions.m_iReplicas;
+		tCreate.m_iTimeoutSec = tOptions.m_iTimeoutSec.value_or ( DEFAULT_TIMEOUT_SEC );
+		if ( CreateClusterShardedTable ( tCreate, sError ) )
+		{
+			tOut.Ok();
+			return;
+		}
+
+		tOut.Error ( sError.cstr() );
+		return;
+	}
+
+	CSphString sShardingCluster = GetShardingCluster();
 	if ( !sShardingCluster.IsEmpty() )
 	{
 		sError.SetSprintf ( "Local sharded tables cannot be created on a node that is part of a replication cluster ('%s'). Use CREATE TABLE %s:%s instead.",
@@ -345,6 +396,10 @@ static CSphVector<int> GetShardsToDrop ( const CSphString & sTable )
 
 		dLayout = ReadStoredLayout ( sTable );
 		std::optional<ShardingMark_t> tMark = ReadShardingMark ( sTable );
+		// dropped already: what is kept of it goes by itself
+		if ( tMark && tMark->IsKeptCopies() )
+			return dShards;
+
 		if ( dLayout.IsEmpty() && tMark )
 			for ( int i=0; i<tMark->m_iShards; ++i )
 				dShards.Add ( i );
@@ -353,6 +408,8 @@ static CSphVector<int> GetShardsToDrop ( const CSphString & sTable )
 	for ( const auto & tNode : dLayout )
 		dShards.Append ( tNode.m_dShards );
 
+	// the layout of a table of a cluster names each shard once per replica
+	dShards.Uniq();
 	return dShards;
 }
 
@@ -390,9 +447,10 @@ static bool DetachShardedTable ( const CSphString & sTable, const CSphVector<int
 	tDrop.m_dTables.Append ( dTables );
 
 	// the wrapper has no queries to wait for; while it is there, nothing is removed
+	ConfigChange_c tChange;
 	StrVec_t dWrapper;
 	dWrapper.Add ( sTable );
-	if ( !RemoveTables ( dWrapper, tDrop.m_sError ) && GetDistr ( sTable ) )
+	if ( !tChange.IsAllowed ( tDrop.m_sError ) || ( !RemoveTables ( dWrapper, tDrop.m_sError ) && GetDistr ( sTable ) ) )
 	{
 		UnmarkShardingChange ( sTable );
 		return false;
@@ -456,7 +514,15 @@ bool ReserveForDrop ( TableNameReservation_c & tName, const CSphString & sTable,
 }
 
 
-bool DropShardedTable ( RowBuffer_i & tOut, const CSphString & sTable )
+static bool IsExitedTable ( const CSphString & sTable )
+{
+	auto pDist = GetDistr ( sTable );
+	const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
+	return pShard && pShard->m_bExited;
+}
+
+
+bool DropShardedTable ( RowBuffer_i & tOut, const CSphString & sTable, CSphString & sWarning )
 {
 	// a name which is no table must not be reserved: a CREATE of it at this moment would find a table being dropped
 	if ( GetShardsToDrop ( sTable ).IsEmpty() )
@@ -478,6 +544,23 @@ bool DropShardedTable ( RowBuffer_i & tOut, const CSphString & sTable )
 	CSphVector<int> dShards = GetShardsToDrop ( sTable );
 	if ( dShards.IsEmpty() )
 		return false;
+
+	if ( IsExitedTable ( sTable ) )
+	{
+		if ( !DropExitedShardedTable ( sTable, dShards.Last()+1, tDrop.m_sError ) )
+		{
+			tOut.Error ( tDrop.m_sError.cstr() );
+			return true;
+		}
+
+		if ( ReadShardingMark ( sTable ) )
+		{
+			sWarning = KeptCopiesError ( sTable );
+			sphWarning ( "%s", sWarning.cstr() );
+		}
+		tOut.Ok ( 0, sWarning.IsEmpty() ? 0 : 1 );
+		return true;
+	}
 
 	bool bDetached = DetachShardedTable ( sTable, dShards, tName, tDrop );
 	if ( bDetached && EraseShardedTable ( tDrop ) )

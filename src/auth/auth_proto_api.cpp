@@ -64,26 +64,13 @@ void SetSessionAuth ( CSphVector<AgentConn_t *> & dRemotes )
 	SetAuth ( session::GetUser(), dRemotes );
 }
 
-bool ApiCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, ISphOutputBuffer & tOut )
+bool ApiCheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, ISphOutputBuffer & tOut, bool bTableList )
 {
 	if ( !IsAuthEnabled() )
 		return true;
 
 	CSphString sError;
-	if ( CheckPerms ( sUser, eAction, sTarget, false, sError ) )
-		return true;
-
-	SendErrorReply ( tOut, "%s", sError.cstr() );
-	return false;
-}
-
-bool ApiCheckUserVarPerms ( const CSphString & sUser, const CSphString & sVar, ISphOutputBuffer & tOut )
-{
-	if ( !IsAuthEnabled() )
-		return true;
-
-	CSphString sError;
-	if ( CheckUserVarPerms ( sUser, sVar, sError ) )
+	if ( CheckPerms ( sUser, eAction, sTarget, false, sError, bTableList ) )
 		return true;
 
 	SendErrorReply ( tOut, "%s", sError.cstr() );

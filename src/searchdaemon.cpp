@@ -994,6 +994,17 @@ bool InputBuffer_c::GetQwords( CSphVector<SphAttr_t>& dBuffer, int& iGot, int iM
 	return !m_bError;
 }
 
+int InputBuffer_c::GetCount ( int iMinEntryBytes )
+{
+	const int iCount = GetInt();
+	const int iMax = HasBytes() / iMinEntryBytes;
+	if ( iCount>=0 && iCount<=iMax )
+		return iCount;
+
+	SetError ( "count %d (should be in 0..%d range)", iCount, iMax );
+	return 0;
+}
+
 void InputBuffer_c::SetError( const char * sTemplate, ... )
 {
 	m_bError = true;

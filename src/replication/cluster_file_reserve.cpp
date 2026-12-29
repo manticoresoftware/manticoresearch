@@ -24,7 +24,7 @@
 
 void GetArray ( StrVec_t& dBuf, InputBuffer_c& tIn )
 {
-	int iCount = tIn.GetInt();
+	int iCount = tIn.GetCount ( sizeof(DWORD) );
 	if ( !iCount )
 		return;
 
@@ -35,7 +35,7 @@ void GetArray ( StrVec_t& dBuf, InputBuffer_c& tIn )
 
 void GetArray ( FixedStrVec_t& dBuf, InputBuffer_c& tIn )
 {
-	int iCount = tIn.GetInt();
+	int iCount = tIn.GetCount ( sizeof(DWORD) );
 	if ( !iCount )
 		return;
 
@@ -47,7 +47,7 @@ void GetArray ( FixedStrVec_t& dBuf, InputBuffer_c& tIn )
 template<typename T>
 void GetArray ( CSphFixedVector<T>& dBuf, InputBuffer_c& tIn )
 {
-	int iCount = tIn.GetInt();
+	int iCount = tIn.GetCount ( sizeof(T) );
 	if ( !iCount )
 		return;
 
@@ -58,7 +58,7 @@ void GetArray ( CSphFixedVector<T>& dBuf, InputBuffer_c& tIn )
 template<typename T>
 void GetArray ( CSphVector<T>& dBuf, InputBuffer_c& tIn )
 {
-	int iCount = tIn.GetInt();
+	int iCount = tIn.GetCount ( sizeof(T) );
 	if ( !iCount )
 		return;
 
@@ -191,6 +191,9 @@ bool ClusterFileReserve ( const FileReserveRequest_t & tCmd, FileReserveReply_t 
 		return TlsMsg::Err ( "invalid replication table file name" );
 
 	assert ( tCmd.m_pChunks );
+	if ( tCmd.m_pChunks->m_dBaseNames.IsEmpty() || tCmd.m_pChunks->m_dBaseNames.GetLength()!=tCmd.m_pChunks->m_dChunks.GetLength() )
+		return TlsMsg::Err ( "invalid replication file list" );
+
 	for ( const CSphString & sFile : tCmd.m_pChunks->m_dBaseNames )
 		if ( !IsReplicationFileName ( sFile ) )
 			return TlsMsg::Err ( "invalid replication file name" );
@@ -298,6 +301,11 @@ bool ReceiveClusterFileReserve ( GenericOutputBuffer_c & tOut, InputBuffer_c & t
 	tCmd.m_pChunks = &tSrc;
 	ClusterFileReserve_c::ParseRequest ( tBuf, tCmd );
 	sCluster = tCmd.m_sCluster;
+	if ( tBuf.GetError() )
+	{
+		TlsMsg::Err ( "invalid or truncated request" );
+		return true;
+	}
 
 	FileReserveReply_t tRes;
 	ApiReplyStream_c tStream ( uHeartbeatIntervalMs, uReplyVersion, tOut );

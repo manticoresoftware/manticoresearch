@@ -57,7 +57,7 @@ StringBuilder_c& operator<< ( StringBuilder_c& tOut, const StrVec_t& dStrings )
 
 void operator>> ( InputBuffer_c& tIn, StrVec_t& dStrings )
 {
-	dStrings.Resize ( tIn.GetInt() );
+	dStrings.Resize ( tIn.GetCount ( sizeof(DWORD) ) );
 	for ( auto& sVal : dStrings )
 		sVal = tIn.GetString();
 }

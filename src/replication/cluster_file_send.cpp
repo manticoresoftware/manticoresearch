@@ -46,6 +46,9 @@ public:
 	inline void Rewind() { m_iLeft = m_iSize; }
 };
 
+// operation, size, offset in the file, offset in the buffer
+constexpr int FILE_OP_BYTES = sizeof(BYTE) + 2*sizeof(uint64_t) + sizeof(DWORD);
+
 struct ClusterFileSendRequest_t
 {
 	uint64_t m_tWriterKey = 0;
@@ -93,8 +96,7 @@ void operator>> ( InputBuffer_c& tBuf, ClusterFileSendRequest_t& tReq )
 		tReq.m_tSendBuf = SendBuf_c ( (BYTE*)pData, iSize );
 	}
 
-	int iCount = tBuf.GetDword();
-	tReq.m_dOps.Resize ( iCount );
+	tReq.m_dOps.Resize ( tBuf.GetCount ( FILE_OP_BYTES ) );
 	for ( FileOp_t& tItem : tReq.m_dOps )
 	{
 		tItem.m_eOp = (FileOp_e)tBuf.GetByte();
@@ -527,6 +529,12 @@ bool ReceiveClusterFileSend ( GenericOutputBuffer_c & tOut, InputBuffer_c & tBuf
 {
 	ClusterFileSendRequest_t tCmd;
 	ClusterFileSend_c::ParseRequest ( tBuf, tCmd );
+	if ( tBuf.GetError() )
+	{
+		SendErrorReply ( tOut, "invalid or truncated request" );
+		return true;
+	}
+
 	ClusterFileSendReply_t tRes;
 
 	auto pState = RecvState::FindState ( tCmd.m_tWriterKey );

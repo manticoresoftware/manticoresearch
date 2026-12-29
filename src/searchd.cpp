@@ -2615,7 +2615,9 @@ void HandleCommandUpdate ( ISphOutputBuffer & tOut, int iVer, InputBuffer_c & tR
 	CSphAttrUpdate& tUpd = *pUpd;
 	CSphVector<DWORD> dMva;
 
-	tUpd.m_dAttributes.Resize ( tReq.GetDword() ); // FIXME! check this
+	// name, then the type since v.1.2
+	const int iMinAttrBytes = ( iVer>=0x102 ) ? 2*sizeof(DWORD) : sizeof(DWORD);
+	tUpd.m_dAttributes.Resize ( tReq.GetCount ( iMinAttrBytes ) );
 	if ( iVer>=0x103 )
 		tUpd.m_bIgnoreNonexistent = ( tReq.GetDword() & 1 )!=0;
 
@@ -2649,7 +2651,9 @@ void HandleCommandUpdate ( ISphOutputBuffer & tOut, int iVer, InputBuffer_c & tR
 		}
 	}
 
-	int iNumUpdates = tReq.GetInt (); // FIXME! check this
+	// docid, then at least a DWORD per attribute
+	const int iDocidBytes = ( iVer>=0x101 ) ? sizeof(uint64_t) : sizeof(DWORD);
+	const int iNumUpdates = tReq.GetCount ( iDocidBytes + tUpd.m_dAttributes.GetLength()*(int)sizeof(DWORD) );
 	tUpd.m_dDocids.Reserve ( iNumUpdates );
 	tUpd.m_dRowOffset.Reserve ( iNumUpdates );
 
@@ -2667,16 +2671,16 @@ void HandleCommandUpdate ( ISphOutputBuffer & tOut, int iVer, InputBuffer_c & tR
 			{
 			case SPH_ATTR_UINT32SET:
 				{
-					DWORD uCount = tReq.GetDword ();
-					if ( !uCount )
+					const int iCount = tReq.GetCount ( sizeof(DWORD) );
+					if ( !iCount )
 					{
 						tUpd.m_dPool.Add ( 0 );
 						continue;
 					}
 
-					dMva.Resize ( uCount );
-					for ( DWORD j=0; j<uCount; j++ )
-						dMva[j] = tReq.GetDword();
+					dMva.Resize ( iCount );
+					for ( DWORD & uValue : dMva )
+						uValue = tReq.GetDword();
 
 					dMva.Uniq(); // don't need dupes within MVA
 
@@ -2690,19 +2694,19 @@ void HandleCommandUpdate ( ISphOutputBuffer & tOut, int iVer, InputBuffer_c & tR
 
 			case SPH_ATTR_STRING:
 				{
-					DWORD uLen = tReq.GetDword();
+					const int iLen = tReq.GetCount ( 1 );
 					tUpd.m_dPool.Add ( tUpd.m_dBlobs.GetLength() );
-					tUpd.m_dPool.Add ( uLen );
+					tUpd.m_dPool.Add ( iLen );
 
-					if ( uLen )
+					if ( iLen )
 					{
 						// extra zeroes for json parser
-						BYTE * pAdded = tUpd.m_dBlobs.AddN ( uLen+2 );
-						if ( !tReq.GetBytes ( pAdded, uLen ) )
+						BYTE * pAdded = tUpd.m_dBlobs.AddN ( iLen+2 );
+						if ( !tReq.GetBytes ( pAdded, iLen ) )
 							return SendErrorReply ( tOut, "error reading string" );
 
-						pAdded[uLen] = 0;
-						pAdded[uLen+1] = 0;
+						pAdded[iLen] = 0;
+						pAdded[iLen+1] = 0;
 					}
 				}
 				break;
@@ -4180,13 +4184,19 @@ void HandleCommandCallPq ( ISphOutputBuffer &tOut, WORD uVer, InputBuffer_c &tRe
 
 	// document(s)
 	tOpts.m_iShift = tReq.GetInt();
-	BlobVec_t dDocs ( tReq.GetInt() );
+	BlobVec_t dDocs ( tReq.GetCount ( sizeof(DWORD) ) );
 	for ( auto & sDoc : dDocs )
 		if ( !tReq.GetString ( sDoc ) )
 		{
 			SendErrorReply ( tOut, "Can't retrieve doc from input buffer" );
 			return;
 		}
+
+	if ( tReq.GetError() )
+	{
+		SendErrorReply ( tOut, "invalid or truncated request" );
+		return;
+	}
 
 	if ( !ApiCheckPerms ( session::GetUser(), AuthAction_e::READ, tOpts.m_sIndex, tOut ) )
 		return;
@@ -7725,11 +7735,10 @@ void HandleCommandUserVar ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & 
 		return;
 
 	CSphString sUserVar = tReq.GetString();
-	int iCount = tReq.GetInt();
-	CSphVector<SphAttr_t> dUserVar ( iCount );
-	int iLength = tReq.GetInt();
-	CSphFixedVector<BYTE> dBuf ( iLength );
-	tReq.GetBytes ( dBuf.Begin(), iLength );
+	CSphVector<SphAttr_t> dUserVar ( tReq.GetCount ( 1 ) ); // a packed value takes at least a byte
+	const int iLength = tReq.GetCount ( 1 );
+	const BYTE * pCur = nullptr;
+	tReq.GetBytesZerocopy ( &pCur, iLength );
 
 	if ( tReq.GetError() )
 	{
@@ -7741,10 +7750,23 @@ void HandleCommandUserVar ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & 
 		return;
 
 	SphAttr_t iLast = 0;
-	const BYTE * pCur = dBuf.Begin();
+	const BYTE * pEnd = pCur + iLength;
+	bool bTruncated = false;
+	auto fnGetByte = [&pCur, pEnd, &bTruncated]() -> BYTE
+	{
+		if ( pCur<pEnd )
+			return *pCur++;
+
+		bTruncated = true;
+		return 0;
+	};
+
 	ARRAY_FOREACH ( i, dUserVar )
 	{
-		auto iDelta = UnzipValueLE<int64_t> ( [&pCur]() mutable { return *pCur++; } );
+		auto iDelta = UnzipValueLE<int64_t> ( fnGetByte );
+		if ( bTruncated )
+			return SendErrorReply ( tOut, "invalid or truncated request" );
+
 		assert ( iDelta>0 );
 		iLast += iDelta;
 		dUserVar[i] = iLast;
@@ -13951,7 +13973,8 @@ void HandleCommandJson ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tRe
 	{
 		hOptions.AddUnique ( "raw_query" ) = tReq.GetString ();
 		hOptions.AddUnique ( "full_url" ) = tReq.GetString ();
-	}
+	} else
+		hOptions.AddUnique ( "full_url" ) = sEndpoint; // the handlers expect it for any version
 	DWORD uApiFlags = ( uVer>=0x103 ) ? tReq.GetDword() : 0;
 
 	session::GetClientSession()->m_bShardPhysicalUpdate = ( uApiFlags & API_FLAG_SHARD_PHYSICAL_UPDATE )!=0;

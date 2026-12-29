@@ -96,6 +96,12 @@ void ReceiveClusterSynced ( ISphOutputBuffer & tOut, InputBuffer_c & tBuf, CSphS
 	ClusterSyncedRequest_t tCmd;
 	ClusterSynced_c::ParseRequest ( tBuf, tCmd );
 	sCluster = tCmd.m_sCluster;
+	if ( tBuf.GetError() )
+	{
+		TlsMsg::Err ( "invalid or truncated request" );
+		return;
+	}
+
 	ClusterSyncedReply_t tReply;
 	if ( !ClusterSynced ( tCmd, tReply, szClient ) )
 		return;

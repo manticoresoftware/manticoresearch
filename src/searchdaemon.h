@@ -560,6 +560,10 @@ public:
 	bool	GetDwords ( CSphVector<DWORD> & dBuffer, int & iGot, int iMax );
 	bool	GetQwords ( CSphVector<SphAttr_t> & dBuffer, int & iGot, int iMax );
 
+	/// read the number of entries that follow in the packet, iMinEntryBytes is the least size of one entry
+	/// a negative count, or one that does not fit into the rest of the packet, sets the error and gives 0
+	int		GetCount ( int iMinEntryBytes );
+
 	inline int		HasBytes() const noexcept { return int ( m_pBuf - m_pCur + m_iLen ); }
 
 	bool			GetError() const { return m_bError; }

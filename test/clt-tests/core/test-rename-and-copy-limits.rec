@@ -22,14 +22,10 @@ mysql -h0 -P9306 -e "ALTER TABLE tcopy RENAME tcopy2"
 mysql -h0 -P9306 --comments -e "CREATE TABLE tcopy3 LIKE t WITH DATA /* of a client */; DROP TABLE tcopy3"
 ––– output –––
 ––– input –––
-mysql -h0 -P9306 -N -e "SELECT COUNT(*) FROM tcopy2; SELECT COUNT(*) FROM c:t"
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT COUNT(*) FROM tcopy2; SELECT COUNT(*) FROM c:t"
 ––– output –––
-+------+
-|    1 |
-+------+
-+------+
-|    1 |
-+------+
+1
+1
 ––– comment –––
 Rows inserted while the table is renamed back and forth are all in the table, also after a restart.
 ––– comment –––

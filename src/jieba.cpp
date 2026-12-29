@@ -18,49 +18,157 @@ static_assert ( WITH_JIEBA, "should not build without WITH_JIEBA definition" );
 
 #include "cjkpreprocessor.h"
 
+#include "config.h"
 #include "Jieba.hpp"
+#include "fileutils.h"
 #include "std/mutex.h"
 #include "std/stringbuilder.h"
 #include "std/stringhash.h"
+#if HAVE_MALLOC_TRIM
+#include <malloc.h>
+#endif
+
+
+static constexpr size_t JIEBA_MAX_WORDS_CAPACITY = 65536;
+
+enum class JiebaFiles_e : int
+{
+	DICT = 0,
+	HMM,
+	USER_DICT,
+	IDF,
+	STOP_WORD,
+	TOTAL
+};
 
 
 class JiebaCache_c
 {
 public:
-	std::shared_ptr<cppjieba::Jieba> Get ( const VecTraits_T<CSphString> & dJiebaFiles );
-	void		Store ( const VecTraits_T<CSphString> & dJiebaFiles, const std::shared_ptr<cppjieba::Jieba> & pJieba );
+	std::shared_ptr<cppjieba::Jieba> GetOrCreate ( const VecTraits_T<CSphString> & dJiebaFiles );
 
 private:
-	CSphMutex m_tLock;
-	CSphOrderedHash<std::weak_ptr<cppjieba::Jieba>, CSphString, CSphStrHashFunc, 256> m_hCache;
+	struct CacheEntry_t
+	{
+		std::weak_ptr<cppjieba::Jieba>	m_pJieba;
+		std::shared_ptr<CSphMutex>		m_pInitLock;
+	};
 
-	CSphString	BuildKey ( const VecTraits_T<CSphString> & dJiebaFiles ) const { return Vec2Str(dJiebaFiles); }
+	CSphMutex m_tLock;
+	CSphOrderedHash<CacheEntry_t, CSphString, CSphStrHashFunc, 256> m_hCache;
+
+	CSphString	BuildKey ( const VecTraits_T<CSphString> & dJiebaFiles ) const;
+	void		PruneExpired() REQUIRES ( m_tLock );
+	std::shared_ptr<cppjieba::Jieba> CreateJieba ( const VecTraits_T<CSphString> & dJiebaFiles ) const;
 };
 
 
-std::shared_ptr<cppjieba::Jieba> JiebaCache_c::Get ( const VecTraits_T<CSphString> & dJiebaFiles )
+CSphString JiebaCache_c::BuildKey ( const VecTraits_T<CSphString> & dJiebaFiles ) const
 {
-	const CSphString sKey = BuildKey(dJiebaFiles);
-	ScopedMutex_t tGuard(m_tLock);
-	auto pWeak = m_hCache(sKey);
-	if ( !pWeak )
-		return nullptr;
+	StringBuilder_c sKey ( "\n" );
+	for ( const auto & sFile : dJiebaFiles )
+	{
+		// Fingerprint file contents so per-table copied user dicts (e.g. RT tables
+		// sharing the same jieba_user_dict_path) share a single Jieba instance,
+		// and in-place dictionary updates do not hit stale cache entries.
+		CSphSavedFile tInfo;
+		if ( tInfo.Collect ( sFile.cstr(), nullptr ) )
+			sKey.Appendf ( INT64_FMT ":%u", tInfo.m_uSize, (unsigned)tInfo.m_uCRC32 );
+		else
+			sKey << RealPath ( sFile );
+	}
 
-	auto pShared = pWeak->lock();
-	if ( !pShared )
-		m_hCache.Delete(sKey);		// entry expired, clean it up
-
-	return pShared;
+	return sKey.cstr();
 }
 
 
-void JiebaCache_c::Store ( const VecTraits_T<CSphString> & dJiebaFiles, const std::shared_ptr<cppjieba::Jieba> & pJieba )
+void JiebaCache_c::PruneExpired()
 {
-	assert(pJieba);
-	const CSphString sKey = BuildKey(dJiebaFiles);
-	ScopedMutex_t tGuard(m_tLock);
-	auto & tEntry = m_hCache.AddUnique(sKey);
-	tEntry = pJieba;
+	CSphVector<CSphString> dExpired;
+	for ( const auto & tIt : m_hCache )
+	{
+		const CacheEntry_t & tEntry = tIt.second;
+		if ( tEntry.m_pJieba.expired() && ( !tEntry.m_pInitLock || tEntry.m_pInitLock.use_count()==1 ) )
+			dExpired.Add ( tIt.first );
+	}
+
+	for ( const auto & sExpiredKey : dExpired )
+		m_hCache.Delete ( sExpiredKey );
+}
+
+
+std::shared_ptr<cppjieba::Jieba> JiebaCache_c::CreateJieba ( const VecTraits_T<CSphString> & dJiebaFiles ) const
+{
+	// fixme! jieba responds to load errors with abort() call
+	auto * pRaw = new cppjieba::Jieba (
+		dJiebaFiles[(int)JiebaFiles_e::DICT].cstr(),
+		dJiebaFiles[(int)JiebaFiles_e::HMM].cstr(),
+		dJiebaFiles[(int)JiebaFiles_e::USER_DICT].cstr(),
+		dJiebaFiles[(int)JiebaFiles_e::IDF].cstr(),
+		dJiebaFiles[(int)JiebaFiles_e::STOP_WORD].cstr()
+	);
+
+	return std::shared_ptr<cppjieba::Jieba> ( pRaw, [] ( cppjieba::Jieba * p ) {
+		delete p;
+#if HAVE_MALLOC_TRIM
+		// Return freed dictionary heap pages to the OS when the last
+		// table/filter referencing this Jieba instance is destroyed.
+		malloc_trim ( 0 );
+#endif
+	} );
+}
+
+
+std::shared_ptr<cppjieba::Jieba> JiebaCache_c::GetOrCreate ( const VecTraits_T<CSphString> & dJiebaFiles )
+{
+	const CSphString sKey = BuildKey ( dJiebaFiles );
+	std::shared_ptr<CSphMutex> pInitLock;
+
+	{
+		ScopedMutex_t tGuard ( m_tLock );
+		CacheEntry_t * pEntry = m_hCache(sKey);
+		if ( pEntry )
+		{
+			if ( auto pShared = pEntry->m_pJieba.lock() )
+				return pShared;
+		}
+		else
+		{
+			PruneExpired();
+			pEntry = &m_hCache.AddUnique ( sKey );
+		}
+
+		if ( !pEntry->m_pInitLock )
+			pEntry->m_pInitLock = std::make_shared<CSphMutex>();
+
+		pInitLock = pEntry->m_pInitLock;
+	}
+
+	// Serialize concurrent initializations of the same key so multiple threads
+	// do not allocate duplicate full Jieba dictionaries simultaneously.
+	ScopedMutex_t tInitGuard ( *pInitLock );
+
+	{
+		ScopedMutex_t tGuard ( m_tLock );
+		if ( auto * pEntry = m_hCache(sKey) )
+		{
+			if ( auto pShared = pEntry->m_pJieba.lock() )
+				return pShared;
+		}
+	}
+
+	auto pJieba = CreateJieba ( dJiebaFiles );
+
+	{
+		ScopedMutex_t tGuard ( m_tLock );
+		CacheEntry_t * pEntry = m_hCache(sKey);
+		if ( !pEntry )
+			pEntry = &m_hCache.AddUnique ( sKey );
+
+		pEntry->m_pJieba = pJieba;
+	}
+
+	return pJieba;
 }
 
 static JiebaCache_c g_tJiebaCache;
@@ -115,15 +223,6 @@ bool JiebaPreprocessor_c::Init ( CSphString & sError )
 		return true;
 
 	CSphString sJiebaPath = GetJiebaDataDir();
-	enum class JiebaFiles_e : int
-	{
-		DICT = 0,
-		HMM,
-		USER_DICT,
-		IDF,
-		STOP_WORD,
-		TOTAL
-	};
 	
 	CSphString dJiebaFiles[] =
 	{
@@ -147,14 +246,7 @@ bool JiebaPreprocessor_c::Init ( CSphString & sError )
 			return false;
 		}
 
-	m_pJieba = g_tJiebaCache.Get ( { dJiebaFiles, (size_t)JiebaFiles_e::TOTAL } );
-	if ( m_pJieba )
-		return true;
-
-	// fixme! jieba responds to load errors with abort() call
-	m_pJieba = std::make_shared<cppjieba::Jieba> ( dJiebaFiles[(int)JiebaFiles_e::DICT].cstr(), dJiebaFiles[(int)JiebaFiles_e::HMM].cstr(), dJiebaFiles[(int)JiebaFiles_e::USER_DICT].cstr(), dJiebaFiles[(int)JiebaFiles_e::IDF].cstr(), dJiebaFiles[(int)JiebaFiles_e::STOP_WORD].cstr() );
-	g_tJiebaCache.Store ( { dJiebaFiles, (size_t)JiebaFiles_e::TOTAL }, m_pJieba );
-
+	m_pJieba = g_tJiebaCache.GetOrCreate ( { dJiebaFiles, (size_t)JiebaFiles_e::TOTAL } );
 	return true;
 }
 
@@ -188,7 +280,13 @@ void JiebaPreprocessor_c::ProcessBuffer ( const BYTE * pBuffer, int iLength )
 const BYTE * JiebaPreprocessor_c::GetNextToken ( int & iTokenLen )
 {
 	if ( (size_t)m_iToken>=m_dWords.size() )
+	{
+		// Release peak buffer memory after processing an unusually large chunk.
+		if ( m_dWords.capacity()>JIEBA_MAX_WORDS_CAPACITY )
+			std::vector<cppjieba::Word>().swap ( m_dWords );
+
 		return nullptr;
+	}
 
 	const auto & tWord = m_dWords[m_iToken++];
 	iTokenLen = tWord.word.length();

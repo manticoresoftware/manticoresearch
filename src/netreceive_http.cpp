@@ -237,6 +237,12 @@ void HttpServe ( std::unique_ptr<AsyncNetBuffer_c> pBuf )
 			break;
 		}
 
+		if ( tParser.IsForeignPageRequest() )
+		{
+			HttpReply ( EHTTP_STATUS::_403, FROMS ( "requests from web pages of another site are not allowed" ) );
+			break;
+		}
+
 		session::Info().SetBuddy ( tParser.IsBuddyQuery() );
 
 		// check if we should interrupt because of maxed-out

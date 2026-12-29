@@ -44,6 +44,19 @@ HTTP header names and the `Basic` and `Bearer` scheme names are accepted case-in
 
 Missing or invalid credentials return `401 Unauthorized`. Valid credentials without the required permission return `403 Forbidden`.
 
+### Requests from web pages
+
+A web browser lets any web page send simple requests, such as an HTML form, to any address the browser can reach, including `127.0.0.1`. Manticore therefore refuses a request with `403 Forbidden` if all of the following is true:
+
+* The browser marks it as sent by a page of another origin: the `Sec-Fetch-Site` header is `cross-site` or `same-site` or, if that header is absent, the `Origin` header doesn't match the `Host` header.
+* The method is `GET`, `HEAD` or `POST`, and the `Content-Type` is absent, `application/x-www-form-urlencoded`, `multipart/form-data` or `text/plain`.
+
+This also applies to a link on another site that points to Manticore. It doesn't affect curl, client libraries, addresses typed into the browser, or pages served from the same origin as Manticore.
+
+If you let web pages reach Manticore through a reverse proxy, send queries as `application/json`, or pass the original `Host` header for pages of the same origin. To allow simple requests from another origin, let the proxy check the origin and remove the `Origin` and `Sec-Fetch-Site` headers.
+
+This check doesn't replace authentication. Enable [authentication](../Security/Authentication_and_authorization.md) if untrusted clients can reach the server.
+
 <!-- example HTTPS -->
 The HTTP protocol also supports [SSL encryption](../Security/SSL.md):
 If you specify `:https` instead of `:http` **only** secured connections will be accepted. Otherwise in case of no valid key/certificate provided, but the client trying to connect via https - the connection will be dropped. If you make not HTTPS, but an HTTP request to 9443 it will respond with HTTP code 400.

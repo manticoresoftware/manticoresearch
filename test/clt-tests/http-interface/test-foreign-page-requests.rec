@@ -1,0 +1,61 @@
+––– comment –––
+Browsers let a page of any site send simple requests (HTML forms, links) to a local
+searchd. Such requests must get 403 and must not run. Clients that are not browsers,
+pages of the same origin and requests that needed a CORS preflight must still work.
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/req.sh <<'EOF'
+curl -s -o /tmp/reply -w '%{http_code}\n' "$@"
+EOF
+chmod +x /tmp/req.sh; echo ready
+––– output –––
+ready
+––– comment –––
+Requests of foreign pages: marked by Sec-Fetch-Site, or by Origin only
+––– input –––
+/tmp/req.sh -H 'Origin: http://other.example' -H 'Sec-Fetch-Site: cross-site' -d 'query=CREATE TABLE foreign1(id bigint)' 'http://localhost:9308/sql?mode=raw'; cat /tmp/reply; echo
+––– output –––
+403
+{"error":"requests from web pages of another site are not allowed"}
+––– input –––
+/tmp/req.sh -H 'Sec-Fetch-Site: same-site' -d 'query=CREATE TABLE foreign2(id bigint)' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -H 'Origin: http://other.example' -d 'query=CREATE TABLE foreign3(id bigint)' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -H 'Origin: null' -d 'query=CREATE TABLE foreign4(id bigint)' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -H 'Origin: http://localhost:3000' -H 'Content-Type: text/plain; charset=utf-8' -d 'CREATE TABLE foreign5(id bigint)' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -G -H 'Sec-Fetch-Site: cross-site' --data-urlencode 'query=CREATE TABLE foreign6(id bigint)' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -H 'Origin: http://other.example' -d 'CREATE TABLE foreign7(id bigint)' 'http://localhost:9308/cli_json'
+––– output –––
+403
+403
+403
+403
+403
+403
+––– comment –––
+A header with an empty value must not hide the header after it, and URL parameters are not headers
+––– input –––
+/tmp/req.sh -H 'Accept-Language;' -H 'Origin: http://other.example' -d 'query=CREATE TABLE foreign8(id bigint)' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -H 'Origin: http://other.example' -d 'query=CREATE TABLE foreign9(id bigint)' 'http://localhost:9308/sql?mode=raw&sec-fetch-site=none&origin=http://localhost:9308'
+––– output –––
+403
+403
+––– input –––
+mysql -h0 -P9306 -NBe "SHOW TABLES LIKE 'foreign%'" | wc -l
+––– output –––
+0
+––– comment –––
+Everything else still works
+––– input –––
+/tmp/req.sh -d 'query=CREATE TABLE allowed(id bigint)' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -G -H 'Sec-Fetch-Site: none' --data-urlencode 'query=SELECT * FROM allowed' 'http://localhost:9308/sql'
+/tmp/req.sh -H 'Sec-Fetch-Site: same-origin' -H 'Origin: https://app.example' -d 'query=SELECT * FROM allowed' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -H 'Origin: http://localhost:9308' -d 'query=SELECT * FROM allowed' 'http://localhost:9308/sql?mode=raw'
+/tmp/req.sh -H 'Origin: https://app.example' -H 'Sec-Fetch-Site: cross-site' -H 'Content-Type: application/json' -d '{"table":"allowed"}' 'http://localhost:9308/search'
+/tmp/req.sh -d 'query=SELECT * FROM allowed' 'http://localhost:9308/sql?mode=raw&origin=x&sec-fetch-site=cross-site'
+––– output –––
+200
+200
+200
+200
+200
+200

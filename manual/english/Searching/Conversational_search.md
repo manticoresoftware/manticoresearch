@@ -14,7 +14,7 @@ Conversation calls are also available through the HTTP JSON `/search` endpoint. 
 
 ## Before you start
 
-You need a vectorized table and an LLM provider (see [Supported providers](#Supported-providers)). The table requirements are covered below. Provider credentials can be set in `CREATE CHAT MODEL` with `api_key`, or supplied through the provider's environment variable of `searchd`. Chat models are stored in `system` tables, so `searchd` must run with `data_dir`.
+You need a vectorized table and an LLM provider (see [Supported providers](../Searching/Conversational_search.md#Supported-providers)). The table requirements are covered below. Provider credentials can be set in `CREATE CHAT MODEL` with `api_key`, or supplied through the provider's environment variable of `searchd`. Chat models are stored in `system` tables, so `searchd` must run with `data_dir`.
 
 ### Supported providers
 

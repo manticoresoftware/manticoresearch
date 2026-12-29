@@ -192,7 +192,6 @@ static bool				g_bTelemetry = env_bool ( "MANTICORE_TELEMETRY" ).value_or ( true
 static bool				g_bAutoSchema = true;
 static bool				g_bNoChangeCwd = env_exists ( "MANTICORE_NO_CHANGE_CWD" );
 static bool				g_bCwdChanged = false;
-static CSphString		g_sKbnVersion;
 static bool				g_bAttrAutoconvStrict = false;
 
 // for CLang thread-safety analysis
@@ -786,6 +785,7 @@ bool AddGlobalListener ( const ListenerDesc_t& tDesc ) REQUIRES ( MainThread )
 #endif
 		tListener.m_iSock = sphCreateInetSocket ( tDesc );
 
+	AddEsNodeListener ( tDesc );
 	g_dListeners.Add ( tListener );
 	return true;
 }
@@ -7007,6 +7007,32 @@ static int CheckShardIntOpt ( const char * sName, const CSphString & sIndex, con
 	return iPos;
 }
 
+bool CheckCreateTableColumns ( const CreateTableSettings_t & tCreateTable, CSphString & sError )
+{
+	if ( !CheckAttrs ( tCreateTable.m_dAttrs, []( const CreateTableAttr_t & tAttr ) { return tAttr.m_tAttr.m_sName; }, sError ) )
+		return false;
+
+	if ( !CheckAttrs ( tCreateTable.m_dFields, []( const CSphColumnInfo & tAttr ) { return tAttr.m_sName; }, sError ) )
+		return false;
+
+	for ( auto & i : tCreateTable.m_dAttrs )
+		if ( i.m_bKNN && !i.m_tKNNModel.m_sModelName.empty() && !IsKNNEmbeddingsLibLoaded() )
+		{
+			sError.SetSprintf ( "model_name specified for '%s', but embeddings library is not loaded", i.m_tAttr.m_sName.cstr() );
+			return false;
+		}
+
+	for ( const auto & i : tCreateTable.m_dAttrs )
+		for ( const auto & j : tCreateTable.m_dFields )
+			if ( i.m_tAttr.m_sName==j.m_sName && i.m_tAttr.m_eAttrType!=SPH_ATTR_STRING )
+			{
+				sError.SetSprintf ( "duplicate attribute name '%s'", i.m_tAttr.m_sName.cstr() );
+				return false;
+			}
+
+	return true;
+}
+
 bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError )
 {
 	if ( !CheckExistingTables ( sIndex, tCreateTable.m_bIfNotExists, tCreateTable.m_bNameQuoted, sError ) )
@@ -7035,26 +7061,8 @@ bool CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t &
 			}
 	}
 
-	if ( !CheckAttrs ( tCreateTable.m_dAttrs, []( const CreateTableAttr_t & tAttr ) { return tAttr.m_tAttr.m_sName; }, sError ) )
+	if ( !CheckCreateTableColumns ( tCreateTable, sError ) )
 		return false;
-
-	if ( !CheckAttrs ( tCreateTable.m_dFields, []( const CSphColumnInfo & tAttr ) { return tAttr.m_sName; }, sError ) )
-		return false;
-
-	for ( auto & i : tCreateTable.m_dAttrs )
-		if ( i.m_bKNN && !i.m_tKNNModel.m_sModelName.empty() && !IsKNNEmbeddingsLibLoaded() )
-		{
-			sError.SetSprintf ( "model_name specified for '%s', but embeddings library is not loaded", i.m_tAttr.m_sName.cstr() );
-			return false;
-		}
-
-	for ( const auto & i : tCreateTable.m_dAttrs )
-		for ( const auto & j : tCreateTable.m_dFields )
-			if ( i.m_tAttr.m_sName==j.m_sName && i.m_tAttr.m_eAttrType!=SPH_ATTR_STRING )
-			{
-				sError.SetSprintf ( "duplicate attribute name '%s'", i.m_tAttr.m_sName.cstr() );
-				return false;
-			}
 
 	const CSphVector<NameValueStr_t> & dOpts = tCreateTable.m_dOpts;
 	if ( dOpts.GetLength() )
@@ -16434,7 +16442,7 @@ void ConfigureSearchd ( const CSphConfig & hConf, bool bNeedPIDFile, bool bTestM
 
 	g_sMySQLVersion = hSearchd.GetStr ( "mysql_version_string", g_sMySQLVersion.cstr() );
 	sphinxexpr::MySQLVersion() = g_sMySQLVersion;
-	g_sKbnVersion = hSearchd.GetStr ( "kibana_version_string" );
+	SetKibanaVersion ( hSearchd.GetStr ( "kibana_version_string" ) );
 
 	AllowOnlyNot ( hSearchd.GetInt ( "not_terms_only_allowed", 0 )!=0 );
 	SetBooleanSimplify ( hSearchd.GetBool ( "boolean_simplify", CSphQuery::m_bDefaultSimplify ) );

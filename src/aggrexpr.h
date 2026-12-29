@@ -68,7 +68,9 @@ enum class Aggr_e
 	AVG,
 	PERCENTILES,
 	PERCENTILE_RANKS,
-	MAD
+	MAD,
+	FILTER,		///< one bucket of the documents which match a condition
+	FILTERS		///< named "filter" buckets
 };
 
 struct DateRangeSetting_t

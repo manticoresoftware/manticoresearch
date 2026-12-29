@@ -104,6 +104,7 @@ extern Threads::Coro::Mutex_c g_tClusterAssignLock;
 
 bool		CheckCreateTableSettings ( const CreateTableSettings_t & tCreateTable, CSphString & sError );
 bool		CheckExistingTables ( const CSphString & sIndex, bool bIfNotExists, bool bNameQuoted, CSphString & sError );
+bool		CheckCreateTableColumns ( const CreateTableSettings_t & tCreateTable, CSphString & sError );
 bool		CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError );
 struct DistributedIndex_t;
 IndexDescDistr_t GetDistributedDesc ( const DistributedIndex_t & tDist );

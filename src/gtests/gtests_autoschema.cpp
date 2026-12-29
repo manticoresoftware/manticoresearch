@@ -74,6 +74,14 @@ TEST ( autoschema, string_types )
 	}
 }
 
+// the Elasticsearch-like endpoints index strings and objects
+TEST ( autoschema, elastic_like )
+{
+	CSphString sExpected;
+	sExpected.SetSprintf ( "e:%d,t:%d,o:%di,d:%d,e:field,t:field", (int)SPH_ATTR_STRING, (int)SPH_ATTR_STRING, (int)SPH_ATTR_JSON, (int)SPH_ATTR_TIMESTAMP );
+	ASSERT_STREQ ( DetectJson ( { R"({"e":"test@mail.com","t":"some text","o":{"a":1},"d":"2000-01-01"})" }, true ).cstr(), sExpected.cstr() );
+}
+
 TEST ( autoschema, arrays_and_objects )
 {
 	ASSERT_STREQ ( DetectJson ( { R"({"m":[1,2],"b":[1,1099511627776],"f":[1,0.5],"o":{"a":1},"e":[]})" } ).cstr(),

@@ -1433,6 +1433,12 @@ void				sphHttpErrorReply ( CSphVector<BYTE> & dData, EHTTP_STATUS eCode, const 
 void				LoadCompatHttp ( const char * sData );
 void				SaveCompatHttp ( JsonEscapedBuilder & tOut );
 void				SetupCompatHttp();
+
+// startup settings of the Elasticsearch API
+void				SetKibanaVersion ( const CSphString & sVersion );
+void				AddEsNodeListener ( const ListenerDesc_t & tDesc );
+// Kibana's own tables: recreated at start from the stored mappings, so their names may break the usual rule
+bool				IsKbnTableName ( const CSphString & sName );
 bool				SetLogManagement ( const CSphString & sVal, CSphString & sError );
 bool				IsLogManagementEnabled ();
 int64_t				GetDocID ( const char * szID );

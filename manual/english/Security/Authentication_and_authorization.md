@@ -263,7 +263,7 @@ If the remote daemon does not have the user, has different authentication data f
 
 ## Replication clusters
 
-When authentication is enabled, cluster operations use the `replication` action. Grant it to the user that should run and own replication operations:
+When authentication is enabled, cluster operations use the `replication` action. Grant it to every user that should run cluster statements and to the user that should own replication operations:
 
 ```sql
 CREATE USER 'repl_user' IDENTIFIED BY 'ReplPass#2026';
@@ -285,7 +285,9 @@ To change the stored cluster user:
 ALTER CLUSTER posts UPDATE user 'repl_user';
 ```
 
-Later cluster operations such as `ALTER CLUSTER ... ADD`, `ALTER CLUSTER ... DROP`, `ALTER CLUSTER ... UPDATE nodes`, and `DELETE CLUSTER` use the stored cluster user, not the current session user.
+Later cluster operations such as `ALTER CLUSTER ... ADD`, `ALTER CLUSTER ... DROP`, `ALTER CLUSTER ... UPDATE nodes`, and `DELETE CLUSTER` use the stored cluster user, not the current session user, for the calls between the nodes.
+
+The user who runs a cluster statement needs `replication` permission on that cluster even if the statement names another user or the cluster has a stored user. The named or stored user needs the permission too. `SET CLUSTER` also requires `replication` permission on the cluster.
 
 > NOTE: When authentication is enabled, a successful `JOIN CLUSTER` replaces all local authentication data on the joining node with the donor cluster's authentication data. If authentication logging is at `info` or higher, Manticore writes the previous local auth data to `searchd.log.auth` as a JSON backup before replacement. This backup includes salts and credential hashes, so keep the auth log private and redact it before sharing. Make sure the replication user and auth data are consistent across nodes before joining. If `JOIN CLUSTER` cannot fetch the donor user, verify the replication user and matching auth data on donor nodes, and check `searchd.log.auth` on the donor nodes for API authentication failures.
 

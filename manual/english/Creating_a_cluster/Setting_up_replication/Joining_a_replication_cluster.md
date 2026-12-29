@@ -105,7 +105,7 @@ utils_api.sql("JOIN CLUSTER posts AT '10.12.1.35:9312'", Some(true)).await;
 
 <!-- end -->
 
-If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, the effective replication user must have `replication` permission. You can specify that user in the `JOIN CLUSTER` statement:
+If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, both the current session user and the effective replication user must have `replication` permission. You can specify the effective replication user in the `JOIN CLUSTER` statement:
 
 ```sql
 GRANT replication ON 'posts' TO 'repl_user';

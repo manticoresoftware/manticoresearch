@@ -1,8 +1,9 @@
 ––– comment –––
-Test delegated cluster flow with non-replication session user in 2-node replication setup.
+Test cluster flow with a session user that differs from the cluster user in 2-node replication setup.
 
 Scenario:
-1) Session user `norepluser` has read/write/schema but no replication.
+1) Session user `norepluser` has read/write/schema. Without replication it is denied,
+   then it gets replication on the clusters of this test only.
 2) Cluster/effective replication user is `repluser` (has replication).
 3) Node 2 has the minimum 128 KiB `max_packet_size`.
 4) The flow creates a pre-populated 12,288-row RT table, then executes
@@ -39,6 +40,17 @@ NODE2_RESTARTED
 MYSQL_PWD=noreplpass1 mysql -unorepluser -h0 -P1306 -e "CREATE CLUSTER badcluster 'norepluser' AS user;" 2>&1
 ––– output –––
 ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+––– comment –––
+––– Negative check: norepluser cannot name repluser instead of having the permission –––
+––– comment –––
+––– input –––
+MYSQL_PWD=noreplpass1 mysql -unorepluser -h0 -P1306 -e "CREATE CLUSTER mycluster 'repluser' AS user;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'norepluser'
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P1306 -e "GRANT replication ON 'mycluster' TO 'norepluser'; GRANT replication ON 'badkeycluster' TO 'norepluser';"; cp /var/log/manticore-1/auth.json /var/log/manticore-2/auth.json; MYSQL_PWD=adminpass mysql -uadmin -h0 -P2306 -e "RELOAD AUTH;" >/dev/null; echo "Grants ready"
+––– output –––
+Grants ready
 ––– comment –––
 ––– Node1: create cluster as norepluser, delegate replication to repluser –––
 ––– comment –––

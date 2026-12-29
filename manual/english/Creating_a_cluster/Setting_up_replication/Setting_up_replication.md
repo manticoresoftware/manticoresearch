@@ -23,7 +23,7 @@ To set up replication in Manticore Search:
 * A [listen](../../Server_settings/Searchd.md#listen)  directive must be specified, containing an IP address accessible by other nodes, or a [node_address](../../Server_settings/Searchd.md#node_address) with an accessible IP address.
 * Optionally, you can set unique values for [server_id](../../Server_settings/Searchd.md#server_id) on each cluster node. If no value is set, the node will attempt to use the MAC address or a random number to generate the `server_id`.
 
-If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, cluster operations require the `replication` permission. Grant it to the user that should own replication operations for the cluster:
+If [authentication and authorization](../../Security/Authentication_and_authorization.md) is enabled, cluster operations require the `replication` permission. Grant it to the user that should own replication operations for the cluster and to every user that runs cluster statements:
 
 ```sql
 GRANT replication ON 'posts' TO 'repl_user';

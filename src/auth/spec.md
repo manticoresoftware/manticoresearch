@@ -450,7 +450,8 @@ The actions `read`, `write`, `schema`, `replication` and `admin` map to specific
     - JOIN CLUSTER
     - DELETE CLUSTER
     - ALTER CLUSTER (ADD, DROP, UPDATE)
-  - For cluster-management statements, authorization for replication operations is evaluated against the resolved effective replication user (see section "Authentication and Authorization in Replication Clusters").
+    - SET CLUSTER
+  - For cluster-management statements, the session user must have the action, and so must the resolved effective replication user (see section "Authentication and Authorization in Replication Clusters").
 
 - **admin**:
   - SQL commands that manage users and permissions:
@@ -986,7 +987,7 @@ If the `system.auth_users` and `system.auth_permissions` tables (RT Mode) or the
 
 Terms:
 - **cluster user**: persisted user in cluster metadata (`user` field).
-- **effective replication user**: user used for replication authorization and internal replication API calls for a specific statement.
+- **effective replication user**: user used for internal replication API calls for a specific statement.
 
 User resolution rules (`initial_cluster_user` model):
 1. `CREATE CLUSTER`:
@@ -1003,9 +1004,10 @@ User resolution rules (`initial_cluster_user` model):
    - `'<username>'` is the new cluster user value.
    - On success, the new cluster user is persisted and propagated to remote nodes.
 
-Open delegation model remains in effect:
-- Any authenticated caller may provide a user for `CREATE CLUSTER` / `JOIN CLUSTER`, or set a new cluster user via `ALTER ... UPDATE user`.
-- Authorization for replication is evaluated against the resolved effective replication user.
+Authorization:
+- The session user must have the **replication** action for the cluster target in every cluster-management statement. Naming another user, or a stored cluster user, does not replace it.
+- The resolved effective replication user must have the **replication** action as well.
+- `SET CLUSTER` makes no internal replication API calls, so only the session user is checked.
 
 #### **Persistence of Effective Replication User**
 
@@ -1016,7 +1018,7 @@ Open delegation model remains in effect:
 - Persisted effective user must be validated on cluster startup (user exists and has `replication` action). If validation fails, startup of that cluster must fail with an authorization error.
 - In addition to username/action validation, nodes participating in cluster operations must have consistent auth records for the effective replication user. If auth records differ between nodes for that username, internal API authentication fails and cluster operations (such as join) can fail.
 - After successful cluster user assignment/change operations, updated cluster metadata (including effective user) must be saved to internal config immediately.
-- Implementation note: effective replication user is resolved as part of SQL statement permission gate, and replication authorization for cluster-management statements is evaluated against that effective user.
+- Implementation note: SQL statement permission gate checks the session user first, then resolves the effective replication user and checks it too.
 - Implementation note: on daemon startup, any cluster startup error disables/removes that cluster on the local node only; daemon startup continues with other clusters.
 - Implementation note: successful `JOIN CLUSTER` persists cluster metadata immediately.
 
@@ -1030,8 +1032,8 @@ CREATE CLUSTER <cluster_name> ['<username>' AS user]
 ```
 
 **Validation:**
-- If `user` is specified, that user must have the **replication** action.
-- If `user` is not specified, the session user must have the **replication** action.
+- The session user must have the **replication** action.
+- If `user` is specified, that user must have the **replication** action too.
 - It may also fail later when performing one of the internal replication commands. In such cases, the error should be logged in the searchd log.
 
 **Error Message:**
@@ -1070,7 +1072,7 @@ Not supported:
 
 **Validation:**
 - Effective replication user is the persisted cluster user.
-- The persisted cluster user must have the **replication** action for this cluster target.
+- The session user and the persisted cluster user must have the **replication** action for this cluster target.
 
 ---
 
@@ -1095,6 +1097,7 @@ Not supported:
 
 **Validation:**
 - For `ADD`, `DROP`, and `UPDATE nodes`, effective replication user is the persisted cluster user.
+- The session user must have the **replication** action for this cluster target.
 - For `UPDATE user '<username>'`, the new assigned user must have the **replication** action.
 - Later on when performing one of the internal replication commands if the specified user lacks the **replication** action, the operation will fail, and the error should be logged.
 

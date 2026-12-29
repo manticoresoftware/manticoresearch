@@ -167,7 +167,7 @@ export INSTANCE=3
 ––– output –––
 ––– block: ../base/replication/start-searchd-precach-with-auth –––
 ––– input –––
-mysql -h0 -P1306 -e "CREATE USER 'repluser' IDENTIFIED BY 'repluser1234'" > /dev/null && mysql -h0 -P1306 -e "GRANT replication ON * TO 'repluser'"; for n in 2 3; do cp /var/log/manticore-1/auth.json /var/log/manticore-$n/auth.json; mysql -h0 -P${n}306 -e "RELOAD AUTH"; done
+mysql -h0 -P1306 -e "CREATE USER 'repluser' IDENTIFIED BY 'repluser1234'" > /dev/null && mysql -h0 -P1306 -e "GRANT replication ON * TO 'repluser'; GRANT replication ON * TO 'admin'"; for n in 2 3; do cp /var/log/manticore-1/auth.json /var/log/manticore-$n/auth.json; mysql -h0 -P${n}306 -e "RELOAD AUTH"; done
 ––– output –––
 ––– input –––
 mysql -h0 -P1306 -e "CREATE TABLE bootstrap_restart_rt (id bigint, title text)" && mysql -h0 -P1306 -e "CREATE CLUSTER ${CLUSTER_NAME} 'repluser' AS user" && mysql -h0 -P1306 -e "ALTER CLUSTER ${CLUSTER_NAME} ADD bootstrap_restart_rt" && mysql -h0 -P1306 -e "INSERT INTO ${CLUSTER_NAME}:bootstrap_restart_rt VALUES (1, 'before shutdown')"; for n in 2 3; do mysql -h0 -P${n}306 -e "JOIN CLUSTER ${CLUSTER_NAME} AT '127.0.0.1:1312' 'repluser' AS user"; done

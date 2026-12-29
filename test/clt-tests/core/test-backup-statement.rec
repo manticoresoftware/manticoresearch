@@ -207,6 +207,64 @@ mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE dst(f text, a int); INSERT
 mkdir -p /tmp/attach; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE dst TO /tmp/attach" 2>&1
 ––– output –––
 ERROR 1064 (42000) at line 1: table 'dst' has changes which are not in its files: it was written while frozen, or saving it failed
+––– comment –––
+and backed up completely after the unlock
+––– input –––
+mkdir -p /tmp/attached; mysql --no-defaults -h0 -P9306 -N -B -e "UNFREEZE dst"; d=$(mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TABLE dst TO /tmp/attached"); mysql --no-defaults -h0 -P9306 -N -B -e "IMPORT TABLE dst_copy FROM '$d/data/dst/dst'" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "DESC dst_copy; SELECT * FROM dst_copy ORDER BY id ASC" 2>&1
+––– output –––
+id	bigint	
+f	text	indexed stored
+a	uint	
+1	one	1
+2	two	2
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– comment –––
+a sharded table comes back with its definition, its files and its rows
+––– input –––
+rm -rf /var/lib/manticore/*; searchd > /dev/null 2>&1; echo $?; for i in $(seq 300); do mysql --no-defaults -h0 -P9306 -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 0.1; done
+––– output –––
+0
+––– input –––
+echo 'foo => bar' > /tmp/wf.txt; chmod 644 /tmp/wf.txt; mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE s(f text, a int) shards='3' rf='1' wordforms='/tmp/wf.txt'; INSERT INTO s(id,f,a) VALUES(1,'foo',1),(2,'two',2),(3,'three',3),(4,'four',4)" 2>&1; echo $?
+––– output –––
+0
+––– input –––
+mkdir -p /tmp/sharded; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE s" > /tmp/s.before; mysql --no-defaults -h0 -P9306 -N -B -e "BACKUP TO /tmp/sharded" > /dev/null 2>&1; echo $?; ls /tmp/sharded/*/data | wc -l; ls /tmp/sharded/*/data/s
+––– output –––
+0
+4
+s.meta
+wordforms_chunk0_0.txt
+––– input –––
+searchd --stopwait > /dev/null 2>&1; echo $?
+––– output –––
+0
+––– input –––
+rm -rf /var/lib/manticore/* /etc/manticoresearch/manticore.conf; manticore-backup --config=/tmp/aside/manticore.conf --backup-dir=/tmp/sharded --restore=$(ls /tmp/sharded) 2>&1 | grep -c 'successfully restored'
+––– output –––
+1
+––– input –––
+searchd > /dev/null 2>&1; echo $?; for i in $(seq 300); do mysql --no-defaults -h0 -P9306 -e 'SELECT 1' > /dev/null 2>&1 && break; sleep 0.1; done
+––– output –––
+0
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE s" | diff - /tmp/s.before && echo same; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,f,a FROM s ORDER BY id ASC; SELECT id FROM s WHERE MATCH('bar'); INSERT INTO s(id,f,a) VALUES(5,'five',5); SELECT count(*) FROM s; SHOW TABLES; DROP TABLE s; SHOW TABLES" 2>&1
+––– output –––
+same
+1	foo	1
+2	two	2
+3	three	3
+4	four	4
+1
+5
+s	shard
 ––– input –––
 mkdir -p /tmp/manticore.bak; mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE p1(f text); CREATE TABLE p2(f text); BACKUP TABLES p1, manticore.p2 TO /tmp/manticore.bak" > /dev/null 2>&1; ls /tmp/manticore.bak/*/data
 ––– output –––

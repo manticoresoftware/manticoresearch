@@ -1,5 +1,5 @@
 ––– comment –––
-CREATE TABLE ... WITH DATA of percolate and cluster tables, and a copy which fails leaves nothing.
+CREATE TABLE ... WITH DATA of percolate, cluster and sharded tables, and a copy which fails leaves nothing. RENAME and ALTER of a sharded table are refused.
 ––– comment –––
 ––– block: ../base/start-searchd –––
 ––– input –––
@@ -43,3 +43,48 @@ rc=0
 table 'a' was dropped or changed during the copy
 rc=1
 0
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE s(f text) shards='2' rf='1'; INSERT INTO s VALUES (1,'one'),(2,'two'),(3,'three')"; q "SHOW CREATE TABLE s" >/tmp/layout
+––– output –––
+––– input –––
+. /tmp/lib.sh; for st in "ALTER TABLE s RENAME s2" "CREATE TABLE s3 LIKE s WITH DATA" "ALTER TABLE s local='r'"; do q "$st" | sed 's/.*: //'; done
+––– output –––
+table s is sharded, can not issue RENAME
+Source table s is sharded, can not copy it with data
+table 's' is sharded, ALTER of local and agent is not supported
+––– input –––
+. /tmp/lib.sh; q "SHOW CREATE TABLE s" | diff - /tmp/layout && echo same; q "SELECT count(*) FROM s"; ls /var/lib/manticore | grep -cx "s[23]"
+––– output –––
+same
+3
+0
+––– comment –––
+a table made like a sharded one has shards of its own
+––– comment –––
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE s4 LIKE s; INSERT INTO s4 VALUES (4,'four'); SELECT count(*) FROM s; SELECT id FROM s4; SHOW TABLES FROM system"; q "SHOW CREATE TABLE s4" | sed 's/s4/s/g' | diff - /tmp/layout && echo "same settings"
+––– output –––
+3
+4
+system.s4_s0	rt
+system.s4_s1	rt
+system.s_s0	rt
+system.s_s1	rt
+same settings
+––– input –––
+. /tmp/lib.sh; q "DROP TABLE s; SELECT id FROM s4; DROP TABLE s4; SHOW TABLES FROM system"
+––– output –––
+4
+––– input –––
+. /tmp/lib.sh; printf 'the\nand\n' >/tmp/stop.txt; echo 'cars > car' >/tmp/forms.txt; chmod 644 /tmp/stop.txt /tmp/forms.txt; q "CREATE TABLE s(f text) stopwords='/tmp/stop.txt' wordforms='/tmp/forms.txt' shards='2' rf='1'; CREATE TABLE s4 LIKE s"; rm /tmp/stop.txt /tmp/forms.txt; for t in s s4; do q "INSERT INTO $t VALUES (1,'the cars and one')"; echo "$t: $(q "SELECT id FROM $t WHERE MATCH('car')") $(q "CALL KEYWORDS('the cars and one', 'system.${t}_s0')" | cut -f3 | xargs)"; done; q "DROP TABLE s; SELECT id FROM s4 WHERE MATCH('car'); DROP TABLE s4"
+––– output –––
+s: 1 car one
+s4: 1 car one
+1
+––– comment –––
+a copy which shares the shards of its source, as older versions made it, is dropped without them
+––– comment –––
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE s(f text) shards='2' rf='1'; CREATE TABLE old(f text) type='shard' local='system.s_s0' local='system.s_s1'; DROP TABLE old; INSERT INTO s VALUES (1,'one'); SELECT id FROM s; DROP TABLE s; SHOW TABLES FROM system"
+––– output –––
+1

@@ -26,6 +26,8 @@ Here's an example that creates a table with 10 shards, with data automatically d
 CREATE TABLE local_sharded shards='10' rf='1'
 ```
 
+Do not add a cluster prefix, and note that a node whose sharded tables belong to a replication cluster does not accept new local sharded tables. A `CREATE TABLE` or `DROP TABLE` interrupted by a crash leaves either the whole table or nothing: the remains are removed at the next start, and the name can be used again.
+
 After this query you get a single sharded table with all its shards already set up. The underlying physical shards live under the `system` database and are hidden from `SHOW TABLES`; you interact with the sharded table by its public name and the system routes operations to the appropriate shards automatically.
 
 #### Creating a Replicated Sharded Table
@@ -91,6 +93,8 @@ Two extra commands are provided to inspect the state of the sharding subsystem:
    ```sql
    SHOW SHARDING MASTER
    ```
+
+Both commands list only the tables the user is allowed to read. For a local sharded table the node is this server, the status is `active`, `rf` is `1`, and `cluster` and `replication_cluster` are empty.
 
 <!-- proofread -->
 

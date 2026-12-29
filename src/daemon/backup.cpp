@@ -132,6 +132,7 @@ private:
 	CSphString	m_sDir;
 	CSphVector<std::unique_ptr<FrozenTable_c>> m_dTables;
 	CSphVector<BackupFile_t> m_dTableFiles;
+	SmallStringHash_T<CSphString> m_hShardedDirs;	// sharded tables and the directories of their definitions
 	StrVec_t	m_dManifest;
 
 	bool CreateDir ( const CSphString & sPath, CSphString & sError );
@@ -286,6 +287,11 @@ bool Backup_c::SelectTables ( const StrVec_t & dNames, CSphString & sError )
 	{
 		if ( auto pDist = GetDistr ( sName ) )
 		{
+			const ShardIndex_c * pShard = AsShard ( pDist.Ptr() );
+			if ( pShard && !pShard->m_sIndexPath.IsEmpty() )
+				m_hShardedDirs.Add ( GetPathOnly ( pShard->m_sIndexPath ), sName );
+
+			// the rows of a distributed table are not its own, but the shards of a sharded one are hidden from the user
 			for ( const CSphString & sShard : GetLocalShards ( *pDist ) )
 				if ( hSelected.Add ( sShard ) )
 					dLocals.Add ( sShard );
@@ -409,6 +415,25 @@ bool Backup_c::CollectSettings ( CSphVector<BackupFile_t> & dFiles, CSphString &
 
 	if ( !fnRequire ( m_sConfigFile ) || ( IsConfigless() && !fnRequire ( GetDatadirPath ( "manticore.json" ) ) ) )
 		return false;
+
+	for ( const auto & tSharded : m_hShardedDirs )
+	{
+		const StrVec_t dFound = FindFiles ( SphSprintf ( "%s*", tSharded.second.cstr() ).cstr() );
+		if ( dFound.IsEmpty() )
+		{
+			sError.SetSprintf ( "table '%s' was dropped during the backup", tSharded.first.cstr() );
+			return false;
+		}
+
+		for ( const CSphString & sFile : dFound )
+		{
+			CSphString sName = sFile;
+			StripPath ( sName );
+			CSphString sTarget;
+			sTarget.SetSprintf ( "%s%s/%s", BACKUP_DATA_DIR, sphGetTablePhysicalName ( tSharded.first ).cstr(), sName.cstr() );
+			AddFile ( dFiles, sFile, sTarget, nullptr );
+		}
+	}
 
 	if ( !m_bFull )
 		return true;

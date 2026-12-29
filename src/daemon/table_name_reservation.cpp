@@ -18,7 +18,7 @@ static Threads::Coro::ConditionVariable_c g_tNameReleased;
 static SmallStringHash_T<NameUse_e> g_hReservedNames GUARDED_BY ( g_tTableNamesLock );
 
 
-bool TableNameReservation_c::Reserve ( const StrVec_t & dNames, NameUse_e eUse, CSphString & sError )
+bool TableNameReservation_c::Reserve ( const StrVec_t & dNames, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld )
 {
 	Threads::ScopedCoroMutex_t tLock ( g_tTableNamesLock );
 	while ( true )
@@ -30,15 +30,21 @@ bool TableNameReservation_c::Reserve ( const StrVec_t & dNames, NameUse_e eUse, 
 			if ( !pUse || m_dNames.Contains ( sName ) )
 				continue;
 
-			// a CREATE ends soon
-			if ( *pUse==NameUse_e::CREATE )
+			// a CREATE ends soon, and DROP after DROP finds what the first one left
+			if ( *pUse==NameUse_e::CREATE || ( *pUse==NameUse_e::DROP && eUse==NameUse_e::DROP ) )
 			{
 				bWait = true;
 				break;
 			}
 
-			// the answer of these statements while an IMPORT runs
-			sError.SetSprintf ( "directory is not empty: %s", sphGetConfiglessTablePath ( GetDataDirInt(), sName ).cstr() );
+			// the answers of these statements while an IMPORT, or a DROP that waits for queries, runs
+			if ( *pUse==NameUse_e::IMPORT )
+				sError.SetSprintf ( "directory is not empty: %s", sphGetConfiglessTablePath ( GetDataDirInt(), sName ).cstr() );
+			else
+				sError.SetSprintf ( "table '%s' already exists", sName.cstr() );
+
+			if ( pHeld )
+				*pHeld = *pUse;
 			return false;
 		}
 
@@ -56,11 +62,11 @@ bool TableNameReservation_c::Reserve ( const StrVec_t & dNames, NameUse_e eUse, 
 }
 
 
-bool TableNameReservation_c::Reserve ( const CSphString & sName, NameUse_e eUse, CSphString & sError )
+bool TableNameReservation_c::Reserve ( const CSphString & sName, NameUse_e eUse, CSphString & sError, NameUse_e * pHeld )
 {
 	StrVec_t dNames;
 	dNames.Add ( sName );
-	return Reserve ( dNames, eUse, sError );
+	return Reserve ( dNames, eUse, sError, pHeld );
 }
 
 

@@ -19,6 +19,7 @@
 #include "sphinxutils.h"
 #include "sphinxrt.h"
 #include "secondaryindex.h"
+#include "sharding_recovery.h"
 #include "table_name_reservation.h"
 #include "http/es_replies.h"
 
@@ -679,7 +680,7 @@ EsReply_t CreateEsMappingTable ( const CSphString & sName, Str_t sBody )
 	// not CreateLocalTable(): CREATE TABLE refuses names such as 'good.name-1', which this request accepts
 	TableNameReservation_c tName;
 	StrVec_t dWarnings;
-	if ( !tName.Reserve ( sName, NameUse_e::CREATE, sError )
+	if ( !tName.Reserve ( sName, NameUse_e::CREATE, sError ) || !FinishShardingChange ( sName, tName, sError )
 		|| !CreateNewIndexConfigless ( sName, tSettings, dWarnings, sError ) )
 		return EsError ( EHTTP_STATUS::_400, sError.cstr() );
 

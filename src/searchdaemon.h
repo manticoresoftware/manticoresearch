@@ -656,6 +656,7 @@ struct ServedDesc_t : public ISphRefcountedMT
 	StrVec_t	m_dKilllistTargets;
 
 	CSphString	m_sCluster;
+	int64_t		m_iShardLayoutVersion = 0;	///< for a shard table, the layout version it was made for
 	MutableIndexSettings_c m_tSettings { MutableIndexSettings_c::GetDefaults() };
 
 	ServedDesc_t() = default;
@@ -665,6 +666,7 @@ struct ServedDesc_t : public ISphRefcountedMT
 		, m_sGlobalIDFPath { rhs.m_sGlobalIDFPath }
 		, m_dKilllistTargets { rhs.m_dKilllistTargets }
 		, m_sCluster { rhs.m_sCluster }
+		, m_iShardLayoutVersion { rhs.m_iShardLayoutVersion }
 		, m_tSettings { rhs.m_tSettings }
 	{}
 
@@ -675,6 +677,7 @@ struct ServedDesc_t : public ISphRefcountedMT
 		::Swap ( m_sGlobalIDFPath, rhs.m_sGlobalIDFPath );
 		::Swap ( m_dKilllistTargets, rhs.m_dKilllistTargets );
 		::Swap ( m_sCluster, rhs.m_sCluster );
+		::Swap ( m_iShardLayoutVersion, rhs.m_iShardLayoutVersion );
 		::Swap ( m_tSettings, rhs.m_tSettings );
 	}
 
@@ -1193,7 +1196,12 @@ public:
 using ResultAndIndex_t = std::pair<ESphAddIndex, ServedIndexRefPtr_c>;
 
 ESphAddIndex ConfigureAndPreloadIndex ( const CSphConfigSection & hIndex, const char * szIndexName, StrVec_t & dWarnings, CSphString & sError );
-ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError );
+/// DROP of an RT table in two parts, for a caller that must not wait for running queries in the first:
+/// take the table out of the served tables and the config to be saved, then wait and delete its files
+cServedIndexRefPtr_c DetachLocalTable ( const CSphString & sIndex, CSphString & sError );
+bool EraseDetachedTable ( cServedIndexRefPtr_c pServed, CSphString & sError );
+
+ResultAndIndex_t AddIndex ( const char * szIndexName, const CSphConfigSection & hIndex, bool bCheckDupe, bool bMutableOpt, bool bShardLoadMeta, StrVec_t * pWarnings, CSphString & sError, const ShardLayout_t * pLayout=nullptr );
 bool PreallocNewIndex ( ServedIndex_c & tIdx, const CSphConfigSection * pConfig, const char * szIndexName, StrVec_t & dWarnings, CSphString & sError );
 
 struct AttrUpdateArgs: public CSphAttrUpdateEx

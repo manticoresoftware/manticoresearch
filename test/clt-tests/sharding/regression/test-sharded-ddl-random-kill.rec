@@ -1,0 +1,45 @@
+––– comment –––
+helpers: run a statement, start, stop and kill -9 the daemon
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+D=/var/log/manticore-1; q() { mysql --no-defaults -h0 -P1306 -N -B -e "$1" 2>&1; }
+––– output –––
+––– input –––
+up() { stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; for i in $(seq 300); do q 'select 1' >/dev/null && return; sleep 0.1; done; echo START FAILED; }
+––– output –––
+––– input –––
+down() { kill $(cat $D/searchd.pid); timeout 60 sh -c "while [ -e $D/searchd.pid ]; do sleep 0.1; done" || echo STOP FAILED; }
+––– output –––
+––– input –––
+dirs() { ls $D | grep -cE "^$1$|$(printf 'system.%s_s' "$1" | od -An -tx1 | tr -d ' \n')"; }
+––– output –––
+––– input –––
+marks() { ls $D | grep -c shard_change$; }
+––– output –––
+––– comment –––
+kill -9 at random moments of CREATE and DROP: after each start t is whole or gone, both work again, t2 keeps its rows
+––– input –––
+q "create table t2(a text); insert into t2(id,a) values(1,'a'),(2,'b'),(3,'c')"
+––– output –––
+––– input –––
+echo 'aa > bb' > /tmp/wf.txt; echo the > /tmp/st.txt; plain="create table t(a text) shards='8' rf='1'"; files="create table t(a text) wordforms='/tmp/wf.txt' stopwords='/tmp/st.txt' shards='8' rf='1'"; churn() { while :; do q "$new" >/dev/null; q "drop table t" >/dev/null; done; }
+––– output –––
+––– input –––
+bad=0; whole=0; gone=0; marked=0; for r in $(seq 25); do if [ $((r % 3)) = 0 ]; then new="$files"; else new="$plain"; fi; churn & c=$!; sleep 0.$(printf %03d $((RANDOM % 150))); p=$(cat $D/searchd.pid); kill -9 $p; kill $c; wait $c 2>/dev/null; timeout 30 tail --pid=$p -f /dev/null; [ "$(marks)" = 0 ] || marked=$((marked+1)); up; n=$(q "show tables from system" | grep -c "^system.t_s"); if q "show tables" | cut -f1 | grep -qx t; then whole=$((whole+1)); [ $n = 8 ] && q "insert into t(id,a) values(1,'x')" >/dev/null && [ "$(q 'select id from t')" = 1 ] && q "drop table t" >/dev/null || bad=$((bad+1)); else gone=$((gone+1)); [ $n = 0 ] || bad=$((bad+1)); fi; q "$new" >/dev/null && q "drop table t" >/dev/null || bad=$((bad+1)); [ "$(dirs t)" = 0 ] && [ "$(marks)" = 0 ] && [ "$(q 'select count(*) from t2')" = 3 ] || bad=$((bad+1)); done; echo "rounds=25 failures=$bad whole=$whole gone=$gone killed_mid_change=$marked"
+––– output –––
+rounds=25 failures=0 whole=#!/[0-9]+/!# gone=#!/[0-9]+/!# killed_mid_change=#!/[1-9][0-9]*/!#
+––– comment –––
+the same with a query running during DROP, so that kills come while DROP waits for it
+––– input –––
+big=$(head -c 1000000 /dev/zero | tr '\0' a); fill() { for i in $(seq $1); do printf "insert into t(id,s) values($i,'$big');\n"; done | mysql --no-defaults -h0 -P1306 -N -B; }
+––– output –––
+––– input –––
+x="regex(s,'[a-c]0')"; for i in $(seq 1 39); do x="$x+regex(s,'[a-c]$((i % 10))$i')"; done; slow="select id, $x as m from t where m>0 limit 1000"
+––– output –––
+––– input –––
+bad=0; waited=0; for r in $(seq 10); do q "create table t(s string) shards='8' rf='1'" >/dev/null; fill 40 >/dev/null; (q "$slow" >/dev/null) & S=$!; sleep 0.2; (q "drop table t" >/dev/null) & P=$!; sleep 0.$((RANDOM % 9))$((RANDOM % 10)); if kill -0 $S 2>/dev/null && kill -0 $P 2>/dev/null; then waited=$((waited+1)); fi; p=$(cat $D/searchd.pid); kill -9 $p; wait $S $P; timeout 30 tail --pid=$p -f /dev/null; up; n=$(q "show tables from system" | grep -c "^system.t_s"); if q "show tables" | cut -f1 | grep -qx t; then [ $n = 8 ] && q "drop table t" >/dev/null || bad=$((bad+1)); else [ $n = 0 ] || bad=$((bad+1)); fi; q "create table t(a text) shards='8' rf='1'" >/dev/null && q "drop table t" >/dev/null || bad=$((bad+1)); [ "$(dirs t)" = 0 ] && [ "$(marks)" = 0 ] && [ "$(q 'select count(*) from t2')" = 3 ] || bad=$((bad+1)); done; echo "rounds=10 failures=$bad killed_while_drop_waited=$waited"
+––– output –––
+rounds=10 failures=0 killed_while_drop_waited=#!/[1-9][0-9]*/!#

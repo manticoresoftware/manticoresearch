@@ -60,7 +60,9 @@
 %token	TOK_SESSION
 %token	TOK_SET
 %token	TOK_SHOW
+%token	TOK_SHARDING
 %token	TOK_STATUS
+%token	TOK_MASTER
 %token	TOK_TABLE
 %token	TOK_TABLES
 %token	TOK_TRIGGERS
@@ -115,6 +117,7 @@ statement_body:
 	| use_database
 	| savepoint_sp
 	| show_fields
+	| show_sharding
 	| show_replies
 	| show_tables
 	| show_statements
@@ -129,7 +132,7 @@ ident:
 	TOK_FIELDS | TOK_FLUSH | TOK_FROM | TOK_LOCAL | TOK_LOCK | TOK_READ | TOK_RELOAD | TOK_SAVEPOINT
 	| TOK_SET | TOK_SHOW | TOK_TABLE | TOK_TABLES | TOK_UNLOCK | TOK_USE | TOK_WITH | TOK_IDENT
 	| TOK_TRIGGERS | TOK_LIKE | TOK_CREATE | TOK_DATABASE | TOK_COLUMNS | TOK_CHARACTER | TOK_CHARSET | TOK_COLLATE
-	| TOK_DEFAULT | TOK_EXISTS | TOK_IF | TOK_NOT | TOK_STATUS
+	| TOK_DEFAULT | TOK_EXISTS | TOK_IF | TOK_NOT | TOK_SHARDING | TOK_STATUS | TOK_MASTER
 	| TOK_ENGINES | TOK_EVENTS | TOK_FULL | TOK_FUNCTION | TOK_IN
 	| TOK_INDEX | TOK_INDEXES | TOK_KEYS | TOK_OPEN | TOK_PRIVILEGES | TOK_PROCEDURE | TOK_PROCESSLIST
 	| TOK_QUERIES | TOK_SCHEMAS | TOK_VARIABLES | TOK_VERSION | TOK_WHERE
@@ -364,6 +367,32 @@ from_or_in:
 opt_from_db:
 	// empty
 	| from_or_in database_ident		{ pParser->ToString ( pParser->m_pStmt->m_sShowDb, $2 ); }
+	;
+
+// a table may also be named by words which are kept out of ident, so that SET can tell a scope from a name
+sharding_table:
+	table_ident
+	| scope_word
+	| ident ':' scope_word { TRACK_BOUNDS ( $$, $1, $3 ); }
+	;
+
+scope_word:
+	TOK_SESSION | TOK_GLOBAL | TOK_WRITE
+	;
+
+show_sharding:
+	TOK_SHOW TOK_SHARDING TOK_STATUS
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_SHARDING_STATUS;
+		}
+	| TOK_SHOW TOK_SHARDING TOK_STATUS sharding_table
+		{
+			pParser->ShowShardingStatus ($4);
+		}
+	| TOK_SHOW TOK_SHARDING TOK_MASTER
+		{
+			pParser->m_pStmt->m_eStmt = STMT_SHOW_SHARDING_MASTER;
+		}
 	;
 
 //////////////////////////////////////////////////////////////////////////

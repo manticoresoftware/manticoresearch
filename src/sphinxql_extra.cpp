@@ -114,6 +114,16 @@ public:
 		m_pStmt->m_eStmt = STMT_LOCK_TABLES;
 	}
 
+	void ShowShardingStatus ( const SqlNode_t & tTable )
+	{
+		m_pStmt->m_eStmt = STMT_SHOW_SHARDING_STATUS;
+		ToString ( m_pStmt->m_sIndex, tTable );
+		SqlParser_SplitClusterIndex ( m_pStmt->m_sIndex, &m_pStmt->m_sCluster );
+
+		// table names are stored in lower case, cluster names as they are written
+		m_pStmt->m_sIndex.ToLower();
+	}
+
 	void UnlockStatement()
 	{
 		m_pStmt->m_eStmt = STMT_UNLOCK_TABLES;

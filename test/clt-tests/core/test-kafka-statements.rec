@@ -142,6 +142,15 @@ mysql -h0 -P9306 -vv -e "DROP SOURCE s" 2>&1 | grep -E "ERROR|^Query OK"; true
 ––– output –––
 Query OK, 2 rows affected
 ––– input –––
+mysql -h0 -P9306 -vv -e "CREATE TABLE sh (id bigint, vec float_vector knn_type='hnsw' knn_dims='4' hnsw_similarity='l2') shards='2' rf='1'" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+––– input –––
+mysql -h0 -P9306 -vv -e "BEGIN; INSERT INTO sh (id, vec) VALUES (1, (1,2)); ROLLBACK" 2>&1 | grep -E "ERROR|^Query OK"; true
+––– output –––
+Query OK, 0 rows affected
+ERROR 1064 (42000) at line 1: KNN error: data has 2 values, index 'vec' needs 4 values
+––– input –––
 mysql -h0 -P9306 -vv -e "CREATE SOURCE k (id bigint) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='4'" 2>&1 | grep -E "ERROR|^Query OK"; true
 ––– output –––
 Query OK, 0 rows affected
@@ -218,6 +227,22 @@ consumer_group="it's"
 num_consumers='1'
 ––– comment –––
 a view which can't run would stop the other views of its source, so it is refused
+––– comment –––
+––– input –––
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }; q "CREATE SOURCE k (id bigint, s string) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='1'"; for c in "nope FROM k" "s, nope AS a FROM k" "IF(id>1,'a','b') AS a FROM k" "s FROM k WHERE nope=1" "s FROM k WHERE MATCH('@nope a')" "s FROM k WHERE s='a'"; do echo "$c: $(q "CREATE MV kv TO d AS SELECT id, $c") $(q "SHOW MVS")"; done; q "SELECT COUNT(*) FROM system.buffer_k_0; DROP MV kv; DROP SOURCE k; SHOW TABLES FROM system"
+––– output –––
+nope FROM k: ERROR 1064 (42000) at line 1: table system.buffer_k_0: parse error: unknown column: nope v
+s, nope AS a FROM k: ERROR 1064 (42000) at line 1: table system.buffer_k_0: parse error: unknown column: nope v
+IF(id>1,'a','b') AS a FROM k: ERROR 1064 (42000) at line 1: table system.buffer_k_0: parse error: if() arguments can not be string v
+s FROM k WHERE nope=1: ERROR 1064 (42000) at line 1: table system.buffer_k_0: unknown column: nope v
+s FROM k WHERE MATCH('@nope a'): ERROR 1064 (42000) at line 1: table system.buffer_k_0: query error: no field 'nope' found in schema v
+s FROM k WHERE s='a':  kv
+v
+0
+system.materialized_view_v	rt
+system.sh_s0	rt
+system.sh_s1	rt
+––– comment –––
 a view over a source with uuid ids is checked too
 ––– comment –––
 ––– input –––

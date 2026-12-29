@@ -10,6 +10,7 @@
 
 #include "searchdconfig.h"
 #include "daemon/frozen_table.h"
+#include "daemon/sharding_ddl.h"
 #include "sphinxjson.h"
 #include "searchdaemon.h"
 #include "searchdha.h"
@@ -381,6 +382,7 @@ bool IndexDesc_t::Parse ( const bson::Bson_c& tBson, const CSphString& sName, CS
 	{
 		m_sPath = String ( tBson.ChildByName ( "path" ) );
 		MakeRelativePath ( m_sPath );
+		m_iShardLayoutVersion = Int ( tBson.ChildByName ( "shard_layout_version" ) );
 		return true;
 	}
 
@@ -413,6 +415,7 @@ void IndexDesc_t::Save ( JsonEscapedBuilder& tOut ) const
 	tOut.NamedString ("type", GetIndexTypeName ( m_eType ) );
 	CSphString sPath = m_sPath;
 	tOut.NamedString ( "path", StripPath ( sPath ) );
+	tOut.NamedValNonDefault ( "shard_layout_version", m_iShardLayoutVersion );
 	if ( m_eType == IndexType_e::SHARD )
 		SaveDist ( tOut, m_tDistr );
 }
@@ -432,6 +435,8 @@ void IndexDesc_t::Save ( CSphConfigSection & hIndex ) const
 	else
 	{
 		hIndex.Add ( CSphVariant ( m_sPath.cstr() ), "path" );
+		if ( m_iShardLayoutVersion )
+			hIndex.Add ( CSphVariant ( SphSprintf ( INT64_FMT, m_iShardLayoutVersion ).cstr() ), "shard_layout_version" );
 
 		// dummy
 		hIndex.Add ( CSphVariant ( "text" ), "rt_field" );
@@ -748,6 +753,7 @@ static void CollectLocalIndexesInt ( CSphVector<IndexDesc_t> & dIndexes )
 		tIndex.m_sName = tIt.first;
 		tIndex.m_sPath = tIt.second->m_sIndexPath;
 		tIndex.m_eType = tIt.second->m_eType;
+		tIndex.m_iShardLayoutVersion = tIt.second->m_iShardLayoutVersion;
 	}
 
 	SmallStringHash_T<IndexDesc_t*> hConfigLocal;
@@ -1778,7 +1784,7 @@ static void RemoveAndDeleteRtIndex ( const CSphString& sIndex )
 }
 
 
-bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError )
+bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, StrVec_t & dWarnings, CSphString & sError, bool bSaveConfig, const ShardLayout_t * pLayout )
 {
 	assert ( IsConfigless() );
 	if ( tCreateTable.m_bIfNotExists && IndexIsServed ( sIndex ) )
@@ -1824,7 +1830,7 @@ bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSett
 
 	ESphAddIndex eAdd;
 	ServedIndexRefPtr_c pDesc;
-	std::tie ( eAdd, pDesc ) = AddIndex ( sIndex.cstr(), hCfg, true, true, false, &dWarnings, sError );
+	std::tie ( eAdd, pDesc ) = AddIndex ( sIndex.cstr(), hCfg, true, true, false, &dWarnings, sError, pLayout );
 	switch ( eAdd )
 	{
 	case ADD_ERROR: return false;
@@ -1860,7 +1866,7 @@ bool CreateNewIndexConfigless ( const CSphString & sIndex, const CreateTableSett
 		}
 	}
 
-	if ( SaveConfigInt ( sError ) )
+	if ( !bSaveConfig || SaveConfigInt ( sError ) )
 	{
 		pSettingsContainer->ResetCleanup();
 		return true;
@@ -1931,6 +1937,25 @@ bool AddExistingIndexConfigless ( const CSphString & sIndex, IndexType_e eType, 
 }
 
 
+// CREATE TABLE LIKE of older versions made a table which has the shards of its source and none of its own
+static bool HasOnlyShardsOfOthers ( const CSphString & sIndex, const DistributedIndex_t & tDistr )
+{
+	if ( !AsShard ( &tDistr ) )
+		return false;
+
+	auto fnOfOther = [&sIndex] ( const CSphString & sShard )
+	{
+		CSphString sTable;
+		int iShard = 0;
+		return ParseShardName ( sShard, sTable, iShard ) && sTable!=sIndex;
+	};
+	return tDistr.m_dLocal.all_of ( fnOfOther ) && tDistr.m_dAgents.all_of ( [&fnOfOther] ( const MultiAgentDescRefPtr_c & pAgent )
+	{
+		return pAgent->all_of ( [&fnOfOther] ( const AgentDesc_t & tDesc ) { return fnOfOther ( tDesc.m_sIndexes ); } );
+	} );
+}
+
+
 static bool DropDistrIndex ( const CSphString & sIndex, bool bForce, CSphString & sError )
 {
 	assert ( IsConfigless() );
@@ -1941,7 +1966,7 @@ static bool DropDistrIndex ( const CSphString & sIndex, bool bForce, CSphString 
 		return false;
 	}
 
-	if ( IsDistrTableHasSystem ( *pDistr, bForce ) )
+	if ( IsDistrTableHasSystem ( *pDistr, bForce ) && !HasOnlyShardsOfOthers ( sIndex, *pDistr ) )
 	{
 		sError.SetSprintf ( "can not drop table '%s' because it contains system table", sIndex.cstr() );
 		return false;
@@ -1964,7 +1989,7 @@ static bool DropDistrIndex ( const CSphString & sIndex, bool bForce, CSphString 
 	return true;
 }
 
-static void RemoveConfigIndex ( const CSphString & sIndex )
+void RemoveConfigIndex ( const CSphString & sIndex )
 {
 	g_pLocalIndexes->Delete ( sIndex );
 
@@ -2016,6 +2041,22 @@ static bool ReportEmptyDir ( const CSphString & sIndexName, CSphString * pMsg )
 	return false;
 }
 
+// the caller has the table locked for writing; its files go when the last reference to it does
+static bool EraseRtIndex ( RtIndex_i * pRt, CSphString & sError, Handler fnOnDestroy )
+{
+	// need to collect all external files prior to truncate as disk chunks could have different options for externals
+	StrVec_t dIndexFiles;
+	StrVec_t dExtFiles;
+	pRt->GetIndexFiles ( dIndexFiles, dExtFiles );
+
+	if ( !pRt->Truncate ( sError, RtIndex_i::DROP ) )
+		return false;
+
+	DeleteRtIndex ( pRt, &dExtFiles, std::move ( fnOnDestroy ) );
+	return true;
+}
+
+
 // the last reference to the table may be dropped on another thread, which is still inside NotifyOne() when the
 // waiting coroutine wakes up and returns: the callback shares the waitable, so it never lives on a stack
 using TableDestroyed_t = std::shared_ptr<Coro::Waitable_T<bool>>;
@@ -2023,6 +2064,39 @@ using TableDestroyed_t = std::shared_ptr<Coro::Waitable_T<bool>>;
 static Handler NotifyDestroyed ( const TableDestroyed_t & pDestroyed )
 {
 	return [pDestroyed] { pDestroyed->SetValueAndNotifyOne ( true ); };
+}
+
+
+cServedIndexRefPtr_c DetachLocalTable ( const CSphString & sIndex, CSphString & sError )
+{
+	cServedIndexRefPtr_c pServed = GetServed ( sIndex );
+	if ( !pServed || pServed->m_eType!=IndexType_e::RT )
+	{
+		sError.SetSprintf ( "DROP TABLE failed: unknown local table '%s'", sIndex.cstr() );
+		return {};
+	}
+
+	CSphString sRoot = GetIndexerRtBulkRoot ( *RIdx_T<const RtIndex_i *> { pServed }.Ptr() );
+	if ( !RemoveIndexerRtBulkRoot ( sIndex, sRoot, sError ) )
+		return {};
+
+	ProhibitSave ( *pServed );
+	RemoveConfigIndex ( sIndex );
+	return pServed;
+}
+
+
+bool EraseDetachedTable ( cServedIndexRefPtr_c pServed, CSphString & sError )
+{
+	auto pDestroyed = std::make_shared<Coro::Waitable_T<bool>> ( false );
+	{
+		WIdx_T<RtIndex_i*> pRt { pServed };
+		if ( !EraseRtIndex ( pRt, sError, NotifyDestroyed ( pDestroyed ) ) )
+			return false;
+	}
+	pServed = nullptr;
+	pDestroyed->Wait ( [] ( bool bVal ) { return bVal; } );
+	return true;
 }
 
 
@@ -2066,15 +2140,9 @@ static bool DropLocalIndexWithCb ( const CSphString & sIndex, CSphString & sErro
 			return false;
 		}
 
-		// need to collect all external files prior to truncate as disk chunks could have different options for externals
-		StrVec_t dIndexFiles;
-		StrVec_t dExtFiles;
-		pRt->GetIndexFiles ( dIndexFiles, dExtFiles );
-
-		if ( !pRt->Truncate(sError, RtIndex_i::DROP ) )
+		if ( !EraseRtIndex ( pRt, sError, std::move ( fnOnDestroy ) ) )
 			return false;
 
-		DeleteRtIndex ( pRt, &dExtFiles, std::move ( fnOnDestroy ) );
 		RemoveConfigIndex ( sIndex );
 	}
 
@@ -2097,7 +2165,7 @@ static bool DropLocalIndex ( const CSphString& sIndex, CSphString& sError, CSphS
 }
 
 
-bool DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning )
+bool DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning, bool bSaveConfig )
 {
 	assert ( IsConfigless() );
 	bool bLocal = GetServed ( sIndex );
@@ -2122,13 +2190,21 @@ bool DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSph
 	}
 
 	// we are unable to roll back the drop at this point
-	if ( !SaveConfigInt(sError) )
+	if ( bSaveConfig && !SaveConfigInt(sError) )
 	{
 		sError.SetSprintf ( "DROP TABLE failed for table '%s': %s", sIndex.cstr(), sError.cstr() );
 		return false;
 	}
 
 	return true;
+}
+
+//////////////////////////////////////////////////////////////////////////
+IndexType_e GetDaemonConfigType ( const CSphString & sIndex )
+{
+	SccRL_t tCfgRLock { g_tCfgIndexesLock };
+	int iIdx = g_dCfgIndexes.GetFirst ( [&] ( const IndexDesc_t & tIdx ) { return tIdx.m_sName==sIndex; } );
+	return iIdx>=0 ? g_dCfgIndexes[iIdx].m_eType : IndexType_e::ERROR_;
 }
 
 
@@ -2405,24 +2481,44 @@ bool IsDistrTableHasSystem ( const DistributedIndex_t & tDistr, bool bForce )
 	return false;
 }
 
-static bool WriteShardMeta ( const CSphString & sFilename, const CSphString & sJson, CSphString & sError )
+bool WriteFileSynced ( const CSphString & sFile, const CSphString & sContent, CSphString & sError )
 {
-	CSphString sFilenameNew = SphSprintf ( "%s.new", sFilename.cstr() );
+	CSphString sNew = SphSprintf ( "%s.new", sFile.cstr() );
 
-	CSphWriterNonThrottled tWriter;
-	if ( !tWriter.OpenFile ( sFilenameNew, sError ) )
+	// removed by the destructor unless the rename succeeds
+	CSphAutofile tFile;
+	if ( tFile.Open ( sNew, SPH_O_NEW, sError, true )<0 )
 		return false;
 
-	tWriter.PutBytes ( sJson.cstr(), sJson.Length() );
-	tWriter.CloseFile();
-	if ( tWriter.IsError() )
+	if ( !sphWriteThrottled ( tFile.GetFD(), sContent.cstr(), sContent.Length(), sNew.cstr(), sError ) )
 		return false;
 
-	if ( sph::rename ( sFilenameNew.cstr(), sFilename.cstr() ) )
+	if ( !sphFsync ( tFile.GetFD() ) )
 	{
-		sError.SetSprintf ( "failed to rename shard meta (src=%s, dst=%s, errno=%d, error=%s)", sFilenameNew.cstr(), sFilename.cstr(), errno, strerrorm(errno) );
+		sError.SetSprintf ( "failed to sync '%s': %s", sNew.cstr(), strerrorm(errno) );
 		return false;
 	}
+
+	// Windows cannot rename an open file
+	tFile.SetPersistent();
+	tFile.Close();
+	if ( sph::rename ( sNew.cstr(), sFile.cstr() ) )
+	{
+		sError.SetSprintf ( "failed to rename '%s' to '%s': %s", sNew.cstr(), sFile.cstr(), strerrorm(errno) );
+		unlink ( sNew.cstr() );
+		return false;
+	}
+
+#if !_WIN32
+	// without the directory sync a power loss can undo the rename; the file is in use already, so no error
+	CSphString sDir = sFile;
+	const char * szSlash = strrchr ( sFile.cstr(), '/' );
+	sDir = szSlash ? sFile.SubString ( 0, int ( szSlash - sFile.cstr() ) ) : CSphString ( "." );
+	CSphAutofile tDir;
+	CSphString sDirError;
+	if ( tDir.Open ( sDir, SPH_O_READ, sDirError )<0 || !sphFsync ( tDir.GetFD() ) )
+		sphWarning ( "failed to sync directory '%s': %s", sDir.cstr(), strerrorm(errno) );
+#endif
 
 	return true;
 }
@@ -2430,6 +2526,11 @@ static bool WriteShardMeta ( const CSphString & sFilename, const CSphString & sJ
 static CSphString GetShardFilename ( const CSphString & sIndexPath )
 {
 	return SphSprintf ( "%s.meta", sIndexPath.cstr() );
+}
+
+CSphString GetShardMetaPath ( const CSphString & sTable )
+{
+	return GetShardFilename ( GetNewTablePath ( sTable ) );
 }
 
 bool SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSphString & sError )
@@ -2464,12 +2565,22 @@ bool SaveShardMeta ( const char * szIndexName, const ShardIndex_c & tShard, CSph
 	SaveDictionarySettings ( sNewMeta, pDict, tShard.m_tDictSettings.IsWordDict(), tShard.m_tSettings.m_iEmbeddedLimit );
 	if ( !tShard.m_tFieldFilterSettings.m_dRegexps.IsEmpty() )
 		sNewMeta.NamedVal ( "field_filter_settings", tShard.m_tFieldFilterSettings );
+	sNewMeta.NamedVal ( "layout_version", tShard.m_iLayoutVersion );
+	if ( !tShard.m_dLayout.IsEmpty() )
+	{
+		sNewMeta.Named ( "layout" );
+		SaveShardLayout ( sNewMeta, tShard.m_dLayout );
+		sNewMeta.Named ( "shard_versions" );
+		auto _ = sNewMeta.ArrayW();
+		for ( int64_t iVersion : tShard.m_dShardVersions )
+			sNewMeta << iVersion;
+	}
 
 	sNewMeta.FinishBlocks();
 
 	CSphString sMeta = sNewMeta.cstr();
 	assert ( bson::ValidateJson ( sMeta.cstr() ) );
-	if ( !WriteShardMeta ( GetShardFilename ( tShard.m_sIndexPath ), sMeta, sError ) )
+	if ( !WriteFileSynced ( GetShardFilename ( tShard.m_sIndexPath ), sMeta, sError ) )
 		return false;
 
 	return true;
@@ -2518,6 +2629,9 @@ bool LoadShardMeta ( const char * szIndexName, const CSphString & sIndexPath, Sh
 	if ( !IsNullNode ( tFieldFilterNode ) )
 		Bson_c ( tFieldFilterNode ).ForEach ( [&tShard] ( const NodeHandle_t & tNode ) { tShard.m_tFieldFilterSettings.m_dRegexps.Add ( String ( tNode ) ); } );
 
+	tShard.m_iLayoutVersion = Int ( tBson.ChildByName ( "layout_version" ) );
+	tShard.m_dLayout = LoadShardLayout ( tBson.ChildByName ( "layout" ) );
+	Bson_c ( tBson.ChildByName ( "shard_versions" ) ).ForEach ( [&tShard] ( const NodeHandle_t & tNode ) { tShard.m_dShardVersions.Add ( Int ( tNode ) ); } );
 	return true;
 }
 

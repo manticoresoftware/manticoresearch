@@ -737,9 +737,15 @@ bool ParseAggrDateHistogram ( const VecTraits_T < CSphNamedVariant > & dVariants
 		return false;
 	}
 
-	DateUnit_e eUnit = ParseDateInterval ( tHist.m_sInterval, tHist.m_bFixed, sError ).first;
+	auto [ eUnit, iMulti ] = ParseDateInterval ( tHist.m_sInterval, tHist.m_bFixed, sError );
 	if ( eUnit==DateUnit_e::total_units )
 		return false;
+
+	if ( iMulti<1 )
+	{
+		sError.SetSprintf ( "The supplied interval [%s] must be greater than zero", tHist.m_sInterval.cstr() );
+		return false;
+	}
 
 	if ( !tHist.m_sTimeZone.IsEmpty() )
 	{

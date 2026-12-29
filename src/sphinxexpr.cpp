@@ -3396,12 +3396,34 @@ DECLARE_END()
 #define IFFLT(_expr)	( (_expr) ? 1.0f : 0.0f )
 #define IFINT(_expr)	( (_expr) ? 1 : 0 )
 
+// The CPU raises SIGFPE for a zero divisor and also for the smallest integer divided by -1, so both are handled here.
+template <typename INT>
+static INT IntDiv ( INT iFirst, INT iSecond )
+{
+	// ideally this would be SQLNULL instead of plain 0
+	if ( !iSecond )
+		return 0;
+
+	// unsigned negation wraps around instead of overflowing
+	if ( iSecond==-1 )
+		return (INT)( 0 - (std::make_unsigned_t<INT>)iFirst );
+
+	return iFirst / iSecond;
+}
+
+template <typename INT>
+static INT IntMod ( INT iFirst, INT iSecond )
+{
+	// ideally this would be SQLNULL instead of plain 0 for a zero divisor
+	return ( !iSecond || iSecond==-1 ) ? 0 : iFirst % iSecond;
+}
+
 DECLARE_BINARY_INT ( Expr_Add_c,	EVALFIRST + EVALSECOND,						(DWORD)INTFIRST + (DWORD)INTSECOND,				(uint64_t)INT64FIRST + (uint64_t)INT64SECOND )
 DECLARE_BINARY_INT ( Expr_Sub_c,	EVALFIRST - EVALSECOND,						(DWORD)INTFIRST - (DWORD)INTSECOND,				(uint64_t)INT64FIRST - (uint64_t)INT64SECOND )
 DECLARE_BINARY_INT ( Expr_Mul_c,	EVALFIRST * EVALSECOND,						(DWORD)INTFIRST * (DWORD)INTSECOND,				(uint64_t)INT64FIRST * (uint64_t)INT64SECOND )
 DECLARE_BINARY_INT ( Expr_BitAnd_c,	(float)(int(EVALFIRST)&int(EVALSECOND)),	INTFIRST & INTSECOND,				INT64FIRST & INT64SECOND )
 DECLARE_BINARY_INT ( Expr_BitOr_c,	(float)(int(EVALFIRST)|int(EVALSECOND)),	INTFIRST | INTSECOND,				INT64FIRST | INT64SECOND )
-DECLARE_BINARY_INT ( Expr_Mod_c,	(float)(int(EVALFIRST)%int(EVALSECOND)),	INTFIRST % INTSECOND,				INT64FIRST % INT64SECOND )
+DECLARE_BINARY_INT ( Expr_Mod_c,	(float)IntMod ( int(EVALFIRST), int(EVALSECOND) ),	IntMod ( INTFIRST, INTSECOND ),		IntMod ( INT64FIRST, INT64SECOND ) )
 
 DECLARE_BINARY_TRAITS ( Expr_Div_c, Expr_Binary_c )
 	   float Eval ( const CSphMatch & tMatch ) const final
@@ -3412,28 +3434,7 @@ DECLARE_BINARY_TRAITS ( Expr_Div_c, Expr_Binary_c )
 	   }
 DECLARE_END()
 
-DECLARE_BINARY_TRAITS ( Expr_Idiv_c, Expr_Binary_c )
-	float Eval ( const CSphMatch & tMatch ) const final
-	{
-		auto iSecond = int(EVALSECOND);
-		// ideally this would be SQLNULL instead of plain 0.0f
-		return iSecond ? float(int(EVALFIRST)/iSecond) : 0.0f;
-	}
-
-	int IntEval ( const CSphMatch & tMatch ) const final
-	{
-		int iSecond = INTSECOND;
-		// ideally this would be SQLNULL instead of plain 0
-		return iSecond ? ( INTFIRST / iSecond ) : 0;
-	}
-
-	int64_t Int64Eval ( const CSphMatch & tMatch ) const final
-	{
-		int64_t iSecond = INT64SECOND;
-		// ideally this would be SQLNULL instead of plain 0
-		return iSecond ? ( INT64FIRST / iSecond ) : 0;
-	}
-DECLARE_END()
+DECLARE_BINARY_INT ( Expr_Idiv_c,	(float)IntDiv ( int(EVALFIRST), int(EVALSECOND) ),	IntDiv ( INTFIRST, INTSECOND ),		IntDiv ( INT64FIRST, INT64SECOND ) )
 
 DECLARE_BINARY_POLY ( Expr_Lt,		IFFLT ( EVALFIRST<EVALSECOND ),					IFINT ( INTFIRST<INTSECOND ),		IFINT ( INT64FIRST<INT64SECOND  ), PopulateConstArgsLtInt )
 DECLARE_BINARY_POLY ( Expr_Gt,		IFFLT ( EVALFIRST>EVALSECOND ),					IFINT ( INTFIRST>INTSECOND ),		IFINT ( INT64FIRST>INT64SECOND  ), PopulateConstArgsGtInt )

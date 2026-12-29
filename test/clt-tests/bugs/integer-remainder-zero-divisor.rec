@@ -1,0 +1,80 @@
+––– comment –––
+An integer remainder with a zero divisor, and the smallest integer divided by -1, used to stop the server.
+Now DIV and MOD by zero return 0 like "/" does, a remainder by -1 is 0, and the smallest integer DIV -1 wraps around.
+A zero fixed_interval of date_histogram stopped the server the same way; now it is an error.
+Table c has the same rows in columnar storage and must give the same results as t.
+––– block: ../base/start-searchd –––
+––– input –––
+for o in "t|" "c|engine='columnar'"; do mysql -h0 -P9306 -e "CREATE TABLE ${o%%|*} (title text, i int, b bigint, j json) ${o#*|}; INSERT INTO ${o%%|*} (id,title,i,b,j) VALUES (1,'a',7,7,'{\"k\":3}'), (2,'a',-2147483648,-9223372036854775808,'{\"k\":0}'), (3,'a',0,0,'{}'), (4,'a',-1,-1,'{\"k\":-1}'); FLUSH RAMCHUNK ${o%%|*}"; done; echo $?
+––– output –––
+0
+––– input –––
+for q in "SELECT 7%2 a, 7 DIV 2 b, 1/0 c, 1 DIV 0 d, 1%0 e, 5%-1 f, 5%1 g" "SELECT (-9223372036854775807-1)%-1 a, IDIV(-9223372036854775807-1,-1) b, 9223372036854775807%-1 c"; do mysql -h0 -P9306 -e "$q" 2>&1; done
+––– output –––
++------+------+----------+------+------+------+------+
+| a    | b    | c        | d    | e    | f    | g    |
++------+------+----------+------+------+------+------+
+|    1 |    3 | 0.000000 |    0 |    0 |    0 |    0 |
++------+------+----------+------+------+------+------+
++------+----------------------+------+
+| a    | b                    | c    |
++------+----------------------+------+
+|    0 | -9223372036854775808 |    0 |
++------+----------------------+------+
+––– input –––
+for t in t c; do for q in "SELECT id, 7%i x1, 7 MOD j.nope x2, 7 DIV i x3, b%-1 x4, IDIV(b,-1) x5 FROM $t ORDER BY id ASC" "SELECT id, i%-1 x1, (7%i)*1.5 x2 FROM $t WHERE x1=0 ORDER BY id ASC"; do mysql -h0 -P9306 -e "$q" 2>&1; done; done
+––– output –––
++------+------+------+------------+------+----------------------+
+| id   | x1   | x2   | x3         | x4   | x5                   |
++------+------+------+------------+------+----------------------+
+|    1 |    0 |    0 |          1 |    0 |                   -7 |
+|    2 |    7 |    0 |          0 |    0 | -9223372036854775808 |
+|    3 |    0 |    0 |          0 |    0 |                    0 |
+|    4 |    0 |    0 | 4294967289 |    0 |                    1 |
++------+------+------+------------+------+----------------------+
++------+------+-----------+
+| id   | x1   | x2        |
++------+------+-----------+
+|    1 |    0 |  0.000000 |
+|    2 |    0 | 10.500000 |
+|    3 |    0 |  0.000000 |
+|    4 |    0 | 10.500000 |
++------+------+-----------+
++------+------+------+------------+------+----------------------+
+| id   | x1   | x2   | x3         | x4   | x5                   |
++------+------+------+------------+------+----------------------+
+|    1 |    0 |    0 |          1 |    0 |                   -7 |
+|    2 |    7 |    0 |          0 |    0 | -9223372036854775808 |
+|    3 |    0 |    0 |          0 |    0 |                    0 |
+|    4 |    0 |    0 | 4294967289 |    0 |                    1 |
++------+------+------+------------+------+----------------------+
++------+------+-----------+
+| id   | x1   | x2        |
++------+------+-----------+
+|    1 |    0 |  0.000000 |
+|    2 |    0 | 10.500000 |
+|    3 |    0 |  0.000000 |
+|    4 |    0 | 10.500000 |
++------+------+-----------+
+––– input –––
+for i in 0s 0m 1m; do mysql -h0 -P9306 -e "SELECT date_histogram(b, {fixed_interval='$i'}) x, COUNT(*) c FROM t WHERE id=1 GROUP BY x" 2>&1; done
+––– output –––
+ERROR 1064 (42000) at line 1: table t: parse error: The supplied interval [0s] must be greater than zero
+ERROR 1064 (42000) at line 1: table t: parse error: The supplied interval [0m] must be greater than zero
++------+------+
+| x    | c    |
++------+------+
+|    0 |    1 |
++------+------+
+––– input –––
+curl -s localhost:9308/search -d '{"table":"t","query":{"match_all":{}},"sort":[{"id":"asc"}],"_source":["x"],"expressions":{"x":"7 % i"}}' | grep -o '"_source":{[^}]*}'
+––– output –––
+"_source":{"x":0}
+"_source":{"x":7}
+"_source":{"x":0}
+"_source":{"x":0}
+––– input –––
+mysql -h0 -P9306 -e "SHOW STATUS LIKE 'uptime'" | grep -c uptime; grep -c 'signal 8' /var/log/manticore/searchd.log
+––– output –––
+1
+0

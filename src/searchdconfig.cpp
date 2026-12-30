@@ -2026,6 +2026,7 @@ static bool HasOnlyShardsOfOthers ( const CSphString & sIndex, const Distributed
 static bool DropDistrIndex ( const CSphString & sIndex, bool bForce, CSphString & sError )
 {
 	assert ( IsConfigless() );
+	ScopedCoroMutex_t tNoClusterChange ( g_tClusterAssignLock );
 	auto pDistr = GetDistr(sIndex);
 	if ( !pDistr )
 	{
@@ -2200,9 +2201,18 @@ static bool DropLocalIndexWithCb ( const CSphString & sIndex, CSphString & sErro
 	// scope for index removal on exit
 	{
 		WIdx_T<RtIndex_i*> pRt { pServed };
+		ScopedCoroMutex_t tNoClusterChange ( g_tClusterAssignLock );
 		if ( !pRt || !IsStillServed ( sIndex, pServed ) )
 		{
 			sError.SetSprintf ( "DROP TABLE failed: unknown local table '%s'", sIndex.cstr() );
+			return false;
+		}
+
+		// ALTER CLUSTER ADD does not take the lock of the table
+		if ( ServedDesc_t::IsCluster ( GetServed ( sIndex ) ) )
+		{
+			pRt->EnableSave();
+			sError.SetSprintf ( "DROP TABLE failed: unable to drop a cluster table '%s'", sIndex.cstr() );
 			return false;
 		}
 

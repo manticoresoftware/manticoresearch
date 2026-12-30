@@ -1155,11 +1155,17 @@ static bool AssignClusterToIndexUnl ( const CSphString & sIndex, const CSphStrin
 
 bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sCluster )
 {
-	return Threads::CallCoroutineRes ( [&]
+	// the coroutine may end on another thread, which has its own error message
+	CSphString sError;
+	bool bOk = Threads::CallCoroutineRes ( [&]
 	{
 		Threads::ScopedCoroMutex_t tLock ( g_tClusterAssignLock );
-		return AssignClusterToIndexUnl ( sIndex, sCluster );
+		bool bAssigned = AssignClusterToIndexUnl ( sIndex, sCluster );
+		TlsMsg::MoveError ( sError );
+		return bAssigned;
 	});
+
+	return bOk || TlsMsg::Err ( "%s", sError.scstr() );
 }
 
 bool AssignClusterToIndexes ( const VecTraits_T<CSphString> & dIndexes, const CSphString & sCluster )
@@ -3236,6 +3242,18 @@ struct LoadedIndexesClusterCleanup_t
 	ReplicationClusterRefPtr_c m_pCluster;
 };
 
+// takes the mark of the cluster from the tables which an unfinished ALTER CLUSTER ADD left out of it; keeps the error
+static void UnassignNotAdded ( const VecTraits_T<CSphString> & dIndexes, const ReplicationClusterRefPtr_c & pCluster )
+{
+	CSphString sError;
+	TlsMsg::MoveError ( sError );
+	for ( const CSphString & sIndex : dIndexes )
+		if ( !pCluster->WithRlockedIndexes ( [&sIndex] ( const auto & hIndexes ) { return hIndexes[sIndex]; } ) )
+			AssignClusterToIndex ( sIndex, "" );
+
+	TlsMsg::Err ( "%s", sError.scstr() );
+}
+
 // cluster ALTER statement that adds index
 static bool ClusterAlterAdd ( const CSphString & sCluster, const VecTraits_T<CSphString> & dIndexes )
 	EXCLUDES ( g_tClustersLock )
@@ -3281,8 +3299,13 @@ static bool ClusterAlterAdd ( const CSphString & sCluster, const VecTraits_T<CSp
 	ReplicationCommand_t * pAddCmd = tAcc.AddCommand ( ReplCmd_e::CLUSTER_ALTER_ADD, Vec2Str ( dIndexes ), sCluster );
 	pAddCmd->m_bCheckIndex = false;
 	
-	bAdded = HandleCmdReplicate ( tAcc );
+	// the tables are marked before the command, as an error of the command itself is lost: RENAME and DROP refuse them from
+	// here on, and a table which is gone by now is reported before any node has it in the cluster
+	bAdded = AssignClusterToIndexes ( dIndexes, sCluster ) && HandleCmdReplicate ( tAcc );
 	sphLogDebugRpl ( "alter '%s' %s index '%s'", pCluster->m_sName.cstr(), ( bAdded ? "added" : "failed to add" ), Vec2Str ( dIndexes ).cstr() );
+	if ( !bAdded )
+		UnassignNotAdded ( dIndexes, pCluster );
+
 	return bAdded;
 }
 

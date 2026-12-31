@@ -1706,8 +1706,7 @@ public:
 	bool				SaveAttributes ( CSphString & sError ) const final;
 	DWORD				GetAttributeStatus () const final { return m_uDiskAttrStatus; }
 
-	bool				AddRemoveAttribute ( bool bAdd, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) final;
-	bool				AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError ) final;
+	RtActionResult_e	AddRemoveColumn ( const AlterColumn_t & tAlter, CSphString & sError ) final;
 
 	int					DebugCheck ( DebugCheckError_i & , FilenameBuilder_i * pFilenameBuilder ) final;
 #if _WIN32
@@ -1841,10 +1840,6 @@ private:
 	RtSegment_t *				MergeTwoSegments ( const RtSegment_t * pA, const RtSegment_t * pB ) const REQUIRES (m_tWorkers.SerialChunkAccess());
 	static void					CopyWord ( RtSegment_t& tDstSeg, RtWord_t& tDstWord, RtDocWriter_c& tDstDoc, const RtSegment_t& tSrcSeg, const RtWord_t* pSrcWord, const VecTraits_T<RowID_t>& dRowMap );
 
-	void						DeleteFieldFromDict ( RtSegment_t * pSeg, int iKillField );
-	void						AddFieldToRamchunk ( const CSphString & sFieldName, DWORD uFieldFlags, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
-	void						RemoveFieldFromRamchunk ( const CSphString & sFieldName, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
-	void						AddRemoveFromRamDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
 	void						RebuildDocstoreFields ( const CSphSchema & tSchema );
 
 	bool						LoadMeta ( FilenameBuilder_i * pFilenameBuilder, bool bStripPath, DWORD & uVersion, bool & bRebuildInfixes, StrVec_t & dWarnings );
@@ -1883,8 +1878,6 @@ private:
 	ConstRtSegmentRefPtf_t		AdoptSegment ( RtSegment_t * pNewSeg );
 	int							ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 
-	bool						AddRemoveColumnarAttr ( RtGuard_t & tGuard, bool bAdd, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
-	void						AddRemoveRowwiseAttr ( RtGuard_t & tGuard, bool bAdd, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
 
 	bool						Update_DiskChunks ( AttrUpdateInc_t & tUpd, const DiskChunkSlice_t & dDiskChunks, CSphString & sError, CSphString & sWarning ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 
@@ -1919,7 +1912,9 @@ private:
 
 	void						SetMemLimit ( int64_t iMemLimit );
 	void						RecalculateRateLimit ( int64_t iSaved, int64_t iInserted, bool bEmergent );
-	void						AlterSave ( bool bSaveRam );
+	RtActionResult_e			AlterPrepare ( CSphString & sError ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
+	bool						AlterSave();
+	bool						AlterSaveSchema ( const CSphSchema & tNewSchema, CSphString & sError );
 	bool 						BinlogCommit ( RtSegment_t * pSeg, const VecTraits_T<DocID_t> & dKlist, int64_t iAddTotalBytes, CSphString & sError );
 	bool						StopOptimize();
 	void						UpdateUnlockedCount();
@@ -3180,109 +3175,6 @@ void RtIndex_c::CopyWord ( RtSegment_t& tDstSeg, RtWord_t& tDstWord, RtDocWriter
 		tDstDoc << tDoc;
 	}
 }
-
-template<typename FN>
-inline void ProcessField ( RtDoc_t & tOutDoc, DWORD uHit, int iKillField, FN&& fnProcessor )
-{
-	assert ( iKillField >=0 );
-
-	int iField = HITMAN::GetField ( uHit );
-	if ( iKillField==iField )
-		return;
-
-	if ( iField>iKillField )
-	{
-		--iField;
-		HITMAN::DecrementField ( uHit );
-	}
-
-	++tOutDoc.m_uHits;
-	if ( iField<32 )
-		tOutDoc.m_uDocFields |= ( 1UL << iField );
-
-	fnProcessor ( uHit );
-}
-
-
-static void CopyWordWithoutField ( CSphTightVector<BYTE> * pOutHits, RtDocWriter_c & tOutDocs, RtWord_t & tOutWord, const RtSegment_t & tSrc, RtDocReader_c & tInDocs, int iKillField  )
-{
-	assert ( iKillField>=0 );
-
-	while ( tInDocs.UnzipDoc() )
-	{
-		RtDoc_t tOutDoc = *tInDocs;
-		tOutDoc.m_uHits = tOutDoc.m_uDocFields = 0;
-
-		if ( tInDocs->m_uHits!=1 )
-		{
-			RtHitReader_c tInHits ( tSrc, *tInDocs );
-			RtHitWriter_c tOutHits ( *pOutHits );
-			tOutDoc.m_uHit = tOutHits.WriterPos();
-			while ( tInHits.UnzipHit() )
-				ProcessField ( tOutDoc, *tInHits, iKillField, [&tOutHits] ( Hitpos_t x ) { tOutHits << x; } );
-		} else
-			ProcessField ( tOutDoc, tOutDoc.m_uHit, iKillField, [&tOutDoc] ( Hitpos_t x ) { tOutDoc.m_uHit = x; } );
-
-		if ( !tOutDoc.m_uHits )
-			continue;
-
-		tOutDocs << tOutDoc;
-
-		++tOutWord.m_uDocs;
-		tOutWord.m_uHits += tOutDoc.m_uHits;
-	}
-}
-
-
-void RtIndex_c::DeleteFieldFromDict ( RtSegment_t * pSeg, int iKillField )
-{
-	assert ( iKillField>=0 );
-
-	CSphTightVector<BYTE> dWords;
-	CSphVector<RtWordCheckpoint_t> dWordCheckpoints;
-	CSphTightVector<BYTE> dDocs;
-	CSphTightVector<BYTE> dHits;
-	CSphVector<BYTE> dKeywordCheckpoints;
-
-	const RtSegment_t & tInSeg = *pSeg;
-	dWords.Reserve ( tInSeg.m_dWords.GetLength () );
-	dDocs.Reserve ( tInSeg.m_dDocs.GetLength () );
-	dHits.Reserve ( tInSeg.m_dHits.GetLength () );
-
-	RtWordWriter_c tOutWords ( dWords, dWordCheckpoints, dKeywordCheckpoints, GetDictFormat(), m_iWordsCheckpoint, m_tSettings.m_eHitless );
-	RtWordReader_c tInWord ( &tInSeg, GetDictFormat(), m_iWordsCheckpoint, m_tSettings.m_eHitless );
-
-	RtWord_t tOutWord;
-	while ( tInWord.UnzipWord() )
-	{
-		tOutWord = *tInWord;
-		tOutWord.m_uDocs = tOutWord.m_uHits = 0;
-
-		RtDocWriter_c tOutDocs ( dDocs );
-		tOutWord.m_uDoc = tOutDocs.WriterPos();
-
-		RtDocReader_c tInDocs ( &tInSeg, *tInWord );
-		CopyWordWithoutField ( &dHits, tOutDocs, tOutWord, tInSeg, tInDocs, iKillField );
-
-		// append word to the dictionary
-		if ( tOutWord.m_uDocs )
-			tOutWords << tOutWord;
-	}
-
-	// swap data to refreshed
-	RtSegment_t & tOutSeg = *pSeg;
-	tOutSeg.m_dWords.SwapData ( dWords );
-	tOutSeg.m_dWordCheckpoints.SwapData ( dWordCheckpoints );
-	tOutSeg.m_dDocs.SwapData ( dDocs );
-	tOutSeg.m_dHits.SwapData ( dHits );
-	tOutSeg.m_dKeywordCheckpoints.SwapData ( dKeywordCheckpoints );
-
-	if ( IsWordDict() )
-		FixupSegmentCheckpoints ( pSeg );
-
-	BuildSegmentInfixes ( &tOutSeg, m_pDict->HasMorphology (), GetDictFormat(), m_tSettings.m_iMinInfixLen, m_iWordsCheckpoint, ( m_iMaxCodepointLength>1 ), m_tSettings.m_eHitless );
-}
-
 
 // iterate over alive rows range
 class RtLiveRows_c
@@ -5399,7 +5291,11 @@ bool RtIndex_c::SaveMeta ( int64_t iTID, VecTraits_T<int> dChunkNames )
 
 	CSphWriterNonThrottled wrMeta;
 	if ( !wrMeta.OpenFile ( sMetaNew, sError ) )
-		sphDie ( "failed to open file for meta serialization: %s", sError.cstr() ); // !COMMIT handle this gracefully
+	{
+		m_sLastError = sError;
+		sphWarning ( "failed to open file for meta serialization: %s", sError.cstr() );
+		return false;
+	}
 
 	WriteMeta ( iTID, dChunkNames, wrMeta );
 	wrMeta.CloseFile();
@@ -10007,78 +9903,6 @@ bool RtIndex_c::SaveAttributes ( CSphString & sError ) const
 	return bAllSaved;
 }
 
-// fixme! is NOT lru-safe, ensure index locked exclusively!
-// (last is true as it w-locked before 'alter' called, however optimize call need special glance!)
-bool RtIndex_c::AddRemoveColumnarAttr ( RtGuard_t & tGuard, bool bAdd, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError )
-{
-	for ( auto& pConstSeg : tGuard.m_dRamSegs )
-	{
-		auto* pSeg = const_cast<RtSegment_t*> ( pConstSeg.Ptr() );
-		assert ( pSeg );
-		auto pBuilder = CreateColumnarBuilderRT ( tNewSchema );
-
-		if ( !Alter_AddRemoveColumnar ( bAdd, tOldSchema, tNewSchema, pSeg->m_pColumnar.get(), pBuilder.get(), pSeg->m_uRows, GetFilebase(), sError ) )
-			return false;
-
-		pSeg->m_pColumnar = CreateColumnarRT ( tNewSchema, pBuilder.get() );
-		pSeg->UpdateUsedRam();
-	}
-
-	return true;
-}
-
-// fixme! is NOT lru-safe, ensure index locked exclusively!
-// (last is true as it w-locked before 'alter' called, however optimize call need special glance!)
-void RtIndex_c::AddRemoveRowwiseAttr ( RtGuard_t & tGuard, bool bAdd, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError )
-{
-	bool bHadBlobs = false;
-	for ( int i = 0; i < tOldSchema.GetAttrsCount() && !bHadBlobs; ++i )
-		bHadBlobs |= sphIsBlobAttr ( tOldSchema.GetAttr(i) );
-
-	bool bHaveBlobs = false;
-	for ( int i = 0; i < tNewSchema.GetAttrsCount() && !bHaveBlobs; ++i )
-		bHaveBlobs |= sphIsBlobAttr ( tNewSchema.GetAttr(i) );
-
-	bool bBlob = sphIsBlobAttr(eAttrType);
-	bool bBlobsModified = bBlob && ( bAdd || bHaveBlobs==bHadBlobs );
-
-	// now modify the ramchunk
-	for ( auto& pRSeg : tGuard.m_dRamSegs )
-	{
-		assert ( pRSeg );
-
-		CSphTightVector<CSphRowitem> dSPA;
-		CSphTightVector<BYTE> dSPB;
-		std::unique_ptr<WriteWrapper_c> pSPAWriteWrapper = CreateWriteWrapperMem ( dSPA );
-		std::unique_ptr<WriteWrapper_c> pSPBWriteWrapper = CreateWriteWrapperMem ( dSPB );
-		dSPA.Reserve ( (int64_t)pRSeg->m_uRows * m_iStride );
-
-		auto * pWSeg = const_cast<RtSegment_t*> ( pRSeg.Ptr() );
-		SccWL_t _ (pWSeg->m_tLock);
-
-		const CSphRowitem* pDocinfo = pWSeg->m_dRows.begin();
-		dSPB.Reserve ( pWSeg->m_dBlobs.GetLength() / 2 );		// reserve half of our current blobs, just in case
-		if ( !Alter_AddRemoveRowwiseAttr ( tOldSchema, tNewSchema, pDocinfo, pRSeg->m_uRows, pWSeg->m_dBlobs.begin(), *pSPAWriteWrapper, *pSPBWriteWrapper, bAdd, sAttrName ) )
-			sphWarning ( "%s attribute to %s: %s", bAdd ? "adding" : "removing", GetFilebase(), sError.cstr() );
-		pWSeg->m_dRows.SwapData(dSPA);
-		if ( bBlob || bBlobsModified )
-			pWSeg->m_dBlobs.SwapData(dSPB);
-
-		pRSeg->UpdateUsedRam();
-	}
-}
-
-// fixme! Need fine-grain locking, not const_cast!
-void RtIndex_c::AddFieldToRamchunk ( const CSphString & sFieldName, DWORD uFieldFlags, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema )
-{
-	if ( !(uFieldFlags & CSphColumnInfo::FIELD_STORED) )
-		return;
-
-	RebuildDocstoreFields(tNewSchema);
-	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
-}
-
-
 // the index-level field list must use the same canonical layout as the rebuilt segment docstores
 // (stored fields, stored attributes, chunk spans); appending or removing single entries would break that order
 void RtIndex_c::RebuildDocstoreFields ( const CSphSchema & tSchema )
@@ -10092,115 +9916,8 @@ void RtIndex_c::RebuildDocstoreFields ( const CSphSchema & tSchema )
 }
 
 
-static int GetNumStored ( const CSphSchema & tSchema )
+bool RtIndex_c::AlterSave()
 {
-	CSphVector<DocstoreFieldDesc_t> dFields;
-	CollectDocstoreFields ( tSchema, dFields );
-	return dFields.GetLength();
-}
-
-
-void RtIndex_c::AddRemoveFromRamDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema )
-{
-	int iOldStored = GetNumStored(tOldSchema);
-	int iNewStored = GetNumStored(tNewSchema);
-
-	if ( iOldStored==iNewStored )
-		return;
-
-	bool bLastStored = iNewStored<iOldStored && ( !tNewSchema.HasStoredFields() && !tNewSchema.HasStoredAttrs() );
-
-	auto pSegs = m_tRtChunks.RamSegs();
-	for ( auto & pConstSeg : *pSegs )
-	{
-		auto * pSeg = const_cast<RtSegment_t*> ( pConstSeg.Ptr() );
-
-		if ( bLastStored )
-			pSeg->m_pDocstore.reset();
-		else
-		{
-			auto pNewDocstore = CreateDocstoreRT();
-			Alter_AddRemoveFromDocstore ( *pNewDocstore, pSeg->m_pDocstore.get(), pSeg->m_uRows, tNewSchema );
-			pSeg->m_pDocstore = std::move ( pNewDocstore );
-		}
-
-		pSeg->UpdateUsedRam();
-	}
-}
-
-
-void RtIndex_c::RemoveFieldFromRamchunk ( const CSphString & sFieldName, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema )
-{
-	RebuildDocstoreFields(tNewSchema);
-
-	int iFieldId = tOldSchema.GetFieldIndex ( sFieldName.cstr () );
-	auto pSegs = m_tRtChunks.RamSegs();
-	for ( auto & pConstSeg : *pSegs )
-	{
-		auto* pSeg = const_cast<RtSegment_t*> ( pConstSeg.Ptr() );
-		assert ( pSeg );
-		DeleteFieldFromDict ( pSeg, iFieldId );
-	}
-
-	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
-}
-
-
-bool RtIndex_c::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError )
-{
-	OptimizeGuard_c tStopOptimize ( *this );
-
-	// go to serial fiber.
-	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
-	TRACE_SCHED ( "rt", "AddRemoveField" );
-
-	CSphSchema tOldSchema = m_tSchema;
-	CSphSchema tNewSchema = m_tSchema;
-
-	if ( !Alter_AddRemoveFieldFromSchema ( bAdd, tNewSchema, sFieldName, uFieldFlags, sError ) )
-		return false;
-
-	// the embedding sources (FROM=...) are field ids - rebuild them for the new schema (fix #4872)
-	CSphVector<AttrWithModel_t> dPreparedAttrsWithModels;
-	if ( m_pEmbeddings && !PrepareAttrsWithModels ( tNewSchema, *m_pEmbeddings, dPreparedAttrsWithModels, sError ) )
-	{
-		if ( !bAdd )
-			sError.SetSprintf ( "%s; a field used as an embedding source can be dropped after the embedding column itself is dropped", sError.cstr() );
-		return false;
-	}
-
-	m_tSchema = tNewSchema;
-
-	auto tGuard = RtGuard();
-
-	// modify the in-memory data of disk chunks
-	// fixme: we can't rollback in-memory changes, so we just show errors here for now
-	for ( auto& pChunk : tGuard.m_dDiskChunks )
-		if ( !pChunk->CastIdx().AddRemoveField ( bAdd, sFieldName, uFieldFlags, sError ) )
-			sphWarning ( "%s attribute to %s.%d: %s", bAdd ? "adding" : "removing", GetFilebase(), pChunk->Cidx().m_iChunk, sError.cstr() );
-
-	if ( bAdd )
-		AddFieldToRamchunk ( sFieldName, uFieldFlags, tOldSchema, tNewSchema );
-	else
-		RemoveFieldFromRamchunk ( sFieldName, tOldSchema, tNewSchema );
-
-	if ( m_pEmbeddings )
-		m_dAttrsWithModels.SwapData ( dPreparedAttrsWithModels );
-
-	// fixme: we can't rollback at this point
-	RaiseAlterGeneration();
-	AlterSave ( true );
-
-	return true;
-}
-
-void RtIndex_c::AlterSave ( bool bSaveRam )
-{
-	if ( bSaveRam )
-	{
-		Verify ( SaveRamChunk () );
-	}
-
 	bool bMetaSaved = SaveMeta ();
 	if ( !bMetaSaved )
 		sphWarning ( "rt: table %s: metadata save FAILED after alter: %s; keeping binlog for recovery", GetName(), m_sLastError.cstr() );
@@ -10210,116 +9927,165 @@ void RtIndex_c::AlterSave ( bool bSaveRam )
 		Binlog::NotifyIndexFlush ( m_iTID, GetName(), Binlog::NoShutdown, Binlog::NoSave );
 
 	QcacheClearByIndexId ( GetIndexId() );
+	return bMetaSaved;
 }
+
+
+// the new meta makes ALTER done
+bool RtIndex_c::AlterSaveSchema ( const CSphSchema & tNewSchema, CSphString & sError )
+{
+	CSphSchema tOldSchema = m_tSchema;
+	m_tSchema = tNewSchema;
+	if ( AlterSave() )
+		return true;
+
+	m_tSchema = tOldSchema;
+	sError.SetSprintf ( "failed to save meta: %s", m_sLastError.cstr() );
+	return false;
+}
+
+
+static bool ReopenChunks ( const DiskChunkVec_c & dChunks, FilenameBuilder_i * pFilenameBuilder, CSphString & sError )
+{
+	for ( const auto & pChunk : dChunks )
+		if ( !pChunk->CastIdx().Reopen ( pFilenameBuilder, sError ) )
+			return false;
+
+	return true;
+}
+
 
 static bool IsModelBackedEmbedding ( const AttrAddRemoveCtx_t & tCtx );
 
-bool RtIndex_c::AddRemoveAttribute ( bool bAdd, const AttrAddRemoveCtx_t & tCtx, CSphString & sError )
+// all the rows go to disk chunks, and the chunks may be loaded from disk again
+RtActionResult_e RtIndex_c::AlterPrepare ( CSphString & sError )
 {
-	if ( !m_tRtChunks.DiskChunks()->IsEmpty() && !m_tSchema.GetAttrsCount() )
+	auto eFlushResult = SaveDiskChunk ( true );
+	if ( eFlushResult!=RtActionResult_e::OK )
 	{
-		sError = "table must already have attributes";
-		return false;
+		sError.SetSprintf ( "failed to flush RAM chunk: %s", m_sLastError.cstr() );
+		return eFlushResult;
 	}
 
-	// here must be exclusively LOCKED access, we don't rely upon the topmost lock and go isolated ourselves
+	auto pSegments = m_tRtChunks.RamSegs();
+	if ( pSegments->any_of ( [] ( const auto & pSeg ) { return pSeg->m_tAliveRows.load ( std::memory_order_relaxed )>0; } ) )
+	{
+		sError = "failed to flush RAM chunk";
+		return RtActionResult_e::TABLE_USABLE;
+	}
 
-	// stop all optimize tasks
+	// the flush skips segments with killed rows only
+	if ( !pSegments->IsEmpty() )
+	{
+		RtWriter().InitRamSegs ( RtWriter_c::empty );
+		m_dFieldLensRam.ZeroVec();
+		RecalcFieldLens();
+	}
+	UnlinkRAMChunk ( "ALTER" );
+
+	// updated attributes and the secondary indexes they have disabled
+	return SaveAttributes ( sError ) ? RtActionResult_e::OK : RtActionResult_e::TABLE_USABLE;
+}
+
+
+// the new files of all disk chunks are written aside first, then they replace the old ones as a set
+RtActionResult_e RtIndex_c::AddRemoveColumn ( const AlterColumn_t & tAlter, CSphString & sError )
+{
+	// OPTIMIZE writes to the same temp files
 	OptimizeGuard_c tStopOptimize ( *this );
-
-	// go to serial fiber.
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
-	TRACE_SCHED ( "rt", "AddRemoveAttribute" );
+	TRACE_SCHED ( "rt", "AddRemoveColumn" );
 
-	// wait all secondary service tasks (merge segments, save disk chunk) to finish and release all the segments.
-	WaitRAMSegmentsUnlocked();
+	// the flush would wait for UNFREEZE, and UNFREEZE waits for the table locked by ALTER
+	if ( !IsSaveEnabled() )
+	{
+		sError = "is frozen, ALTER is not supported for frozen tables";
+		return RtActionResult_e::TABLE_USABLE;
+	}
 
-	// as we're in serial, here all index data exclusively belongs to us. No new commits, merges, flushes, etc. until
-	// we're finished.
+	// does not wait here; FREEZE waits for the end of ALTER, as building KNN lets it into the serial fiber
+	m_tSaving.WaitLockEnabledState();
+	AT_SCOPE_EXIT ( [this] { m_tSaving.UnlockEnabledState(); } );
 
-	AttrAddRemoveCtx_t tNewCtx = tCtx;
-	AttrEngine_e eAttrEngine = CombineEngines ( m_tSettings.m_eEngine, tCtx.m_eEngine );
-	if ( eAttrEngine==AttrEngine_e::COLUMNAR )
-		tNewCtx.m_uFlags |= CSphColumnInfo::ATTR_COLUMNAR;
-	else
-		tNewCtx.m_uFlags &= ~( CSphColumnInfo::ATTR_COLUMNAR_HASHES | CSphColumnInfo::ATTR_STORED );
-
-	CSphSchema tOldSchema = m_tSchema;
+	AlterColumn_t tNewAlter = tAlter;
 	CSphSchema tNewSchema = m_tSchema;
-	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tNewCtx, bAdd, sError ) )
-		return false;
-
-	auto tGuard = RtGuard();
+	if ( !Alter_ChangeSchema ( tNewSchema, tNewAlter, m_tSettings, sError ) )
+		return RtActionResult_e::TABLE_USABLE;
 
 	std::unique_ptr<TableEmbeddings_c> pPreparedEmbeddings;
 	CSphVector<AttrWithModel_t> dPreparedAttrsWithModels;
-
-	// m_dAttrsWithModels is parallel to the schema attributes - rebuild it on every attribute change (fix #4872)
-	const bool bModelBackedEmbedding = ( bAdd && IsModelBackedEmbedding ( tNewCtx ) );
-	if ( !bModelBackedEmbedding && m_pEmbeddings )
-	{
-		if ( !PrepareAttrsWithModels ( tNewSchema, *m_pEmbeddings, dPreparedAttrsWithModels, sError ) )
-			return false;
-	}
-
+	const bool bModelBackedEmbedding = tAlter.m_bAdd && tAlter.m_bAttr && IsModelBackedEmbedding ( tNewAlter.m_tAttr );
 	if ( bModelBackedEmbedding )
 	{
 		if ( !PrepareEmbeddingModelsForSchema ( tNewSchema, pPreparedEmbeddings, dPreparedAttrsWithModels, sError ) )
-			return false;
+			return RtActionResult_e::TABLE_USABLE;
 
-		const CSphColumnInfo * pAttr = tNewSchema.GetAttr ( tNewCtx.m_sName.cstr() );
+		const CSphColumnInfo * pAttr = tNewSchema.GetAttr ( tAlter.m_tAttr.m_sName.cstr() );
 		assert ( pAttr );
-		if ( !pAttr )
-		{
-			sError.SetSprintf ( "attribute '%s' not found", tNewCtx.m_sName.cstr() );
-			return false;
-		}
-
-		tNewCtx.m_tKNN = pAttr->m_tKNN;
-		tNewCtx.m_tKNNModel = pAttr->m_tKNNModel;
-		tNewCtx.m_sKNNFrom = pAttr->m_sKNNFrom;
-		tNewCtx.m_tKNNChunk = pAttr->m_tKNNChunk;
+		tNewAlter.m_tAttr.m_tKNN = pAttr->m_tKNN;
+		tNewAlter.m_tAttr.m_tKNNModel = pAttr->m_tKNNModel;
+		tNewAlter.m_tAttr.m_sKNNFrom = pAttr->m_sKNNFrom;
+		tNewAlter.m_tAttr.m_tKNNChunk = pAttr->m_tKNNChunk;
+	} else if ( m_pEmbeddings && !PrepareAttrsWithModels ( tNewSchema, *m_pEmbeddings, dPreparedAttrsWithModels, sError ) )
+	{
+		// the attributes and the embedding sources (FROM=...) are ids - they are rebuilt for the new schema (fix #4872)
+		if ( tAlter.m_bField && !tAlter.m_bAdd )
+			sError.SetSprintf ( "%s; a field used as an embedding source can be dropped after the embedding column itself is dropped", sError.cstr() );
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
-	m_tSchema = tNewSchema;
-	m_iStride = m_tSchema.GetRowSize();
+	auto ePrepared = AlterPrepare ( sError );
+	if ( ePrepared!=RtActionResult_e::OK )
+		return ePrepared;
 
-	// modify the in-memory data of disk chunks
-	// fixme: we can't rollback in-memory changes, so we just show errors here for now
-	for ( auto& pChunk : tGuard.m_dDiskChunks )
-		if ( !pChunk->CastIdx().AddRemoveAttribute ( bAdd, tNewCtx, sError ) )
-			sphWarning ( "%s attribute to %s.%d: %s", bAdd ? "adding" : "removing", GetFilebase(), pChunk->Cidx().m_iChunk, sError.cstr() );
+	// open txns have the old layout
+	RaiseAlterGeneration();
 
-	bool bColumnar = bAdd ? tNewSchema.GetAttr ( tNewCtx.m_sName.cstr() )->IsColumnar() : tOldSchema.GetAttr ( tNewCtx.m_sName.cstr() )->IsColumnar();
-	if ( bColumnar )
+	AlterFiles_c tFiles;
+	auto pChunks = m_tRtChunks.DiskChunks();
+	for ( auto & pChunk : *pChunks )
+		if ( !pChunk->CastIdx().WriteAlteredFiles ( tNewAlter, tFiles, sError ) )
+			return RtActionResult_e::TABLE_USABLE;
+
+	if ( !tFiles.Swap ( sError ) )
+		return RtActionResult_e::TABLE_USABLE;
+
+	auto fnBuilder = GetIndexFilenameBuilder();
+	std::unique_ptr<FilenameBuilder_i> pBuilder { fnBuilder ? fnBuilder ( GetName() ) : nullptr };
+	if ( !ReopenChunks ( *pChunks, pBuilder.get(), sError ) || !AlterSaveSchema ( tNewSchema, sError ) )
 	{
-		if ( !AddRemoveColumnarAttr ( tGuard, bAdd, tNewCtx.m_sName, tNewCtx.m_eType, tOldSchema, tNewSchema, sError ) )
-			return false;
-	} else
-		AddRemoveRowwiseAttr ( tGuard, bAdd, tNewCtx.m_sName, tNewCtx.m_eType, tOldSchema, tNewSchema, sError );
+		for ( auto & pChunk : *pChunks )
+			pChunk->CastIdx().Dealloc(); // Windows does not replace open files
 
-	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
-	RebuildDocstoreFields(tNewSchema); // a dropped vector attribute takes its chunk spans docstore entry with it
+		tFiles.Rollback();
+		CSphString sReopenError;
+		if ( !ReopenChunks ( *pChunks, pBuilder.get(), sReopenError ) )
+		{
+			sError.SetSprintf ( "%s; rollback failed: %s", sError.cstr(), sReopenError.cstr() );
+			return RtActionResult_e::TABLE_UNUSABLE;
+		}
+
+		Preread();
+		return RtActionResult_e::TABLE_USABLE;
+	}
+	tFiles.Commit();
+
+	m_iStride = m_tSchema.GetRowSize();
+	RebuildDocstoreFields ( m_tSchema );
+
+	if ( bModelBackedEmbedding || m_pEmbeddings )
+		m_dAttrsWithModels.SwapData ( dPreparedAttrsWithModels );
 
 	if ( bModelBackedEmbedding )
-	{
 		m_pEmbeddings = std::move ( pPreparedEmbeddings );
-		m_dAttrsWithModels.SwapData ( dPreparedAttrsWithModels );
-	}
-	else if ( m_pEmbeddings )
+	else if ( m_pEmbeddings && !SchemaHasEmbeddingModels ( m_tSchema ) ) // the last model-backed column was dropped
 	{
-		m_dAttrsWithModels.SwapData ( dPreparedAttrsWithModels );
-		if ( !SchemaHasEmbeddingModels ( m_tSchema ) ) // the last model-backed column was dropped
-		{
-			m_pEmbeddings.reset();
-			m_dAttrsWithModels.Reset();
-		}
+		m_pEmbeddings.reset();
+		m_dAttrsWithModels.Reset();
 	}
 
-	// fixme: we can't rollback at this point
-	RaiseAlterGeneration();
-	AlterSave ( true );
-	return true;
+	Preread();
+	return RtActionResult_e::OK;
 }
 
 
@@ -12419,7 +12185,7 @@ RtActionResult_e RtIndex_c::ReconfigureResult ( CSphReconfigureSetup & tSetup )
 	m_pTokenizerIndexing = m_pTokenizer->Clone ( SPH_CLONE_INDEX );
 	Tokenizer::AddBigramFilterTo ( m_pTokenizerIndexing, m_tSettings.m_eBigramIndex, m_tSettings.m_eBigramDelimiter, m_tSettings.m_sBigramWords, m_sLastError );
 
-	AlterSave ( false );
+	AlterSave();
 	RaiseAlterGeneration();
 
 	if ( bWasBinlog != bNewBinlog )
@@ -13009,7 +12775,7 @@ bool RtIndex_c::AlterApiKey ( const CSphString & sAttr, const CSphString & sKey,
 	}
 
 	RaiseAlterGeneration();
-	AlterSave(false);
+	AlterSave();
 
 	return true;
 }
@@ -13056,7 +12822,7 @@ bool RtIndex_c::AlterApiUrl ( const CSphString & sAttr, const CSphString & sUrl,
 	}
 
 	RaiseAlterGeneration();
-	AlterSave(false);
+	AlterSave();
 
 	return true;
 }
@@ -13101,7 +12867,7 @@ bool RtIndex_c::AlterApiTimeout ( const CSphString & sAttr, int iTimeout, CSphSt
 	}
 
 	RaiseAlterGeneration();
-	AlterSave(false);
+	AlterSave();
 
 	return true;
 }
@@ -13146,7 +12912,7 @@ bool RtIndex_c::AlterMaxInputTokens ( const CSphString & sAttr, int iMaxInputTok
 	}
 
 	RaiseAlterGeneration();
-	AlterSave(false);
+	AlterSave();
 
 	return true;
 }

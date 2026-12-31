@@ -145,14 +145,6 @@ struct AttachArgs_t
 	AttachArgs_t ( RtIndex_i * pSrcIndex ) : m_pSrcIndex ( pSrcIndex ) {}
 };
 
-enum class RtActionResult_e
-{
-	OK,
-	TABLE_UNUSABLE,
-	// operation failed after publishing valid table state; report the error without dropping the table
-	TABLE_USABLE
-};
-
 enum class DiskAttachRes_e
 {
 	NOT_ATTACHED,

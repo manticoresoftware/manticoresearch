@@ -250,6 +250,8 @@ void CSphSchema::Reset()
 	memset ( m_dBuckets, 0xFF, sizeof ( m_dBuckets ) );
 	m_dStaticUsed.Reset();
 	m_iRowSize = 0;
+	m_iFirstFieldLenAttr = -1;
+	m_iLastFieldLenAttr = -1;
 }
 
 

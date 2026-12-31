@@ -11978,7 +11978,7 @@ void HandleMysqlShowProfile ( RowBuffer_i & tOut, const QueryProfile_c & p, bool
 }
 
 
-static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphString& sError )
+static RtActionResult_e RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphString& sError )
 {
 	CSphString sAttrToRemove = tStmt.m_sAlterAttr;
 	sAttrToRemove.ToLower();
@@ -11988,31 +11988,30 @@ static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphS
 	if ( !pAttr && !pField )
 	{
 		sError.SetSprintf ( "attribute '%s' does not exist", sAttrToRemove.cstr() );
-		return;
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
 	if ( pAttr && ( sAttrToRemove==sphGetDocidName () || sphIsInternalAttr ( *pAttr ) ) )
 	{
 		sError.SetSprintf ( "unable to remove built-in attribute '%s'", sAttrToRemove.cstr() );
-		return;
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
 	if ( pAttr && pIdx->GetMatchSchema().GetAttrsCount()==1 )
 	{
 		sError.SetSprintf ( "unable to remove last attribute '%s'", sAttrToRemove.cstr() );
-		return;
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
+	AlterColumn_t tAlter;
+	tAlter.m_bAdd = false;
+	tAlter.m_bField = !!pField;
+	tAlter.m_bAttr = !!pAttr;
+	tAlter.m_tAttr.m_sName = sAttrToRemove;
 	if ( pAttr )
-	{
-		AttrAddRemoveCtx_t tCtx;
-		tCtx.m_sName = sAttrToRemove;
-		tCtx.m_eType = pAttr->m_eAttrType;
-		pIdx->AddRemoveAttribute ( false, tCtx, sError );
-	}
+		tAlter.m_tAttr.m_eType = pAttr->m_eAttrType;
 
-	if ( pField )
-		pIdx->AddRemoveField ( false, sAttrToRemove, 0, sError );
+	return pIdx->AddRemoveColumn ( tAlter, sError );
 }
 
 enum class Alter_e
@@ -12082,6 +12081,7 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 		}
 
 		CSphString sAlterError;
+		auto eResult = RtActionResult_e::OK;
 
 		switch ( eAction )
 		{
@@ -12095,7 +12095,8 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 				}
 
 				CSphString sAlterWarning;
-				if ( !HandleAlterAddColumn ( tStmt, pServed, sAlterWarning, sAlterError ) && sAlterError.IsEmpty() )
+				eResult = HandleAlterAddColumn ( tStmt, pServed, sAlterWarning, sAlterError );
+				if ( eResult!=RtActionResult_e::OK && sAlterError.IsEmpty() )
 					sAlterError = "ALTER ADD COLUMN failed";
 				if ( !sAlterWarning.IsEmpty() )
 					dWarnings.Add ( sAlterWarning );
@@ -12110,7 +12111,7 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 					dErrors.SubmitEx ( sName, nullptr, "is locked, ALTER is not supported for locked tables" );
 					break;
 				}
-				AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sAlterError, true );
+				eResult = AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sAlterError, true );
 				break;
 			}
 
@@ -12122,7 +12123,7 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 					dErrors.SubmitEx ( sName, nullptr, "is locked, ALTER is not supported for locked tables" );
 					break;
 				}
-				RemoveAttrFromIndex ( tStmt, WIdx_c ( pServed ), sAlterError );
+				eResult = RemoveAttrFromIndex ( tStmt, WIdx_c ( pServed ), sAlterError );
 				break;
 			}
 
@@ -12174,6 +12175,13 @@ static void HandleMysqlAlter ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, Alte
 					WIdx_c(pServed)->AlterMaxInputTokens ( tStmt.m_sAlterAttr, iMaxInputTokens, sAlterError );
 			}
 			break;
+		}
+
+		// same as ALTER of the settings
+		if ( eResult==RtActionResult_e::TABLE_UNUSABLE )
+		{
+			sAlterError.SetSprintf ( "alter failed; TABLE UNUSABLE (%s)", sAlterError.cstr() );
+			g_pLocalIndexes->Delete ( sName );
 		}
 
 		if ( !sAlterError.IsEmpty() )

@@ -16,7 +16,8 @@ HOST = "telemetry.manticoresearch.com"
 CONFIG = Path("/etc/manticoresearch/manticore.conf")
 HOSTS = Path("/etc/hosts")
 LOG = Path("/var/log/manticore/searchd.log")
-EXPECTED_METRICS = {"invocation", "command_sphinxql", "table_rt_count"}
+# Each one is produced by this test: Buddy's start, the INSERT and the RT table
+EXPECTED_METRICS = {"invocation", "command_insert", "table_rt_count"}
 
 
 def run(*args, env=None):
@@ -111,7 +112,8 @@ def configure(original, cert, enabled):
 
 
 def sql(query):
-    return run("mysql", "-h127.0.0.1", "-P9306", "-N", "-B", "-e", query)
+    # The test-kit client config adds --table, which overrides -B; skip it to get plain values
+    return run("mysql", "--no-defaults", "-h127.0.0.1", "-P9306", "-N", "-B", "-e", query)
 
 
 def check_count(expected):

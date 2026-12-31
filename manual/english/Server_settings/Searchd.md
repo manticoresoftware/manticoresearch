@@ -880,8 +880,8 @@ join_cache_size = 10M
 ### listen_backlog
 
 <!-- example conf listen_backlog -->
-The listen_backlog setting determines the length of the TCP listen backlog for incoming connections. This is particularly relevant for Windows builds that process requests one by one. When the connection queue reaches its limit, new incoming connections will be refused.
-For non-Windows builds, the default value should work fine, and there is usually no need to adjust this setting.
+The listen_backlog setting determines the length of the TCP listen backlog for incoming connections. The default is 128. This is particularly relevant for Windows builds that process requests one by one. When the connection queue reaches its limit, new incoming connections will be refused or, on Linux, dropped, so the client has to wait and try again.
+For non-Windows builds, the default value should work fine, and there is usually no need to adjust this setting. The operating system may limit the value, on Linux by `net.core.somaxconn`.
 
 
 <!-- intro -->
@@ -890,7 +890,7 @@ For non-Windows builds, the default value should work fine, and there is usually
 <!-- request Example -->
 
 ```ini
-listen_backlog = 20
+listen_backlog = 256
 ```
 <!-- end -->
 

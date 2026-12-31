@@ -52,7 +52,7 @@ id: 2
  f: 
 v1: 0.57735032,0.57735032,0.57735032
 ––– input –––
-mysql -P9306 -v -h0 -E -e "alter table t add column v2 FLOAT_VECTOR knn_type='hnsw' knn_dims='3' hnsw_similarity='L2'; insert into t(id,v2) values(3,(1,1,1)); flush ramchunk t; select * from t"
+mysql -P9306 -v -h0 -E -e "alter table t add column v2 FLOAT_VECTOR knn_type='hnsw' knn_dims='3' hnsw_similarity='L2'; insert into t(id,v2) values(3,(1,1,1)); flush ramchunk t; select * from t order by id asc"
 ––– output –––
 --------------
 alter table t add column v2 FLOAT_VECTOR knn_type='hnsw' knn_dims='3' hnsw_similarity='L2'
@@ -64,7 +64,7 @@ insert into t(id,v2) values(3,(1,1,1))
 flush ramchunk t
 --------------
 --------------
-select * from t
+select * from t order by id asc
 --------------
 *************************** 1. row ***************************
 id: 1
@@ -72,15 +72,15 @@ id: 1
 v1: 0.000000,0.000000,0.000000
 v2: 0.000000,0.000000,0.000000
 *************************** 2. row ***************************
-id: 3
- f: 
-v1: 
-v2: 1.000000,1.000000,1.000000
-*************************** 3. row ***************************
 id: 2
  f: 
 v1: 0.57735032,0.57735032,0.57735032
 v2: 0.000000,0.000000,0.000000
+*************************** 3. row ***************************
+id: 3
+ f: 
+v1: 
+v2: 1.000000,1.000000,1.000000
 ––– input –––
 stdbuf -oL searchd --stopwait > /dev/null
 ––– output –––

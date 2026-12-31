@@ -29,8 +29,6 @@ public:
 
 class CSphWriter;
 std::unique_ptr<WriteWrapper_c> CreateWriteWrapperDisk ( CSphWriter & tWriter );
-std::unique_ptr<WriteWrapper_c> CreateWriteWrapperMem ( CSphTightVector<CSphRowitem> & dSPA );
-std::unique_ptr<WriteWrapper_c> CreateWriteWrapperMem ( CSphTightVector<BYTE> & dSPB );
 
 class CSphSchema;
 class Docstore_i;
@@ -49,6 +47,35 @@ struct AttrAddRemoveCtx_t
 	knn::ChunkSettings_t m_tKNNChunk;
 };
 
+// one ALTER ADD/DROP COLUMN: a full-text field, an attribute or both of them under the same name
+struct AlterColumn_t
+{
+	bool			m_bAdd = true;
+	bool			m_bField = false;
+	bool			m_bAttr = false;
+	DWORD			m_uFieldFlags = 0;
+	AttrAddRemoveCtx_t m_tAttr {};	// the name is always set
+};
+
+// files written aside; they replace the current ones as a set, and everything is put back unless committed
+class AlterFiles_c : public ISphNoncopyable
+{
+public:
+			~AlterFiles_c() { Rollback(); }
+
+	void	Add ( const CSphString & sFile, const CSphString & sTmp );	// no sTmp on disk means that the file goes away
+	bool	Swap ( CSphString & sError );
+	void	Rollback();
+	void	Commit();
+
+private:
+	StrVec_t	m_dFiles;
+	StrVec_t	m_dTmp;
+	bool		m_bSwapped = false;		// the previous files are kept as .old
+
+	void	Reset();
+};
+
 // common add/remove attribute/field code for both RT and plain indexes
 class IndexAlterHelper_c
 {
@@ -58,10 +85,8 @@ public:
 
 protected:
 	bool			Alter_AddRemoveRowwiseAttr ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, const CSphRowitem * pDocinfo, DWORD uNumRows, const BYTE * pBlobPool, WriteWrapper_c & tSPAWriter, WriteWrapper_c & tSPBWriter, bool bAddAttr, const CSphString & sAttrName );
-	bool 			Alter_AddRemoveFromSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, bool bAdd, CSphString & sError ) const;
+	static bool		Alter_ChangeSchema ( CSphSchema & tSchema, AlterColumn_t & tAlter, const CSphIndexSettings & tSettings, CSphString & sError );
 	bool			Alter_AddRemoveColumnar ( bool bAdd, const ISphSchema & tOldSchema, const ISphSchema & tNewSchema, columnar::Columnar_i * pColumnar, columnar::Builder_i * pBuilder, DWORD uRows, const CSphString & sIndex, CSphString & sError );
-	bool 			Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema & tSchema, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError );
-
 	void			Alter_AddRemoveFromDocstore ( DocstoreBuilder_i & tBuilder, const Docstore_i * pDocstore, DWORD uNumDocs, const CSphSchema & tNewSchema );
 };
 

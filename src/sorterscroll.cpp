@@ -351,7 +351,14 @@ bool ParseScroll ( CSphQuery & tQuery, const CSphString & sVal, CSphString & sEr
 		if ( !tItem.FetchStrItem ( sType, "type", sError ) )			return false;
 		if ( sType=="string" )
 		{
-			if ( !tItem.FetchStrItem ( tNew.m_sValue, "value", sError ) )	return false;
+			// empty string is a valid sort value, but the property itself is still required
+			if ( !tItem.HasItem ( "value" ) )
+			{
+				sError = R"("value" property missing)";
+				return false;
+			}
+
+			if ( !tItem.FetchStrItem ( tNew.m_sValue, "value", sError, true ) )	return false;
 			tNew.m_eType = SPH_ATTR_STRINGPTR;
 		}
 		else if ( sType=="float" )

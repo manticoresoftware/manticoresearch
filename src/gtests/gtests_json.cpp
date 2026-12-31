@@ -19,6 +19,7 @@
 #include "sphinx.h"
 #include "sphinxjson.h"
 #include "sphinxjsonquery.h"
+#include "sorterscroll.h"
 #include "threadutils.h"
 
 // Miscelaneous short tests for json/cjson
@@ -1387,4 +1388,21 @@ TEST_F ( TBson, bson_mixed_vec )
 		bar.AddNull();
 	}
 	Check ( R"({"mixed_vec":[{},["one","two"],["one",10],1000000000000,1.123400,true,false,null]})" );
+}
+
+// scroll token with an empty string sort value, as issued for a row with s=''
+TEST ( json, scroll_empty_string_value )
+{
+	// {"order_by_str":"s asc, id asc","order_by":[{"attr":"s","desc":false,"value":"","type":"string"},{"attr":"id","desc":false,"value":1,"type":"int"}]}
+	CSphQuery tQuery;
+	CSphString sError;
+	ASSERT_TRUE ( ParseScroll ( tQuery, "eyJvcmRlcl9ieV9zdHIiOiJzIGFzYywgaWQgYXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJzIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoiIiwidHlwZSI6InN0cmluZyJ9LHsiYXR0ciI6ImlkIiwiZGVzYyI6ZmFsc2UsInZhbHVlIjoxLCJ0eXBlIjoiaW50In1dfQ==", sError ) ) << sError.cstr();
+	ASSERT_EQ ( tQuery.m_tScrollSettings.m_dAttrs.GetLength(), 2 );
+	ASSERT_EQ ( tQuery.m_tScrollSettings.m_dAttrs[0].m_eType, SPH_ATTR_STRINGPTR );
+	ASSERT_TRUE ( tQuery.m_tScrollSettings.m_dAttrs[0].m_sValue.IsEmpty() );
+
+	// same token without "value" is still rejected
+	CSphQuery tQuery2;
+	ASSERT_FALSE ( ParseScroll ( tQuery2, "eyJvcmRlcl9ieV9zdHIiOiJzIGFzYywgaWQgYXNjIiwib3JkZXJfYnkiOlt7ImF0dHIiOiJzIiwiZGVzYyI6ZmFsc2UsInR5cGUiOiJzdHJpbmcifSx7ImF0dHIiOiJpZCIsImRlc2MiOmZhbHNlLCJ2YWx1ZSI6MSwidHlwZSI6ImludCJ9XX0=", sError ) );
+	ASSERT_STREQ ( sError.cstr(), R"("value" property missing)" );
 }

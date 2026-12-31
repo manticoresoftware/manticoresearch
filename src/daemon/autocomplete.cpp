@@ -380,17 +380,38 @@ static void SortByRelevance ( StrVec_t & dRes, const StrVec_t & dPhrases, const 
 static bool DropUnmatched ( StrVec_t & dRes, const CSphString & sTable, bool bEveryWord, CSphString & sError )
 {
 	CSphFixedVector<bool> dFound { dRes.GetLength() };
-	if ( !Threads::Coro::RunConcurrently ( dRes.GetLength(), FUZZY_CONCURRENCY, [&] ( int iJob, CSphString & sJobError )
-		{
-			CSphVector<CSphKeywordInfo> dKeywords;
-			if ( !FetchKeywords ( dRes[iJob], sTable, GetKeywordsSettings_t(), dKeywords, sJobError ) )
-				return false;
+	CSphFixedVector<bool> dUnanswered { dRes.GetLength() };
+	auto fnCheck = [&] ( int iJob, CSphString & sJobError )
+	{
+		CSphVector<CSphKeywordInfo> dKeywords;
+		SearchFailuresLog_c tFailureLog;
+		if ( !DoGetKeywords ( sTable, dRes[iJob], GetKeywordsSettings_t(), dKeywords, sJobError, tFailureLog ) )
+			return false;
 
-			auto fnKnown = [] ( const CSphKeywordInfo & tKeyword ) { return tKeyword.m_iDocs>0; };
-			dFound[iJob] = bEveryWord ? !dKeywords.IsEmpty() && dKeywords.all_of ( fnKnown ) : dKeywords.any_of ( fnKnown );
-			return true;
-		}, sError ) )
+		auto fnKnown = [] ( const CSphKeywordInfo & tKeyword ) { return tKeyword.m_iDocs>0; };
+		dFound[iJob] = bEveryWord ? !dKeywords.IsEmpty() && dKeywords.all_of ( fnKnown ) : dKeywords.any_of ( fnKnown );
+		dUnanswered[iJob] = !dFound[iJob] && !tFailureLog.IsEmpty();
+		return true;
+	};
+
+	if ( !Threads::Coro::RunConcurrently ( dRes.GetLength(), FUZZY_CONCURRENCY, fnCheck, sError ) )
 		return false;
+
+	// an agent may refuse some of so many connections at once, so ask again one by one. If that fails too, it has another reason
+	ARRAY_CONSTFOREACH ( i, dRes )
+	{
+		if ( !dUnanswered[i] )
+			continue;
+
+		CSphString sJobError;
+		if ( !fnCheck ( i, sJobError ) )
+		{
+			sError = sJobError;
+			return false;
+		}
+		if ( dUnanswered[i] )
+			break;
+	}
 
 	StrVec_t dMatched;
 	ARRAY_CONSTFOREACH ( i, dRes )

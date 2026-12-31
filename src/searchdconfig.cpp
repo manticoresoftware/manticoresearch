@@ -1933,7 +1933,10 @@ static bool DropDistrIndex ( const CSphString & sIndex, bool bForce, CSphString 
 
 	g_pDistIndexes->Delete(sIndex);
 	if ( pDistr->GetType()==IndexType_e::SHARD )
+	{
+		tNoClusterChange.Unlock(); // the cancel of the load may wait for other nodes
 		DropShardBulkImport ( sIndex );
+	}
 
 	return true;
 }

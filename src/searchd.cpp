@@ -112,7 +112,7 @@
 
 /////////////////////////////////////////////////////////////////////////////
 
-#define SEARCHD_BACKLOG			5
+#define SEARCHD_BACKLOG			128
 
 // don't shutdown on SIGKILL (debug purposes)
 // 1 - SIGKILL will shut down the whole daemon; 0 - watchdog will reincarnate the daemon

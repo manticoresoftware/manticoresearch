@@ -29,12 +29,12 @@ static constexpr int SHARD_GRACE_MS = 5000;
 static constexpr int MAX_SHARD_STEPS = 64;
 // the longest pause between two runs while a table is not as wanted and nothing happens
 static constexpr int SHARD_RETRY_MAX_MS = 60000;
-// each event restarts the wait, so that the view settles before a run. Events which do not stop must not put it off for ever
+// each event restarts the wait, so that the view settles before a run. Events which do not stop restart it only for so long
 static constexpr int64_t SHARD_MAX_PUT_OFF_US = 3*SHARD_GRACE_MS*1000;
 
 static CSphMutex g_tJobsLock;
-// by cluster; a job which is there runs, and runs once more when the value is set
-static SmallStringHash_T<bool> g_hJobs GUARDED_BY ( g_tJobsLock );
+// by cluster; a job which is there runs, and runs once more when the value is set: the time of the last event
+static SmallStringHash_T<int64_t> g_hJobs GUARDED_BY ( g_tJobsLock );
 // by cluster, the node which led at the last run
 static SmallStringHash_T<CSphString> g_hLeaders GUARDED_BY ( g_tJobsLock );
 static LastSaid_c g_tReadOnlyReasons; // by read-only shard cluster
@@ -473,55 +473,50 @@ static bool ReconcileCluster ( const CSphString & sCluster )
 static void RunShardingJob ( const CSphString & sCluster )
 {
 	int iPauseMs = SHARD_GRACE_MS;
-	int iWaitedMs = 0;
-	int64_t tmPutOff = 0; // when the first event since the last run restarted the wait
+	int64_t tmPause = MonoMicroTimer(); // when the pause began
+	int64_t tmFirst = 0; // the first event which was seen since the last run
+	// a node which stops does not take the lead
 	while ( !sphInterrupted() )
 	{
-		// a long pause is slept in parts, so that an event or a shutdown does not wait for it
-		Threads::Coro::SleepMsec ( SHARD_GRACE_MS );
-		// a node which stops does not take the lead
-		if ( sphInterrupted() )
-			break;
-		iWaitedMs += SHARD_GRACE_MS;
 		{
 			ScopedMutex_t tLock ( g_tJobsLock );
-			bool & bAgain = g_hJobs[sCluster];
-			// the view changed during the wait, so wait again
-			if ( bAgain )
+			int64_t & tmEvent = g_hJobs[sCluster];
+			if ( tmEvent )
 			{
-				bAgain = false;
+				if ( !tmFirst )
+					tmFirst = tmEvent;
+				tmPause = Min ( tmEvent, tmFirst+SHARD_MAX_PUT_OFF_US );
 				iPauseMs = SHARD_GRACE_MS;
-				if ( !tmPutOff )
-					tmPutOff = sphMicroTimer();
-				if ( sphMicroTimer()-tmPutOff<SHARD_MAX_PUT_OFF_US )
-				{
-					iWaitedMs = 0;
-					continue;
-				}
+				tmEvent = 0;
 			}
 		}
-		if ( iWaitedMs<iPauseMs )
-			continue;
 
-		iWaitedMs = 0;
-		tmPutOff = 0;
+		int iLeftMs = iPauseMs - int ( ( (int64_t)MonoMicroTimer()-tmPause )/1000 );
+		if ( iLeftMs>0 )
+		{
+			// a long pause is slept in parts, so that an event or a shutdown does not wait for it
+			Threads::Coro::SleepMsec ( Min ( iLeftMs, SHARD_GRACE_MS ) );
+			continue;
+		}
+
+		tmFirst = 0;
 		bool bDone = ReconcileCluster ( sCluster );
+		tmPause = MonoMicroTimer();
 
 		ScopedMutex_t tLock ( g_tJobsLock );
+		// an event during the run
 		if ( g_hJobs[sCluster] )
-		{
-			g_hJobs[sCluster] = false;
-			iPauseMs = SHARD_GRACE_MS;
-		} else if ( bDone )
+			continue;
+
+		if ( bDone )
 		{
 			g_hJobs.Delete ( sCluster );
 			sphLogDebug ( "cluster '%s': the sharding job ends, nothing is left to do here", sCluster.cstr() );
 			return;
-		} else
-		{
-			iPauseMs = Min ( iPauseMs*2, SHARD_RETRY_MAX_MS );
-			sphLogDebug ( "cluster '%s': the sharding job looks again in %d ms", sCluster.cstr(), iPauseMs );
 		}
+
+		iPauseMs = Min ( iPauseMs*2, SHARD_RETRY_MAX_MS );
+		sphLogDebug ( "cluster '%s': the sharding job looks again in %d ms", sCluster.cstr(), iPauseMs );
 	}
 	sphLogDebug ( "cluster '%s': the sharding job ends at shutdown", sCluster.cstr() );
 }
@@ -531,12 +526,12 @@ void ScheduleShardingJob ( const CSphString & sCluster )
 {
 	{
 		ScopedMutex_t tLock ( g_tJobsLock );
-		if ( bool * pAgain = g_hJobs ( sCluster ) )
+		if ( int64_t * pEvent = g_hJobs ( sCluster ) )
 		{
-			*pAgain = true;
+			*pEvent = MonoMicroTimer();
 			return;
 		}
-		g_hJobs.Add ( false, sCluster );
+		g_hJobs.Add ( 0, sCluster );
 	}
 
 	sphLogDebug ( "cluster '%s': the sharding job starts", sCluster.cstr() );

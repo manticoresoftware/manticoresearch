@@ -17,6 +17,12 @@
 #include "columnarmisc.h"
 #include "docstore.h"
 
+CSphString FieldLengthName ( const CSphString & sField )
+{
+	return SphSprintf ( "%s_len", sField.cstr() );
+}
+
+
 static CSphString GetOldName ( const CSphString & sFile )
 {
 	return SphSprintf ( "%s.old", sFile.cstr() );
@@ -511,9 +517,33 @@ bool IndexAlterHelper_c::Alter_ChangeSchema ( CSphSchema & tSchema, AlterColumn_
 		tField.m_sName = tAttr.m_sName;
 		tField.m_uFieldFlags = tAlter.m_uFieldFlags;
 		//tField.m_bPayload = false; // fixme? support it or not?
+
+		// ALTER of index_field_lengths does not change the schema: follow the lengths the table really has
+		const int iFirstLength = tSchema.GetAttrId_FirstFieldLen();
+		if ( iFirstLength>=0 || ( tSettings.m_bIndexFieldLens && !tSchema.GetFieldsCount() ) )
+		{
+			CSphColumnInfo tLength ( FieldLengthName ( tAttr.m_sName ).cstr(), SPH_ATTR_TOKENCOUNT );
+			if ( tSchema.GetAttr ( tLength.m_sName.cstr() ) )
+			{
+				sError.SetSprintf ( "attribute %s conflicts with index_field_lengths=1; remove it", tLength.m_sName.cstr() );
+				return false;
+			}
+
+			if ( iFirstLength>=0 )
+				tLength.m_uAttrFlags = tSchema.GetAttr ( iFirstLength ).m_uAttrFlags;
+			else if ( tSettings.m_eEngine==AttrEngine_e::COLUMNAR )
+				tLength.m_uAttrFlags = CSphColumnInfo::ATTR_COLUMNAR | CSphColumnInfo::ATTR_STORED;
+			tSchema.AddAttr ( tLength, false );	// lengths go last, in the order of the fields
+		}
 		tSchema.AddField(tField);
 	} else if ( tAlter.m_bField )
+	{
 		tSchema.RemoveField ( tAttr.m_sName.cstr() );
+		const CSphString sLength = FieldLengthName ( tAttr.m_sName );
+		const CSphColumnInfo * pLength = tSchema.GetAttr ( sLength.cstr() );
+		if ( pLength && pLength->m_eAttrType==SPH_ATTR_TOKENCOUNT )
+			tSchema.RemoveAttr ( sLength.cstr(), false );
+	}
 
 	if ( !tAlter.m_bAttr )
 		return true;

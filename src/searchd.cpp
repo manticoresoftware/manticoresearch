@@ -11991,7 +11991,10 @@ static RtActionResult_e RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex*
 		return RtActionResult_e::TABLE_USABLE;
 	}
 
-	if ( pAttr && ( sAttrToRemove==sphGetDocidName () || sphIsInternalAttr ( *pAttr ) ) )
+	// a length left by an older version after its field was dropped can be removed
+	bool bFieldLength = pAttr && pAttr->m_eAttrType==SPH_ATTR_TOKENCOUNT
+		&& pIdx->GetMatchSchema().GetFields().any_of ( [&sAttrToRemove] ( const CSphColumnInfo & tField ) { return sAttrToRemove==SphSprintf ( "%s_len", tField.m_sName.cstr() ); } );
+	if ( pAttr && ( sAttrToRemove==sphGetDocidName () || sphIsInternalAttr ( *pAttr ) || bFieldLength ) )
 	{
 		sError.SetSprintf ( "unable to remove built-in attribute '%s'", sAttrToRemove.cstr() );
 		return RtActionResult_e::TABLE_USABLE;

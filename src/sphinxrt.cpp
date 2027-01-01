@@ -4174,9 +4174,11 @@ static void CalcFieldLengths ( const RtSegment_t * pSeg, const CSphSchema & tSch
 			iColumnar++;
 	}
 
+	// ALTER in an older version could leave a field without its length
+	int iLengths = Min ( iFields, dFieldLenAttrs.GetLength() );
 	auto dColumnarIterators = CreateAllColumnarIterators ( pSeg->m_pColumnar.get(), tSchema );
 	for ( DWORD uRow = 0; uRow < pSeg->m_uRows; uRow++ )
-		for ( int iField = 0; iField < iFields; iField++ )
+		for ( int iField = 0; iField < iLengths; iField++ )
 			dLengths[iField] += dFieldLenAttrs[iField].Get ( uRow, pSeg->GetDocinfoByRowID(uRow), dColumnarIterators );
 }
 
@@ -10072,6 +10074,7 @@ RtActionResult_e RtIndex_c::AddRemoveColumn ( const AlterColumn_t & tAlter, CSph
 
 	m_iStride = m_tSchema.GetRowSize();
 	RebuildDocstoreFields ( m_tSchema );
+	RecalcFieldLens();
 
 	if ( bModelBackedEmbedding || m_pEmbeddings )
 		m_dAttrsWithModels.SwapData ( dPreparedAttrsWithModels );

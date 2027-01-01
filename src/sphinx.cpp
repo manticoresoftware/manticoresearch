@@ -1154,7 +1154,7 @@ private:
 
 	bool						Alter_IsMinMax ( RowID_t tRowID ) const override;
 	bool						AddRemoveColumnarAttr ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const ISphSchema & tOldSchema, const ISphSchema & tNewSchema, CSphString & sError );
-	bool						WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo & tAttr, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError );
+	bool						WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo * pAttr, const CSphColumnInfo * pLength, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError );
 	bool						DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, AlterFiles_c & tFiles, CSphString & sError );
 	bool						AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError );
 	bool						AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError );
@@ -2716,16 +2716,21 @@ bool CSphIndex_VLN::AddRemoveColumnarAttr ( bool bAddAttr, const CSphString & sA
 }
 
 
-bool CSphIndex_VLN::WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo & tAttr, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError )
+// an attribute, a length of a field or both of them
+bool CSphIndex_VLN::WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo * pAttr, const CSphColumnInfo * pLength, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError )
 {
-	if ( tAttr.IsColumnar() )
+	const CSphColumnInfo & tMain = pAttr ? *pAttr : *pLength;
+	if ( tMain.IsColumnar() || ( pLength && pLength->IsColumnar() ) )
 	{
-		if ( !AddRemoveColumnarAttr ( bAdd, tAttr.m_sName, tAttr.m_eAttrType, m_tSchema, tNewSchema, sError ) )
+		if ( !AddRemoveColumnarAttr ( bAdd, tMain.m_sName, tMain.m_eAttrType, m_tSchema, tNewSchema, sError ) )
 			return false;
 
 		AddAltered ( SPH_EXT_SPC, tFiles );
-	} else
+	}
+
+	if ( !tMain.IsColumnar() || ( pLength && !pLength->IsColumnar() ) )
 	{
+		const CSphColumnInfo & tAttr = tMain.IsColumnar() ? *pLength : tMain;
 		CSphWriter tSPAWriter;
 		CSphWriter tSPBWriter;
 		tSPAWriter.SetBufferSize ( 524288 );
@@ -2771,7 +2776,7 @@ bool CSphIndex_VLN::WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo & tAttr,
 			AddAltered ( SPH_EXT_SPB, tFiles );
 	}
 
-	if ( !m_pHistograms )
+	if ( !m_pHistograms || !pAttr )
 		return true;
 
 	HistogramContainer_c tHistograms;
@@ -2780,7 +2785,7 @@ bool CSphIndex_VLN::WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo & tAttr,
 
 	if ( bAdd )
 	{
-		std::unique_ptr<Histogram_i> pNewHistogram = CreateHistogram ( tAttr.m_sName, tAttr.m_eAttrType );
+		std::unique_ptr<Histogram_i> pNewHistogram = CreateHistogram ( pAttr->m_sName, pAttr->m_eAttrType );
 		if ( pNewHistogram )
 		{
 			for ( DWORD i = 0; i < m_iDocinfo; i++ )
@@ -2789,7 +2794,7 @@ bool CSphIndex_VLN::WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo & tAttr,
 			tHistograms.Add ( std::move ( pNewHistogram ) );
 		}
 	} else
-		tHistograms.Remove ( tAttr.m_sName );
+		tHistograms.Remove ( pAttr->m_sName );
 
 	if ( !tHistograms.Save ( GetTmpFilename ( SPH_EXT_SPHI ), sError ) )
 		return false;
@@ -2818,15 +2823,36 @@ bool CSphIndex_VLN::WriteAlteredFiles ( const AlterColumn_t & tAlter, AlterFiles
 	PrepareHeaders ( tBuildHeader, tWriteHeader );
 	tWriteHeader.m_pSchema = &tNewSchema;
 
-	if ( tAlter.m_bField && !tAlter.m_bAdd && !DeleteFieldFromDict ( m_tSchema.GetFieldIndex ( szName ), tBuildHeader, tFiles, sError ) )
+	// the totals follow the fields; an added one is empty
+	CSphFixedVector<int64_t> dFieldLens { m_tSchema.GetFieldsCount()+1 };
+	dFieldLens.ZeroVec();
+	const int iDropped = tAlter.m_bField && !tAlter.m_bAdd ? m_tSchema.GetFieldIndex ( szName ) : -1;
+	for ( int i = 0, iTo = 0; i < m_tSchema.GetFieldsCount(); ++i )
+		if ( i!=iDropped )
+			dFieldLens[iTo++] = m_dFieldLens[i];
+	tWriteHeader.m_pFieldLens = dFieldLens.Begin();
+
+	if ( iDropped>=0 && !DeleteFieldFromDict ( iDropped, tBuildHeader, tFiles, sError ) )
 		return false;
 
-	if ( tAlter.m_bAttr )
+	const CSphString sLength = FieldLengthName ( tAlter.m_tAttr.m_sName );
+	const CSphSchema & tSchema = tAlter.m_bAdd ? tNewSchema : m_tSchema;
+	const CSphColumnInfo * pAttr = tAlter.m_bAttr ? tSchema.GetAttr ( szName ) : nullptr;
+	const CSphColumnInfo * pLength = !m_tSchema.GetAttr ( sLength.cstr() )!=!tNewSchema.GetAttr ( sLength.cstr() ) ? tSchema.GetAttr ( sLength.cstr() ) : nullptr;
+	if ( pAttr || pLength )
 	{
 		tBuildHeader.m_iMinMaxIndex = m_iDocinfo * tNewSchema.GetRowSize();
-		if ( !WriteAlteredAttrs ( tAlter.m_bAdd, *( tAlter.m_bAdd ? tNewSchema : m_tSchema ).GetAttr ( szName ), tNewSchema, tFiles, sError ) )
+		if ( !WriteAlteredAttrs ( tAlter.m_bAdd, pAttr, pLength, tNewSchema, tFiles, sError ) )
 			return false;
 	}
+
+	// a column of this name was dropped before: its secondary index must not answer for the new one
+	bool bStaleSI = false;
+	for ( const auto * pNew : { pAttr, pLength } )
+		if ( tAlter.m_bAdd && pNew && !m_tSchema.GetAttr ( pNew->m_sName.cstr() ) )
+			bStaleSI |= m_tSI.ColumnUpdated ( pNew->m_sName );
+	if ( bStaleSI && !m_tSI.SaveMeta ( sError ) )
+		return false;
 
 	if ( !AddRemoveFromDocstore ( m_tSchema, tNewSchema, tFiles, sError ) || !AddRemoveFromKNN ( m_tSchema, tNewSchema, tFiles, sError ) )
 		return false;

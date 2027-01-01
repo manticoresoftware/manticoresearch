@@ -57,6 +57,9 @@ struct AlterColumn_t
 	AttrAddRemoveCtx_t m_tAttr {};	// the name is always set
 };
 
+// the attribute that keeps the token count of the field
+CSphString FieldLengthName ( const CSphString & sField );
+
 // files written aside; they replace the current ones as a set, and everything is put back unless committed
 class AlterFiles_c : public ISphNoncopyable
 {

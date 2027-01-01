@@ -1,0 +1,145 @@
+––– input –––
+export MANTICORE_NO_BUDDY=1
+––– output –––
+––– block: ../base/start-searchd –––
+––– comment –––
+Issue #5241: field ALTER must also migrate token counts in rowwise and columnar storage.
+Start with the reported crash scenario on an empty table, then exercise a table with RAM and disk data.
+––– input –––
+cat > /tmp/alter-5241.sh <<'BASH'
+set -euo pipefail
+
+q() { mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "$1"; }
+reject() {
+    local output
+    if output=$(q "$1" 2>&1); then
+        echo "Unexpected success: $1" >&2
+        exit 1
+    fi
+    if [[ "$output" != *"$2"* ]]; then
+        echo "$1: $output" >&2
+        exit 1
+    fi
+    echo "$2"
+}
+
+q "SET GLOBAL auto_optimize=0"
+check_alter() {
+    local engine=$1
+    t=t5241_$engine
+    q "CREATE TABLE $t (f1 text indexed,f2 text indexed,f3 text indexed,f4 text indexed,f5 text indexed,f6 text indexed,f7 text indexed,f8 text indexed) engine='$engine' index_field_lengths='1'"
+    q "ALTER TABLE $t ADD COLUMN added text indexed"
+    q "REPLACE INTO $t (id,f1,f2,f3,f4,f5,f6,f7,f8,added) VALUES (1,'red cotton shirt','red','red','red','red','red','red','red','blue cotton'),(2,'red','red','red','red','red','red','red','red','blue')"
+    q "SELECT id,f1_len,f8_len,added_len FROM $t ORDER BY id ASC"
+    q "DROP TABLE $t"
+    q "CREATE TABLE $t (title text, middle text, tail text, conflict_len int) engine='$engine' index_field_lengths='1'"
+    schema=$(q "DESC $t")
+    reject "ALTER TABLE $t ADD COLUMN conflict text indexed attribute" "attribute conflict_len conflicts with index_field_lengths=1; remove it"
+    reject "ALTER TABLE $t DROP COLUMN title_len" "unable to remove built-in attribute 'title_len'"
+    diff -u <(echo "$schema") <(q "DESC $t") >&2
+    q "INSERT INTO $t (id,title,middle,tail) VALUES (1,'red cotton shirt','bright blue','green'); FLUSH RAMCHUNK $t"
+    q "INSERT INTO $t (id,title,middle,tail) VALUES (2,'red shirt','blue','green cotton')"
+    q "ALTER TABLE $t ADD COLUMN added text"
+    q "SELECT id,title_len,middle_len,tail_len,added_len FROM $t ORDER BY id ASC"
+    q "INSERT INTO $t (id,title,middle,tail,added) VALUES (3,'red','sky blue','green cotton shirt','gold shirt')"
+    q "ALTER TABLE $t DROP COLUMN middle"
+    q "SELECT id,title_len,tail_len,added_len FROM $t ORDER BY id ASC"
+    q "SELECT id FROM $t WHERE MATCH('@tail cotton') ORDER BY id ASC"
+    q "SHOW TABLE $t STATUS LIKE 'field_tokens_%'"
+    q "ALTER TABLE $t ADD COLUMN bothcol TEXT INDEXED ATTRIBUTE"
+    test "$(q "SELECT COUNT(*) FROM $t WHERE bothcol_len=0")" = 3
+    q "INSERT INTO $t (id,title,tail,added,bothcol) VALUES (10,'','','','two words')"
+    test "$(q "SELECT bothcol_len,bothcol FROM $t WHERE id=10")" = $'2\ttwo words'
+    q "ALTER TABLE $t DROP COLUMN bothcol; DELETE FROM $t WHERE id=10"
+    q "ALTER TABLE $t ADD COLUMN middle text indexed"
+    q "SELECT COUNT(*) FROM $t WHERE middle_len=0"
+    q "INSERT INTO $t (id,title,tail,added,middle) VALUES (4,'red','green','gold','purple shirt')"
+    q "SELECT id FROM $t WHERE MATCH('@middle purple')"
+    q "ALTER TABLE $t DROP COLUMN added"
+    q "FLUSH RAMCHUNK $t"
+    q "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC"
+    q "SHOW TABLE $t STATUS LIKE 'field_tokens_%'"
+}
+check_alter rowwise | tee /tmp/5241-rowwise
+check_alter columnar > /tmp/5241-columnar
+diff -u /tmp/5241-rowwise /tmp/5241-columnar
+# ALTER of index_field_lengths keeps the schema, so writes and field ALTERs must follow the lengths the table really has.
+fields=$(seq -f 'f%g' -s ',' 1 60)
+columns="${fields//,/ text,} text"
+values=$(printf "'red shirt'%.0s," {1..60})
+values=${values%,}
+for engine in rowwise columnar; do
+    t=t5241_setting_$engine
+    q "CREATE TABLE $t ($columns) engine='$engine' index_field_lengths='0'; ALTER TABLE $t index_field_lengths='1'"
+    for id in {1..10}; do q "REPLACE INTO $t (id,$fields) VALUES ($id,$values)"; done
+    q "FLUSH RAMCHUNK $t; ALTER TABLE $t ADD COLUMN added text; REPLACE INTO $t (id,$fields,added) VALUES (11,$values,'gold')"
+    q "ALTER TABLE $t DROP COLUMN f1; REPLACE INTO $t (id,f2,added) VALUES (12,'red','gold'); FLUSH RAMCHUNK $t"
+    test "$(q "SELECT COUNT(*) FROM $t WHERE MATCH('@f2 red')")" = 12
+    test "$(q "SELECT COUNT(*) FROM $t WHERE MATCH('@added gold')")" = 2
+    test "$(q "DESC $t" | grep -c tokencount || true)" = 0
+    q "DROP TABLE $t"
+    q "CREATE TABLE $t (title text, body text) engine='$engine' index_field_lengths='1'; INSERT INTO $t (id,title,body) VALUES (1,'red shirt','blue'); FLUSH RAMCHUNK $t"
+    q "ALTER TABLE $t index_field_lengths='0'; INSERT INTO $t (id,title,body) VALUES (2,'red','sky blue')"
+    q "ALTER TABLE $t ADD COLUMN added text; INSERT INTO $t (id,title,body,added) VALUES (3,'red','blue','gold shirt'); ALTER TABLE $t DROP COLUMN title; FLUSH RAMCHUNK $t"
+    test "$(q "SELECT id,body_len,added_len FROM $t ORDER BY id ASC")" = $'1\t1\t0\n2\t2\t0\n3\t1\t2'
+    q "DROP TABLE $t"
+    # a column added again must not use the secondary index of the dropped one
+    q "CREATE TABLE $t (title text, body text, a int) engine='$engine' index_field_lengths='1'; INSERT INTO $t (id,title,body,a) VALUES (1,'red','sky blue',5); FLUSH RAMCHUNK $t"
+    q "ALTER TABLE $t DROP COLUMN body; ALTER TABLE $t ADD COLUMN body text; ALTER TABLE $t DROP COLUMN a; ALTER TABLE $t ADD COLUMN a int"
+    test "$(q "SELECT COUNT(*) FROM $t WHERE body_len=0")" = 1
+    test "$(q "SELECT COUNT(*) FROM $t WHERE a=0")" = 1
+    q "DROP TABLE $t"
+done
+# CLT compares only the output, a failed check ends the script before this line
+echo "All checks passed"
+BASH
+bash /tmp/alter-5241.sh
+––– output –––
+1	3	1	2
+2	1	1	1
+attribute conflict_len conflicts with index_field_lengths=1; remove it
+unable to remove built-in attribute 'title_len'
+1	3	2	1	0
+2	2	1	2	0
+1	3	1	0
+2	2	2	0
+3	1	3	2
+2
+3
+field_tokens_title	6
+field_tokens_tail	6
+field_tokens_added	2
+3
+4
+1	3	1	0
+2	2	2	0
+3	1	3	0
+4	1	1	2
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
+All checks passed
+––– comment –––
+The new schema and per-chunk field lengths must survive a restart and an OPTIMIZE.
+––– block: ../base/start-searchd –––
+––– input –––
+for engine in rowwise columnar; do
+    t=t5241_$engine
+    mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "SELECT id,title_len,tail_len,middle_len FROM $t ORDER BY id ASC; SHOW TABLE $t STATUS LIKE 'field_tokens_%'; OPTIMIZE TABLE $t OPTION cutoff=1,sync=1; SELECT id FROM $t WHERE MATCH('@middle purple'); SHOW TABLE $t STATUS LIKE 'field_tokens_%'; DROP TABLE $t" > /tmp/5241-$engine || exit 1
+done
+diff -u /tmp/5241-rowwise /tmp/5241-columnar && cat /tmp/5241-rowwise
+––– output –––
+1	3	1	0
+2	2	2	0
+3	1	3	0
+4	1	1	2
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
+4
+field_tokens_title	7
+field_tokens_tail	7
+field_tokens_middle	2
+––– input –––
+unset MANTICORE_NO_BUDDY
+––– output –––

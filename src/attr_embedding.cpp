@@ -34,6 +34,12 @@ RtActionResult_e AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSp
 	bool bHasField = pIdx->GetMatchSchema ().GetFieldIndex ( sAttrToAdd.cstr () )!=-1;
 	const bool bInt2Bigint = ( pHasAttr && pHasAttr->m_eAttrType==SPH_ATTR_INTEGER && pHasAttr->m_eEngine==AttrEngine_e::DEFAULT && tStmt.m_eAlterColType==SPH_ATTR_BIGINT && tStmt.m_eEngine==AttrEngine_e::DEFAULT );
 
+	if ( pHasAttr && pHasAttr->m_eAttrType==SPH_ATTR_TOKENCOUNT )
+	{
+		sError.SetSprintf ( "unable to alter built-in attribute '%s'", sAttrToAdd.cstr() );
+		return RtActionResult_e::TABLE_USABLE;
+	}
+
 	if ( !bIndexed && pHasAttr )
 	{
 		if ( !bModify || !bInt2Bigint )

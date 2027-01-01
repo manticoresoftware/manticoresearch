@@ -269,6 +269,15 @@ Str_t sph::Trim ( Str_t tIn, char cGarbage )
 	return { sStart, sEnd - sStart };
 }
 
+// true if the rest of the pattern matches an empty string (only stars and hashes are left)
+template < typename T >
+static bool sphWildcardMatchesEmpty ( const T * p )
+{
+	while ( *p=='*' || *p=='%' )
+		p++;
+	return *p=='\0';
+}
+
 template < typename T1, typename T2 >
 static bool sphWildcardMatchRec ( const T1 * sString, const T2 * sPattern )
 {
@@ -304,7 +313,7 @@ static bool sphWildcardMatchRec ( const T1 * sString, const T2 * sPattern )
 				break;
 
 			// plain char after a hash? check the non-ambiguous cases
-			if ( !sphIsWild(*p) )
+			if ( !sphIsWild(*p) && *p!='\\' )
 			{
 				if ( s[0]!=*p )
 				{
@@ -331,18 +340,22 @@ static bool sphWildcardMatchRec ( const T1 * sString, const T2 * sPattern )
 			return false;
 
 		case '*':
-			// skip all the extra stars and question marks
-			for ( p++; *p=='*' || *p=='?'; p++ )
+			// skip all the extra stars, question marks and hashes (a hash next to a star adds nothing)
+			for ( p++; *p=='*' || *p=='?' || *p=='%'; p++ )
 				if ( *p=='?' )
 				{
 					s++;
 					if ( !*s )
-						return p[1]=='\0';
+						return sphWildcardMatchesEmpty ( p+1 );
 				}
 
 			// short-circuit trailing star
 			if ( !*p )
 				return true;
+
+			// escaped char, match the next one literally
+			if ( *p=='\\' && p[1] )
+				p++;
 
 			// so our wildcard expects a real character
 			// scan forward for its occurrences and recurse
@@ -364,15 +377,9 @@ static bool sphWildcardMatchRec ( const T1 * sString, const T2 * sPattern )
 		}
 	}
 
-	// eliminate trailing stars
-	while ( *p=='*' )
-		p++;
-
 	// string done
-	// pattern should be either done too, or a trailing star, or a trailing hash
-	return p[0]=='\0'
-		|| ( p[0]=='*' && p[1]=='\0' )
-		|| ( p[0]=='%' && p[1]=='\0' );
+	// pattern should be either done too, or only trailing stars and hashes
+	return sphWildcardMatchesEmpty ( p );
 }
 
 WildcardBuf_t::WildcardBuf_t ( WildcardBufMode_e eMode )

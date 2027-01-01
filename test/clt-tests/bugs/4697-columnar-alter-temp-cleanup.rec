@@ -46,6 +46,16 @@ bash /tmp/issue-4697-columnar-alter-temp-cleanup.sh
 ––– output –––
 alter temp sidecars cleaned
 ––– comment –––
+A columnar float_vector without KNN added by ALTER must be empty for the old rows: reading it, the next ALTER and OPTIMIZE crashed.
+––– input –––
+mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "CREATE TABLE vec (a int) engine='columnar'; INSERT INTO vec (id,a) VALUES (1,10),(2,20); FLUSH RAMCHUNK vec; ALTER TABLE vec ADD COLUMN v float_vector; SELECT * FROM vec ORDER BY id ASC; ALTER TABLE vec ADD COLUMN b int; INSERT INTO vec (id,a,v,b) VALUES (3,30,(0.5,1),3); FLUSH RAMCHUNK vec; OPTIMIZE TABLE vec OPTION sync=1, cutoff=1; SELECT * FROM vec ORDER BY id ASC; DROP TABLE vec"
+––– output –––
+1	10	
+2	20	
+1	10		0
+2	20		0
+3	30	0.500000,1.000000	3
+––– comment –––
 A failed ALTER must leave the table as it was: fail the second disk chunk, then the meta, and compare the table with itself, also after a restart. A frozen table refuses ALTER.
 ––– input –––
 cat > /tmp/alter-rollback.sh <<'BASH'

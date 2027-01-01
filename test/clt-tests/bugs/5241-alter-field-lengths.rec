@@ -89,7 +89,17 @@ for engine in rowwise columnar; do
     test "$(q "SELECT COUNT(*) FROM $t WHERE body_len=0")" = 1
     test "$(q "SELECT COUNT(*) FROM $t WHERE a=0")" = 1
     q "DROP TABLE $t"
+    # the first column with a blob goes after the existing ones, INSERT without a column list relies on the order
+    q "CREATE TABLE $t (title text, a int) engine='$engine' index_field_lengths='1'; INSERT INTO $t VALUES (1,'red',5); FLUSH RAMCHUNK $t"
+    q "ALTER TABLE $t ADD COLUMN s string engine='rowwise'; INSERT INTO $t VALUES (2,'red shirt',6,'new'); FLUSH RAMCHUNK $t"
+    test "$(q "DESC $t" | cut -f1 | paste -sd,)" = "id,title,a,s,title_len"
+    test "$(q "SELECT id,a,s,title_len FROM $t ORDER BY id ASC")" = $'1\t5\t\t1\n2\t6\tnew\t2'
+    q "DROP TABLE $t"
 done
+# no attributes but the lengths
+q "CREATE TABLE t5241_check (title text) index_field_lengths='1'; INSERT INTO t5241_check VALUES (1,'red'); FLUSH RAMCHUNK t5241_check; ALTER TABLE t5241_check ADD COLUMN s string"
+indextool --check t5241_check > /tmp/5241-check
+q "DROP TABLE t5241_check"
 # CLT compares only the output, a failed check ends the script before this line
 echo "All checks passed"
 BASH

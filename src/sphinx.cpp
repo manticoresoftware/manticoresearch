@@ -7750,20 +7750,13 @@ bool CSphIndex_VLN::AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSph
 
 		auto dColumnarIterators = CreateAllColumnarIterators ( m_pColumnar.get(), m_tSchema );
 
+		// the rows and the iterators belong to the old schema, so the attributes must be described by it too
 		CSphVector<PlainOrColumnar_t> dOldAttrsForKNN;
-		IntVec_t dNewAttrsForKNN;
-		int iMaxDims = 0;
-		ARRAY_FOREACH ( i, dAllAttrsForKNN )
+		for ( const auto & tKNNAttr : dAllAttrsForKNN )
 		{
-			const auto & tKNNAttr = dAllAttrsForKNN[i];
-			const auto & tAttr = tNewSchema.GetAttr ( tKNNAttr.second );
-			if ( tOldSchema.GetAttr ( tAttr.m_sName.cstr() ) )
-				dOldAttrsForKNN.Add ( tKNNAttr.first );
-			else
-			{
-				dNewAttrsForKNN.Add(i);
-				iMaxDims = Max ( iMaxDims, tAttr.m_tKNN.m_iDims );
-			}
+			const CSphColumnInfo * pOldAttr = tOldSchema.GetAttr ( tNewSchema.GetAttr ( tKNNAttr.second ).m_sName.cstr() );
+			if ( pOldAttr )
+				dOldAttrsForKNN.Add ( CreatePlainOrColumnar ( tOldSchema, *pOldAttr ) );
 		}
 
 		const CSphRowitem * pRow = GetRawAttrs();

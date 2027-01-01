@@ -153,15 +153,6 @@ void AddToSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, CSphSt
 
 	bool bBlob = sphIsBlobAttr ( tCtx.m_eType );
 	bool bRebuild = false;
-	if ( bBlob && !bColumnar && !pBlobLocator )
-	{
-		bRebuild = true;
-		CSphColumnInfo tCol ( sphGetBlobLocatorName() );
-		tCol.m_eAttrType = SPH_ATTR_BIGINT;
-
-		// should be right after docid
-		tSchema.InsertAttr ( 1, tCol, false );
-	}
 
 	CSphColumnInfo tInfo ( tCtx.m_sName.cstr(), tCtx.m_eType );
 	tInfo.m_uAttrFlags			= tCtx.m_uFlags;
@@ -185,6 +176,17 @@ void AddToSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, CSphSt
 	}
 	else
 		tSchema.AddAttr ( tInfo, false );
+
+	// goes after the new column: this insert does not move the position of the field lengths used above
+	if ( bBlob && !bColumnar && !pBlobLocator )
+	{
+		bRebuild = true;
+		CSphColumnInfo tCol ( sphGetBlobLocatorName() );
+		tCol.m_eAttrType = SPH_ATTR_BIGINT;
+
+		// should be right after docid
+		tSchema.InsertAttr ( 1, tCol, false );
+	}
 
 	// rebuild locators in the schema
 	if ( bRebuild )

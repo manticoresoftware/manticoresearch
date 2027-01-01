@@ -94,7 +94,7 @@ void AddToSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, CSphSt
 		bRebuild = true;
 		tSchema.RemoveAttr ( tCtx.m_sName.cstr(), false );
 		tSchema.InsertAttr ( iIdxExisting, tInfo, false );
-	} else if ( tSchema.GetAttrId_FirstFieldLen()!=-1 )
+	} else if ( tSchema.GetAttrId_FirstFieldLen()!=-1 && tCtx.m_eType!=SPH_ATTR_TOKENCOUNT ) // lengths go last, in the order of the fields
 	{
 		bRebuild = true;
 		tSchema.InsertAttr ( tSchema.GetAttrId_FirstFieldLen(), tInfo, false );
@@ -216,16 +216,14 @@ AddRemoveCtx_c::AddRemoveCtx_c ( const CSphSchema & tOldSchema, const CSphSchema
 bool AddRemoveCtx_c::AddRowwiseAttr()
 {
 	bool bKeepVal = m_tOldSchema.GetAttrIndex ( m_sAttrName.cstr() ) >= 0;
-	const CSphColumnInfo * pNewAttr = m_tNewSchema.GetAttr ( m_sAttrName.cstr() );
-	assert ( pNewAttr );
-	// Token counts are appended, so all existing row locators stay valid.
-	bool bNeedRemap = bKeepVal || m_bHadBlobs != m_bHaveBlobs ||
-		( m_tNewSchema.GetAttrId_FirstFieldLen()!=-1 && pNewAttr->m_eAttrType!=SPH_ATTR_TOKENCOUNT );
+	bool bNeedRemap = bKeepVal || m_bHadBlobs != m_bHaveBlobs || m_tNewSchema.GetAttrId_FirstFieldLen() != -1;
 
 	CSphVector<int> dAttrMap;
 	if ( bNeedRemap )
 		CreateAttrMap ( dAttrMap, m_tOldSchema, m_tNewSchema, -1 );
 
+	const CSphColumnInfo * pNewAttr = m_tNewSchema.GetAttr ( m_sAttrName.cstr() );
+	assert ( pNewAttr );
 	bool bBlob = sphIsBlobAttr ( *pNewAttr );
 
 	const CSphRowitem * pNextDocinfo = nullptr;
@@ -451,17 +449,9 @@ bool IndexAlterHelper_c::Alter_AddRemoveColumnar ( bool bAdd, const ISphSchema &
 }
 
 
-bool Alter_AddRemoveFromSchema ( CSphSchema & tSchema, AttrAddRemoveCtx_t tCtx, AttrEngine_e eEngine, bool bAdd, CSphString & sError )
+bool IndexAlterHelper_c::Alter_AddRemoveFromSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, bool bAdd, CSphString & sError ) const
 {
-	if ( !bAdd )
-		return RemoveFromSchema ( tSchema, tCtx.m_sName, tCtx.m_eType, sError );
-
-	if ( CombineEngines ( eEngine, tCtx.m_eEngine )==AttrEngine_e::COLUMNAR )
-		tCtx.m_uFlags |= CSphColumnInfo::ATTR_COLUMNAR;
-	else
-		tCtx.m_uFlags &= ~( CSphColumnInfo::ATTR_COLUMNAR_HASHES | CSphColumnInfo::ATTR_STORED );
-
-	if ( tCtx.m_uFlags & CSphColumnInfo::ATTR_COLUMNAR )
+	if ( bAdd && ( tCtx.m_uFlags & CSphColumnInfo::ATTR_COLUMNAR ) )
 	{
 		if ( !IsColumnarLibLoaded() )
 		{
@@ -476,34 +466,18 @@ bool Alter_AddRemoveFromSchema ( CSphSchema & tSchema, AttrAddRemoveCtx_t tCtx, 
 		}
 	}
 
-	AddToSchema ( tSchema, tCtx, sError );
-	return true;
+	if ( bAdd )
+	{
+		AddToSchema ( tSchema, tCtx, sError );
+		return true;
+	}
+
+	return RemoveFromSchema ( tSchema, tCtx.m_sName, tCtx.m_eType, sError );
 }
 
 
-bool CSphIndex::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError, const AttrAddRemoveCtx_t * pAttr )
+bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema & tSchema, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError )
 {
-	CSphSchema tSchema = m_tSchema;
-	FieldAlter_t tAlter { bAdd, sFieldName, tSchema };
-	CSphString sLengthAttr;
-	const auto & tSettings = m_tSettings;
-	if ( tSettings.m_bIndexFieldLens )
-	{
-		sLengthAttr.SetSprintf ( "%s_len", sFieldName.cstr() );
-		const CSphColumnInfo * pLengthAttr = tSchema.GetAttr ( sLengthAttr.cstr() );
-		if ( bAdd && pLengthAttr )
-		{
-			sError.SetSprintf ( "attribute %s conflicts with index_field_lengths=1; remove it", sLengthAttr.cstr() );
-			return false;
-		}
-
-		if ( !bAdd && ( !pLengthAttr || pLengthAttr->m_eAttrType!=SPH_ATTR_TOKENCOUNT ) )
-		{
-			sError.SetSprintf ( "missing field length attribute '%s'", sLengthAttr.cstr() );
-			return false;
-		}
-	}
-
 	if ( bAdd )
 	{
 		if ( tSchema.GetFieldsCount() >= SPH_MAX_FIELDS )
@@ -511,55 +485,28 @@ bool CSphIndex::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD
 			sError.SetSprintf ( "Can not alter: table can't have more than %d full-text fields.", SPH_MAX_FIELDS );
 			return false;
 		}
-
 		CSphColumnInfo tField;
 		tField.m_sName = sFieldName;
 		tField.m_uFieldFlags = uFieldFlags;
-		tSchema.AddField ( tField );
-
-		if ( !sLengthAttr.IsEmpty() )
-		{
-			// Token counts follow field order and must be appended after all existing attributes.
-			CSphSchema tFlags = tSchema;
-			tFlags.AddAttr ( CSphColumnInfo ( sLengthAttr.cstr(), SPH_ATTR_TOKENCOUNT ), false );
-			tFlags.SetupFlags ( tSettings, false, nullptr );
-			const auto & tLength = *tFlags.GetAttr ( sLengthAttr.cstr() );
-			if ( tLength.IsColumnar() && !IsColumnarLibLoaded() )
-			{
-				sError = "unable to add field length attribute: columnar library not loaded";
-				return false;
-			}
-			tSchema.AddAttr ( tLength, false );
-		}
+		//tField.m_bPayload = false; // fixme? support it or not?
+		tSchema.AddField(tField);
+		return true;
 	}
 	else
 	{
-		tSchema.RemoveField ( sFieldName.cstr() );
-		if ( !sLengthAttr.IsEmpty() )
-			tSchema.RemoveAttr ( sLengthAttr.cstr(), false );
+		auto iIdx = tSchema.GetFieldIndex ( sFieldName.cstr () );
+		tSchema.RemoveField ( iIdx );
+		return true;
 	}
-
-	if ( pAttr && !Alter_AddRemoveFromSchema ( tSchema, *pAttr, tSettings.m_eEngine, bAdd, sError ) )
-		return false;
-
-	const auto & tSource = bAdd ? tSchema : m_tSchema;
-	if ( !sLengthAttr.IsEmpty() )
-		tAlter.m_pLength = tSource.GetAttr ( sLengthAttr.cstr() );
-	tAlter.m_pAttr = pAttr ? tSource.GetAttr ( sFieldName.cstr() ) : tAlter.m_pLength;
-	return ApplyFieldAlter ( tAlter, sError );
 }
 
 
-void IndexAlterHelper_c::Alter_RemapFieldLengths ( const int64_t * pOld, int64_t * pNew, int iOldCount, int iRemoved )
+void IndexAlterHelper_c::Alter_RemoveFieldLen ( CSphFixedVector<int64_t> & dFieldLens, int iField )
 {
-	// ADD appends an empty field. DROP shifts the following fields left. RAM updates in place.
-	assert ( iRemoved>=-1 && iRemoved<iOldCount && ( iRemoved>=0 || iOldCount<SPH_MAX_FIELDS ) );
-	int iDst = pNew==pOld ? ( iRemoved<0 ? iOldCount : iRemoved ) : 0;
-	for ( int i = iDst; i < iOldCount; ++i )
-		if ( i!=iRemoved )
-			pNew[iDst++] = pOld[i];
+	for ( int i = iField; i < dFieldLens.GetLength()-1; ++i )
+		dFieldLens[i] = dFieldLens[i+1];
 
-	pNew[iDst] = 0;
+	dFieldLens.Last() = 0;
 }
 
 

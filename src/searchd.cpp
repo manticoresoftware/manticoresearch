@@ -11993,7 +11993,10 @@ static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphS
 		return;
 	}
 
-	if ( pAttr && ( sAttrToRemove==sphGetDocidName () || sphIsInternalAttr ( *pAttr ) || pAttr->m_eAttrType==SPH_ATTR_TOKENCOUNT ) )
+	// a length left by an older version after its field was dropped can be removed
+	bool bFieldLength = pAttr && pAttr->m_eAttrType==SPH_ATTR_TOKENCOUNT
+		&& pIdx->GetMatchSchema().GetFields().any_of ( [&sAttrToRemove] ( const CSphColumnInfo & tField ) { return sAttrToRemove==SphSprintf ( "%s_len", tField.m_sName.cstr() ); } );
+	if ( pAttr && ( sAttrToRemove==sphGetDocidName () || sphIsInternalAttr ( *pAttr ) || bFieldLength ) )
 	{
 		sError.SetSprintf ( "unable to remove built-in attribute '%s'", sAttrToRemove.cstr() );
 		return;
@@ -12005,15 +12008,23 @@ static void RemoveAttrFromIndex ( const SqlStmt_t& tStmt, CSphIndex* pIdx, CSphS
 		return;
 	}
 
-	AttrAddRemoveCtx_t tCtx {};
-	tCtx.m_sName = sAttrToRemove;
 	if ( pAttr )
+	{
+		AttrAddRemoveCtx_t tCtx;
+		tCtx.m_sName = sAttrToRemove;
 		tCtx.m_eType = pAttr->m_eAttrType;
-
-	if ( pField )
-		pIdx->AddRemoveField ( false, sAttrToRemove, 0, sError, pAttr ? &tCtx : nullptr );
-	else
 		pIdx->AddRemoveAttribute ( false, tCtx, sError );
+	}
+
+	if ( pField && pIdx->AddRemoveField ( false, sAttrToRemove, 0, sError ) )
+	{
+		AttrAddRemoveCtx_t tLength {};
+		tLength.m_sName.SetSprintf ( "%s_len", sAttrToRemove.cstr() );
+		tLength.m_eType = SPH_ATTR_TOKENCOUNT;
+		auto pLength = pIdx->GetMatchSchema().GetAttr ( tLength.m_sName.cstr() );
+		if ( pLength && pLength->m_eAttrType==SPH_ATTR_TOKENCOUNT )
+			pIdx->AddRemoveAttribute ( false, tLength, sError );
+	}
 }
 
 enum class Alter_e

@@ -90,9 +90,32 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 	tCtx.m_tKNNChunk = tStmt.m_tAlterKNNChunk;
 
 	if ( bIndexed || bStored )
-		pIdx->AddRemoveField ( true, sAttrToAdd, tStmt.m_uFieldFlags, sError, bAttribute ? &tCtx : nullptr );
-	else
+	{
+		// ALTER of index_field_lengths does not change the schema: follow the lengths the table really has
+		const CSphSchema & tSchema = pIdx->GetMatchSchema();
+		const bool bAddLength = tSchema.GetAttrId_FirstFieldLen()>=0 || ( pIdx->GetSettings().m_bIndexFieldLens && !tSchema.GetFieldsCount() );
+		AttrAddRemoveCtx_t tLength {};
+		tLength.m_sName.SetSprintf ( "%s_len", sAttrToAdd.cstr() );
+		tLength.m_eType = SPH_ATTR_TOKENCOUNT;
+		tLength.m_uFlags = CSphColumnInfo::ATTR_STORED;
+		if ( bAddLength && tSchema.GetAttr ( tLength.m_sName.cstr() ) )
+		{
+			sError.SetSprintf ( "attribute %s conflicts with index_field_lengths=1; remove it", tLength.m_sName.cstr() );
+			return;
+		}
+
+		if ( !pIdx->AddRemoveField ( true, sAttrToAdd, tStmt.m_uFieldFlags, sError ) )
+			return;
+
+		if ( bAttribute )
+			pIdx->AddRemoveAttribute ( true, tCtx, sError );
+
+		if ( bAddLength )
+			pIdx->AddRemoveAttribute ( true, tLength, sError );
+	} else
+	{
 		pIdx->AddRemoveAttribute ( true, tCtx, sError );
+	}
 }
 
 static bool IsModelBackedEmbedding ( const SqlStmt_t & tStmt )

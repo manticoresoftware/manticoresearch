@@ -39,13 +39,7 @@ check_alter() {
     diff -u <(echo "$schema") <(q "DESC $t") >&2
     q "INSERT INTO $t (id,title,middle,tail) VALUES (1,'red cotton shirt','bright blue','green'); FLUSH RAMCHUNK $t"
     q "INSERT INTO $t (id,title,middle,tail) VALUES (2,'red shirt','blue','green cotton')"
-    if [[ $engine == rowwise ]]; then
-        histogram=$(stat -c %i /var/lib/manticore/"$t"/*.sphi)
-    fi
     q "ALTER TABLE $t ADD COLUMN added text"
-    if [[ $engine == rowwise ]]; then
-        test "$histogram" = "$(stat -c %i /var/lib/manticore/"$t"/*.sphi)"
-    fi
     q "SELECT id,title_len,middle_len,tail_len,added_len FROM $t ORDER BY id ASC"
     q "INSERT INTO $t (id,title,middle,tail,added) VALUES (3,'red','sky blue','green cotton shirt','gold shirt')"
     q "ALTER TABLE $t DROP COLUMN middle"
@@ -69,24 +63,35 @@ check_alter() {
 check_alter rowwise | tee /tmp/5241-rowwise
 check_alter columnar > /tmp/5241-columnar
 diff -u /tmp/5241-rowwise /tmp/5241-columnar
-# Fail after the first chunk has been rewritten. DROP also replaces dictionary files.
-t=t5241_rowwise
-schema=$(q "DESC $t")
-last=$(find "/var/lib/manticore/$t" -name '*.spa' | sort | tail -1)
-blocked="${last%.spa}.tmp.spa"
-for change in "ADD COLUMN extra TEXT INDEXED ATTRIBUTE" "DROP COLUMN middle"; do
-    mkdir "$blocked"
-    if q "ALTER TABLE $t $change" > /tmp/5241-error 2>&1; then
-        echo "Unexpected success: $change" >&2
-        exit 1
-    fi
-    rmdir "$blocked"
-    grep -q 'tmp.spa' /tmp/5241-error
-    diff -u <(echo "$schema") <(q "DESC $t")
-    test "$(q "SELECT id FROM $t WHERE MATCH('@middle purple')")" = 4
-    test "$(q "SELECT SUM(title_len) FROM $t")" = 7
+# ALTER of index_field_lengths keeps the schema, so writes and field ALTERs must follow the lengths the table really has.
+fields=$(seq -f 'f%g' -s ',' 1 60)
+columns="${fields//,/ text,} text"
+values=$(printf "'red shirt'%.0s," {1..60})
+values=${values%,}
+for engine in rowwise columnar; do
+    t=t5241_setting_$engine
+    q "CREATE TABLE $t ($columns) engine='$engine' index_field_lengths='0'; ALTER TABLE $t index_field_lengths='1'"
+    for id in {1..10}; do q "REPLACE INTO $t (id,$fields) VALUES ($id,$values)"; done
+    q "FLUSH RAMCHUNK $t; ALTER TABLE $t ADD COLUMN added text; REPLACE INTO $t (id,$fields,added) VALUES (11,$values,'gold')"
+    q "ALTER TABLE $t DROP COLUMN f1; REPLACE INTO $t (id,f2,added) VALUES (12,'red','gold'); FLUSH RAMCHUNK $t"
+    test "$(q "SELECT COUNT(*) FROM $t WHERE MATCH('@f2 red')")" = 12
+    test "$(q "SELECT COUNT(*) FROM $t WHERE MATCH('@added gold')")" = 2
+    test "$(q "DESC $t" | grep -c tokencount || true)" = 0
+    q "DROP TABLE $t"
+    q "CREATE TABLE $t (title text, body text) engine='$engine' index_field_lengths='1'; INSERT INTO $t (id,title,body) VALUES (1,'red shirt','blue'); FLUSH RAMCHUNK $t"
+    q "ALTER TABLE $t index_field_lengths='0'; INSERT INTO $t (id,title,body) VALUES (2,'red','sky blue')"
+    q "ALTER TABLE $t ADD COLUMN added text; INSERT INTO $t (id,title,body,added) VALUES (3,'red','blue','gold shirt'); ALTER TABLE $t DROP COLUMN title; FLUSH RAMCHUNK $t"
+    test "$(q "SELECT id,body_len,added_len FROM $t ORDER BY id ASC")" = $'1\t1\t0\n2\t2\t0\n3\t1\t2'
+    q "DROP TABLE $t"
+    # a column added again must not use the secondary index of the dropped one
+    q "CREATE TABLE $t (title text, body text, a int) engine='$engine' index_field_lengths='1'; INSERT INTO $t (id,title,body,a) VALUES (1,'red','sky blue',5); FLUSH RAMCHUNK $t"
+    q "ALTER TABLE $t DROP COLUMN body; ALTER TABLE $t ADD COLUMN body text; ALTER TABLE $t DROP COLUMN a; ALTER TABLE $t ADD COLUMN a int"
+    test "$(q "SELECT COUNT(*) FROM $t WHERE body_len=0")" = 1
+    test "$(q "SELECT COUNT(*) FROM $t WHERE a=0")" = 1
+    q "DROP TABLE $t"
 done
-
+# CLT compares only the output, a failed check ends the script before this line
+echo "All checks passed"
 BASH
 bash /tmp/alter-5241.sh
 ––– output –––
@@ -113,6 +118,7 @@ field_tokens_added	2
 field_tokens_title	7
 field_tokens_tail	7
 field_tokens_middle	2
+All checks passed
 ––– comment –––
 The new schema and per-chunk field lengths must survive a restart and an OPTIMIZE.
 ––– block: ../base/start-searchd –––

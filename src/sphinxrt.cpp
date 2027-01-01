@@ -1707,7 +1707,7 @@ public:
 	DWORD				GetAttributeStatus () const final { return m_uDiskAttrStatus; }
 
 	bool				AddRemoveAttribute ( bool bAdd, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) final;
-	bool				ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError ) final;
+	bool				AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError ) final;
 
 	int					DebugCheck ( DebugCheckError_i & , FilenameBuilder_i * pFilenameBuilder ) final;
 #if _WIN32
@@ -1839,7 +1839,8 @@ private:
 	static void					CopyWord ( RtSegment_t& tDstSeg, RtWord_t& tDstWord, RtDocWriter_c& tDstDoc, const RtSegment_t& tSrcSeg, const RtWord_t* pSrcWord, const VecTraits_T<RowID_t>& dRowMap );
 
 	void						DeleteFieldFromDict ( RtSegment_t * pSeg, int iKillField );
-	bool						AlterRamAttribute ( RtGuard_t & tGuard, bool bAdd, const CSphString & sName, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
+	void						AddFieldToRamchunk ( const CSphString & sFieldName, DWORD uFieldFlags, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
+	void						RemoveFieldFromRamchunk ( const CSphString & sFieldName, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
 	void						AddRemoveFromRamDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema );
 	void						RebuildDocstoreFields ( const CSphSchema & tSchema );
 
@@ -4270,9 +4271,11 @@ static void CalcFieldLengths ( const RtSegment_t * pSeg, const CSphSchema & tSch
 			iColumnar++;
 	}
 
+	// ALTER in an older version could leave a field without its length
+	int iLengths = Min ( iFields, dFieldLenAttrs.GetLength() );
 	auto dColumnarIterators = CreateAllColumnarIterators ( pSeg->m_pColumnar.get(), tSchema );
 	for ( DWORD uRow = 0; uRow < pSeg->m_uRows; uRow++ )
-		for ( int iField = 0; iField < iFields; iField++ )
+		for ( int iField = 0; iField < iLengths; iField++ )
 			dLengths[iField] += dFieldLenAttrs[iField].Get ( uRow, pSeg->GetDocinfoByRowID(uRow), dColumnarIterators );
 }
 
@@ -9985,7 +9988,6 @@ bool RtIndex_c::SaveAttributes ( CSphString & sError ) const
 // (last is true as it w-locked before 'alter' called, however optimize call need special glance!)
 bool RtIndex_c::AddRemoveColumnarAttr ( RtGuard_t & tGuard, bool bAdd, const CSphString & sAttrName, ESphAttr eAttrType, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError )
 {
-	CSphVector<std::unique_ptr<ColumnarRT_i>> dColumns;
 	for ( auto& pConstSeg : tGuard.m_dRamSegs )
 	{
 		auto* pSeg = const_cast<RtSegment_t*> ( pConstSeg.Ptr() );
@@ -9995,13 +9997,7 @@ bool RtIndex_c::AddRemoveColumnarAttr ( RtGuard_t & tGuard, bool bAdd, const CSp
 		if ( !Alter_AddRemoveColumnar ( bAdd, tOldSchema, tNewSchema, pSeg->m_pColumnar.get(), pBuilder.get(), pSeg->m_uRows, GetFilebase(), sError ) )
 			return false;
 
-		dColumns.Add ( CreateColumnarRT ( tNewSchema, pBuilder.get() ) );
-	}
-
-	ARRAY_FOREACH ( i, dColumns )
-	{
-		auto * pSeg = const_cast<RtSegment_t*> ( tGuard.m_dRamSegs[i].Ptr() );
-		pSeg->m_pColumnar = std::move ( dColumns[i] );
+		pSeg->m_pColumnar = CreateColumnarRT ( tNewSchema, pBuilder.get() );
 		pSeg->UpdateUsedRam();
 	}
 
@@ -10032,7 +10028,7 @@ void RtIndex_c::AddRemoveRowwiseAttr ( RtGuard_t & tGuard, bool bAdd, const CSph
 		CSphTightVector<BYTE> dSPB;
 		std::unique_ptr<WriteWrapper_c> pSPAWriteWrapper = CreateWriteWrapperMem ( dSPA );
 		std::unique_ptr<WriteWrapper_c> pSPBWriteWrapper = CreateWriteWrapperMem ( dSPB );
-		dSPA.Reserve ( (int64_t)pRSeg->m_uRows * tNewSchema.GetRowSize() );
+		dSPA.Reserve ( (int64_t)pRSeg->m_uRows * m_iStride );
 
 		auto * pWSeg = const_cast<RtSegment_t*> ( pRSeg.Ptr() );
 		SccWL_t _ (pWSeg->m_tLock);
@@ -10049,15 +10045,14 @@ void RtIndex_c::AddRemoveRowwiseAttr ( RtGuard_t & tGuard, bool bAdd, const CSph
 	}
 }
 
-bool RtIndex_c::AlterRamAttribute ( RtGuard_t & tGuard, bool bAdd, const CSphString & sName, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError )
+// fixme! Need fine-grain locking, not const_cast!
+void RtIndex_c::AddFieldToRamchunk ( const CSphString & sFieldName, DWORD uFieldFlags, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema )
 {
-	const auto * pAttr = ( bAdd ? tNewSchema : tOldSchema ).GetAttr ( sName.cstr() );
-	assert ( pAttr );
-	if ( pAttr->IsColumnar() )
-		return AddRemoveColumnarAttr ( tGuard, bAdd, sName, pAttr->m_eAttrType, tOldSchema, tNewSchema, sError );
+	if ( !(uFieldFlags & CSphColumnInfo::FIELD_STORED) )
+		return;
 
-	AddRemoveRowwiseAttr ( tGuard, bAdd, sName, pAttr->m_eAttrType, tOldSchema, tNewSchema, sError );
-	return true;
+	RebuildDocstoreFields(tNewSchema);
+	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
 }
 
 
@@ -10111,16 +10106,36 @@ void RtIndex_c::AddRemoveFromRamDocstore ( const CSphSchema & tOldSchema, const 
 }
 
 
-bool RtIndex_c::ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError )
+void RtIndex_c::RemoveFieldFromRamchunk ( const CSphString & sFieldName, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema )
+{
+	RebuildDocstoreFields(tNewSchema);
+
+	int iFieldId = tOldSchema.GetFieldIndex ( sFieldName.cstr () );
+	auto pSegs = m_tRtChunks.RamSegs();
+	for ( auto & pConstSeg : *pSegs )
+	{
+		auto* pSeg = const_cast<RtSegment_t*> ( pConstSeg.Ptr() );
+		assert ( pSeg );
+		DeleteFieldFromDict ( pSeg, iFieldId );
+	}
+
+	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
+}
+
+
+bool RtIndex_c::AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError )
 {
 	OptimizeGuard_c tStopOptimize ( *this );
+
+	// go to serial fiber.
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "AddRemoveField" );
-	WaitRAMSegmentsUnlocked();
 
-	bool bAdd = tAlter.m_bAdd;
-	auto & tNewSchema = tAlter.m_tSchema;
-	const auto & tOldSchema = m_tSchema;
+	CSphSchema tOldSchema = m_tSchema;
+	CSphSchema tNewSchema = m_tSchema;
+
+	if ( !Alter_AddRemoveFieldFromSchema ( bAdd, tNewSchema, sFieldName, uFieldFlags, sError ) )
+		return false;
 
 	// the embedding sources (FROM=...) are field ids - rebuild them for the new schema (fix #4872)
 	CSphVector<AttrWithModel_t> dPreparedAttrsWithModels;
@@ -10131,77 +10146,24 @@ bool RtIndex_c::ApplyFieldAlter ( FieldAlter_t & tAlter, CSphString & sError )
 		return false;
 	}
 
-	auto tGuard = RtGuard();
-	tAlter.m_bRT = true;
-	int iTouched = 0;
-	auto fnRollback = [&]
-	{
-		for ( const auto & [sFile,bHadFile] : tAlter.m_dFiles )
-		{
-			if ( bHadFile )
-			{
-				if ( sph::rename ( SphSprintf ( "%s.old", sFile.cstr() ).cstr(), sFile.cstr() ) )
-					sError.SetSprintf ( "failed to restore '%s': %s", sFile.cstr(), strerror(errno) );
-			}
-			else
-				::unlink ( sFile.cstr() );
-		}
-
-		auto fnBuilder = GetIndexFilenameBuilder();
-		auto pBuilder = fnBuilder ? fnBuilder ( GetName() ) : nullptr;
-		// Reload into fresh objects so no locators or readers from the failed schema survive.
-		auto tWriter = RtWriter();
-		tWriter.InitDiskChunks ( RtWriter_c::copy );
-		StrVec_t dWarnings;
-		for ( int i=0; i<iTouched; ++i )
-		{
-			const auto & tIndex = tGuard.m_dDiskChunks[i]->Cidx();
-			auto pIndex = PreallocDiskChunk ( tIndex.GetFilebase(), tIndex.m_iChunk, pBuilder.get(), dWarnings, sError, tIndex.GetName() );
-			if ( pIndex )
-				(*tWriter.m_pNewDiskChunks)[i] = DiskChunk_c::make ( std::move ( pIndex ) );
-		}
-		return false;
-	};
-
-	for ( auto & pChunk : tGuard.m_dDiskChunks )
-	{
-		++iTouched;
-		if ( !pChunk->CastIdx().ApplyFieldAlter ( tAlter, sError ) )
-			return fnRollback();
-	}
-
-	// Rebuild each storage once, even for TEXT INDEXED ATTRIBUTE.
-	const auto * pAttr = tAlter.m_pAttr;
-	const auto * pLength = tAlter.m_pLength;
-	if ( pAttr )
-	{
-		if ( pAttr->IsColumnar() || ( pLength && pLength->IsColumnar() ) )
-			if ( !AddRemoveColumnarAttr ( tGuard, bAdd, pAttr->m_sName, pAttr->m_eAttrType, tOldSchema, tNewSchema, sError ) )
-				return fnRollback();
-
-		const auto * pRow = pAttr->IsColumnar() ? pLength : pAttr;
-		if ( pRow && !pRow->IsColumnar() )
-			AddRemoveRowwiseAttr ( tGuard, bAdd, pRow->m_sName, pRow->m_eAttrType, tOldSchema, tNewSchema, sError );
-	}
-
-	for ( const auto & [sFile,bHadFile] : tAlter.m_dFiles )
-		if ( bHadFile )
-			::unlink ( SphSprintf ( "%s.old", sFile.cstr() ).cstr() );
-
-	int iRemoved = bAdd ? -1 : tOldSchema.GetFieldIndex ( tAlter.m_sName.cstr() );
-	if ( pLength )
-		Alter_RemapFieldLengths ( m_dFieldLensRam.Begin(), m_dFieldLensRam.Begin(), tOldSchema.GetFieldsCount(), iRemoved );
-
-	if ( !bAdd )
-		for ( const auto & pSeg : tGuard.m_dRamSegs )
-			DeleteFieldFromDict ( const_cast<RtSegment_t*> ( pSeg.Ptr() ), iRemoved );
-
-	RebuildDocstoreFields ( tNewSchema );
-	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
 	m_tSchema = tNewSchema;
-	m_iStride = m_tSchema.GetRowSize();
-	if ( pLength )
+
+	auto tGuard = RtGuard();
+
+	// modify the in-memory data of disk chunks
+	// fixme: we can't rollback in-memory changes, so we just show errors here for now
+	for ( auto& pChunk : tGuard.m_dDiskChunks )
+		if ( !pChunk->CastIdx().AddRemoveField ( bAdd, sFieldName, uFieldFlags, sError ) )
+			sphWarning ( "%s attribute to %s.%d: %s", bAdd ? "adding" : "removing", GetFilebase(), pChunk->Cidx().m_iChunk, sError.cstr() );
+
+	if ( bAdd )
+		AddFieldToRamchunk ( sFieldName, uFieldFlags, tOldSchema, tNewSchema );
+	else
+	{
+		RemoveFieldFromRamchunk ( sFieldName, tOldSchema, tNewSchema );
+		Alter_RemoveFieldLen ( m_dFieldLensRam, tOldSchema.GetFieldIndex ( sFieldName.cstr() ) );
 		RecalcFieldLens();
+	}
 
 	if ( m_pEmbeddings )
 		m_dAttrsWithModels.SwapData ( dPreparedAttrsWithModels );
@@ -10257,9 +10219,15 @@ bool RtIndex_c::AddRemoveAttribute ( bool bAdd, const AttrAddRemoveCtx_t & tCtx,
 	// we're finished.
 
 	AttrAddRemoveCtx_t tNewCtx = tCtx;
+	AttrEngine_e eAttrEngine = CombineEngines ( m_tSettings.m_eEngine, tCtx.m_eEngine );
+	if ( eAttrEngine==AttrEngine_e::COLUMNAR )
+		tNewCtx.m_uFlags |= CSphColumnInfo::ATTR_COLUMNAR;
+	else
+		tNewCtx.m_uFlags &= ~( CSphColumnInfo::ATTR_COLUMNAR_HASHES | CSphColumnInfo::ATTR_STORED );
+
 	CSphSchema tOldSchema = m_tSchema;
 	CSphSchema tNewSchema = m_tSchema;
-	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tNewCtx, m_tSettings.m_eEngine, bAdd, sError ) )
+	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tNewCtx, bAdd, sError ) )
 		return false;
 
 	auto tGuard = RtGuard();
@@ -10303,8 +10271,13 @@ bool RtIndex_c::AddRemoveAttribute ( bool bAdd, const AttrAddRemoveCtx_t & tCtx,
 		if ( !pChunk->CastIdx().AddRemoveAttribute ( bAdd, tNewCtx, sError ) )
 			sphWarning ( "%s attribute to %s.%d: %s", bAdd ? "adding" : "removing", GetFilebase(), pChunk->Cidx().m_iChunk, sError.cstr() );
 
-	if ( !AlterRamAttribute ( tGuard, bAdd, tNewCtx.m_sName, tOldSchema, tNewSchema, sError ) )
-		return false;
+	bool bColumnar = bAdd ? tNewSchema.GetAttr ( tNewCtx.m_sName.cstr() )->IsColumnar() : tOldSchema.GetAttr ( tNewCtx.m_sName.cstr() )->IsColumnar();
+	if ( bColumnar )
+	{
+		if ( !AddRemoveColumnarAttr ( tGuard, bAdd, tNewCtx.m_sName, tNewCtx.m_eType, tOldSchema, tNewSchema, sError ) )
+			return false;
+	} else
+		AddRemoveRowwiseAttr ( tGuard, bAdd, tNewCtx.m_sName, tNewCtx.m_eType, tOldSchema, tNewSchema, sError );
 
 	AddRemoveFromRamDocstore ( tOldSchema, tNewSchema );
 	RebuildDocstoreFields(tNewSchema); // a dropped vector attribute takes its chunk spans docstore entry with it

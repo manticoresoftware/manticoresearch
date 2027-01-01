@@ -4,6 +4,7 @@
 <name>MySQL client compatibility queries</name>
 
 <requires>
+	<http/>
 	<force-rt/>
 </requires>
 
@@ -26,6 +27,70 @@ select @@character_set_client, @@character_set_connection, @@character_set_serve
 SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE table_schema = 'performance_schema' AND table_name = 'session_variables';
 SELECT CAST(DATABASE() AS BINARY);
 SELECT CAST(@@character_set_client AS BINARY);
+
+<!-- mysqldump database header and client character set save/restore -->
+CREATE DATABASE /*!32312 IF NOT EXISTS*/ `manticore`;
+CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */;
+SET @saved_cs_client     = @@character_set_client;
+SET character_set_client = utf8mb4;
+SELECT @@character_set_client;
+SET character_set_client = @saved_cs_client;
+
+<!-- Connector/J setReadOnly and setMaxRows must not restrict writes or query results -->
+CREATE TABLE compat (title text);
+set session transaction read only;
+INSERT INTO compat VALUES (1,'first'),(2,'second');
+set session transaction read write;
+SET SQL_SELECT_LIMIT=1000;
+SET SQL_SELECT_LIMIT=1;
+SELECT id FROM compat ORDER BY id ASC;
+SET SQL_SELECT_LIMIT=DEFAULT;
+
+<!-- Access modes are session-only; all existing isolation scopes still work. -->
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SET GLOBAL TRANSACTION READ ONLY;
+SET TRANSACTION READ WRITE;
+SET SESSION TRANSACTION READ ONLY garbage;
+SET SESSION TRANSACTION READ INVALID;
+
+<!-- Do not hide incomplete statements, unrelated settings or invalid values. -->
+CREATE DATABASE;
+CREATE DATABASE /*!32312 IF NOT EXISTS*/ `manticore` garbage;
+SET @saved_cs_client = @@sql_mode;
+SET @saved_cs_client_suffix = @@character_set_client;
+SET character_set_client_suffix = utf8mb4;
+SET character_set_client = utf8mb4 garbage;
+SET SQL_SELECT_LIMIT=-1;
+SET SQL_SELECT_LIMIT=invalid;
+SET SQL_QUOTE_SHOW_CREATE=0;
+SET SQL_QUOTE_SHOW_CREATE=2;
+SHOW CREATE TABLE compat;
+SET SQL_QUOTE_SHOW_CREATE=1;
+
+<!-- One request: the unsupported batch must fail without inserting a row. -->
+SET character_set_client=utf8mb4; INSERT INTO compat VALUES (3,'batch');
+</sphinxql>
+
+<!-- Unlike the mysql client, HTTP callers can send the terminating semicolon. -->
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE /*!32312 IF NOT EXISTS*/ `manticore`;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE /* first */ /* second */ `shop` /* third */ /* fourth */;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE /* first */ /* second */;</query>
+<query endpoint="sql?mode=raw" method="post">CREATE DATABASE `shop` /* comment */ garbage;</query>
+<query endpoint="sql?mode=raw" method="post">SET @saved_cs_client = @@character_set_client;</query>
+<query endpoint="cli_json" method="post">SET SESSION TRANSACTION READ ONLY;</query>
+<query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;</query>
+<query endpoint="sql?mode=raw" method="post">SET GLOBAL TRANSACTION ISOLATION LEVEL REPEATABLE READ;</query>
+<query endpoint="sql?mode=raw" method="post">SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;</query>
+<query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; garbage</query>
+<query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; INSERT INTO compat VALUES (5,'batch')</query>
+<query endpoint="sql?mode=raw" method="post">SET SESSION TRANSACTION READ WRITE; INSERT INTO compat VALUES (4,'batch')</query>
+
+<sphinxql>
+SELECT id FROM compat ORDER BY id ASC;
+DROP TABLE compat;
 </sphinxql>
 </queries>
 

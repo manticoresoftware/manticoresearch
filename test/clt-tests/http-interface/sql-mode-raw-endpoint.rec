@@ -37,13 +37,8 @@ curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show version" | jq '.[0
   }
 ]
 ––– input –––
-curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show buddy plugins" | jq '.[0].data | .[0:3] | .[] | {Plugin, Type, Info}'
+curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show buddy plugins" | jq '.[0].data[] | select(.Plugin == "backup" or .Plugin == "emulate-elastic") | {Plugin, Type, Info}'
 ––– output –––
-{
-  "Plugin": "empty-string",
-  "Type": "core",
-  "Info": "Handles empty queries, which can occur when trimming comments or dealing with specific SQL protocol instructions in comments that are not supported"
-}
 {
   "Plugin": "backup",
   "Type": "core",

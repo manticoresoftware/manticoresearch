@@ -1351,6 +1351,25 @@ TEST ( functions, sphGetTime64_errors )
 	}
 }
 
+// defaults are given in seconds or milliseconds and must not overflow when converted to microseconds
+TEST ( functions, config_time_defaults )
+{
+	CSphConfigSection tConf;
+	tConf.AddEntry ( "read_timeout", "3600" );
+	tConf.AddEntry ( "agent_connect_timeout", "1h" );
+
+	EXPECT_EQ ( 3600, tConf.GetSTimeS ( "read_timeout", 5 ) );
+	EXPECT_EQ ( 5, tConf.GetSTimeS ( "network_timeout", 5 ) );
+	EXPECT_EQ ( 3600, tConf.GetSTimeS ( "network_timeout", 3600 ) );
+	EXPECT_EQ ( INT_MAX, tConf.GetSTimeS ( "network_timeout", INT_MAX ) );
+	EXPECT_EQ ( -1, tConf.GetSTimeS ( "network_timeout", -1 ) );
+
+	EXPECT_EQ ( 3600000, tConf.GetMsTimeMs ( "agent_connect_timeout", 5 ) );
+	EXPECT_EQ ( 3000, tConf.GetMsTimeMs ( "agent_query_timeout", 3000 ) );
+	EXPECT_EQ ( 3600000, tConf.GetMsTimeMs ( "agent_query_timeout", 3600000 ) );
+	EXPECT_EQ ( INT_MAX, tConf.GetMsTimeMs ( "agent_query_timeout", INT_MAX ) );
+}
+
 TEST ( functions, hashmap_iterations )
 {
 	struct

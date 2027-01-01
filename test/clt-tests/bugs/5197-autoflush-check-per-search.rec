@@ -1,0 +1,14 @@
+––– comment –––
+Issue #5197: every SELECT on an RT table written more than diskchunk_flush_write_timeout ago and holding fewer than
+8192 RAM documents queued a no-op auto-flush check (a coroutine with its own 128 KiB stack) to the table's serial
+worker, and nothing limited that queue. Under heavy SELECT load the queue and memory grew by hundreds of MB/s.
+A SELECT must cost about one worker job: the check runs once per write and is never queued twice.
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t (title text); INSERT INTO t (id, title) VALUES (1,'a')"; sleep 2; echo $?
+––– output –––
+0
+––– input –––
+jobs() { mysql -h0 -P9306 -e "SHOW THREADS OPTION format=all" | awk -F'|' '$3 ~ /work_/ {s+=$9} END {print s+0}'; }; j0=$(jobs); for i in $(seq 1 2000); do echo "SELECT id FROM t WHERE id=1;"; done | mysql -h0 -P9306 > /dev/null; j1=$(jobs); awk -v d=$((j1-j0)) 'BEGIN { r=d/2000; if (r>=0.5 && r<1.5) print "jobs per SELECT ok"; else printf "jobs per SELECT %.2f\n", r }'
+––– output –––
+jobs per SELECT ok

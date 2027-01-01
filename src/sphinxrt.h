@@ -145,14 +145,6 @@ struct AttachArgs_t
 	AttachArgs_t ( RtIndex_i * pSrcIndex ) : m_pSrcIndex ( pSrcIndex ) {}
 };
 
-enum class RtActionResult_e
-{
-	OK,
-	TABLE_UNUSABLE,
-	// operation failed after publishing valid table state; report the error without dropping the table
-	TABLE_USABLE
-};
-
 enum class DiskAttachRes_e
 {
 	NOT_ATTACHED,
@@ -196,6 +188,13 @@ public:
 
 	/// get time of last flush happened
 	virtual int64_t GetLastFlushTimestamp() const = 0;
+
+	/// name of the periodic flush timer and of its job (DEBUG SCHED, SHOW THREADS)
+	static constexpr const char* szPeriodicFlush = "Flush mutable table";
+
+	/// periodic RAM chunk flush (searchd.rt_flush_period). The daemon engages it for served tables; the timer belongs
+	/// to the table, so a dropped table takes it away
+	virtual void EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept = 0;
 
 	/// forcibly save RAM chunk as a new disk chunk
 	virtual bool ForceDiskChunk () = 0;
@@ -542,7 +541,7 @@ bool ExtractInfixCheckpoints ( const char * sInfix, int iBytes, int iMaxCodepoin
 void SetupExactTokenizer ( const TokenizerRefPtr_c & pTokenizer );
 void SetupStarTokenizer ( const TokenizerRefPtr_c & pTokenizer );
 
-bool CreateReconfigure ( const CSphString & sIndexName, bool bIsStarDict, DictFormat_e eCurrentDictFormat, const ISphFieldFilter * pFieldFilter,
+bool CreateReconfigure ( const CSphString & sIndexName, DictFormat_e eCurrentDictFormat, const ISphFieldFilter * pFieldFilter,
 	const CSphIndexSettings & tIndexSettings, uint64_t uTokHash, uint64_t uDictHash, int iMaxCodepointLength, int64_t iMemLimit,
 	bool bSame, CSphReconfigureSettings & tSettings, CSphReconfigureSetup & tSetup, StrVec_t & dWarnings, CSphString & sError );
 

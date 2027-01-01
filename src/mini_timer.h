@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include "timeout_queue.h"
 #include "threadutils.h"
 
@@ -79,4 +80,33 @@ public:
 
 	// dtr calls UnEngage(), so it is safe to delete engaged timer
 	~MiniTimer_c();
+};
+
+/// Timer whose callback may touch its owner. The timer thread copies a due callback and calls it out of its lock,
+/// so UnEngage() can't stop a callback that is already popped, and the owner may be gone when it runs.
+/// Here the callback runs under a guard shared with the timer: Cancel() waits for a running callback, and no callback
+/// runs after it returns. The callback must not call Cancel() or SetHandler() of its own timer.
+class GuardedTimer_c final : public ISphNoncopyable
+{
+	struct Guard_t
+	{
+		CSphMutex m_tLock;
+		Threads::Handler m_fnOnTimer GUARDED_BY ( m_tLock );
+		bool m_bCancelled GUARDED_BY ( m_tLock ) = false;
+
+		void Fire() noexcept;
+	};
+
+	std::shared_ptr<Guard_t> m_pGuard;
+	MiniTimer_c m_tTimer;
+
+public:
+	explicit GuardedTimer_c ( const char* szName = "mini-timer" );
+	~GuardedTimer_c();
+
+	void SetHandler ( Threads::Handler&& fnOnTimer ) noexcept;
+	void EngageAt ( int64_t iTimeStampUS ) noexcept { m_tTimer.EngageAt ( iTimeStampUS ); }
+
+	/// stop for good: waits for a running callback; after it returns no callback runs. Call it first in the owner's dtr
+	void Cancel() noexcept;
 };

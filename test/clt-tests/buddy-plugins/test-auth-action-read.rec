@@ -129,3 +129,139 @@ EXPECTED: MySQL compatibility metadata requests must not require SCHEMA/admin pe
 MYSQL_PWD=readerpass1 mysql -N -ureader -h0 -P9306 -e "SHOW VARIABLES;" >/dev/null && echo "show_variables: OK"
 ––– output –––
 show_variables: OK
+––– comment –––
+––– Setup: a second table and a user granted READ on readtest only (GHSA-92h6-qf58-cr6q) –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE jointest(secret text, tag integer);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "INSERT INTO jointest(id, secret, tag) VALUES(1, 'joined secret', 20);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "CREATE USER 'joinreader' IDENTIFIED BY 'joinreaderpass1';" >/dev/null
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON readtest TO 'joinreader';"
+––– output –––
+––– comment –––
+––– 4.1.11 Explicit JOIN's right-hand table without READ — denied –––
+EXPECTED: joinreader has READ on readtest only; the joined jointest must still be checked.
+––– comment –––
+––– input –––
+MYSQL_PWD=joinreaderpass1 mysql -ujoinreader -h0 -P9306 -e "SELECT readtest.id, jointest.secret FROM readtest JOIN jointest ON readtest.id=jointest.id;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'joinreader'
+––– comment –––
+––– 4.1.12 Explicit JOIN with READ on both tables — success –––
+EXPECTED: granting READ on the joined table too must let the same JOIN through.
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON jointest TO 'joinreader';"
+––– output –––
+––– input –––
+MYSQL_PWD=joinreaderpass1 mysql -E -ujoinreader -h0 -P9306 -e "SELECT readtest.id, jointest.secret FROM readtest JOIN jointest ON readtest.id=jointest.id;"
+––– output –––
+*************************** 1. row ***************************
+    readtest.id: 1
+jointest.secret: joined secret
+––– comment –––
+––– Setup: a second table and a user with a wildcard READ plus an explicit
+deny on that table (GHSA-jgmx-q4fg-p6v6) –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE TABLE secrettest(secret text, tag integer);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "INSERT INTO secrettest(id, secret, tag) VALUES(1, 'secret data', 20);"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -E -uadmin -h0 -P9306 -e "CREATE USER 'wildreader' IDENTIFIED BY 'wildreaderpass1';" >/dev/null
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON * TO 'wildreader';"
+––– output –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON 'secrettest' TO 'wildreader' WITH ALLOW 0;"
+––– output –––
+––– comment –––
+––– 4.1.13 Comma-list FROM with a wildcard allow and an explicit per-table deny — denied –––
+EXPECTED: the explicit deny on secrettest must not be bypassed by checking "readtest,secrettest" as one string against the wildcard allow.
+––– comment –––
+––– input –––
+MYSQL_PWD=wildreaderpass1 mysql -uwildreader -h0 -P9306 -e "SELECT secret FROM readtest, secrettest;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wildreader'
+––– comment –––
+––– 4.1.14 Comma-list FROM with an unconditional wildcard allow on every table — success –––
+EXPECTED: a comma list must still work for a user whose wildcard grant genuinely covers every table in it (positive control; "reader" has READ on * with no deny).
+––– comment –––
+––– input –––
+MYSQL_PWD=readerpass1 mysql -E -ureader -h0 -P9306 -e "SELECT secret FROM secrettest, readtest;"
+––– output –––
+*************************** 1. row ***************************
+secret: secret data
+––– comment –––
+––– 4.1.15 The same comma list, and the denied table behind a skipped "@", over JSON /search — denied –––
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"readtest,secrettest"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"@secrettest"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– comment –––
+––– 4.1.16 READ granted on @@system — success –––
+EXPECTED: @@system is a single target, not a table list, so a grant on it keeps matching.
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "CREATE USER 'sysreader' IDENTIFIED BY 'sysreaderpass1';" >/dev/null; MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON '@@system' TO 'sysreader';"
+––– output –––
+––– input –––
+MYSQL_PWD=sysreaderpass1 mysql -usysreader -h0 -P9306 -e "SELECT * FROM @@system.tasks;" >/dev/null && echo "system_tasks: OK"
+––– output –––
+system_tasks: OK
+––– comment –––
+––– 4.1.17 JSON /search over every table — denied when any table is denied –––
+EXPECTED: "*" and "_all" read all tables, so the explicit deny on secrettest refuses the request; without a deny it works.
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"*"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"_all"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u reader:readerpass1 -H 'Content-Type: application/json' -d '{"table":"*"}' http://127.0.0.1:9308/search
+––– output –––
+200
+––– comment –––
+––– 4.1.18 A table name in another letter case — the deny still applies –––
+EXPECTED: SECRETTEST opens secrettest, so its deny applies.
+––– comment –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 -H 'Content-Type: application/json' -d '{"table":"SECRETTEST"}' http://127.0.0.1:9308/search
+––– output –––
+403
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 --data-urlencode 'query=SELECT secret FROM SECRETTEST' http://127.0.0.1:9308/sql
+––– output –––
+403
+––– input –––
+MYSQL_PWD=wildreaderpass1 mysql -uwildreader -h0 -P9306 -e "SELECT SECRETTEST.secret FROM readtest JOIN SECRETTEST ON readtest.id=SECRETTEST.id;" 2>&1
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'wildreader'
+––– comment –––
+––– 4.1.19 A system.name table over /sql — the whole name is checked –––
+––– comment –––
+––– input –––
+MYSQL_PWD=adminpass mysql -uadmin -h0 -P9306 -e "GRANT read ON 'system.hidden' TO 'wildreader' WITH ALLOW 0;"
+––– output –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' -u wildreader:wildreaderpass1 --data-urlencode 'query=SELECT * FROM system.hidden' http://127.0.0.1:9308/sql
+––– output –––
+403

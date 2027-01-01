@@ -768,8 +768,8 @@ static void ProcessLocalPostlimit ( AggrResult_t & tRes, const CSphQuery & tQuer
 
 	// we can't estimate limit.offset per result set as matches got merged and sorted next step,
 	// so evaluate all the matches which may end up in the final offset..limit window
-	int iLimit = (tQuery.m_iOuterLimit ? tQuery.m_iOuterLimit : tQuery.m_iLimit);
-	iLimit += Max ( tQuery.m_iOffset, tQuery.m_iOuterOffset );
+	int64_t iWindow = int64_t ( tQuery.m_iOuterLimit ? tQuery.m_iOuterLimit : tQuery.m_iLimit ) + Max ( tQuery.m_iOffset, tQuery.m_iOuterOffset );
+	int iLimit = (int)Min ( iWindow, (int64_t)INT_MAX );
 
 	CSphVector<const CSphColumnInfo *> dPostlimit;
 	for ( auto & tResult: tRes.m_dResults )

@@ -117,6 +117,11 @@ public:
 	bool Reconfigure ( CSphReconfigureSetup & tSetup ) override EXCLUDES ( m_tLock );
 	void ProcessDiskChunk ( int, VisitChunk_fn&& ) const final {};
 	int64_t GetLastFlushTimestamp() const override { return m_tmSaved; }
+	void EngagePeriodicFlush ( int64_t iTimeStampUS, Threads::Handler&& fnOnTimer ) noexcept final
+	{
+		m_tPeriodicFlush.SetHandler ( std::move ( fnOnTimer ) );
+		m_tPeriodicFlush.EngageAt ( iTimeStampUS );
+	}
 
 	// plain index stub
 	bool				EarlyReject ( CSphQueryContext * pCtx, CSphMatch & tMatch ) const override;
@@ -147,6 +152,7 @@ private:
 	int								m_iMaxCodepointLength = 0;
 	int64_t							m_iSavedTID = 0;
 	int64_t							m_tmSaved = 0;
+	GuardedTimer_c					m_tPeriodicFlush { szPeriodicFlush };
 	int								m_iDisabledCounter = 0;
 	bool							m_bHasFiles = false;
 
@@ -3014,7 +3020,7 @@ bool PercolateIndex_c::IsSameSettings ( CSphReconfigureSettings & tSettings, CSp
 	CSphString sTmp;
 	bool bSameSchema = m_tSchema.CompareTo ( tSettings.m_tSchema, sTmp, false );
 
-	return CreateReconfigure ( GetName(), IsStarDict ( m_pDict->GetSettings().IsWordDict() ), m_pDict->GetSettings().GetDictFormat(), m_pFieldFilter.get(), m_tSettings, m_pTokenizer->GetSettingsFNV(),
+	return CreateReconfigure ( GetName(), m_pDict->GetSettings().GetDictFormat(), m_pFieldFilter.get(), m_tSettings, m_pTokenizer->GetSettingsFNV(),
 		  m_pDict->GetSettingsFNV(), m_pTokenizer->GetMaxCodepointLength(), GetMemLimit(),
 		  bSameSchema, tSettings, tSetup, dWarnings, sError );
 }

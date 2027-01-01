@@ -211,6 +211,16 @@ const CSphString & CharStream_c::GetErrorMessage() const
 		return m_sError;
 }
 
+EHTTP_STATUS CharStream_c::GetErrorCode() const
+{
+	// m_pIn (the shared, protocol-agnostic network buffer) has no status code of its
+	// own; callers keep matching its message text for that case, same as before this
+	// got added. m_eErrorCode is only for errors CharStream_c itself raises (m_sError).
+	if ( m_pIn && m_pIn->GetError() )
+		return EHTTP_STATUS::_400;
+	return m_eErrorCode;
+}
+
 /// stub - returns feed string
 class BlobStream_c final: public CharStream_c
 {
@@ -323,7 +333,7 @@ public:
 			return B2S ( tIn );
 
 		m_dUnpacked.Resize ( 0 );
-		if ( !GzipDecompress ( tIn, m_dUnpacked, m_sError ) )
+		if ( !GzipDecompress ( tIn, m_dUnpacked, g_iMaxPacketSize, m_sError, m_eErrorCode ) )
 		{
 			m_bDone = true;
 			return dEmptyStr;
@@ -1316,7 +1326,15 @@ protected:
 	virtual void			SetStmt ( SearchHandler_c & tHandler ) {};
 	virtual bool CheckReadPerms()
 	{
-		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData );
+		if ( !HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, m_tParsed.m_tQuery.m_sIndexes, m_eHttpCode, m_sError, m_dData ) )
+			return false;
+
+		// explicit JOIN's right-hand table is not part of m_sIndexes
+		const CSphString & sJoinIdx = m_tParsed.m_tQuery.m_sJoinIdx;
+		if ( sJoinIdx.IsEmpty() )
+			return true;
+
+		return HttpCheckPerms ( session::GetUser(), AuthAction_e::READ, sJoinIdx, m_eHttpCode, m_sError, m_dData );
 	}
 };
 
@@ -2886,6 +2904,8 @@ static std::unique_ptr<HttpHandler_c> CreateHttpHandler ( EHTTP_ENDPOINT eEndpoi
 
 	case EHTTP_ENDPOINT::JSON_SEARCH:
 		SetQuery ( tSource.ReadAll() );
+		if ( tSource.GetError() )
+			return nullptr;
 		return std::make_unique<HttpHandler_JsonSearch_c> ( sQuery, tOptions ); // json
 
 	case EHTTP_ENDPOINT::JSON_INDEX:
@@ -3002,6 +3022,8 @@ HttpProcessResult_t ProcessHttpQuery ( CharStream_c & tSource, Str_t & sSrcQuery
 				tRes.m_sError = tSource.GetErrorMessage();
 				if ( tRes.m_sError.Begins ( "length out of bounds" ) )
 					tRes.m_eReplyHttpCode = EHTTP_STATUS::_413;
+				else
+					tRes.m_eReplyHttpCode = tSource.GetErrorCode();
 			} else
 			{
 				tRes.m_sError.SetSprintf ( "/%s - unsupported endpoint", sEndpoint.cstr() );

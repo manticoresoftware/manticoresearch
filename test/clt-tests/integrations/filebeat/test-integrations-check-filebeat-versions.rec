@@ -138,20 +138,23 @@ echo "=== Checking website blog post ==="
 BLOG_URL="https://manticoresearch.com/blog/integration-of-manticore-with-logstash-filebeat/"
 echo "✓ Fetching $BLOG_URL"
 
-BLOG_CONTENT=$(curl -s "$BLOG_URL")
+if ! BLOG_CONTENT=$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 "$BLOG_URL") || [ -z "$BLOG_CONTENT" ]; then
+    echo "❌ Failed to fetch website blog: $BLOG_URL" >&2
+    exit 1
+fi
 
-# Match the specific supported version range, not unrelated versions on the same HTML line.
+# Match only the product-specific version range, not unrelated versions on the same HTML line.
 BLOG_VERSION=$(printf '%s\n' "$BLOG_CONTENT" | grep -oE 'Filebeat versions [0-9]+(\.[0-9]+)+-[0-9]+(\.[0-9]+)+' | head -1 || true)
 EXPECTED_BLOG_VERSION="Filebeat versions 7.17-${FILEBEAT_LATEST}"
 
-if [ -z "$BLOG_CONTENT" ]; then
-    echo "⚠️  WARNING: Blog fetch failed - skipping" >&2
-elif [ "$BLOG_VERSION" = "$EXPECTED_BLOG_VERSION" ]; then
+if [ "$BLOG_VERSION" = "$EXPECTED_BLOG_VERSION" ]; then
     echo "✅ Blog: $BLOG_VERSION"
 else
-    echo "⚠️  WARNING: Blog does NOT contain ${FILEBEAT_LATEST}" >&2
-    echo "   Found: $BLOG_VERSION" >&2
+    echo "❌ Website blog has an outdated or missing Filebeat version range" >&2
+    echo "   Found: ${BLOG_VERSION:-not found}" >&2
     echo "   Expected: $EXPECTED_BLOG_VERSION" >&2
+    echo "   Update: manticoresoftware/site: content/english/blog/integration-of-manticore-with-logstash-filebeat/index.md (and translations)" >&2
+    exit 1
 fi
 SCRIPT
 ––– output –––
@@ -161,6 +164,4 @@ Checking Filebeat version in documentation...
 ✅ Manual: versions 7.17-9.6 are supported
 === Checking website blog post ===
 ✓ Fetching https://manticoresearch.com/blog/integration-of-manticore-with-logstash-filebeat/
-⚠️  WARNING: Blog does NOT contain 9.6
-   Found: Filebeat versions 7.17-9.4
-   Expected: Filebeat versions 7.17-9.6
+✅ Blog: Filebeat versions 7.17-9.6

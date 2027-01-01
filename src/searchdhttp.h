@@ -89,6 +89,7 @@ protected:
 	bool m_bDone = false;
 	AsyncNetInputBuffer_c * m_pIn;
 	CSphString m_sError;
+	EHTTP_STATUS m_eErrorCode = EHTTP_STATUS::_400; // status for m_sError; ignored while m_pIn carries its own error
 
 public:
 	CharStream_c ( AsyncNetInputBuffer_c * pIn )
@@ -108,6 +109,7 @@ public:
 
 	bool GetError() const;
 	const CSphString & GetErrorMessage() const;
+	EHTTP_STATUS GetErrorCode() const;
 };
 
 struct HttpProcessResult_t

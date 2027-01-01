@@ -40,7 +40,8 @@ struct UserPerm_t
 // FIME!!! add offset for each action inside perms vector
 using UserPerms_t = CSphVector<UserPerm_t>;
 
-bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError );
+// bTableList=false is for a target that is one name with special chars, not a list of tables: @@system, @uservar
+bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError, bool bTableList=true );
 bool CheckPermsOrBackup ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError, AuthAction_e eBackupAlsoRequires=AuthAction_e::UNKNOWN );
 bool CheckUnrestrictedPerms ( const CSphString & sUser, AuthAction_e eAction, CSphString & sError );
 AuthAction_e ReadAction ( Str_t sAction );

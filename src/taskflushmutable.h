@@ -24,5 +24,6 @@ void SetRtFlushPeriod ( int64_t iPeriod = DEFAULT_FLUSH_PERIOD );
 void ShutdownFlushingMutable();
 
 /* this cb attached to local indexes hash table 'add-or-replace' function. It is called for all new arrived indexes,
- * and if it suitable for flushing (i.e. if it exists and is mutable), engages flushing task by timer for it.*/
+ * and if it suitable for flushing (i.e. if it exists and is mutable), engages its own flush timer (it belongs to the
+ * table, so a dropped table takes it away). */
 void HookSubscribeMutableFlush ( const CSphString& sName );

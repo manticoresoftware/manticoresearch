@@ -878,3 +878,50 @@ TEST ( CoroTimedWait, NotificationsRaceTimeouts )
 	EXPECT_GT ( iTimedOut.load(), 0 );
 	EXPECT_TRUE ( tQueue.Empty() );
 }
+
+// The timer thread copies a due callback and calls it out of its lock, so a callback may still run while its owner
+// is destroyed. GuardedTimer_c::Cancel() waits for a running callback, and no callback runs after it returns.
+TEST ( GuardedTimer, CancelWaitsForRunningCallback )
+{
+	auto WaitFor = [] ( const std::atomic<bool>& bFlag ) {
+		for ( int i = 0; i < 5000 && !bFlag.load(); ++i )
+			sphSleepMsec ( 1 );
+		return bFlag.load();
+	};
+
+	std::atomic<bool> bInCallback { false };
+	std::atomic<bool> bRelease { false };
+	std::atomic<bool> bCancelled { false };
+	std::atomic<int> iCalls { 0 };
+
+	GuardedTimer_c tTimer ( "test" );
+	AT_SCOPE_EXIT ( [&bRelease] { bRelease = true; } ); // a failed ASSERT must not leave ~GuardedTimer_c waiting
+	tTimer.SetHandler ( [&] {
+		++iCalls;
+		bInCallback = true;
+		WaitFor ( bRelease );
+	} );
+	tTimer.EngageAt ( sphMicroTimer() );
+	ASSERT_TRUE ( WaitFor ( bInCallback ) );
+
+	SphThread_t tCanceller;
+	ASSERT_TRUE ( Threads::Create ( &tCanceller, [&] {
+		tTimer.Cancel();
+		bCancelled = true;
+	} ) );
+	sphSleepMsec ( 50 );
+	EXPECT_FALSE ( bCancelled.load() ); // still waiting for the running callback
+
+	bRelease = true;
+	Threads::Join ( &tCanceller );
+	EXPECT_TRUE ( bCancelled.load() );
+
+	// the timer thread fires due timers in deadline order, so once the later sentinel fired, the cancelled one did too
+	std::atomic<bool> bSentinel { false };
+	MiniTimer_c tSentinel { "sentinel", [&bSentinel] { bSentinel = true; } };
+	int64_t tmNow = sphMicroTimer();
+	tTimer.EngageAt ( tmNow );
+	tSentinel.EngageAt ( tmNow + 5000 );
+	ASSERT_TRUE ( WaitFor ( bSentinel ) );
+	EXPECT_EQ ( iCalls.load(), 1 ); // nothing runs after Cancel()
+}

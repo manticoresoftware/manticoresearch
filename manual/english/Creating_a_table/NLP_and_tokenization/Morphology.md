@@ -365,6 +365,8 @@ This option allows for the indexing of original keywords along with their morpho
 
 This allows the use of the [exact form operator](../../Searching/Full_text_matching/Operators.md#Exact-form-modifier) in the query language. Enabling this feature will increase the full-text index size and indexing time, but will not impact search performance.
 
+The option takes effect only if the table also has morphology, [wordforms](../../Creating_a_table/NLP_and_tokenization/Wordforms.md#wordforms), or the [expand_keywords](../../Creating_a_table/NLP_and_tokenization/Wildcard_searching_settings.md#expand_keywords) table setting enabled. Otherwise, it is ignored with a warning. The `expand_keywords` search option does not count, as it is not known when the table is created.
+
 <!-- request SQL -->
 
 ```sql

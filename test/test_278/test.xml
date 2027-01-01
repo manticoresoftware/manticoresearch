@@ -1079,6 +1079,24 @@ select n, issue4788_b.x from issue4788_a inner join issue4788_b on issue4788_b.a
 
 drop table issue4788_b;
 drop table issue4788_a;
+
+<!-- regression for #5220: HAVING after JOIN without WHERE crashed the parser -->
+create table issue5220_l ( sid int, mb int );
+create table issue5220_r ( v int );
+insert into issue5220_l ( id, sid, mb ) values ( 1, 10, 100 ), ( 2, 10, 200 ), ( 3, 20, 50 );
+insert into issue5220_r ( id, v ) values ( 10, 1 ), ( 20, 2 );
+
+select sid, sum(mb) vol from issue5220_l left join issue5220_r on issue5220_l.sid=issue5220_r.id group by sid having vol>250;
+select sid, sum(mb) vol from issue5220_l inner join issue5220_r on issue5220_l.sid=issue5220_r.id group by sid having vol&lt;250;
+<!-- a value filter in ON stays in ON, HAVING applies to the groups -->
+select sid, sum(mb) vol from issue5220_l inner join issue5220_r on issue5220_l.sid=issue5220_r.id and issue5220_r.v=1 group by sid having vol>10;
+<!-- the ON clause of one query must not affect the next one in a batch -->
+select id from issue5220_l inner join issue5220_r on issue5220_l.sid=issue5220_r.id order by id asc; select sid, sum(mb) vol from issue5220_l group by sid having vol>250;
+<!-- column to column comparison is allowed in ON only -->
+select sid, sum(mb) vol from issue5220_l left join issue5220_r on issue5220_l.sid=issue5220_r.id group by sid having issue5220_l.sid=issue5220_r.id;
+
+drop table issue5220_r;
+drop table issue5220_l;
 </sphinxql>
 
 

@@ -14,7 +14,10 @@
 #include <zlib.h>
 #endif
 
-bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, CSphString & sError )
+// eStatus, like sError, is only written on a return-false path; a successful
+// decompression (return true) never touches either and leaves the caller's
+// prior value alone.
+bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, int iMaxDecompressed, CSphString & sError, EHTTP_STATUS & eStatus )
 {
 #if WITH_ZLIB
 	const int iWindowBits =  MAX_WBITS | 32;
@@ -28,6 +31,7 @@ bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, CSphString 
 	if ( inflateInit2 ( &tInflate, iWindowBits )!=Z_OK )
 	{
 		sError = "gzip error: init failed";
+		eStatus = EHTTP_STATUS::_400;
 		return false;
 	}
 	tInflate.next_in = (z_const Bytef *)sIn.first;
@@ -39,6 +43,14 @@ bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, CSphString 
 
 	while ( tInflate.avail_out==0 )
 	{
+		if ( iDecompressed>=iMaxDecompressed )
+		{
+			sError.SetSprintf ( "gzip error: decompressed size exceeds %d bytes limit", iMaxDecompressed );
+			eStatus = EHTTP_STATUS::_413;
+			inflateEnd ( &tInflate );
+			return false;
+		}
+
 		dRes.Resize ( iDecompressed + iBufSize + 1 );
 
 		tInflate.next_out = dRes.Begin() + iDecompressed;
@@ -54,6 +66,7 @@ bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, CSphString 
 		if ( iRes!=Z_OK && iRes!=Z_BUF_ERROR )
 		{
 			sError.SetSprintf ( "gzip error: %s", tInflate.msg ? tInflate.msg : "decompression failed" );
+			eStatus = EHTTP_STATUS::_400;
 			inflateEnd ( &tInflate );
 			return false;
 		}
@@ -61,6 +74,7 @@ bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, CSphString 
 		if ( tInflate.avail_out!=0 )
 		{
 			sError = "gzip error: unexpected end of stream";
+			eStatus = EHTTP_STATUS::_400;
 			inflateEnd ( &tInflate );
 			return false;
 		}
@@ -68,6 +82,7 @@ bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, CSphString 
 		if ( !iProduced )
 		{
 			sError = "gzip error: decompressor made no progress";
+			eStatus = EHTTP_STATUS::_400;
 			inflateEnd ( &tInflate );
 			return false;
 		}
@@ -80,6 +95,7 @@ bool GzipDecompress ( const ByteBlob_t sIn, CSphVector<BYTE> & dRes, CSphString 
 
 #else
 	sError = "gzip error: unpack is not supported, rebuild with zlib";
+	eStatus = EHTTP_STATUS::_415;
 	return false;
 #endif
 }

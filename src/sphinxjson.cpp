@@ -1946,11 +1946,18 @@ JsonObj_c JsonObj_c::GetArrayItem ( const char * szName, CSphString & sError, bo
 bool JsonObj_c::FetchIntItem ( int & iValue, const char * szName, CSphString & sError, bool bIgnoreMissing ) const
 {
 	JsonObj_c tItem = GetIntItem ( szName, sError, bIgnoreMissing );
-	if ( tItem )
-		iValue = (int)tItem.IntVal();
-	else if ( !sError.IsEmpty() )
-		return false;
+	if ( !tItem )
+		return sError.IsEmpty();
 
+	// the value is int64 in JSON; don't let it wrap around
+	int64_t iVal = tItem.IntVal();
+	if ( iVal<INT_MIN || iVal>INT_MAX )
+	{
+		sError.SetSprintf ( "%s out of bounds (%s=" INT64_FMT ")", szName, szName, iVal );
+		return false;
+	}
+
+	iValue = (int)iVal;
 	return true;
 }
 

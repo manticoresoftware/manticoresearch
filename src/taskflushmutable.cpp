@@ -14,8 +14,6 @@
 #include "task_info.h"
 #include "searchdaemon.h"
 
-using namespace Threads;
-
 int64_t& FlushPeriodUs()
 {
 	/// config searchd.rt_flush_period
@@ -28,104 +26,69 @@ void SetRtFlushPeriod ( int64_t iPeriod )
 	FlushPeriodUs() = iPeriod;
 }
 
-// thread-safe stringset, internally guarded by rwlock
-class StringSetMT_c
-{
-	Threads::Coro::RWLock_c m_dGuard;
-	sph::StringSet m_dSet GUARDED_BY ( m_dGuard );
-	volatile bool m_dDisabled = false;
-
-public:
-	bool AddUniq ( const CSphString& sName ) EXCLUDES ( m_dGuard )
-	{
-		SccWL_t wLock ( m_dGuard );
-		return m_dSet.Add ( sName );
-	}
-
-	void Delete ( const CSphString& sName ) EXCLUDES ( m_dGuard )
-	{
-		SccWL_t wLock ( m_dGuard );
-		m_dSet.Delete ( sName );
-	}
-
-	bool Contains ( const CSphString& sName ) EXCLUDES ( m_dGuard )
-	{
-		if ( m_dDisabled )
-			return false;
-		SccRL_t rLock ( m_dGuard );
-		return m_dSet[sName];
-	}
-
-	void Disable()
-	{
-		m_dDisabled = true;
-	}
-
-	bool IsDisabled() const
-	{
-		return m_dDisabled;
-	}
-
-};
-
 namespace
 {
-StringSetMT_c& FlushSet()
+std::atomic<bool> g_bFlushDisabled { false };
+
+void FlushMutable ( const CSphString& sName );
+
+TaskID RtFlushTask()
 {
-	static StringSetMT_c hFlushSet;
-	return hFlushSet;
+	static TaskID iRtFlushTask = TaskManager::RegisterGlobal ( RtIndex_i::szPeriodicFlush );
+	return iRtFlushTask;
 }
 
-void ScheduleFlushTask ( CSphString sName )
+// the timer belongs to the table, so a dropped table takes it away; the job finds the table by name
+void EngageFlush ( RtIndex_i& tTable, const CSphString& sName, int64_t iTimeStampUS )
 {
-	static int iRtFlushTask = TaskManager::RegisterGlobal ( "Flush mutable table" );
-	static auto iLastFlushFinishedTime = sphMicroTimer();
-
-	TaskManager::ScheduleJob ( iRtFlushTask, iLastFlushFinishedTime + FlushPeriodUs(), [sName = std::move ( sName )]() mutable
-	{
-		auto pDesc = PublishSystemInfo ( "FLUSH RT" );
-		pDesc->m_dCrashIndex = FromStr ( sName );
-		if ( FlushSet().IsDisabled() || !FlushSet().Contains ( sName ) )
-			return;
-
-		auto pServed = GetServed ( sName );
-		if ( !pServed || !ServedDesc_t::IsMutable ( pServed ) ) // index went out or not suitable
-		{
-			FlushSet().Delete ( sName );
-			return;
-		}
-
-		RIdx_T<RtIndex_i*> pRT { pServed };
-		assert ( pRT );
-
-		// do the flush
-		pRT->ForceRamFlush ( "periodic" );
-
-		// once more check for disabled - since ForceRamFlush may be long
-		if ( FlushSet().IsDisabled() )
-			return;
-
-		iLastFlushFinishedTime = sphMicroTimer();
-		ScheduleFlushTask ( std::move (sName) );
-	} );
+	TaskID iTask = RtFlushTask();
+	tTable.EngagePeriodicFlush ( iTimeStampUS, [sName, iTask] { TaskManager::StartJob ( iTask, [sName] { FlushMutable ( sName ); } ); } );
 }
 
-void SubscribeFlushIndex ( CSphString sName )
+// flush the table once rt_flush_period passed since its own last save, then engage the timer for the next one
+void FlushMutable ( const CSphString& sName )
 {
-	if ( FlushSet().IsDisabled ())
+	auto pDesc = PublishSystemInfo ( "FLUSH RT" );
+	pDesc->m_dCrashIndex = FromStr ( sName );
+	if ( g_bFlushDisabled.load ( std::memory_order_relaxed ) )
 		return;
 
-	if ( FlushSet().AddUniq ( sName ))
-		ScheduleFlushTask ( std::move ( sName ) );
-};
+	auto pServed = GetServed ( sName );
+	if ( !ServedDesc_t::IsMutable ( pServed ) ) // table went away or is not suitable
+		return;
+
+	RIdx_T<RtIndex_i*> pRT { pServed };
+	assert ( pRT );
+
+	if ( sph::TimeExceeded ( pRT->GetLastFlushTimestamp() + FlushPeriodUs(), sphMicroTimer() ) )
+		pRT->ForceRamFlush ( "periodic" );
+
+	// once more check for disabled - since ForceRamFlush may be long
+	if ( g_bFlushDisabled.load ( std::memory_order_relaxed ) )
+		return;
+
+	auto iNow = sphMicroTimer();
+	auto iNext = pRT->GetLastFlushTimestamp() + FlushPeriodUs();
+	if ( iNext<=iNow ) // nothing was saved (nothing to flush, or the save failed)
+		iNext = iNow + FlushPeriodUs();
+	EngageFlush ( *pRT, sName, iNext );
+}
 } // namespace
 
 void HookSubscribeMutableFlush ( const CSphString& sName )
 {
-	SubscribeFlushIndex ( sName );
+	if ( g_bFlushDisabled.load ( std::memory_order_relaxed ) )
+		return;
+
+	auto pServed = GetServed ( sName );
+	if ( !ServedDesc_t::IsMutable ( pServed ) )
+		return;
+
+	// only engages the timer of the table, so no lock on the table is needed; pServed keeps the table alive meanwhile
+	EngageFlush ( *static_cast<RtIndex_i*> ( UnlockedHazardIdxFromServed ( *pServed ) ), sName, sphMicroTimer() + FlushPeriodUs() );
 }
 
 void ShutdownFlushingMutable ()
 {
-	FlushSet().Disable();
+	g_bFlushDisabled.store ( true, std::memory_order_relaxed );
 }

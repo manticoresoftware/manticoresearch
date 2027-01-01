@@ -158,16 +158,6 @@ static bool IsMysqlCompatSelect ( const SqlStmt_t & tStmt )
 }
 
 
-static bool DenyInternalAuthStorageTarget ( const CSphString & sUser, const CSphString & sTarget, CSphString & sError )
-{
-	if ( !strstr ( sTarget.cstr(), GetPrefixAuth().cstr() ) )
-		return false;
-
-	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
-	return true;
-}
-
-
 static bool IsSessionOnlySetExtra ( const SqlStmt_t & tStmt )
 {
 	if ( tStmt.m_eSet!=SET_EXTRA )
@@ -189,9 +179,6 @@ static bool CheckBackupPerms ( const CSphString & sUser, const CSphString & sTar
 	if ( !CheckPerms ( sUser, AuthAction_e::BACKUP, "*", false, sError ) )
 		return false;
 
-	if ( sTarget=="*" )
-		return CheckUnrestrictedPerms ( sUser, AuthAction_e::READ, sError );
-
 	return CheckPerms ( sUser, AuthAction_e::READ, sTarget, bAllowEmpty, sError );
 }
 
@@ -202,13 +189,8 @@ static bool CheckBackupStmtPerms ( const CSphString & sUser, const SqlStmt_t & t
 		return CheckBackupPerms ( sUser, "*", false, sError );
 
 	for ( const CSphString & sTable : tStmt.m_dCallStrings )
-	{
-		if ( DenyInternalAuthStorageTarget ( sUser, sTable, sError ) )
-			return false;
-
 		if ( !CheckBackupPerms ( sUser, sTable, false, sError ) )
 			return false;
-	}
 
 	return true;
 }
@@ -233,18 +215,28 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_EXPLAIN:
 	case STMT_SHOW_TABLE_INDEXES:
 	{
-		const CSphString & sTarget = tStmt.m_sIndex.IsEmpty() ? tStmt.m_tQuery.m_sIndexes : tStmt.m_sIndex;
-		if ( DenyInternalAuthStorageTarget ( sUser, sTarget, sError ) )
-			return false;
+		CSphString sTarget = tStmt.m_sIndex.IsEmpty() ? tStmt.m_tQuery.m_sIndexes : tStmt.m_sIndex;
+		const auto & dSubkeys = tStmt.m_tQuery.m_dStringSubkeys;
+
+		// /sql gets here before the search handler puts system.name together
+		if ( sTarget=="system" && !dSubkeys.IsEmpty() )
+			sTarget.SetSprintf ( "system%s", dSubkeys.First().cstr() );
 
 		// Use the same name matching as ParseSysVarsAndTables and ParseSystem.
-		const auto & dSubkeys = tStmt.m_tQuery.m_dStringSubkeys;
-		if ( StrEqN ( FROMS ( "@@system" ), sTarget.cstr() ) && !dSubkeys.IsEmpty()
+		const bool bSystem = StrEqN ( FROMS ( "@@system" ), sTarget.cstr() );
+		if ( bSystem && !dSubkeys.IsEmpty()
 			&& ( StrEqN ( FROMS ( ".sessions" ), dSubkeys.First().cstr() )
 				|| StrEqN ( FROMS ( ".threads" ), dSubkeys.First().cstr() ) ) )
 			return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
-		return CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError );
+		if ( !CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError, !bSystem ) )
+			return false;
+
+		// explicit JOIN's right-hand table is not part of sTarget/m_sIndexes
+		if ( !tStmt.m_tQuery.m_sJoinIdx.IsEmpty() && !CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_tQuery.m_sJoinIdx, false, sError ) )
+			return false;
+
+		return true;
 	}
 
 	case STMT_CALL:
@@ -279,9 +271,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_TRUNCATE_RTINDEX:
 	case STMT_OPTIMIZE_INDEX:
 	case STMT_ALTER_KLIST_TARGET:
-		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
-			return false;
-
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 
 	case STMT_FLUSH_INDEX:
@@ -289,9 +278,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 
 	case STMT_FREEZE:
 	case STMT_UNFREEZE:
-		if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
-			return false;
-
 		return CheckPermsOrBackup ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError, AuthAction_e::READ );
 
 	case STMT_BACKUP:
@@ -305,8 +291,6 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 			if ( sSetName!="bulk_import" || tStmt.m_sIndex.IsEmpty() )
 				return true;
 
-			if ( DenyInternalAuthStorageTarget ( sUser, tStmt.m_sIndex, sError ) )
-				return false;
 			return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 		}
 		if ( IsSessionOnlySetExtra ( tStmt ) )

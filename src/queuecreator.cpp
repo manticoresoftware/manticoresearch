@@ -1145,6 +1145,38 @@ void QueueCreator_c::SelectExprEvalStage ( CSphColumnInfo & tExprCol )
 
 			break;
 		}
+
+	// A filter expression may use a columnar attribute materialized by SELECT.
+	// Resolve its dependencies with the expression parser instead of treating
+	// the filter text as a list of attribute names.
+	if ( tExprCol.IsColumnarExpr() && tExprCol.m_eStage>SPH_EVAL_PREFILTER )
+		for ( const auto & tFilter : m_tQuery.m_dFilters )
+		{
+			if ( tFilter.m_eType!=SPH_FILTER_EXPRESSION )
+				continue;
+
+			ExprParseArgs_t tArgs;
+			tArgs.m_eCollation = m_tQuery.m_eCollation;
+			if ( m_tSettings.m_pJoinArgs )
+			{
+				tArgs.m_pJoinIdx = &m_tSettings.m_pJoinArgs->m_sIndex2;
+				tArgs.m_pJoinIdxLeft = &m_tSettings.m_pJoinArgs->m_sIndex1;
+			}
+
+			CSphString sError;
+			ISphExprRefPtr_c pFilterExpr { sphExprParse ( tFilter.m_sAttrName.cstr(), *m_pSorterSchema, sError, tArgs ) };
+			if ( !pFilterExpr )
+				continue; // report parse errors when constructing the actual filter
+
+			StrVec_t dDeps;
+			pFilterExpr->Command ( SPH_EXPR_GET_DEPENDENT_COLS, &dDeps );
+			pFilterExpr->Command ( SPH_EXPR_GET_COLUMNAR_DEPENDENT_COLS, &dDeps );
+			if ( dDeps.any_of ( [&tExprCol]( const CSphString & sDep ) { return sDep==tExprCol.m_sName; } ) )
+			{
+				tExprCol.m_eStage = SPH_EVAL_PREFILTER;
+				break;
+			}
+		}
 }
 
 

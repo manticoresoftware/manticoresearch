@@ -1,0 +1,66 @@
+––– comment –––
+Edge values of the options of CALL AUTOCOMPLETE and of fuzzy search, tables without words, and words with a quote.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+h() { curl -s -w ' %{http_code}\n' "localhost:9308/$1" -d "$2"; }
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE t(title text) min_infix_len='2'; INSERT INTO t VALUES (1,'hello help'),(2,'helicopter'); CREATE TABLE p(title text) type='pq' min_infix_len='2'"
+––– output –––
+––– comment –––
+the longest completion is not limited by the largest numbers
+––– comment –––
+––– input –––
+. /tmp/lib.sh; for n in 0 1 7 2147483647 4294967296; do echo "$n: $(q "CALL AUTOCOMPLETE('hel', 't', $n AS expansion_len, 0 AS fuzziness)" | sort | xargs)"; done
+––– output –––
+0:
+1: help
+7: helicopter hello help
+2147483647: helicopter hello help
+4294967296: helicopter hello help
+––– comment –––
+a percolate table has no words
+––– comment –––
+––– input –––
+. /tmp/lib.sh; q "CALL AUTOCOMPLETE('hel', 'p')"; h autocomplete '{"table":"p","query":"hel"}'; q "CALL KEYWORDS('hel', 'p')"
+––– output –––
+[{"total":0,"error":"","warning":"","columns":[{"query":{"type":"string"}}],"data":[]}] 200
+ERROR 1064 (42000) at line 1: this type of table does not support keywords
+––– comment –––
+flags of a JSON request may be strings, a distance is a number
+––– comment –––
+––– input –––
+. /tmp/lib.sh; for f in true false '"true"' '"false"' 1 0 '"1"' '"0"' '"yes"' '""' -1; do echo "$f: $(h search '{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":'"$f"'}}' | grep -oE '"total":[0-9]+|"error":.*')"; done
+––– output –––
+true: "total":1
+false: "total":0
+"true": "total":1
+"false": "total":0
+1: "total":1
+0: "total":0
+"1": "total":1
+"0": "total":0
+"yes": "error":"Invalid value for option 'fuzzy'"} 400
+"": "error":"Invalid value for option 'fuzzy'"} 400
+-1: "error":"Invalid value for option 'fuzzy'"} 400
+––– input –––
+. /tmp/lib.sh; h search '{"table":"t","query":{"match":{"title":"helo"}},"options":{"fuzzy":true,"distance":"true"}}'
+––– output –––
+{"error":"Invalid value for option 'distance'"} 400
+––– comment –––
+a quote which is a part of words
+––– comment –––
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE s(title text) min_infix_len='2' blend_chars='U+22'; INSERT INTO s VALUES (1,'screen 24\\\" wide'),(2,'size abc\\\"')"; for w in abc 'abd' wide; do echo "$w: $(q "SELECT id FROM s WHERE MATCH('$w') OPTION fuzzy=1" | xargs)"; done
+––– output –––
+abc: 2
+abd: 2
+wide: 1
+––– input –––
+. /tmp/lib.sh; q "SELECT id FROM t WHERE MATCH('help \\\"hello\\\" xyz') OPTION fuzzy=1, quorum=0.5"
+––– output –––
+1

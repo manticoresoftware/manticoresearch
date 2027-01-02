@@ -586,6 +586,22 @@ struct HybridSearchSettings_t
 	CSphVector<NamedWeight_t> m_dNamedWeights;	///< alias to weight from fusion_weights option
 };
 
+/// OPTION fuzzy and the options which refine it; the coordinator expands the query, agents never see them
+struct FuzzySettings_t
+{
+	bool			m_bRequested = false;		///< the fuzzy option was given, with any value
+	bool			m_bEnabled = false;
+	int				m_iDistance = 2;
+	bool			m_bPreserve = false;		///< keep words which the dictionary does not know
+	bool			m_bForceBigrams = false;
+	float			m_fQuorum = 0.0f;
+	StrVec_t		m_dLayouts;					///< keyboard layouts to try
+	CSphString		m_sDependentOption;			///< a refining option as given, which is unknown without fuzzy
+	Str_t			m_sStatement {};			///< the client's SQL statement, for the query log; points into the request, valid while it runs
+	CSphString		m_sClientQuery;				///< the full-text query before expansion, for the query log
+	CSphString		m_sClientJoinQuery;			///< the same for the joined table
+};
+
 /// search query
 struct CSphQuery
 {
@@ -632,6 +648,7 @@ struct CSphQuery
 	QueryOption_e	m_eExpandKeywords = QUERY_OPT_DEFAULT;	///< control automatic query-time keyword expansion
 	int				m_iExpansionLimit = DEFAULT_QUERY_EXPANSION_LIMIT;	///< whether to limit wildcard expansion, default use index settings
 	CSphString		m_sExpandBlended;			///< control blend_chars expansion during search tokenization
+	FuzzySettings_t	m_tFuzzy;
 
 	bool			m_bAccurateAggregation = false;			///< setting via options
 	bool			m_bExplicitAccurateAggregation = false; ///< whether anything was set via options
@@ -1594,7 +1611,12 @@ public:
 		return GetStubStats();
 	}
 	void				GetStatus ( CSphIndexStatus* ) const override {}
-	bool				GetKeywords ( CSphVector <CSphKeywordInfo> & , const char * , const GetKeywordsSettings_t & tSettings, CSphString * ) const override { return false; }
+	bool				GetKeywords ( CSphVector <CSphKeywordInfo> & , const char * , const GetKeywordsSettings_t & , CSphString * pError ) const override
+	{
+		if ( pError )
+			*pError = "this type of table does not support keywords";
+		return false;
+	}
 	bool				FillKeywords ( CSphVector <CSphKeywordInfo> & ) const override { return true; }
 	int					CheckThenUpdateAttributes ( AttrUpdateInc_t&, bool &, CSphString & , CSphString & ) override { return -1; }
 	Binlog::CheckTnxResult_t ReplayTxn ( CSphReader &, CSphString &, BYTE, Binlog::CheckTxn_fn&& ) override { return {}; }

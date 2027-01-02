@@ -1001,8 +1001,9 @@ public:
 	bool				SaveAttributes ( CSphString & sError ) const final;
 	DWORD				GetAttributeStatus () const final;
 
-	bool				AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) final;
-	bool				AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError ) final;
+	RtActionResult_e	AddRemoveColumn ( const AlterColumn_t & tAlter, CSphString & sError ) final;
+	bool				WriteAlteredFiles ( const AlterColumn_t & tAlter, AlterFiles_c & tFiles, CSphString & sError ) final;
+	bool				Reopen ( FilenameBuilder_i * pFilenameBuilder, CSphString & sError ) final;
 
 	void				FlushDeadRowMap ( bool bWaitComplete ) const final;
 	bool				LoadKillList ( CSphFixedVector<DocID_t> * pKillList, KillListTargets_c & tTargets, CSphString & sError ) const final;
@@ -1096,6 +1097,7 @@ private:
 	DWORD						m_uVersion;				///< data files version
 	volatile bool				m_bPassedRead;
 	volatile bool				m_bPassedAlloc;
+	bool						m_bStripPath = false;	///< how the table was loaded, for a reload after ALTER
 	bool						m_bIsEmpty;				///< do we have actually indexed documents (m_iTotalDocuments is just fetched documents, not indexed!)
 	bool						m_bDebugCheck;
 	bool						m_bCheckIdDups = false;
@@ -1139,7 +1141,7 @@ private:
 	bool						SortDocidLookup_T ( int iFD, int nBlocks, int iMemoryLimit, int nLookupsInBlock, int nLookupsInLastBlock, CSphIndexProgress& tProgress ); // build only
 
 private:
-	bool						JuggleFile ( ESphExt eExt, CSphString & sError, bool bNeedSrc=true, bool bNeedDst=true, std::function<void ()> fnBeforeUnlink=nullptr ) const;
+	bool						JuggleFile ( ESphExt eExt, CSphString & sError, bool bNeedSrc=true, bool bNeedDst=true ) const;
 	XQNode_t *					ExpandPrefix ( XQNode_t * pNode, CSphQueryResultMeta & tMeta, CSphScopedPayload * pPayloads, DWORD uQueryDebugFlags, int iQueryExpansionLimit ) const;
 
 	static std::pair<DWORD,DWORD>		CreateRowMapsAndCountTotalDocs ( const CSphIndex_VLN* pSrcIndex, const CSphIndex_VLN* pDstIndex, CSphFixedVector<RowID_t>& dSrcRowMap, CSphFixedVector<RowID_t>& dDstRowMap, const ISphFilter* pFilter, bool bSupressDstDocids, MergeCb_c& tMonitor );
@@ -1152,9 +1154,11 @@ private:
 
 	bool						Alter_IsMinMax ( RowID_t tRowID ) const override;
 	bool						AddRemoveColumnarAttr ( bool bAddAttr, const CSphString & sAttrName, ESphAttr eAttrType, const ISphSchema & tOldSchema, const ISphSchema & tNewSchema, CSphString & sError );
-	bool						DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, CSphString & sError );
-	bool						AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
-	bool						AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError );
+	bool						WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo * pAttr, const CSphColumnInfo * pLength, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError );
+	bool						DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, AlterFiles_c & tFiles, CSphString & sError );
+	bool						AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError );
+	bool						AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError );
+	void						AddAltered ( ESphExt eExt, AlterFiles_c & tFiles ) const { tFiles.Add ( GetFilename ( eExt ), GetTmpFilename ( eExt ) ); }
 
 	bool						Build_SetupInplace ( SphOffset_t & iHitsGap, int iHitsMax, int iFdHits ) const; // fixme! build only
 	bool						Build_SetupDocstore ( std::unique_ptr<DocstoreBuilder_i> & pDocstore, CSphBitvec & dStoredFields, CSphBitvec & dStoredAttrs, CSphVector<CSphVector<BYTE>> & dTmpDocstoreFieldStorage, CSphVector<CSphVector<BYTE>> & dTmpDocstoreAttrStorage ); // fixme! build only
@@ -2571,7 +2575,7 @@ void CSphIndex_VLN::UpdateAttributesOffline ( VecTraits_T<PostponedUpdate_t> & d
 }
 
 // safely rename an index file
-bool CSphIndex_VLN::JuggleFile ( ESphExt eExt, CSphString & sError, bool bNeedSrc, bool bNeedDst, std::function<void ()> fnBeforeUnlink ) const
+bool CSphIndex_VLN::JuggleFile ( ESphExt eExt, CSphString & sError, bool bNeedSrc, bool bNeedDst ) const
 {
 	CSphString sExt = GetFilename ( eExt );
 	CSphString sExtNew = GetTmpFilename ( eExt );
@@ -2602,9 +2606,6 @@ bool CSphIndex_VLN::JuggleFile ( ESphExt eExt, CSphString & sError, bool bNeedSr
 			return false;
 		}
 	}
-
-	if ( fnBeforeUnlink )
-		fnBeforeUnlink();
 
 	// all done
 	::unlink ( sExtOld.cstr() );
@@ -2715,211 +2716,201 @@ bool CSphIndex_VLN::AddRemoveColumnarAttr ( bool bAddAttr, const CSphString & sA
 }
 
 
-bool CSphIndex_VLN::AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t & tCtx, CSphString & sError )
+// an attribute, a length of a field or both of them
+bool CSphIndex_VLN::WriteAlteredAttrs ( bool bAdd, const CSphColumnInfo * pAttr, const CSphColumnInfo * pLength, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError )
 {
-	// the header gets rewritten with the current format version below
-	if ( !UpgradeDocidLookup ( sError ) )
-		return false;
-
-	AttrEngine_e eAttrEngine = CombineEngines ( m_tSettings.m_eEngine, tCtx.m_eEngine );
-	AttrAddRemoveCtx_t tNewCtx = tCtx;
-	if ( eAttrEngine==AttrEngine_e::COLUMNAR )
-		tNewCtx.m_uFlags |= CSphColumnInfo::ATTR_COLUMNAR;
-	else
-		tNewCtx.m_uFlags &= ~( CSphColumnInfo::ATTR_COLUMNAR_HASHES | CSphColumnInfo::ATTR_STORED );
-
-	CSphSchema tNewSchema = m_tSchema;
-	if ( !Alter_AddRemoveFromSchema ( tNewSchema, tNewCtx, bAddAttr, sError ) )
-		return false;
-
-	int iNewStride = tNewSchema.GetRowSize();
-	int64_t iNewMinMaxIndex = m_iDocinfo * iNewStride;
-
-	BuildHeader_t tBuildHeader;
-	WriteHeader_t tWriteHeader;
-	PrepareHeaders ( tBuildHeader, tWriteHeader );
-
-	tBuildHeader.m_iMinMaxIndex = iNewMinMaxIndex;
-	tWriteHeader.m_pSchema = &tNewSchema;
-
-	// save the header
-	if ( !IndexBuildDone ( tBuildHeader, tWriteHeader, GetTmpFilename(SPH_EXT_SPH), sError ) )
-		return false;
-
-	if ( !tNewSchema.GetAttrsCount() )
+	const CSphColumnInfo & tMain = pAttr ? *pAttr : *pLength;
+	if ( tMain.IsColumnar() || ( pLength && pLength->IsColumnar() ) )
 	{
-		sError = "table must have at least one attribute";
-		return false;
-	}
-
-	bool bColumnar = bAddAttr ? tNewSchema.GetAttr ( tCtx.m_sName.cstr() )->IsColumnar() : m_tSchema.GetAttr ( tCtx.m_sName.cstr() )->IsColumnar();
-
-	// generate new .SPA, .SPB files
-	CSphWriter tSPAWriter;
-	CSphWriter tSPBWriter;
-	tSPAWriter.SetBufferSize ( 524288 );
-	tSPBWriter.SetBufferSize ( 524288 );
-
-	std::unique_ptr<WriteWrapper_c> pSPAWriteWrapper { CreateWriteWrapperDisk(tSPAWriter) };
-	std::unique_ptr<WriteWrapper_c> pSPBWriteWrapper { CreateWriteWrapperDisk(tSPBWriter) };
-
-	CSphString sSPAfile = GetTmpFilename ( SPH_EXT_SPA );
-	CSphString sSPBfile = GetTmpFilename ( SPH_EXT_SPB );
-	CSphString sSPHIfile = GetTmpFilename ( SPH_EXT_SPHI );
-
-	// don't open SPA file for columnar operations
-	bool bHaveNonColumnar = tNewSchema.HasNonColumnarAttrs();
-	bool bNeedToCloseSPA = false;
-	if ( !bColumnar && bHaveNonColumnar )
-	{
-		if ( !tSPAWriter.OpenFile ( sSPAfile, sError ) )
+		if ( !AddRemoveColumnarAttr ( bAdd, tMain.m_sName, tMain.m_eAttrType, m_tSchema, tNewSchema, sError ) )
 			return false;
 
-		bNeedToCloseSPA = true;
+		AddAltered ( SPH_EXT_SPC, tFiles );
 	}
 
-	bool bHadBlobs = false;
-	for ( int i = 0; i < m_tSchema.GetAttrsCount(); i++ )
-		bHadBlobs |= sphIsBlobAttr ( m_tSchema.GetAttr(i) );
-
-	bool bHaveBlobs = false;
-	for ( int i = 0; i < tNewSchema.GetAttrsCount(); i++ )
-		bHaveBlobs |= sphIsBlobAttr ( tNewSchema.GetAttr(i) );
-
-	// Columnar attributes don't use the blob pool, so don't open SPB file for columnar operations
-	bool bBlob = sphIsBlobAttr ( tCtx.m_eType );
-	bool bBlobsModified = bBlob && !bColumnar && ( bAddAttr || bHaveBlobs==bHadBlobs );
-	if ( bBlobsModified )
+	if ( !tMain.IsColumnar() || ( pLength && !pLength->IsColumnar() ) )
 	{
-		if ( !tSPBWriter.OpenFile ( sSPBfile, sError ) )
+		const CSphColumnInfo & tAttr = tMain.IsColumnar() ? *pLength : tMain;
+		CSphWriter tSPAWriter;
+		CSphWriter tSPBWriter;
+		tSPAWriter.SetBufferSize ( 524288 );
+		tSPBWriter.SetBufferSize ( 524288 );
+
+		std::unique_ptr<WriteWrapper_c> pSPAWriteWrapper { CreateWriteWrapperDisk(tSPAWriter) };
+		std::unique_ptr<WriteWrapper_c> pSPBWriteWrapper { CreateWriteWrapperDisk(tSPBWriter) };
+
+		if ( tNewSchema.HasNonColumnarAttrs() && !tSPAWriter.OpenFile ( GetTmpFilename ( SPH_EXT_SPA ), sError ) )
 			return false;
 
-		tSPBWriter.PutOffset(0);
-	}
-
-	if ( bColumnar )
-	{
-		if ( !AddRemoveColumnarAttr ( bAddAttr, tCtx.m_sName, tCtx.m_eType, m_tSchema, tNewSchema, sError ) )
-			return false;
-	} else
-	{
-		int64_t iTotalRows = m_iDocinfo + (m_iDocinfoIndex+1)*2;
-		Alter_AddRemoveRowwiseAttr ( m_tSchema, tNewSchema, m_tAttr.GetReadPtr(), (DWORD)iTotalRows, m_tBlobAttrs.GetReadPtr(), *pSPAWriteWrapper, *pSPBWriteWrapper, bAddAttr, tCtx.m_sName );
-	}
-
-	if ( m_pHistograms )
-	{
-		if ( bAddAttr )
+		// the blob pool goes away with the last blob
+		const bool bBlob = sphIsBlobAttr(tAttr);
+		const bool bWriteBlobs = bBlob && tNewSchema.HasBlobAttrs();
+		if ( bWriteBlobs )
 		{
-			std::unique_ptr<Histogram_i> pNewHistogram = CreateHistogram ( tCtx.m_sName, tCtx.m_eType );
-			if ( pNewHistogram )
-			{
-				for ( DWORD i = 0; i < m_iDocinfo; i++ )
-					pNewHistogram->Insert(0);
-
-				m_pHistograms->Add ( std::move ( pNewHistogram ) );
-			}
-		}
-		else
-			m_pHistograms->Remove ( tCtx.m_sName );
-
-		if ( !m_pHistograms->Save ( sSPHIfile, sError ) )
-			return false;
-	}
-
-	if ( !AddRemoveFromDocstore ( m_tSchema, tNewSchema, sError ) )
-		return false;
-
-	if ( !AddRemoveFromKNN ( m_tSchema, tNewSchema, sError ) )
-		return false;
-
-	if ( bNeedToCloseSPA )
-	{
-		if ( tSPAWriter.IsError() )
-		{
-			sError.SetSprintf ( "error writing to %s", sSPAfile.cstr() );
-			return false;
-		}
-
-		tSPAWriter.CloseFile();
-	}
-
-	bool bHadColumnar = m_tSchema.HasColumnarAttrs();
-	bool bHaveColumnar = tNewSchema.HasColumnarAttrs();
-	bool bHadNonColumnar = m_tSchema.HasNonColumnarAttrs();
-
-	m_tAttr.Reset();
-
-	if ( bColumnar )
-	{
-		if ( !JuggleFile ( SPH_EXT_SPC, sError, bHadColumnar, bHaveColumnar, [this] { m_pColumnar.reset(); } ) )
-			return false;
-
-		if ( bHaveColumnar )
-		{
-			bool bMmap = m_tMutableSettings.m_tFileAccess.m_eColumnar==FileAccess_e::MMAP;
-			m_pColumnar = CreateColumnarStorageReader ( GetFilename ( SPH_EXT_SPC ), (DWORD)m_iDocinfo, bMmap, sError );
-		}
-		else
-			m_pColumnar.reset();
-
-		if ( bHaveColumnar && !m_pColumnar )
-			return false;
-	}
-	else
-	{
-		if ( !JuggleFile ( SPH_EXT_SPA, sError, bHadNonColumnar, bHaveNonColumnar ) )
-			return false;
-	}
-
-	if ( !JuggleFile ( SPH_EXT_SPH, sError ) )
-		return false;
-
-	if ( !JuggleFile ( SPH_EXT_SPHI, sError ) )
-		return false;
-
-	if ( bHaveNonColumnar && !m_tAttr.Setup ( GetFilename ( SPH_EXT_SPA ), sError, true ) )
-		return false;
-
-	if ( bBlob && !bColumnar )
-	{
-		m_tBlobAttrs.Reset();
-
-		if ( bAddAttr || bHaveBlobs==bHadBlobs )
-		{
-			if ( tSPBWriter.IsError() )
-			{
-				sError.SetSprintf ( "error writing to %s", sSPBfile.cstr() );
+			if ( !tSPBWriter.OpenFile ( GetTmpFilename ( SPH_EXT_SPB ), sError ) )
 				return false;
-			}
 
+			tSPBWriter.PutOffset(0);
+		}
+
+		int64_t iTotalRows = m_iDocinfo + (m_iDocinfoIndex+1)*2;
+		Alter_AddRemoveRowwiseAttr ( m_tSchema, tNewSchema, m_tAttr.GetReadPtr(), (DWORD)iTotalRows, m_tBlobAttrs.GetReadPtr(), *pSPAWriteWrapper, *pSPBWriteWrapper, bAdd, tAttr.m_sName );
+
+		if ( bWriteBlobs )
+		{
 			SphOffset_t tPos = tSPBWriter.GetPos();
 			// FIXME!!! made single function from this mess as order matters here
 			tSPBWriter.Flush(); // store collected data as SeekTo might got rid of buffer collected so far
 			tSPBWriter.SeekTo ( 0 );
 			tSPBWriter.PutOffset ( tPos );
 			tSPBWriter.SeekTo ( tPos + m_tSettings.m_tBlobUpdateSpace, true );
-			tSPBWriter.CloseFile();
+		}
 
-			if ( !JuggleFile ( SPH_EXT_SPB, sError, bHadBlobs ) )
-				return false;
+		tSPAWriter.CloseFile();
+		tSPBWriter.CloseFile();
+		if ( tSPAWriter.IsError() || tSPBWriter.IsError() )
+			return false;
 
-			if ( !m_tBlobAttrs.Setup ( GetFilename ( SPH_EXT_SPB ), sError, true ) )
-				return false;
-		} else
-			::unlink ( GetFilename ( SPH_EXT_SPB ).cstr() );
+		AddAltered ( SPH_EXT_SPA, tFiles );
+		if ( bBlob )
+			AddAltered ( SPH_EXT_SPB, tFiles );
 	}
 
-	m_tSchema = tNewSchema;
-	m_iMinMaxIndex = iNewMinMaxIndex;
-	m_pDocinfoIndex = m_tAttr.GetWritePtr() + m_iMinMaxIndex;
+	if ( !m_pHistograms || !pAttr )
+		return true;
 
-	PrereadMapping ( GetName(), "attributes", IsMlock ( m_tMutableSettings.m_tFileAccess.m_eAttr ), IsOndisk ( m_tMutableSettings.m_tFileAccess.m_eAttr ), m_tAttr );
+	HistogramContainer_c tHistograms;
+	if ( !tHistograms.Load ( GetFilename ( SPH_EXT_SPHI ), sError ) )
+		return false;
 
-	if ( bBlobsModified )
-		PrereadMapping ( GetName(), "blob attributes", IsMlock ( m_tMutableSettings.m_tFileAccess.m_eBlob ), IsOndisk ( m_tMutableSettings.m_tFileAccess.m_eBlob ), m_tBlobAttrs );
+	if ( bAdd )
+	{
+		std::unique_ptr<Histogram_i> pNewHistogram = CreateHistogram ( pAttr->m_sName, pAttr->m_eAttrType );
+		if ( pNewHistogram )
+		{
+			for ( DWORD i = 0; i < m_iDocinfo; i++ )
+				pNewHistogram->Insert(0);
 
+			tHistograms.Add ( std::move ( pNewHistogram ) );
+		}
+	} else
+		tHistograms.Remove ( pAttr->m_sName );
+
+	if ( !tHistograms.Save ( GetTmpFilename ( SPH_EXT_SPHI ), sError ) )
+		return false;
+
+	AddAltered ( SPH_EXT_SPHI, tFiles );
 	return true;
+}
+
+
+bool CSphIndex_VLN::WriteAlteredFiles ( const AlterColumn_t & tAlter, AlterFiles_c & tFiles, CSphString & sError )
+{
+	// a killed searchd could leave some, and they must not get into the table
+	IndexFiles_c tTmpFiles ( GetFilename ( "tmp" ) );
+	tTmpFiles.UnlinkExisted();
+	bool bOk = false;
+	AT_SCOPE_EXIT ( [&] { if ( !bOk ) tTmpFiles.UnlinkExisted(); } );
+
+	AlterColumn_t tNewAlter = tAlter;
+	CSphSchema tNewSchema = m_tSchema;
+	if ( !Alter_ChangeSchema ( tNewSchema, tNewAlter, m_tSettings, sError ) )
+		return false;
+
+	const char * szName = tAlter.m_tAttr.m_sName.cstr();
+	BuildHeader_t tBuildHeader;
+	WriteHeader_t tWriteHeader;
+	PrepareHeaders ( tBuildHeader, tWriteHeader );
+	tWriteHeader.m_pSchema = &tNewSchema;
+
+	// the totals follow the fields; an added one is empty
+	CSphFixedVector<int64_t> dFieldLens { m_tSchema.GetFieldsCount()+1 };
+	dFieldLens.ZeroVec();
+	const int iDropped = tAlter.m_bField && !tAlter.m_bAdd ? m_tSchema.GetFieldIndex ( szName ) : -1;
+	for ( int i = 0, iTo = 0; i < m_tSchema.GetFieldsCount(); ++i )
+		if ( i!=iDropped )
+			dFieldLens[iTo++] = m_dFieldLens[i];
+	tWriteHeader.m_pFieldLens = dFieldLens.Begin();
+
+	if ( iDropped>=0 && !DeleteFieldFromDict ( iDropped, tBuildHeader, tFiles, sError ) )
+		return false;
+
+	const CSphString sLength = FieldLengthName ( tAlter.m_tAttr.m_sName );
+	const CSphSchema & tSchema = tAlter.m_bAdd ? tNewSchema : m_tSchema;
+	const CSphColumnInfo * pAttr = tAlter.m_bAttr ? tSchema.GetAttr ( szName ) : nullptr;
+	const CSphColumnInfo * pLength = !m_tSchema.GetAttr ( sLength.cstr() )!=!tNewSchema.GetAttr ( sLength.cstr() ) ? tSchema.GetAttr ( sLength.cstr() ) : nullptr;
+	if ( pAttr || pLength )
+	{
+		tBuildHeader.m_iMinMaxIndex = m_iDocinfo * tNewSchema.GetRowSize();
+		if ( !WriteAlteredAttrs ( tAlter.m_bAdd, pAttr, pLength, tNewSchema, tFiles, sError ) )
+			return false;
+	}
+
+	// a column of this name was dropped before: its secondary index must not answer for the new one
+	bool bStaleSI = false;
+	for ( const auto * pNew : { pAttr, pLength } )
+		if ( tAlter.m_bAdd && pNew && !m_tSchema.GetAttr ( pNew->m_sName.cstr() ) )
+			bStaleSI |= m_tSI.ColumnUpdated ( pNew->m_sName );
+	if ( bStaleSI && !m_tSI.SaveMeta ( sError ) )
+		return false;
+
+	if ( !AddRemoveFromDocstore ( m_tSchema, tNewSchema, tFiles, sError ) || !AddRemoveFromKNN ( m_tSchema, tNewSchema, tFiles, sError ) )
+		return false;
+
+	// the header gets the current format version
+	CSphString sLookup = GetFilename ( SPH_EXT_SPT );
+	if ( sphIsReadable ( sLookup.cstr() ) && !UpgradeDocidLookupFile ( sLookup, GetTmpFilename ( SPH_EXT_SPT ), m_uVersion, sError ) )
+		return false;
+
+	if ( sphFileExists ( GetTmpFilename ( SPH_EXT_SPT ).cstr() ) )
+		AddAltered ( SPH_EXT_SPT, tFiles );
+
+	if ( !IndexBuildDone ( tBuildHeader, tWriteHeader, GetTmpFilename ( SPH_EXT_SPH ), sError ) )
+		return false;
+
+	AddAltered ( SPH_EXT_SPH, tFiles );
+
+	bOk = sError.IsEmpty(); // writers report some errors only here
+	return bOk;
+}
+
+
+bool CSphIndex_VLN::Reopen ( FilenameBuilder_i * pFilenameBuilder, CSphString & sError )
+{
+	StrVec_t dWarnings;
+	if ( Prealloc ( m_bStripPath, pFilenameBuilder, dWarnings ) )
+		return true;
+
+	sError = m_sLastError;
+	m_bPassedAlloc = true; // or Dealloc() skips a half-loaded table
+	Dealloc();
+	return false;
+}
+
+
+// a plain table; RT does the same with all its disk chunks at once
+RtActionResult_e CSphIndex_VLN::AddRemoveColumn ( const AlterColumn_t & tAlter, CSphString & sError )
+{
+	AlterFiles_c tFiles;
+	if ( !SaveAttributes ( sError ) || !WriteAlteredFiles ( tAlter, tFiles, sError ) || !tFiles.Swap ( sError ) )
+		return RtActionResult_e::TABLE_USABLE;
+
+	auto eResult = RtActionResult_e::OK;
+	if ( !Reopen ( nullptr, sError ) )
+	{
+		tFiles.Rollback();
+		CSphString sReopenError;
+		if ( !Reopen ( nullptr, sReopenError ) )
+		{
+			sError.SetSprintf ( "%s; rollback failed: %s", sError.cstr(), sReopenError.cstr() );
+			return RtActionResult_e::TABLE_UNUSABLE;
+		}
+		eResult = RtActionResult_e::TABLE_USABLE;
+	}
+
+	tFiles.Commit();
+	Preread();
+	return eResult;
 }
 
 
@@ -4105,7 +4096,7 @@ bool IndexBuildDone ( const BuildHeader_t & tBuildHeader, const WriteHeader_t & 
 		wrHeaderJson.PutString ( (Str_t)sJson );
 		wrHeaderJson.CloseFile();
 		assert ( bson::ValidateJson ( sJson.cstr(), &sError ) );
-		return true;
+		return !wrHeaderJson.IsError();
 	}
 
 	sphWarning ( "failed to serialize header to json: %s", sError.cstr() );
@@ -7645,7 +7636,7 @@ bool CSphIndex_VLN::DeleteField ( const CSphIndex_VLN * pIndex, CSphHitBuilder *
 }
 
 
-bool CSphIndex_VLN::DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, CSphString & sError )
+bool CSphIndex_VLN::DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHeader, AlterFiles_c & tFiles, CSphString & sError )
 {
 	CSphAutofile tNewDict ( GetTmpFilename ( SPH_EXT_SPI ), SPH_O_NEW, sError );
 
@@ -7697,34 +7688,14 @@ bool CSphIndex_VLN::DeleteFieldFromDict ( int iFieldId, BuildHeader_t & tBuildHe
 	if ( !tHitBuilder.cidxDone ( iHitBufferSize, iMinInfixLen, m_pTokenizer->GetMaxCodepointLength(), &tBuildHeader ) )
 		return false;
 
-	/// as index is w-locked, we can also detach doclist/hitlist/dictionary and juggle them.
-	tNewDict.Close();
-
-	m_tWordlist.Reset();
-	if ( !JuggleFile ( SPH_EXT_SPI, sError ) )	return false;
-	m_tWordlist.m_iDictCheckpointsOffset= tBuildHeader.m_iDictCheckpointsOffset;
-	m_tWordlist.m_iDictCheckpoints		= tBuildHeader.m_iDictCheckpoints;
-	m_tWordlist.m_iInfixCodepointBytes	= tBuildHeader.m_iInfixCodepointBytes;
-	m_tWordlist.m_iInfixBlocksOffset	= tBuildHeader.m_iInfixBlocksOffset;
-	m_tWordlist.m_iInfixBlocksWordsSize = tBuildHeader.m_iInfixBlocksWordsSize;
-	m_tWordlist.m_dCheckpoints.Reset ( m_tWordlist.m_iDictCheckpoints );
-	if ( !PreallocWordlist() )					return false;
-
-	m_tSkiplists.Reset ();
-	if ( !JuggleFile ( SPH_EXT_SPE, sError ) )	return false;
-	if ( !PreallocSkiplist() )					return false;
-
-	m_pDoclistFile = nullptr;
-	m_pHitlistFile = nullptr;
-	if ( !JuggleFile ( SPH_EXT_SPD, sError ) )	return false;
-	if ( !JuggleFile ( SPH_EXT_SPP, sError ) )	return false;
-	if ( !SpawnReaders() )						return false;
+	for ( auto eExt : { SPH_EXT_SPI, SPH_EXT_SPD, SPH_EXT_SPP, SPH_EXT_SPE } )
+		AddAltered ( eExt, tFiles );
 
 	return true;
 }
 
 
-bool CSphIndex_VLN::AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError )
+bool CSphIndex_VLN::AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError )
 {
 	CSphVector<DocstoreFieldDesc_t> dOldFields, dNewFields;
 	CollectDocstoreFields ( tOldSchema, dOldFields );
@@ -7748,17 +7719,12 @@ bool CSphIndex_VLN::AddRemoveFromDocstore ( const CSphSchema & tOldSchema, const
 		Alter_AddRemoveFromDocstore ( *pDocstoreBuilder, m_pDocstore.get(), (DWORD)m_iDocinfo, tNewSchema );
 	}
 
-	if ( !JuggleFile ( SPH_EXT_SPDS, sError, !!iOldNumStored, !!iNewNumStored ) )
-		return false;
-
-	m_pDocstore.reset();
-	PreallocDocstore();
-
+	AddAltered ( SPH_EXT_SPDS, tFiles );
 	return true;
 }
 
 
-bool CSphIndex_VLN::AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, CSphString & sError )
+bool CSphIndex_VLN::AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, AlterFiles_c & tFiles, CSphString & sError )
 {
 	int iOldNumKNN = 0;
 	for ( int i = 0; i < tOldSchema.GetAttrsCount(); i++ )
@@ -7784,20 +7750,13 @@ bool CSphIndex_VLN::AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSph
 
 		auto dColumnarIterators = CreateAllColumnarIterators ( m_pColumnar.get(), m_tSchema );
 
+		// the rows and the iterators belong to the old schema, so the attributes must be described by it too
 		CSphVector<PlainOrColumnar_t> dOldAttrsForKNN;
-		IntVec_t dNewAttrsForKNN;
-		int iMaxDims = 0;
-		ARRAY_FOREACH ( i, dAllAttrsForKNN )
+		for ( const auto & tKNNAttr : dAllAttrsForKNN )
 		{
-			const auto & tKNNAttr = dAllAttrsForKNN[i];
-			const auto & tAttr = tNewSchema.GetAttr ( tKNNAttr.second );
-			if ( tOldSchema.GetAttr ( tAttr.m_sName.cstr() ) )
-				dOldAttrsForKNN.Add ( tKNNAttr.first );
-			else
-			{
-				dNewAttrsForKNN.Add(i);
-				iMaxDims = Max ( iMaxDims, tAttr.m_tKNN.m_iDims );
-			}
+			const CSphColumnInfo * pOldAttr = tOldSchema.GetAttr ( tNewSchema.GetAttr ( tKNNAttr.second ).m_sName.cstr() );
+			if ( pOldAttr )
+				dOldAttrsForKNN.Add ( CreatePlainOrColumnar ( tOldSchema, *pOldAttr ) );
 		}
 
 		const CSphRowitem * pRow = GetRawAttrs();
@@ -7831,52 +7790,10 @@ bool CSphIndex_VLN::AddRemoveFromKNN ( const CSphSchema & tOldSchema, const CSph
 		}
 	}
 
-	if ( !JuggleFile ( SPH_EXT_SPKNN, sError, !!iOldNumKNN, !!iNewNumKNN ) )
-		return false;
-
-	m_pKNN.reset();
-	if ( !PreallocKNN() )
-	{
-		sError = m_sLastError;
-		return false;
-	}
-
+	AddAltered ( SPH_EXT_SPKNN, tFiles );
 	return true;
 }
 
-
-bool CSphIndex_VLN::AddRemoveField ( bool bAddField, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError )
-{
-	// the header gets rewritten with the current format version below
-	if ( !UpgradeDocidLookup ( sError ) )
-		return false;
-
-	CSphSchema tOldSchema = m_tSchema;
-	CSphSchema tNewSchema = m_tSchema;
-	if ( !Alter_AddRemoveFieldFromSchema ( bAddField, tNewSchema, sFieldName, uFieldFlags, sError ) )
-		return false;
-
-	auto iRemoveIdx = m_tSchema.GetFieldIndex ( sFieldName.cstr () );
-	m_tSchema = tNewSchema;
-
-	BuildHeader_t tBuildHeader;
-	WriteHeader_t tWriteHeader;
-	PrepareHeaders ( tBuildHeader, tWriteHeader );
-
-	if ( !bAddField && !DeleteFieldFromDict ( iRemoveIdx, tBuildHeader, sError ) )
-		return false;
-
-	if ( !AddRemoveFromDocstore ( tOldSchema, tNewSchema, sError ) )
-		return false;
-
-	tWriteHeader.m_pSchema = &tNewSchema;
-
-	// save the header
-	if ( !IndexBuildDone ( tBuildHeader, tWriteHeader, GetTmpFilename ( SPH_EXT_SPH ), sError ) )
-		return false;
-
-	return JuggleFile ( SPH_EXT_SPH, sError );
-}
 
 /////////////////////////////////////////////////////////////////////////////
 
@@ -9581,6 +9498,7 @@ void CSphIndex_VLN::Dealloc ()
 	m_tDeadRowMap.Dealloc();
 	m_tDocidLookup.Reset();
 	m_pDocstore.reset();
+	m_pKNN.reset();
 
 	m_iDocinfo = 0;
 	m_iMinMaxIndex = 0;
@@ -10272,7 +10190,7 @@ bool CSphIndex_VLN::UpgradeDocidLookup ( CSphString & sError )
 	m_tDocidLookup.Reset();
 
 	CSphString sUpgradeError;
-	if ( sphIsReadable ( sFile.cstr() ) && !UpgradeDocidLookupFile ( sFile, m_uVersion, sUpgradeError ) )
+	if ( sphIsReadable ( sFile.cstr() ) && !UpgradeDocidLookupFile ( sFile, sFile, m_uVersion, sUpgradeError ) )
 	{
 		sError.SetSprintf ( "%s: %s", sFile.cstr(), sUpgradeError.cstr() );
 		if ( bMapped )
@@ -10474,6 +10392,7 @@ bool CSphIndex_VLN::Prealloc ( bool bStripPath, FilenameBuilder_i * pFilenameBui
 	MEMORY ( MEM_INDEX_DISK );
 
 	Dealloc();
+	m_bStripPath = bStripPath;
 
 	CSphEmbeddedFiles tEmbeddedFiles;
 

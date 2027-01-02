@@ -910,7 +910,7 @@ static bool FixDocidLookupBase ( const CSphString & sBase )
 			sphDie ( "%s: %s; the lookup is damaged beyond this fix - rebuild or restore the table", sLookupFile.cstr(), sFormatError.cstr() );
 
 		tLookup.Reset();
-		if ( !UpgradeDocidLookupFile ( sLookupFile, uActual, sError ) )
+		if ( !UpgradeDocidLookupFile ( sLookupFile, sLookupFile, uActual, sError ) )
 			sphDie ( "%s: %s", sLookupFile.cstr(), sError.cstr() );
 
 		fprintf ( stdout, "%s: lookup converted from the pre-v.%u layout\n", sBase.cstr(), DOCID_LOOKUP_UUID_VERSION );

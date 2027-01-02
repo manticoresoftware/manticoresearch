@@ -15,13 +15,13 @@
 #include "searchdconfig.h"
 #include "searchdreplication.h"
 #include "daemon/frozen_table.h"
-#include "daemon/table_name_reservation.h"
+#include "daemon/sharding_recovery.h"
 #include "sphinxrt.h"
 
 bool CreateLocalTable ( const CSphString & sTable, const CreateTableSettings_t & tSettings, CSphString & sError )
 {
 	TableNameReservation_c tName;
-	if ( !tName.Reserve ( sTable, NameUse_e::CREATE, sError ) )
+	if ( !tName.Reserve ( sTable, NameUse_e::CREATE, sError ) || !FinishShardingChange ( sTable, tName, sError ) )
 		return false;
 
 	StrVec_t dWarnings;
@@ -170,7 +170,7 @@ static bool RenameTable ( const CSphString & sFrom, const CSphString & sTo, bool
 		return false;
 
 	cServedIndexRefPtr_c pFrom = GetServed ( sFrom );
-	if ( !CheckRenameSource ( sFrom, pFrom, sError ) )
+	if ( !CheckRenameSource ( sFrom, pFrom, sError ) || !FinishShardingChange ( sTo, tNames, sError ) )
 		return false;
 
 	if ( IndexIsServed ( sTo ) )
@@ -253,7 +253,7 @@ void HandleMysqlCopyTable ( RowBuffer_i & tOut, const SqlStmt_t & tStmt, CSphStr
 	if ( fnTargetExists() )
 		return;
 
-	if ( !CheckExistingTables ( sTo, false, tStmt.m_tCreateTable.m_bNameQuoted, sError ) )
+	if ( !FinishShardingChange ( sTo, tName, sError ) || !CheckExistingTables ( sTo, false, tStmt.m_tCreateTable.m_bNameQuoted, sError ) )
 	{
 		tOut.Error ( sError.cstr() );
 		return;

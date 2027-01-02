@@ -174,3 +174,10 @@ for n in filebeat logstash filebeat; do curl -s -w ' %{http_code}\n' -H 'content
 "name":"logstash"
 {"error":"Cannot parse request"} 400
 ––– comment –––
+A sharded table is counted over all of its shards
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE parted(v int) shards='3' rf='1'; INSERT INTO parted VALUES (1,1),(2,2),(3,3),(4,4),(5,5)"; curl -s -w ' %{http_code}\n' 'localhost:9308/_cat/indices/parted'; mysql -h0 -P9306 -e "DELETE FROM parted WHERE id>0"; curl -s -w ' %{http_code}\n' 'localhost:9308/_cat/indices/parted'; mysql -h0 -P9306 -e "DROP TABLE parted"; curl -s -w ' %{http_code}\n' 'localhost:9308/_cat/indices/parted'
+––– output –––
+[{"docs.count":"5","docs.deleted":"0","health":"green","index":"parted","pri":"1","rep":"1","status":"open"}] 200
+[{"docs.count":"0","docs.deleted":"0","health":"green","index":"parted","pri":"1","rep":"1","status":"open"}] 200
+[] 200

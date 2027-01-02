@@ -21,6 +21,7 @@
 %token	TOK_CONST_FLOAT "float"
 %token	TOK_CONST_INT "integer"
 %token	TOK_QUOTED_STRING "string"
+%token	TOK_DQUOTED_STRING "double-quoted string"
 
 %token	TOK_ADD
 %token	TOK_ALTER
@@ -66,6 +67,7 @@
 %token	TOK_KNN_DIMS
 %token	TOK_KNN_TYPE
 %token	TOK_LIKE
+%token	TOK_MATERIALIZED
 %token	TOK_MAX_CHUNKS
 %token	TOK_MAX_TOKENS
 %token	TOK_MODEL_NAME
@@ -75,6 +77,8 @@
 %token	TOK_MULTI64
 %token	TOK_MVA "mva"
 %token	TOK_MVA64 "mva64"
+%token	TOK_MV
+%token	TOK_MVS
 %token	TOK_NOT
 %token	TOK_OPTION
 %token	TOK_OVERLAP_TOKENS
@@ -87,7 +91,10 @@
 %token	TOK_RTINDEX
 %token	TOK_SECONDARY
 %token	TOK_SECONDARY_INDEX
+%token	TOK_SHOW
 %token	TOK_SONAME
+%token	TOK_SOURCE
+%token	TOK_SOURCES
 %token	TOK_STORED
 %token	TOK_STRING
 %token	TOK_TABLE
@@ -100,6 +107,9 @@
 %token	TOK_UPDATE
 %token	TOK_USE_GPU
 %token	TOK_WITH_DATA
+%token	TOK_VIEW
+%token	TOK_VIEWS
+%token	TOK_AS_SELECT "as select"
 
 %%
 
@@ -126,6 +136,13 @@ statement:
 	| join_cluster
 	| import_table
 	| rename_table
+	| create_source
+	| create_view
+	| show_sources
+	| show_views
+	| alter_view
+	| drop_source
+	| drop_view
 	;
 
 tableident:
@@ -138,6 +155,14 @@ tableident:
     | TOK_USER
     | TOK_RENAME
     | TOK_TO
+	| TOK_MATERIALIZED
+	| TOK_MV
+	| TOK_MVS
+	| TOK_SHOW
+	| TOK_SOURCE
+	| TOK_SOURCES
+	| TOK_VIEW
+	| TOK_VIEWS
 	;
 
 ident:
@@ -850,6 +875,111 @@ import_table:
 			tStmt.m_sIndex = tStmt.m_dStringSubkeys.Last();
 			tStmt.m_sStringParam = pParser->ToStringUnescape ( $5 );
 		}
+	;
+
+//////////////////////////////////////////////////////////////////////////
+// Kafka sources and materialized views
+
+source_string:
+	TOK_QUOTED_STRING
+	| TOK_DQUOTED_STRING
+	;
+
+source_column:
+	create_table_item
+	| columnident source_string alter_col_type
+		{
+			if ( !pParser->AddCreateTableCol ( $1, $3 ) )
+			{
+				yyerror ( pParser, pParser->GetLastError() );
+				YYERROR;
+			}
+			pParser->AddSourceKey ( $1, $2 );
+		}
+	| columnident source_string TOK_TABLEIDENT
+		{
+			if ( !pParser->AddCreateTableUuidId ( $1, $3 ) )
+			{
+				yyerror ( pParser, pParser->GetLastError() );
+				YYERROR;
+			}
+			pParser->AddSourceKey ( $1, $2 );
+		}
+	;
+
+source_column_list:
+	source_column
+	| source_column_list ',' source_column
+	;
+
+source_option:
+	ident '=' source_string		{ pParser->AddCreateTableOption ( $1, $3 ); }
+	| ident '=' TOK_CONST_INT		{ pParser->AddSourceNumber ( $1, $3 ); }
+	;
+
+// a comma between options may be left out
+source_option_list:
+	source_option
+	| source_option_list source_option
+	| source_option_list ',' source_option
+	;
+
+opt_source_option_list:
+	// empty
+	| source_option_list
+	;
+
+create_source:
+	TOK_CREATE TOK_SOURCE ident '(' source_column_list ')' opt_source_option_list
+		{
+			pParser->SetKafkaStmt ( STMT_CREATE_SOURCE, KAFKA_SOURCE_PREFIX, $3 );
+		}
+	;
+
+materialized_view:
+	TOK_MATERIALIZED TOK_VIEW
+	| TOK_MV
+	;
+
+materialized_views:
+	TOK_MATERIALIZED TOK_VIEWS
+	| TOK_MVS
+	;
+
+create_view:
+	TOK_CREATE materialized_view ident TOK_TO tablename TOK_AS_SELECT
+		{
+			pParser->SetKafkaStmt ( STMT_CREATE_VIEW, KAFKA_VIEW_PREFIX, $3 );
+			pParser->m_pStmt->m_sStringParam = pParser->m_pStmt->m_dStringSubkeys.Last();
+			pParser->m_pStmt->m_iListStart = $6.m_iStart;
+		}
+	;
+
+show_sources:
+	TOK_SHOW TOK_SOURCES			{ pParser->m_pStmt->m_eStmt = STMT_SHOW_SOURCES; }
+	| TOK_SHOW TOK_SOURCE ident		{ pParser->SetKafkaStmt ( STMT_SHOW_SOURCE, KAFKA_SOURCE_PREFIX, $3 ); }
+	;
+
+show_views:
+	TOK_SHOW materialized_views			{ pParser->m_pStmt->m_eStmt = STMT_SHOW_VIEWS; }
+	| TOK_SHOW materialized_view ident	{ pParser->SetKafkaStmt ( STMT_SHOW_VIEW, KAFKA_VIEW_PREFIX, $3 ); }
+	;
+
+alter_view:
+	TOK_ALTER materialized_view ident ident '=' TOK_CONST_INT
+		{
+			pParser->SetKafkaStmt ( STMT_ALTER_VIEW, KAFKA_VIEW_PREFIX, $3 );
+			pParser->ToString ( pParser->m_pStmt->m_sSetName, $4 ).ToLower();
+			pParser->m_pStmt->m_iSetValue = $6.GetValueInt();
+		}
+	;
+
+drop_source:
+	TOK_DROP TOK_SOURCE ident		{ pParser->SetKafkaStmt ( STMT_DROP_SOURCE, KAFKA_SOURCE_PREFIX, $3 ); }
+	;
+
+drop_view:
+	TOK_DROP materialized_view ident	{ pParser->SetKafkaStmt ( STMT_DROP_VIEW, KAFKA_VIEW_PREFIX, $3 ); }
 	;
 
 //////////////////////////////////////////////////////////////////////////

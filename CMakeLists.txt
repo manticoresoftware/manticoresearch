@@ -443,6 +443,9 @@ with_menu_libname ( CURL libcurl "libCURL" "for enhanced network communication" 
 dl_package_comp ( CURL libcurl "curl" )
 win_install_lib ( CURL libcurl daemon )
 
+# Kafka sources of the daemon
+include ( GetRDKAFKA )
+
 # ODBC and it's dynamic linking
 with_menu ( ODBC "ODBC/UnixODBC/iODBC" "for indexing MSSQL (windows) and generic ODBC sources with indexer" )
 dl_package ( ODBC "ODBC/UnixODBC/iODBC" )

@@ -217,7 +217,7 @@ curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW COLLATION'; echo
 statements over HTTP keep their semicolons, and an expression without an alias has a column of its own
 ––– comment –––
 ––– input –––
-for q in 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;' 'SET GLOBAL TRANSACTION READ ONLY; ' 'FLUSH LOGS;;' 'SHOW CHAT MODELS;' 'SHOW SCHEMAS;;' 'SHOW TABLES;;' 'SELECT 1 AS a;;' 'CREATE TABLE sc(a int);' 'ALTER TABLE sc ADD COLUMN b int;' 'ALTER TABLE sc RENAME sc2;' 'CREATE TABLE sc3 LIKE sc2;;' 'CREATE TABLE sc4 LIKE sc2 WITH DATA;' 'SHOW CREATE TABLE sc4;' 'FREEZE sc4;' 'UNFREEZE sc4;' 'BACKUP TABLE sc4 TO /tmp;' 'KILL 999999;' 'DROP TABLE sc2;;' 'CREATE CLUSTER sc;' 'DELETE CLUSTER sc;' 'SHOW TABLES;;;x'; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"error":"[^"]*"')"; done
+for q in 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;' 'SET GLOBAL TRANSACTION READ ONLY; ' 'FLUSH LOGS;;' 'SHOW CHAT MODELS;' 'SHOW SCHEMAS;;' 'SHOW TABLES;;' 'SELECT 1 AS a;;' 'CREATE TABLE sc(a int);' 'ALTER TABLE sc ADD COLUMN b int;' 'ALTER TABLE sc RENAME sc2;' 'CREATE TABLE sc3 LIKE sc2;;' 'CREATE TABLE sc4 LIKE sc2 WITH DATA;' 'SHOW CREATE TABLE sc4;' 'FREEZE sc4;' 'UNFREEZE sc4;' 'BACKUP TABLE sc4 TO /tmp;' 'KILL 999999;' 'DROP TABLE sc2;;' 'CREATE CLUSTER sc;' 'DELETE CLUSTER sc;' 'SHOW SOURCES;' 'SHOW TABLES;;;x'; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"error":"[^"]*"')"; done
 ––– output –––
 SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; "error":""
 SET GLOBAL TRANSACTION READ ONLY;  "error":""
@@ -239,6 +239,7 @@ KILL 999999; "error":"Unknown connection id: 999999"
 DROP TABLE sc2;; "error":""
 CREATE CLUSTER sc; "error":""
 DELETE CLUSTER sc; "error":""
+SHOW SOURCES; "error":""
 SHOW TABLES;;;x "error":"P01: syntax error, unexpected identifier, expecting $end near 'x'"
 ––– input –––
 mysql --no-defaults -h0 -P9306 -e "SELECT UPPER(schema_name), schema_name, COUNT(*) FROM information_schema.schemata; SELECT LENGTH(schema_name)+1 FROM information_schema.schemata ORDER BY schema_name ASC"

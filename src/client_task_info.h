@@ -64,6 +64,8 @@ public:
 	int64_t m_iMaxStackSize = Threads::GetMaxCoroStackSize();
 	bool m_bSqlQuoteShowCreate = false;
 	bool m_bQueryDisableLog = false;
+	// set by a background writer: its writes stop waiting for a frozen table when this becomes true
+	const std::atomic<bool> * m_pStopLockWait = nullptr;
 
 	ESphCollation m_eCollation { GlobalCollation () };
 	Profile_e			m_eProfile { Profile_e::NONE };
@@ -207,6 +209,7 @@ namespace session {
 
 	inline bool GetKilled() { return ClientTaskInfo_t::Info().GetKilled(); }
 	inline void SetKilled ( bool bKilled ) { ClientTaskInfo_t::Info().SetKilled(bKilled); }
+	inline const std::atomic<bool> * GetStopLockWait() { return ClientTaskInfo_t::Info().m_pStopLockWait; }
 
 	inline void SetThrottlingPeriodMS ( int iThrottlingPeriodMS ) { ClientTaskInfo_t::Info().SetThrottlingPeriodMS ( iThrottlingPeriodMS ); }
 	inline int GetThrottlingPeriodMS () { return ClientTaskInfo_t::Info().GetThrottlingPeriodMS(); }

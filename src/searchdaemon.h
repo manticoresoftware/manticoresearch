@@ -1339,6 +1339,8 @@ public:
 	virtual void Ok ( int iAffectedRows, const CSphString & sWarning, int64_t iLastInsertId ) = 0;
 	virtual void Ok ( int iAffectedRows, int nWarnings=0 ) = 0;
 	virtual void ErrorEx ( EMYSQL_ERR eErr, const char * sError ) = 0;
+	// a value of a row is refused, not the statement as a whole
+	virtual void ValueError ( const char * sError ) { ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError ); }
 
 	void Error ( const char * sTemplate, ... );
 
@@ -1405,6 +1407,8 @@ bool CheckCommandVersion ( WORD uVer, WORD uDaemonVersion, ISphOutputBuffer & tO
 bool IsMaxedOut ();
 bool IsReadOnly ();
 void sphFormatFactors ( StringBuilder_c& dOut, const unsigned int * pFactors, bool bJson );
+// makes writers which wait for a frozen table check whether they should give up
+void WakeLockWaits();
 void sphHandleMysqlInsert ( StmtErrorReporter_i & tOut, const SqlStmt_t & tStmt );
 // auto schema: an insert creates its missing table
 bool IsAutoSchemaEnabled();

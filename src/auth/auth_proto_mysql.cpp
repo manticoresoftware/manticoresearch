@@ -479,11 +479,29 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_ALTER_INDEX_SETTINGS:
 	case STMT_ALTER_REBUILD_SI:
 	case STMT_PURGE:
+	case STMT_CREATE_SOURCE:
+	case STMT_DROP_SOURCE:
+	case STMT_DROP_VIEW:
 		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError );
 
 	case STMT_IMPORT_TABLE:
 		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError )
 			&& GetTablesOfFiles ( tStmt.m_sStringParam ).all_of ( [&] ( const CSphString & sTable ) { return CheckPerms ( sUser, AuthAction_e::READ, sTable, false, sError ); } );
+
+	case STMT_CREATE_VIEW: // m_sStringParam is the destination table
+		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sStringParam, false, sError );
+
+	case STMT_SHOW_SOURCES:
+	case STMT_SHOW_VIEWS:
+		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, true, sError );
+
+	case STMT_SHOW_SOURCE:
+	case STMT_SHOW_VIEW:
+		return CheckPerms ( sUser, AuthAction_e::READ, tStmt.m_sIndex, false, sError );
+
+	case STMT_ALTER_VIEW:
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
 
 	case STMT_JOIN_CLUSTER:
 	case STMT_CLUSTER_CREATE:
@@ -588,9 +606,6 @@ bool SqlSkipBuddy()
 {
 	auto pSession = session::Info().GetClientSession();
 	if ( !pSession )
-		return false;
-
-	if ( pSession->m_bAuthAllowBuddy )
 		return false;
 
 	if ( pSession->m_bSkipBuddy )

@@ -1,7 +1,5 @@
 # Syncing from Kafka
 
-> NOTE: this functionality requires [Manticore Buddy](../Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
-
 Manticore supports integration with [Apache Kafka](https://kafka.apache.org/) real-time data ingestion through Kafka sources and materialized views, allowing for real-time data indexing and search. Currently, **apache/kafka versions 3.7.0-4.1.0** are tested and supported.
 
 To get started, you need to:
@@ -22,6 +20,8 @@ Define the schema using Manticore field types like `int`, `float`, `text`, `json
 ```sql
 CREATE SOURCE <source name> [(column type, ...)] [source_options]
 ```
+
+The option `type='kafka'` is required. Options may be separated by spaces or commas, and strings may be quoted with single or double quotes.
 
 All schema keys are case-insensitive, meaning `Products`, `products`, and `PrOdUcTs` are treated the same. They are all converted to lowercase.
 
@@ -179,6 +179,10 @@ Query OK, 2 rows affected (0.02 sec)
 ```
 
 <!-- end -->
+
+The destination table may belong to a replication cluster: the rows are then replicated as with `INSERT INTO cluster:table`.
+
+If the stored query of an active view cannot be parsed, for example after an upgrade, its source does not consume messages, so none are lost to that view. The search daemon logs a warning with the names of the source and the view. Remove the view with `DROP MATERIALIZED VIEW`, or suspend it with `ALTER MATERIALIZED VIEW <name> suspended=1`: the source then starts without a restart. Other sources are not affected.
 
 Data is transferred from Kafka to Manticore Search in batches, which are cleared after each run. For calculations across batches, such as AVG, use caution, as these may not work as expected due to batch-by-batch processing.
 
@@ -558,6 +562,8 @@ Otherwise, Kafka will distribute messages based on its own internal rules, which
 #### Duplicate entries
 
 Kafka offsets commit after each batch or when processing times out. If the process stops unexpectedly during a materialized view query, you may see duplicate entries. To avoid this, include an `id` field in your schema, allowing Manticore Search to prevent duplicates in the table.
+
+A message which a table refuses, for example one with a negative `id` or a vector of the wrong size, is skipped with a warning in the daemon log that names its topic, partition and offset. If a table cannot take writes at all (it is missing, locked or frozen, or the disk is full), nothing is skipped: the batch is retried until it succeeds. If the destination is a frozen table in a cluster, `DROP SOURCE` and `ALTER MATERIALIZED VIEW` wait until `UNFREEZE`, because the other nodes apply the batch anyway.
 
 ### How it works internally
 

@@ -53,6 +53,7 @@
 #include "daemon/crash_logger.h"
 #include "daemon/logger.h"
 #include "daemon/search_handler.h"
+#include "daemon/kafka_source.h"
 #include "daemon/show_mysql.h"
 #include "daemon/mysql_vars.h"
 #include "daemon/information_schema.h"
@@ -4715,6 +4716,9 @@ bool AttributeConverter_c::ConvertFloatVecArray ( const CSphColumnInfo & tCol, c
 		return false;
 	}
 
+	if ( tAddVals.GetLength() && !CheckKnnDims ( tCol, iDims, m_sError ) )
+		return false;
+
 	if ( !tAddVals.GetLength() )
 	{
 		AddMVALength(0);
@@ -4777,6 +4781,10 @@ bool AttributeConverter_c::CheckMVA ( const CSphColumnInfo & tCol, const SqlInse
 
 	if ( tCol.m_eAttrType==SPH_ATTR_FLOAT_VECTOR )
 	{
+		// a shard table adds the row to its shard at commit, which is too late to tell which row is wrong
+		if ( !CheckKnnDims ( tCol, tAddVals.GetLength(), m_sError ) )
+			return false;
+
 		AddMVALength ( tAddVals.GetLength() );
 
 		if ( tCol.IsIndexedKNN() && tCol.m_tKNN.m_eHNSWSimilarity==knn::HNSWSimilarity_e::COSINE && tAddVals.GetLength() )
@@ -5513,7 +5521,7 @@ static bool AddDocument ( const SqlStmt_t & tStmt, cServedIndexRefPtr_c & pServe
 	if ( !sError.IsEmpty() )
 	{
 		pIndex->RollBack ( pAccum ); // clean up collected data
-		tOut.ErrorEx ( EMYSQL_ERR::PARSE_ERROR, sError.cstr() );
+		tOut.ValueError ( sError.cstr() );
 		return false;
 	}
 
@@ -13259,7 +13267,6 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 {
 	auto& tSess = session::Info();
 	// reset per query buddy auth fallback
-	m_bAuthAllowBuddy = false;
 	m_bAuthErrorSkipBuddy = false;
 	// Buddy never runs a chat statement, not even one which does not parse
 	m_bSkipBuddy = IsChatStatement ( sQuery );
@@ -14002,6 +14009,18 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 
 	case STMT_BACKUP:
 		HandleMysqlBackup ( tOut, *pStmt, g_sConfigFile );
+		return true;
+
+	case STMT_CREATE_SOURCE:
+	case STMT_CREATE_VIEW:
+	case STMT_SHOW_SOURCES:
+	case STMT_SHOW_VIEWS:
+	case STMT_SHOW_SOURCE:
+	case STMT_SHOW_VIEW:
+	case STMT_ALTER_VIEW:
+	case STMT_DROP_SOURCE:
+	case STMT_DROP_VIEW:
+		HandleMysqlKafka ( tOut, *pStmt, sQuery );
 		return true;
 
 	default:
@@ -17750,6 +17769,9 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	searchd::AddShutdownCb ( BuddyShutdown );
 	searchd::AddShutdownCb ( ShutdownSharedBulkImport );
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );
+	// callbacks run in reverse order: a consumer which waits for a frozen table ends only after InterruptLockWaits
+	searchd::AddShutdownCb ( StopKafkaSources );
+	Threads::CallCoroutine ( StartKafkaSources );
 	searchd::AddShutdownCb ( ShutdownBackups );
 	searchd::AddShutdownCb ( InterruptLockWaits );
 	// --test should not guess buddy path

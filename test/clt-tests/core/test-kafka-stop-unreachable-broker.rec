@@ -1,0 +1,37 @@
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "CREATE SOURCE k (id bigint, term text) type='kafka' broker_list='127.0.0.1:1' topic_list='t' num_consumers='2'"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE d (id bigint, term text)"; echo $?
+––– output –––
+0
+––– input –––
+mysql -h0 -P9306 -e "CREATE MATERIALIZED VIEW v TO d AS SELECT id, term FROM k"; echo $?
+––– output –––
+0
+––– input –––
+sleep 3; timeout 30 mysql -h0 -P9306 -e "ALTER MATERIALIZED VIEW v suspended=1"; echo $?
+––– output –––
+0
+––– input –––
+timeout 30 mysql -h0 -P9306 -e "ALTER MATERIALIZED VIEW v suspended=0"; echo $?
+––– output –––
+0
+––– input –––
+sleep 3; timeout 30 searchd --stopwait > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+stdbuf -oL searchd > /dev/null; sleep 3; timeout 30 mysql -h0 -P9306 -e "DROP SOURCE k"; echo $?
+––– output –––
+0
+––– input –––
+timeout 30 searchd --stopwait > /dev/null; echo $?
+––– output –––
+0
+––– input –––
+grep -c "CRASH DUMP" /var/log/manticore/searchd.log
+––– output –––
+0

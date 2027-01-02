@@ -1,0 +1,175 @@
+––– comment –––
+With authentication on, a node sends a write for a shard of another node encrypted with the key of the user who made it,
+and the other node takes it from a user with the right to write the sharded table. Table c:t has its shards on nodes 1
+and 2. Node 3 is in no cluster and its table l has all shards itself: for every user both tables give the same replies
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach-with-auth –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach-with-auth –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach-with-auth –––
+––– input –––
+pw() { [ $1 = admin ] && echo adminpass || echo ${1}pass123; }
+U() { local u=$1 p=$2; shift 2; MYSQL_PWD=$(pw $u) timeout 60 mysql --no-defaults -u$u -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+A() { local p=$1; shift; U admin $p "$@"; }
+bulk() { local u=$1 p=$2 cluster=$3 table=$4; shift 4; for id in "$@"; do echo "{\"insert\":{$cluster\"table\":\"$table\",\"id\":$id,\"doc\":{\"v\":5}}}"; done | timeout 60 curl -s -u $u:$(pw $u) -H 'Content-Type: application/x-ndjson' --data-binary @- http://localhost:${p}308/bulk | grep -o '"errors":[a-z]*\|Permission denied[^"]*' | sort -u; }
+ops() { local u=$1 p=$2 w=$3 t=$4 cluster=$5 table=$6 s; for s in "insert into $w(id, v) values (1, 1)" "insert into $w(id, v) values (2,1),(3,1),(4,1),(5,1),(6,1),(7,1),(8,1),(9,1)" "replace into $w(id, v) values (1, 2)" "replace into $w(id, v) values (2,2),(3,2),(4,2),(5,2),(6,2),(7,2),(8,2),(9,2)" "update $w set v = 3 where id = 1" "update $w set v = 4 where id > 1" "select id, v from $t order by id asc limit 30" "delete from $w where id = 1" "delete from $w where id in (2,3,4,5)" "delete from $w where id > 5 and id < 10"; do U $u $p "$s"; done; bulk $u $p "$cluster" $table 11; bulk $u $p "$cluster" $table 12 13 14 15 16 17 18 19; U $u $p "select count(*), sum(v) from $t"; U $u $p "delete from $w where id > 10 and id < 20"; U $u $p "select count(*) from $t"; }
+alone() { ops $1 3 l l "" l; }
+both() { ops $1 $2 c:t t '"cluster":"c",' t; }
+––– output –––
+––– input –––
+for u in rw ro no half sch; do A 1 "create user '$u' identified by '$(pw $u)'" >/dev/null; echo $?; done; for t in t l; do for u in rw half; do A 1 "grant read on '$t' to '$u'"; A 1 "grant write on '$t' to '$u'"; done; A 1 "grant read on '$t' to 'ro'"; A 1 "grant schema on '$t' to 'sch'"; done
+––– output –––
+0
+0
+0
+0
+0
+––– comment –––
+the same users on every node
+
+––– input –––
+for p in 2 3; do cp /var/log/manticore-1/auth.json /var/log/manticore-$p/auth.json; A $p "reload auth"; done; for p in 1 2; do A $p "grant replication on * to 'admin'"; done; echo $?
+––– output –––
+0
+––– input –––
+A 1 "create cluster c"; A 2 "join cluster c at '127.0.0.1:1312'"; A 1 "create table c:t(id bigint, v int) shards='4' rf='1' timeout='60'"; echo $?; A 3 "create table l(id bigint, v int) shards='4' rf='1' timeout='60'"; echo $?
+––– output –––
+0
+0
+––– input –––
+A 1 "show sharding status" | awk '{print $3}' | sed 's/.*://' | sort | uniq -c | awk '{print $2": "$1}'
+––– output –––
+1312: 2
+2312: 2
+––– input –––
+alone admin
+––– output –––
+1	3
+2	4
+3	4
+4	4
+5	4
+6	4
+7	4
+8	4
+9	4
+"errors":false
+"errors":false
+9	45
+0
+––– input –––
+for u in admin rw; do for p in 1 2; do r=$(both $u $p); if [ "$r" = "$(alone $u)" ] && ! echo "$r" | grep -q ERROR; then echo "$u, node $p: same, no error"; else diff <(alone $u) <(echo "$r"); echo "$r" | grep ERROR | head -3; fi; done; done
+––– output –––
+admin, node 1: same, no error
+admin, node 2: same, no error
+rw, node 1: same, no error
+rw, node 2: same, no error
+––– comment –––
+user rw: what he writes through either node lands on the shards of both nodes
+
+––– input –––
+part() { local n=0 s; for s in $(A 1 "show sharding status" | awk -v m=":$1312\$" '$1=="t" && $3~m {print $2}'); do n=$((n+$(A $1 "select count(*) from system.t_s$s where $2"))); done; echo $n; }
+land() { local a b; a=$(part 1 "$1"); b=$(part 2 "$1"); if [ $a -gt 0 ] && [ $b -gt 0 ]; then echo "$((a+b)) rows, on both nodes"; else echo "node 1: $a rows, node 2: $b rows"; fi; }
+proof() { local p=$1; U rw $p "insert into c:t(id, v) values $(seq -s, -f '(%.0f, 1)' 101 116)"; land 'id > 100 and v = 1'; U rw $p "replace into c:t(id, v) values $(seq -s, -f '(%.0f, 2)' 101 116)"; land 'id > 100 and v = 2'; U rw $p "update c:t set v = 3 where id > 100"; land 'id > 100 and v = 3'; U rw $p "delete from c:t where id > 108"; land 'id > 100'; bulk rw $p '"cluster":"c",' t $(seq 117 132); land 'id > 116 and v = 5'; U rw $p "delete from c:t where id > 100"; A 1 "select count(*) from t where id > 100"; }
+for p in 1 2; do echo "through node $p"; proof $p; done
+––– output –––
+through node 1
+16 rows, on both nodes
+16 rows, on both nodes
+16 rows, on both nodes
+8 rows, on both nodes
+"errors":false
+16 rows, on both nodes
+0
+through node 2
+16 rows, on both nodes
+16 rows, on both nodes
+16 rows, on both nodes
+8 rows, on both nodes
+"errors":false
+16 rows, on both nodes
+0
+––– comment –––
+a user who only reads, and a user with no rights
+
+––– input –––
+for w in "1 c:t" "3 l"; do set -- $w; A $1 "insert into $2(id, v) values (21,1),(22,1),(23,1),(24,1),(25,1),(26,1),(27,1),(28,1)"; done; alone ro
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+21	1
+22	1
+23	1
+24	1
+25	1
+26	1
+27	1
+28	1
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+Permission denied for user 'ro'
+Permission denied for user 'ro'
+8	8
+ERROR 1045 (42000) at line 1: Permission denied for user 'ro'
+8
+––– input –––
+for u in ro no; do for p in 1 2; do [ "$(both $u $p)" = "$(alone $u)" ] && echo "$u, node $p: same" || diff <(alone $u) <(both $u $p); done; done
+––– output –––
+ro, node 1: same
+ro, node 2: same
+no, node 1: same
+no, node 2: same
+––– comment –––
+user half may read and write t on node 1 and nothing on node 2: node 1 takes his statements, and node 2 refuses what
+node 1 sends to it
+
+––– input –––
+A 2 "revoke read on 't' from 'half'"; A 2 "revoke write on 't' from 'half'"; U half 1 "insert into c:t(id, v) values $(seq -s, -f '(%.0f, 1)' 31 38)"; echo "on node 2: $(part 2 'id between 31 and 38')"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'half'
+on node 2: 0
+––– input –––
+U half 1 "select count(*) from t where id between 21 and 28"
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'half'
+––– comment –––
+a shard goes with the rights on its table: who reads t reads its shards by their names too, who does not is refused
+
+––– input –––
+for u in ro no; do U $u 1 "select count(*) from system.t_s0 where id = 0"; echo $?; done
+––– output –––
+0
+0
+ERROR 1045 (42000) at line 1: Permission denied for user 'no'
+1
+––– comment –––
+bulk_import into the shards of both nodes
+
+––– input –––
+for i in $(seq 41 56); do echo "{\"insert\":{\"table\":\"t\",\"id\":$i,\"doc\":{\"v\":1}}}"; done > /tmp/i.ndjson; echo > /tmp/c.ndjson; for f in i c; do curl -s -u rw:rwpass123 'http://localhost:1308/bulk?bulk_import=t' -H 'Content-Type: application/x-ndjson' --data-binary @/tmp/$f.ndjson | grep -o '"errors":[a-z]*\|"shared_state":"[a-z]*"' | paste -sd' '; done; land 'id between 41 and 56'
+––– output –––
+"errors":false "shared_state":"staged"
+"errors":false "shared_state":"published"
+16 rows, on both nodes
+––– comment –––
+the rights on a table go to its shards for reads and writes only, not for changes of their schema
+
+––– input –––
+U sch 1 "drop table system.t_s0"; U sch 1 "alter table system.t_s0 add column x int"; U sch 1 "drop table c:t"; echo $?; A 1 "show tables" | cut -f1 | paste -sd,
+––– output –––
+ERROR 1045 (42000) at line 1: Permission denied for user 'sch'
+ERROR 1045 (42000) at line 1: Permission denied for user 'sch'
+0

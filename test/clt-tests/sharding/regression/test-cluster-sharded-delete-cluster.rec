@@ -1,0 +1,79 @@
+––– comment –––
+A sharded table does not leave its cluster by ALTER CLUSTER DROP. After DELETE CLUSTER it works on as a table of each
+node, and each node can drop it
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 90 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+ids() { for p in "$@"; do echo "node $p: $(q $p "select id from t order by id asc limit 1000" | paste -sd, -)"; done; }
+left() { for p in "$@"; do echo "node $p: $(q $p "show tables; show tables from system; show status like 'cluster_%_indexes'" | cut -f1 | paste -sd, -)"; done; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='3' rf='2' timeout='120'"; q 1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' 1 20)"; echo $?
+––– output –––
+0
+––– input –––
+for p in 1 2; do q $p "alter cluster c drop t"; done; q 3 "alter cluster c add t"; q 1 "show sharding status" | grep -cw active
+––– output –––
+ERROR 1064 (42000) at line 1: sharded table 't' can not leave cluster 'c', use DROP TABLE c:t to drop it
+ERROR 1064 (42000) at line 1: sharded table 't' can not leave cluster 'c', use DROP TABLE c:t to drop it
+ERROR 1064 (42000) at line 1: table 't' is already part of cluster 'c'
+6
+––– input –––
+q 1 "delete cluster c"; echo $?; q 1 "insert into t(id) values (21)"; q 2 "insert into t(id) values (22)"; ids 1 2 3
+––– output –––
+0
+node 1: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22
+node 2: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22
+node 3: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22
+––– input –––
+q 1 "drop table t"; echo $?; q 3 "insert into t(id) values (23)"; ids 2 3; left 1
+––– output –––
+0
+node 2: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23
+node 3: 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23
+node 1: 
+––– input –––
+q 2 "drop table t"; echo $?; q 3 "drop table t"; echo $?; left 1 2 3
+––– output –––
+0
+0
+node 1: 
+node 2: 
+node 3: 
+––– comment –––
+A sharded table of one node which was added to a cluster with its shards can leave it in the same way, or with the cluster
+––– input –––
+for end in "alter cluster e drop u; alter cluster e drop system.u_s0; alter cluster e drop system.u_s1; drop table u; delete cluster e" "delete cluster e; drop table u"; do q 1 "create table u(id bigint) shards='2' rf='1'; insert into u(id) values (1),(2),(3); create cluster e; alter cluster e add system.u_s0; alter cluster e add system.u_s1; alter cluster e add u"; q 1 "$end"; q 1 "show tables like 'u'; show tables from system like '%u_s%'; show status like 'cluster_e_status'"; echo "rc $?"; done
+––– output –––
+rc 0
+rc 0
+––– comment –––
+The name of the table and of the cluster are free again
+––– input –––
+q 2 "create cluster c"; for p in 1 3; do q $p "join cluster c at '127.0.0.1:2312'"; done; q 3 "create table c:t(id bigint) shards='3' rf='2' timeout='120'"; q 1 "insert into t(id) values (1),(2),(3)"; echo $?; ids 1 2 3
+––– output –––
+0
+node 1: 1,2,3
+node 2: 1,2,3
+node 3: 1,2,3
+––– input –––
+grep -h "FATAL: CRASH DUMP" /var/log/manticore-[123]/searchd.log | wc -l
+––– output –––
+0

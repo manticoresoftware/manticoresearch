@@ -18,8 +18,9 @@
 class PingBuilder_c final : public RequestBuilder_i, public ReplyParser_i, public ISphRefcountedMT
 {
 public:
-	explicit PingBuilder_c ( int iCookie )
+	PingBuilder_c ( int iCookie, bool bAskCopies )
 		: m_iSendCookie ( iCookie )
+		, m_bAskCopies ( bAskCopies )
 	{}
 
 	void BuildRequest ( const AgentConn_t&, ISphOutputBuffer& tOut ) const final
@@ -27,13 +28,34 @@ public:
 		// API header
 		auto tHdr = APIHeader ( tOut, SEARCHD_COMMAND_PING, VER_COMMAND_PING );
 		tOut.SendInt ( m_iSendCookie );
+		// a node of an earlier version ignores what follows the cookie
+		if ( m_bAskCopies )
+			tOut.SendByte ( 1 );
 	}
 
 	bool ParseReply ( MemInputBuffer_c& tReq, AgentConn_t& tConn ) const final
 	{
 		m_iReceivedCookie = tReq.GetInt ();
 		tConn.m_tDesc.m_pDash->m_uPingTripUS = sphMicroTimer()-m_iReceivedCookie;
-		return true;
+		if ( !m_bAskCopies )
+			return true;
+
+		// without a list nothing is known about the copies of the node
+		std::optional<CSphVector<uint64_t>> dStale;
+		if ( tReq.HasBytes()>0 )
+		{
+			int iCount = tReq.GetInt();
+			// a count beyond what is left is a broken reply
+			if ( iCount<0 || iCount>tReq.HasBytes()/(int)sizeof(uint64_t) )
+				return false;
+
+			dStale.emplace();
+			dStale->Resize ( iCount );
+			for ( auto & uTable : *dStale )
+				uTable = tReq.GetUint64();
+		}
+		tConn.m_tDesc.m_pDash->SetStaleCopies ( std::move ( dStale ) );
+		return !tReq.GetError();
 	}
 
 private:
@@ -41,6 +63,7 @@ private:
 
 private:
 	const int m_iSendCookie;
+	const bool m_bAskCopies;
 	mutable int m_iReceivedCookie = 0;
 };
 
@@ -52,7 +75,11 @@ void SchedulePing ( HostDashboardRefPtr_t pHost )
 	{
 		auto pDesc = PublishSystemInfo ( "PING" );
 		if ( sphInterrupted() || pHost->m_iNeedPing < 1 )
+		{
+			if ( pHost->m_bShardCopies )
+				pHost->SetStaleCopies ( std::nullopt );
 			return;
+		}
 
 		auto iEngage = pHost->EngageTime();
 		auto iNow = sphMicroTimer();
@@ -77,8 +104,17 @@ void SchedulePing ( HostDashboardRefPtr_t pHost )
 		// Run network task
 		//	sphWarning ( "Ping %s", pConn->m_tDesc.GetMyUrl ().cstr ());
 		// todo! we send current time and receive it back, but don't use it. We can compare upon receiving with current time and calculate round-trip time, that looks like quite useful metric!
-		CSphRefcountedPtr<PingBuilder_c> pPinger { new PingBuilder_c ( (int)iNow ) };
-		RunRemoteTask ( pConn, pPinger, pPinger, [pPinger, pHost] ( bool ) { SchedulePing ( pHost ); } );
+		bool bAskCopies = pHost->m_bShardCopies;
+		if ( bAskCopies )
+			pHost->m_iCopiesAskedTime = iNow;
+		CSphRefcountedPtr<PingBuilder_c> pPinger { new PingBuilder_c ( (int)iNow, bAskCopies ) };
+		RunRemoteTask ( pConn, pPinger, pPinger, [pPinger, pHost, bAskCopies] ( bool bSuccess )
+		{
+			// what was known before may be of a node which was restarted since
+			if ( bAskCopies && !bSuccess )
+				pHost->SetStaleCopies ( std::nullopt );
+			SchedulePing ( pHost );
+		} );
 	});
 }
 

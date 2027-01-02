@@ -1921,8 +1921,7 @@ public:
 		if ( IsBuddyQuery ( m_tOptions ) )
 			session::SetQueryDisableLog();
 
-		// Buddy sends its own queries to the endpoint of the client and reads JSON
-		if ( m_bCliTable && !IsBuddyQuery ( m_tOptions ) )
+		if ( m_bCliTable )
 			return ReplyCliTable();
 
 		JsonRowBuffer_c tOut;

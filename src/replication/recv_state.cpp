@@ -15,10 +15,19 @@
 #include "std/orderedhash.h"
 #include "coroutine.h"
 #include "send_files.h"
+#include "searchdaemon.h"
+#include "searchdreplication.h"
+#include "sphinxrt.h"
 
 uint64_t DoubleStringKey ( const CSphString& sFirst, const CSphString& sSecond )
 {
 	return sphFNV64 ( sFirst.cstr(), sFirst.Length(), sphFNV64 ( sSecond.cstr(), sSecond.Length() ) );
+}
+
+uint64_t WriterKey ( const CSphString& sCluster, const CSphString& sIndex, uint64_t uJoinId )
+{
+	const uint64_t uTable = DoubleStringKey ( sCluster, sIndex );
+	return uJoinId ? sphFNV64 ( &uJoinId, sizeof ( uJoinId ), uTable ) : uTable;
 }
 
 WriteResult_e RecvState_c::Write ( int iFile, const CSphVector<FileOp_t>& dOps, const VecTraits_T<BYTE>& dBuf )
@@ -57,16 +66,80 @@ WriteResult_e RecvState_c::Write ( int iFile, const CSphVector<FileOp_t>& dOps, 
 MergeState_t* RecvState_c::Flush ()
 {
 	Threads::ScopedCoroMutex_t tLock ( m_tLock );
-
-	assert ( m_pMerge );
+	// a writer which is still open must not write into a file which is taken into use. Its file stays: a rollback
+	// renames it
+	if ( m_pWriter )
+		m_pWriter->CloseFile();
+	Close();
 	return m_pMerge.release();
+}
+
+int RecvState_c::FindUnverified ()
+{
+	Threads::ScopedCoroMutex_t tLock ( m_tLock );
+	for ( DWORD i = 0; i < m_dUnverified.GetSize(); ++i )
+		if ( m_dUnverified.BitGet ( i ) )
+			return (int)i;
+
+	return -1;
 }
 
 void RecvState_c::Cancel()
 {
+	CSphString sIndex;
+	const CSphIndex* pHeld = nullptr;
+	int64_t iHeldId = 0;
+	int iProhibits = 0;
+	{
+		Threads::ScopedCoroMutex_t tLock ( m_tLock );
+		Close();
+		if ( m_pMerge )
+			RemoveStagedFiles ( *m_pMerge );
+		m_pMerge.reset();
+		sIndex = m_sIndex;
+		pHeld = m_pHeld;
+		iHeldId = m_iHeldId;
+		iProhibits = std::exchange ( m_iProhibits, 0 );
+	}
+	if ( !iProhibits )
+		return;
+
+	// m_tLock is left first: whoever loads the table holds the lock of the table and takes m_tLock
+	cServedIndexRefPtr_c pServed = GetServed ( sIndex );
+	// the table and not the wrapper it is served by, which is exchanged when something of its description changes
+	// both: the address may be reused after a delete, and the id is equal in a table whose .meta still has one
+	auto fnIsHeld = [pHeld,iHeldId] ( const cServedIndexRefPtr_c& pNow )
+	{
+		const CSphIndex* pNowIndex = pNow ? UnlockedHazardIdxFromServed ( *pNow ) : nullptr;
+		return pNowIndex==pHeld && pNowIndex->GetIndexId()==iHeldId;
+	};
+	if ( !fnIsHeld ( pServed ) )
+		return;
+	RIdx_T<RtIndex_i*> pIndex { pServed };
+	// a replaced table stays as it is: the old object must not save over the files of the new one, and it may have been
+	// replaced while its lock was waited for
+	if ( !fnIsHeld ( GetServed ( sIndex ) ) )
+		return;
+	// each prohibit is counted by the table, so releasing ours leaves a FREEZE of the user as it is
+	for ( int i = 0; i < iProhibits; ++i )
+		pIndex->EnableSave();
+}
+
+void RecvState_c::NoteProhibitSave ( const CSphString& sCluster, uint64_t uJoinId, const CSphString& sIndex, const ServedIndex_c* pServed )
+{
 	Threads::ScopedCoroMutex_t tLock ( m_tLock );
-	Close();
-	m_pMerge.reset();
+	m_sCluster = sCluster;
+	m_uJoinId = uJoinId;
+	m_sIndex = sIndex;
+	m_pHeld = UnlockedHazardIdxFromServed ( *pServed );
+	m_iHeldId = m_pHeld->GetIndexId();
+	++m_iProhibits;
+}
+
+bool RecvState_c::HoldsForJoin ( const CSphString& sCluster, uint64_t uKeptJoinId )
+{
+	Threads::ScopedCoroMutex_t tLock ( m_tLock );
+	return m_iProhibits && m_uJoinId && m_uJoinId!=uKeptJoinId && m_sCluster==sCluster;
 }
 
 void RecvState_c::SetMerge ( const SyncSrc_t& tSync, const SyncDst_t& tRes, const CSphString& sIndexPath, const VecTraits_T<CSphString>& dFilesRef )
@@ -82,6 +155,11 @@ void RecvState_c::SetMerge ( const SyncSrc_t& tSync, const SyncDst_t& tRes, cons
 	m_pMerge->m_dFilesRef.CopyFrom ( dFilesRef );
 	m_pMerge->m_dChunks.CopyFrom ( tSync.m_dChunks );
 	m_pMerge->m_dHashes.CopyFrom ( tSync.m_dHashes );
+	// marked from the start for each file which has to come: a table is taken into use only when all of them came
+	m_dUnverified.Init ( dFilesRef.GetLength() );
+	for ( int i = 0; i < dFilesRef.GetLength(); ++i )
+		if ( !tRes.m_dNodeChunksMask.BitGet ( i ) )
+			m_dUnverified.BitSet ( i );
 }
 
 bool RecvState_c::SetFile ( int iFile, bool bRestart )
@@ -99,7 +177,9 @@ bool RecvState_c::SetFile ( int iFile, bool bRestart )
 		return TlsMsg::Err ( "active writer %s (%d), next  %s (%d)", GetFilename(), m_iFile, m_pMerge->m_dFilesNew[iFile].cstr(), iFile );
 
 	sphLogDebugRpl ( "switching disk file %s (%d>%d), restart %d", m_pMerge->m_dFilesNew[iFile].cstr(), m_iFile, iFile, (int)bRestart );
-	Close();
+	// there is a writer only on a restart, and what it wrote is kept: a writer which is dropped unclosed deletes its file
+	if ( !CloseKeepingFile() )
+		return false;
 	m_bFileRestarted = bRestart;
 	m_iFile = iFile;
 
@@ -107,6 +187,7 @@ bool RecvState_c::SetFile ( int iFile, bool bRestart )
 	auto pWriter = std::make_unique<WriterWithHash_c>();
 	if ( !pWriter->OpenFile ( m_pMerge->m_dFilesNew[iFile], iOpenFlags, m_sError ) )
 		return TlsMsg::Err ( m_sError );
+	m_dUnverified.BitSet ( iFile );
 
 	std::unique_ptr<CSphAutoreader> pReader;
 	if ( sphFileExists ( m_pMerge->m_dFilesRef[iFile].cstr(), nullptr ) )
@@ -170,6 +251,8 @@ WriteResult_e RecvState_c::CmdVerifyFile ( int iFile )
 	{
 		bool bVerifyOk = VerifyHashWriter ();
 		Close();
+		if ( bVerifyOk )
+			m_dUnverified.BitClear ( iFile );
 		return ( bVerifyOk ? WriteResult_e::OK : WriteResult_e::VERIFY_FAILED );
 	}
 
@@ -177,9 +260,13 @@ WriteResult_e RecvState_c::CmdVerifyFile ( int iFile )
 	// data should be verified from the disk file
 	iFile = m_iFile; // Close will invalidate m_iFile
 	sphLogDebugRpl ( "verify disk file %s (%d)", GetFilename(), iFile );
-	Close();
+	// the file which is hashed below has to stay: close the writer before it is dropped
+	if ( !CloseKeepingFile() )
+		return WriteResult_e::WRITE_FAILED;
 
 	bool bVerifyOk = SyncSigVerify ( m_pMerge->m_dFilesNew[iFile], m_pMerge->m_dHashes[iFile] );
+	if ( bVerifyOk )
+		m_dUnverified.BitClear ( iFile );
 	return ( bVerifyOk ? WriteResult_e::OK : WriteResult_e::VERIFY_FAILED );
 }
 
@@ -197,6 +284,22 @@ bool RecvState_c::VerifyHashWriter ()
 	const auto& tHashDonor = m_pMerge->m_dHashes[m_iFile];
 
 	return ( tHashWritten == tHashDonor ) || TlsMsg::Err ( "%s sha1 does not match, expected %s, got %s", m_pWriter->GetFilename().cstr(), BinToHex ( tHashDonor ).cstr(), BinToHex ( tHashWritten ).cstr() );
+}
+
+bool RecvState_c::CloseKeepingFile()
+{
+	if ( m_pWriter )
+	{
+		m_pWriter->CloseFile();
+		if ( m_pWriter->IsError() )
+		{
+			TlsMsg::Err ( m_sError );
+			Close();
+			return false;
+		}
+	}
+	Close();
+	return true;
 }
 
 void RecvState_c::Close()
@@ -236,9 +339,26 @@ bool RecvState_c::CheckFiles ( bool bSeekReader, int64_t iOff )
 class StatesCache_c
 {
 	CSphOrderedHash<RecvState::RefPtr_t, uint64_t, IdentityHash_fn, 64> m_hStates GUARDED_BY ( m_tLock );
+	CSphOrderedHash<uint64_t, uint64_t, IdentityHash_fn, 64> m_hLastKeys GUARDED_BY ( m_tLock ); // table to the key of its last transfer
 	Threads::Coro::Mutex_c m_tLock;
 
 public:
+	void StartTransfer ( uint64_t uTable, uint64_t tWriterKey )
+	{
+		uint64_t uLastKey = tWriterKey;
+		{
+			Threads::ScopedCoroMutex_t tLock ( m_tLock );
+			uint64_t * pKey = m_hLastKeys ( uTable );
+			if ( pKey )
+				uLastKey = *pKey;
+		}
+		Free ( uLastKey );
+		Free ( tWriterKey );
+
+		Threads::ScopedCoroMutex_t tLock ( m_tLock );
+		m_hLastKeys.AddUnique ( uTable ) = tWriterKey;
+	}
+
 	RecvState::RefPtr_t GetState ( uint64_t tWriterKey )
 	{
 		Threads::ScopedCoroMutex_t tLock ( m_tLock );
@@ -263,6 +383,14 @@ public:
 		RecvState::RefPtr_t pState;
 		{
 			Threads::ScopedCoroMutex_t tLock ( m_tLock );
+			// the transfer under this key is over: its table has none until the next one starts
+			for ( const auto & tLast : m_hLastKeys )
+				if ( tLast.second==tWriterKey )
+				{
+					const uint64_t uTable = tLast.first;
+					m_hLastKeys.Delete ( uTable );
+					break;
+				}
 			auto * pFound = m_hStates ( tWriterKey );
 			if ( !pFound )
 				return;
@@ -270,6 +398,22 @@ public:
 			m_hStates.Delete ( tWriterKey );
 		}
 		pState->Cancel(); // no cache lock while waiting for an in-flight Write
+	}
+
+	void FreeJoinStates ( const CSphString& sCluster )
+	{
+		CSphVector<std::pair<uint64_t, RecvState::RefPtr_t>> dStates;
+		{
+			Threads::ScopedCoroMutex_t tLock ( m_tLock );
+			for ( const auto & tState : m_hStates )
+				dStates.Add ( { tState.first, tState.second } );
+		}
+		// asked after the states are taken: the cluster may wait for a state again, and a transfer of that join is kept
+		const uint64_t uAwaited = AwaitedJoinId ( sCluster );
+		// no cache lock while a state is asked, as it may wait for an in-flight Write
+		for ( const auto & [uKey, pState] : dStates )
+			if ( pState->HoldsForJoin ( sCluster, uAwaited ) )
+				Free ( uKey );
 	}
 
 	bool HasState ( uint64_t tWriterKey )
@@ -294,6 +438,16 @@ RecvState::RefPtr_t RecvState::FindState ( uint64_t tWriterKey )
 void RecvState::Free ( uint64_t tWriterKey )
 {
 	g_tRecvStates.Free ( tWriterKey );
+}
+
+void RecvState::StartTransfer ( uint64_t uTable, uint64_t tWriterKey )
+{
+	g_tRecvStates.StartTransfer ( uTable, tWriterKey );
+}
+
+void RecvState::FreeJoinStates ( const CSphString& sCluster )
+{
+	g_tRecvStates.FreeJoinStates ( sCluster );
 }
 
 bool RecvState::HasState ( uint64_t tWriterKey )

@@ -1,0 +1,45 @@
+––– comment –––
+OPTIMIZE TABLE without sync reaches the shards on the other node, also when the table is written as Manticore.t
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+chunks() { for p in 1 2; do for s in 0 1; do q $p "select count(*) from system.t_s$s.@status" | grep -x '[0-9]*'; done; done | paste -sd' ' -; }
+fill() { for i in 1 2 3; do q 1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' $(($1+i*100)) $(($1+i*100+49)))"; for p in 1 2; do for s in 0 1; do q $p "flush ramchunk system.t_s$s" > /dev/null; done; done; done; }
+wait_chunks() { for n in $(seq 100); do [ "$(chunks)" = "$1" ] && break; sleep 0.2; done; chunks; }
+for p in 1 2; do q $p "set global auto_optimize=0; set global optimize_cutoff=1; set global merge_chunks_per_job=3"; done
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='2' rf='1'"; for p in 1 2; do q $p "show tables from system" | grep -c '_s[0-9]'; done
+––– output –––
+1
+1
+––– input –––
+fill 0; chunks
+––– output –––
+3 3
+––– input –––
+q 1 "optimize table t"; wait_chunks "1 1"
+––– output –––
+1 1
+––– input –––
+q 1 "drop table c:t"; q 1 "create table c:t(id bigint) shards='2' rf='1'"; fill 1000; chunks
+––– output –––
+3 3
+––– input –––
+q 1 "optimize table Manticore.t"; wait_chunks "1 1"; q 2 "select count(*) from t"
+––– output –––
+1 1
+150

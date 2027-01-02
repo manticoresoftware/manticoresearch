@@ -1,0 +1,171 @@
+––– comment –––
+A node which left a cluster by EXIT CLUSTER stays in the shard clusters which the tables of both of its clusters use. DROP
+TABLE in the other cluster must not take these from the nodes which still write to them, and DROP TABLE of the kept table
+on the node which left must not either
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c1
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+mkdir -p /var/log/manticore-{1,2,3}/c2; mysql -h0 -P1306 -e "create cluster c2 'c2' as path"; for n in 2 3; do mysql -h0 -P${n}306 -e "join cluster c2 at '127.0.0.1:1312' 'c2' as path"; done; echo $?
+––– output –––
+0
+––– input –––
+q() { local p=$1; shift; timeout 90 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+tl() { q 2 "show sharding status" | cut -f1-4 | awk '$1=="t"'; }
+counts() { q $1 "show sharding status" | awk '$1=="t" && $4=="active" { c[$3]++ } END { for (n in c) print c[n] }' | sort | paste -sd' ' -; }
+tables() { q $1 "show tables" | cut -f1 | sort | paste -sd' ' -; }
+copies() { for s in 0 1 2; do q $1 "select id from system.t_s$s limit 1000"; done | sort -n | paste -sd, -; }
+put() { q $1 "insert into $2(id) values $(seq -s, -f '(%.0f)' $3 $4)"; echo $?; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+moved() { wait_for '[ "$(tl | grep -cw active)" = 6 ] && ! tl | grep -q 1312'; }
+complete() { wait_for "[ \"\$(copies 2)\" = \"$(seq -s, 1 $1)\" ] && [ \"\$(copies 3)\" = \"$(seq -s, 1 $1)\" ]"; }
+––– output –––
+––– input –––
+q 1 "create table c1:t(id bigint) shards='3' rf='2' timeout='120'"; put 1 c1:t 1 20
+––– output –––
+0
+––– input –––
+q 1 "create table c2:y(id bigint) shards='3' rf='2' timeout='120'"; put 1 c2:y 101 120
+––– output –––
+0
+––– input –––
+q 1 "exit cluster c1" && q 1 "drop table c2:y"; echo $?
+––– output –––
+0
+––– input –––
+moved; echo $?
+––– output –––
+0
+––– input –––
+put 2 c1:t 21 25; put 3 c1:t 26 30
+––– output –––
+0
+0
+––– input –––
+complete 30; echo $?
+––– output –––
+0
+––– input –––
+tables 1; tables 2
+––– output –––
+t
+t
+––– comment –––
+DROP TABLE on the node which left removes only what that node has
+
+––– input –––
+q 1 "drop table t"; echo $?; tables 1 | wc -w
+––– output –––
+0
+0
+––– input –––
+q 1 "select id from system.t_s0" >/dev/null; echo $?
+––– output –––
+1
+––– input –––
+put 2 c1:t 31 35; complete 35; echo $?
+––– output –––
+0
+0
+––– comment –––
+The same right after EXIT CLUSTER, while the copies on the node may still be in shard clusters
+
+––– input –––
+q 1 "join cluster c1 at '127.0.0.1:2312'" && wait_for '[ "$(counts 2)" = "2 2 2" ]'; echo $?
+––– output –––
+0
+––– input –––
+q 1 "exit cluster c1" && q 1 "drop table t"; echo $?; tables 1 | wc -w
+––– output –––
+0
+0
+––– input –––
+moved; echo $?
+––– output –––
+0
+––– input –––
+put 2 c1:t 36 38; put 3 c1:t 39 40
+––– output –––
+0
+0
+––– input –––
+complete 40; echo $?; tables 2
+––– output –––
+0
+t
+––– comment –––
+DROP TABLE after EXIT CLUSTER of tables which share their nodes: a copy stays while another table needs it and goes after
+that. The cluster has two nodes, so the one which stays cannot move anything away
+
+––– input –––
+mkdir -p /var/log/manticore-{1,2}/c3; q 1 "create cluster c3 'c3' as path"; q 2 "join cluster c3 at '127.0.0.1:1312' 'c3' as path"; echo $?
+––– output –––
+0
+––– input –––
+for n in t1 t2; do q 1 "create table c3:$n(id bigint) shards='2' rf='2' timeout='120'"; put 1 c3:$n 1 10; done
+left() { q 1 "show tables from system" | grep -o 't[12]_s[0-9]' | sort | paste -sd' ' -; }
+rows() { for s in 0 1; do q $1 "select id from system.$2_s$s limit 1000"; done | wc -l; }
+––– output –––
+0
+0
+––– input –––
+q 1 "exit cluster c3" && q 1 "drop table t1; show warnings" | grep -o "copies of its shards stay"; left
+––– output –––
+copies of its shards stay
+t1_s0 t1_s1 t2_s0 t2_s1
+––– input –––
+q 1 "create table t1(id bigint)" | grep -o "copies of its shards stay"
+––– output –––
+copies of its shards stay
+––– input –––
+export INSTANCE=1; searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null; timeout 60 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf >/dev/null; wait_for "q 1 'select 1'"; left
+––– output –––
+t1_s0 t1_s1 t2_s0 t2_s1
+––– input –––
+put 2 c3:t1 11 12; wait_for '[ "$(rows 1 t1)" = 12 ]'; echo $?
+––– output –––
+0
+0
+––– input –––
+q 1 "drop table t2"; echo $?; wait_for '[ -z "$(left)" ]'; left | wc -w
+––– output –––
+0
+0
+––– input –––
+q 1 "create table t1(id bigint)"; echo $?; q 1 "drop table t1"; put 2 c3:t1 13 14; rows 2 t1
+––– output –––
+0
+0
+14
+––– comment –––
+Two such DROPs at the same time
+
+––– input –––
+q 1 "join cluster c3 at '127.0.0.1:2312' 'c3' as path" && wait_for '[ "$(q 2 "show sharding status" | awk "\$1 ~ /^t[12]\$/ && \$4 == \"active\"" | wc -l)" = 8 ]'; echo $?
+––– output –––
+0
+––– input –––
+q 1 "exit cluster c3" && { q 1 "drop table t1" & q 1 "drop table t2" & wait; }; wait_for '[ -z "$(left)" ]'; left | wc -w
+––– output –––
+0
+––– input –––
+put 2 c3:t1 15 16; rows 2 t1; rows 2 t2
+––– output –––
+0
+16
+10

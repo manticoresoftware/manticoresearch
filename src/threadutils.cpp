@@ -697,7 +697,7 @@ void Strand_c::Invoker_c::run ()
 	}
 }
 
-class ThreadPool_c final : public Worker_i
+class ThreadPool_c : public Worker_i
 {
 	using Work = Service_t::Work_c;
 
@@ -1024,6 +1024,51 @@ public:
 WorkerSharedPtr_t MakeThreadPool ( size_t iThreadCount, const char* szName )
 {
 	return WorkerSharedPtr_t { new ThreadPool_c ( iThreadCount, szName ) };
+}
+
+// an iterator over threads can not be unregistered, so one serves all pools which come and go
+struct ListedPools_t
+{
+	RwLock_t m_tLock;
+	CSphVector<Worker_i *> m_dPools GUARDED_BY ( m_tLock );
+
+	ListedPools_t()
+	{
+		RegisterIterator ( [this] ( ThreadFN & fnHandler )
+		{
+			ScRL_t tLock ( m_tLock );
+			for ( auto * pPool : m_dPools )
+				pPool->IterateChildren ( fnHandler );
+		} );
+	}
+};
+
+static ListedPools_t & ListedPools()
+{
+	static ListedPools_t tPools;
+	return tPools;
+}
+
+class ListedThreadPool_c final : public ThreadPool_c
+{
+public:
+	ListedThreadPool_c ( size_t iThreadCount, const char * szName )
+		: ThreadPool_c ( iThreadCount, szName )
+	{
+		ScWL_t tLock ( ListedPools().m_tLock );
+		ListedPools().m_dPools.Add ( this );
+	}
+
+	~ListedThreadPool_c()
+	{
+		ScWL_t tLock ( ListedPools().m_tLock );
+		ListedPools().m_dPools.RemoveValue ( this );
+	}
+};
+
+WorkerSharedPtr_t MakeListedThreadPool ( size_t iThreadCount, const char* szName )
+{
+	return WorkerSharedPtr_t { new ListedThreadPool_c ( iThreadCount, szName ) };
 }
 
 WorkerSharedPtr_t MakeAloneThread ( size_t iOrderNum, const char* szName )

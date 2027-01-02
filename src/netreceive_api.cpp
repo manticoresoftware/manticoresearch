@@ -201,7 +201,7 @@ void ApiServe ( std::unique_ptr<AsyncNetBuffer_c> pBuf )
 		// special process for 'ping' as immediate answer (before 'maxed out' check)
 		if ( eCommand == SEARCHD_COMMAND_PING )
 		{
-			HandleCommandPing ( tOut, uVer, tIn );
+			HandleCommandPing ( tOut, uVer, iReplySize, tIn );
 			tOut.Flush(); // no need to check return code since we anyway break
 			break;
 		}

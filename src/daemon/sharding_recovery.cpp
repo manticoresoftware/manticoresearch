@@ -16,6 +16,7 @@
 #include "fileutils.h"
 #include "sphinxjson.h"
 #include "sharding_ddl.h"
+#include "sharding_cluster.h"
 
 static const char * SHARDING_MARK_EXT = ".shard_change";
 static const char * SHARDING_MARK_DROP = "drop";
@@ -32,9 +33,9 @@ static CSphString MarkPath ( const CSphString & sTable )
 
 
 // the mark has to be on disk before anything that it covers
-bool MarkShardingChange ( const CSphString & sTable, int iShards, bool bDrop, CSphString & sError )
+bool MarkShardingChange ( const CSphString & sTable, int iShards, bool bDrop, CSphString & sError, int64_t iChangeId, int64_t iFirstVersion )
 {
-	CSphString sMark = SphSprintf ( "%s %d", bDrop ? SHARDING_MARK_DROP : SHARDING_MARK_CREATE, iShards );
+	CSphString sMark = SphSprintf ( "%s %d " INT64_FMT " " INT64_FMT, bDrop ? SHARDING_MARK_DROP : SHARDING_MARK_CREATE, iShards, iChangeId, iFirstVersion );
 	return WriteFileSynced ( MarkPath ( sTable ), sMark, sError );
 }
 
@@ -44,6 +45,12 @@ void UnmarkShardingChange ( const CSphString & sTable )
 	CSphString sPath = MarkPath ( sTable );
 	if ( ::unlink ( sPath.cstr() ) )
 		sphWarning ( "failed to delete '%s': %s", sPath.cstr(), strerrorm(errno) );
+}
+
+
+CSphString KeptCopiesError ( const CSphString & sTable )
+{
+	return SphSprintf ( "table '%s' was dropped on this node, but copies of its shards stay while another table of the node replicates between the same nodes", sTable.cstr() );
 }
 
 
@@ -66,7 +73,16 @@ std::optional<ShardingMark_t> ReadShardingMark ( const CSphString & sTable )
 	ShardingMark_t tMark;
 	const char * szShards = strchr ( dContent.Begin(), ' ' );
 	if ( szShards )
+	{
 		tMark.m_iShards = atoi ( szShards );
+		const char * szChange = strchr ( szShards+1, ' ' );
+		if ( szChange )
+		{
+			char * szFirst = nullptr;
+			tMark.m_iChangeId = strtoll ( szChange, &szFirst, 10 );
+			tMark.m_iFirstVersion = strtoll ( szFirst, nullptr, 10 );
+		}
+	}
 
 	tMark.m_bDrop = !strncmp ( dContent.Begin(), SHARDING_MARK_DROP, strlen ( SHARDING_MARK_DROP ) );
 	if ( tMark.m_iShards<1 || tMark.m_iShards>MAX_SHARDS || ( !tMark.m_bDrop && strncmp ( dContent.Begin(), SHARDING_MARK_CREATE, strlen ( SHARDING_MARK_CREATE ) ) ) )
@@ -213,6 +229,10 @@ void RecoverShardedTables()
 			continue;
 		}
 
+		// other nodes may still write to them: RemoveLeftShards looks once the clusters are up
+		if ( tMark->IsKeptCopies() )
+			continue;
+
 		CSphString sError;
 		if ( RecoverShardedTable ( sTable, *tMark, sError ) )
 			g_dRecovered.Add ( sTable );
@@ -231,12 +251,28 @@ bool FinishShardingChange ( const CSphString & sTable, TableNameReservation_c & 
 	if ( !tMark )
 		return true;
 
+	// what a command of the cluster or a DROP after EXIT CLUSTER dropped: its shards may still be in their clusters, which
+	// they have to leave first
+	if ( tMark->m_bDrop && tMark->m_iChangeId )
+	{
+		RemoveLeftShards();
+		if ( !ReadShardingMark ( sTable ) )
+			return true;
+
+		if ( tMark->IsKeptCopies() )
+			sError = KeptCopiesError ( sTable );
+		else
+			sError.SetSprintf ( "the shards of the dropped table '%s' are not removed from this node yet, retry later", sTable.cstr() );
+		return false;
+	}
+
 	StrVec_t dShards = ShardNames ( sTable, tMark->m_iShards );
 
 	if ( !tName.Reserve ( dShards, NameUse_e::DROP, sError ) )
 		return false;
 
-	if ( !RecoverShardedTable ( sTable, *tMark, sError ) || !SaveConfigInt ( sError ) )
+	ConfigChange_c tChange;
+	if ( !tChange.IsAllowed ( sError ) || !RecoverShardedTable ( sTable, *tMark, sError ) || !SaveConfigInt ( sError ) )
 		return false;
 
 	UnmarkShardingChange ( sTable );

@@ -1,0 +1,41 @@
+––– comment –––
+Two CREATE TABLE at once on two nodes: of one name, one of them fails and leaves nothing behind; of two names, both succeed
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+layout() { q $1 "show sharding status" | cut -f1-4 | sort; }
+ids() { for p in "$@"; do echo "node $p: $(q $p "select id from t order by id asc limit 1000" | paste -sd, -)"; done; }
+put() { q $1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' $2 $3)"; echo $?; }
+replicas() { local n=$1; shift; for s in $(seq 0 $((n-1))); do echo "shard $s: $(for p in "$@"; do q $p "select id from system.t_s$s order by id asc limit 1000" | md5sum; done | uniq | wc -l) content"; done; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='4' rf='2'" > /tmp/first.log & a=$!; q 2 "create table c:t(id bigint) shards='4' rf='2'" > /tmp/second.log & b=$!; wait $a; ra=$?; wait $b; rb=$?; printf '%s\n' $ra $rb | sort | paste -sd' ' -
+––– output –––
+0 1
+––– input –––
+q 1 "create table c:u(id bigint) shards='4' rf='2'" & a=$!; q 2 "create table c:w(id bigint) shards='4' rf='2'" & b=$!; wait $a; ra=$?; wait $b; rb=$?; echo $ra $rb
+––– output –––
+0 0
+––– input –––
+for t in t u w; do q 1 "insert into c:$t(id) values (1),(2),(3),(4),(5)"; done; echo $?
+––– output –––
+0
+––– input –––
+for p in 1 2; do echo "node $p: $(q $p "show tables" | cut -f1 | paste -sd, -), $(q $p "show tables from system" | grep -c "_s[0-9]") shards, $(for t in t u w; do q $p "select count(*) from $t"; done | paste -sd, -) rows"; done
+––– output –––
+node 1: t,u,w, 12 shards, 5,5,5 rows
+node 2: t,u,w, 12 shards, 5,5,5 rows

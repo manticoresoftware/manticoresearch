@@ -4721,13 +4721,13 @@ bool RouteToUser ( const char * szMessage, const char * pLastTokenStart )
 	// auth grammar adds CREATE/DROP USER to the main parser.
 	// CREATE/DROP TABLE then fails at TABLE with "expecting USER"
 	// (or "expecting TOK_USER"), and should be routed to DDL parser
-	// for canonical P03 diagnostics \ inportant for Buddy
+	// for canonical P03 diagnostics
 	const bool bExpectsUser = strstr ( szMessage, "expecting USER" ) || strstr ( szMessage, "expecting TOK_USER" );
 	if ( !bExpectsUser )
 		return false;
 
 	// auth grammar adds CREATE/DROP USER to the main parser.
 	// unrelated CREATE/DROP TABLE/CLUSTER should be routed to DDL parser
-	// for canonical diagnostics and Buddy fallback
+	// for canonical diagnostics
 	return AtTokenStart ( pLastTokenStart, "table" ) || AtTokenStart ( pLastTokenStart, "cluster" );
 }

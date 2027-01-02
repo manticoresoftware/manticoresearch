@@ -1,0 +1,120 @@
+––– comment –––
+A member does not answer while a cluster is started by the statement, so the cluster starts with a new history. When the
+member returns it takes a full copy: no write which only it has stays, and the copies are equal. The member has more
+writes than the cluster at its return in the first two rounds, fewer in the third and the very same number in the last
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+up() { INSTANCE=$1 timeout 30 stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --logreplication >/dev/null; wait_for "q $1 'select 1'"; }
+at() { q $1 "show status like 'cluster_${SC}_last_committed'" | cut -f2; }
+# node 2 returns; what it logged from then on says whether it took a full copy of the shard cluster
+back() { local seen=$(wc -l < /var/log/manticore-2/searchd.log); up 2; settled; echo $?; tail -n +$((seen+1)) /var/log/manticore-2/searchd.log > /tmp/back.log; grep -q "SST received: $(uuid $SC)" /tmp/back.log && echo "full copy"; grep -c "Reversing history" /tmp/back.log; }
+uuid() { q 1 "show status like 'cluster_${1}_state_uuid'" | cut -f2; }
+ids() { q $1 "select id from system.t_s$2 order by id asc limit 1000 option max_matches=1000" | tr '\n' ' '; }
+equal() { local s; for s in 0 1; do [ "$(ids 1 $s)" = "$(ids 2 $s)" ] && echo "shard $s: equal" || echo "shard $s: differ: $(ids 1 $s)/ $(ids 2 $s)"; done; }
+aborts() { for p in 1 2; do echo "node $p aborts: $(grep -c "abort from replication" /var/log/manticore-$p/searchd.log)"; done; }
+down() { INSTANCE=$1 timeout 60 searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf --stopwait >/dev/null 2>&1; }
+kill9() { local p=$(cat /var/log/manticore-$1/searchd.pid); kill -9 $p; timeout 30 tail --pid=$p -f /dev/null; }
+signal() { kill -$1 $(cat /var/log/manticore-2/searchd.pid); }
+state() { q $1 "show status like 'cluster_${2}_node_state'" | cut -f2; }
+put() { q 1 "replace into c:t(id) values $(seq -s, -f '(%.0f)' $1 $2)"; }
+bootstrap() { q 1 "set cluster $1 global 'pc.bootstrap' = $2" | sed "s/$SC/SHARD/g"; }
+settled() { wait_for '[ "$(q 1 "show status like '\''cluster_c_size'\''" | cut -f2)" = 2 ]' && wait_for '[ "$(q 1 "show sharding status" | grep -w active | cut -f3 | sort | uniq -c | awk "{ print \$1 }" | paste -sd,)" = 2,2 ]' && wait_for '[ "$(for p in 1 2; do q $p "show status like '\''cluster_%_node_state'\''" | cut -f2; done | sort -u)" = synced ]'; }
+rows() { for p in 1 2; do echo "node $p: $(q $p 'select count(*) from t')"; done; }
+copies() { for s in 0 1; do echo "shard $s: $(for p in 1 2; do o=$(q $p "select id from system.t_s$s order by id asc limit 1000") && echo "$o" | md5sum; done | uniq -c | awk '{ print $1 }' | paste -sd,)"; done; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='2' rf='2' timeout='120'"; echo $?; SC=$(q 1 "show sharding status" | head -1 | cut -f6); put 1 10; echo $?
+––– output –––
+0
+0
+––– input –––
+gone() { down 1; wait_for "put_on 2 $1 $(($1+9))"; $2 2; up 1; wait_for '[ "$(state 1 c)" = closed ]'; }
+put_on() { q $1 "replace into c:t(id) values $(seq -s, -f '(%.0f)' $2 $3)"; }
+––– output –––
+––– comment –––
+node 2 is killed with 10 rows which node 1 does not have, and returns ahead of the cluster
+––– input –––
+C0=$(uuid c); S0=$(uuid $SC); gone 101 kill9; bootstrap c 1; bootstrap $SC 1; wait_for "put 201 202"; [ "$(uuid c)" != "$C0" ] && [ "$(uuid $SC)" != "$S0" ]; echo $?
+––– output –––
+0
+––– input –––
+back; rows; equal
+––– output –––
+0
+full copy
+0
+node 1: 12
+node 2: 12
+shard 0: equal
+shard 1: equal
+––– comment –––
+the same with a clean stop of node 2
+––– input –––
+C0=$(uuid c); S0=$(uuid $SC); gone 301 down; bootstrap c 1; bootstrap $SC 1; wait_for "put 401 402"; [ "$(uuid c)" != "$C0" ] && [ "$(uuid $SC)" != "$S0" ]; echo $?
+––– output –––
+0
+––– input –––
+back; rows; equal
+––– output –––
+0
+full copy
+0
+node 1: 14
+node 2: 14
+shard 0: equal
+shard 1: equal
+––– comment –––
+node 1 takes more writes than node 2 has before node 2 returns. With the old history node 2 would get only the writes
+after its own position, and keep its rows. Writes on node 1 go on while node 2 returns
+––– input –––
+gone 501 kill9; bootstrap c 1; bootstrap $SC 1; wait_for "put 601 602"; for i in $(seq 603 630); do put $i $i; done; q 1 "select count(*) from t"
+––– output –––
+44
+––– input –––
+( for i in $(seq 701 750); do put $i $i; sleep 0.1; done ) > /tmp/writer.log & writer=$!; back; wait $writer; cat /tmp/writer.log; echo end; settled; echo $?; rows; equal
+––– output –––
+0
+full copy
+0
+end
+0
+node 1: 94
+node 2: 94
+shard 0: equal
+shard 1: equal
+––– comment –––
+node 2 returns with the very number of writes which the cluster has by then: only the history tells them apart
+––– input –––
+down 1; for i in $(seq 801 810); do wait_for "put_on 2 $i $i"; done; N=$(at 2); kill9 2; up 1; wait_for '[ "$(state 1 c)" = closed ]'; bootstrap c 1; bootstrap $SC 1; wait_for "put 901 901"; i=902; while [ "$(at 1)" -lt "$N" ]; do put $i $i; i=$((i+1)); done; [ "$(at 1)" = "$N" ] && echo same number
+––– output –––
+same number
+––– input –––
+back; equal; q 2 "select count(*) from t where id between 801 and 810"; [ "$(q 1 'select count(*) from t')" = "$(q 2 'select count(*) from t')" ]; echo $?
+––– output –––
+0
+full copy
+0
+shard 0: equal
+shard 1: equal
+0
+0
+––– comment –––
+no daemon was stopped by the replication library, and none crashed
+––– input –––
+grep -h "Reversing history\|abort from replication provider\|FATAL: CRASH DUMP" /var/log/manticore-[12]/searchd.log | wc -l
+––– output –––
+0

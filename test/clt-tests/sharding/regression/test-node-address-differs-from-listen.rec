@@ -35,7 +35,7 @@ mysql -h0 -P1306 -e "create table c:t(id bigint) shards='2' rf='2' timeout='60'"
 ––– output –––
 0
 ––– comment –––
-Buddy registers each node under the same id the daemon uses; a node adds its row on its own heartbeat, so wait for both
+Each node is listed under the same id that the cluster uses; wait until both are there
 ––– input –––
 node_ids() { mysql -h0 -P1306 -e "select \`key\` from system.sharding_state limit 100" | grep -o 'node:[0-9.:]*' | sort; }; for n in $(seq 1 30); do [ "$(node_ids | wc -l)" -eq 2 ] && break; sleep 1; done; node_ids
 ––– output –––

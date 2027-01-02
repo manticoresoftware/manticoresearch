@@ -69,6 +69,8 @@ CSphString TableRow_t::GetJsonText ( const char * szName ) const
 	return sResult;
 }
 
+//////////////////////////////////////////////////////////////////////////
+
 CSphQuery AllRowsQuery ( const CSphString & sTable, int iLimit )
 {
 	CSphQuery tQuery;

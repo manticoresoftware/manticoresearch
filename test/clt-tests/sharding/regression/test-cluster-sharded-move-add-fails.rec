@@ -1,0 +1,57 @@
+––– comment –––
+A shard moves to a node which can not get it: a file is where the directory of the shard would be made. Every round
+takes the copy from its cluster and gives it back. The stamps of the copies stay what they were, and the move ends once
+the file is gone
+
+––– input –––
+export INSTANCE=1
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export INSTANCE=2
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+export CLUSTER_NAME=c
+––– output –––
+––– block: ../../base/replication/create-cluster –––
+––– block: ../../base/replication/join-cluster-on-all-nodes –––
+––– input –––
+export INSTANCE=3
+––– output –––
+––– block: ../../base/replication/start-searchd-precach –––
+––– input –––
+q() { local p=$1; shift; timeout 60 mysql --no-defaults -h0 -P${p}306 -N -B -e "$*" 2>&1; }
+wait_for() { for n in $(seq 600); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "timeout waiting for: $1"; return 1; }
+stamps() { for p in "$@"; do tr -d ' \n\t' < /var/log/manticore-$p/manticore.json | grep -o '"system\.t_s[01]":{[^}]*}' | grep -o 'shard_layout_version":[0-9]*' | cut -d: -f2; done | sort -u; }
+––– output –––
+––– input –––
+q 1 "create table c:t(id bigint) shards='2' rf='2' timeout='120'"; echo $?; q 1 "insert into c:t(id) values $(seq -s, -f '(%.0f)' 1 20)"; echo $?; FIRST=$(stamps 1 2); echo "$FIRST" | wc -l
+––– output –––
+0
+0
+1
+––– input –––
+for s in 0 1; do : > /var/log/manticore-3/@manticore_u_73797374656d2e745f733$s; done; q 3 "join cluster c at '127.0.0.1:1312'"; echo $?
+––– output –––
+0
+––– comment –––
+three rounds or more fail: one round tries four times to make the file. In between the copies have the stamps which they
+had
+––– input –––
+wait_for '[ "$(grep -c "cmd: file_reserve.*failed to open" /var/log/manticore-3/searchd.log)" -ge 9 ]'; echo $?; grep -qh "sharded table .t.: move of shard" /var/log/manticore-[123]/searchd.log; echo $?
+––– output –––
+0
+0
+––– input –––
+wait_for '[ "$(stamps 1 2)" = "$FIRST" ]'; echo $?
+––– output –––
+0
+––– input –––
+rm /var/log/manticore-3/@manticore_u_73797374656d2e745f733?; wait_for '[ "$(q 1 "show sharding status" | grep -w active | cut -f3 | sort | uniq -c | wc -l)" = 3 ]'; echo $?; wait_for '[ "$(stamps 1 2 3 | paste -sd,)" = "$FIRST,$((FIRST+2))" ]'; echo $?; for p in 1 2 3; do echo "node $p: $(q $p 'select count(*) from t')"; done
+––– output –––
+0
+0
+node 1: 20
+node 2: 20
+node 3: 20

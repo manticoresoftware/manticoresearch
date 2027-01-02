@@ -276,12 +276,6 @@ struct WrappedWsrep_t final : public ISphRefcountedMT
 		return m_tWsrep.m_fnReplayTrx ( &m_tWsrep, pHandle, pTrxCtx );
 	}
 
-	Status_e AbortPreCommit ( int64_t iSeqNo, uint64_t tVictimTrx )
-	{
-		assert ( m_tWsrep.m_fnAbortPreCommit );
-		return m_tWsrep.m_fnAbortPreCommit ( &m_tWsrep, iSeqNo, tVictimTrx );
-	}
-
 	Status_e AppendKey ( TxHandle_t* pHandle, const Key_t* pKeys, uint64_t iCount, KeyType_e eKeyType, bool bCopy )
 	{
 		assert ( m_tWsrep.m_fnAppendKey );

@@ -251,7 +251,7 @@ CREATE TABLE [IF NOT EXISTS] table_name LIKE old_table_name [WITH DATA]
 
 `WITH DATA` also works for a percolate table. It needs the permission to read the source table. Writes and searches of the source go on during the copy, and the copy has every row written before the statement. A table that was written to after `FREEZE` cannot be copied: the statement fails with `table 'old_table_name' is frozen, can not copy`.
 
-A sharded table cannot be copied with data. Without `WITH DATA`, the new table gets shards of its own, with the same `shards` and `rf`.
+A sharded table cannot be copied with data. Without `WITH DATA`, the new table gets shards of its own, with the same `shards` and `rf`. If the source is a sharded table of a replication cluster, give the cluster for the new table too: `CREATE TABLE cluster_name:table_name LIKE old_table_name`.
 
 <!-- intro -->
 ##### Example:

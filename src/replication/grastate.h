@@ -11,6 +11,7 @@
 #pragma once
 
 #include "std/string.h"
+#include "wsrep_cxx.h"
 
 // clean up Galera files
 void CleanClusterFiles ( const CSphString& sPath );
@@ -19,3 +20,10 @@ void CleanClusterFiles ( const CSphString& sPath );
 bool NewClusterForce ( const CSphString& sPath );
 
 bool CheckClusterNew ( const CSphString& sPath );
+
+// what grastate.dat says of a stopped cluster: the last write, -1 when not recorded, as after a crash; and whether Galera
+// marked this node as the last one to leave
+void ReadGrastate ( const CSphString& sPath, Wsrep::GlobalTid_t& tPosition, bool& bSafeToBootstrap );
+
+// sets uuid and seqno of the grastate.dat of a stopped cluster; nothing when there is no such file
+bool SaveGrastatePosition ( const CSphString& sPath, const Wsrep::GlobalTid_t& tPosition );

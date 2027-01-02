@@ -96,6 +96,7 @@ bool		LoadConfigInt ( const CSphConfig & hConf, const CSphString & sConfigFile, 
 bool		SaveConfigInt ( CSphString & sError );
 // names of all tables of manticore.json, both served and not
 StrVec_t	GetSavedTableNames();
+bool		CheckCreateTable ( const CSphString & sIndex, const CreateTableSettings_t & tCreateTable, CSphString & sError );
 struct DistributedIndex_t;
 IndexDescDistr_t GetDistributedDesc ( const DistributedIndex_t & tDist );
 

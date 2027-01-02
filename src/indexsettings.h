@@ -530,6 +530,21 @@ struct CreateTableSettings_t
 	CSphVector<CreateTableAttr_t>	m_dAttrs;
 	CSphVector<CSphColumnInfo>		m_dFields;
 	CSphVector<NameValueStr_t>		m_dOpts;
+
+	CreateTableAttr_t & AddAttr ( const CSphString & sName, ESphAttr eType )
+	{
+		CreateTableAttr_t & tAttr = m_dAttrs.Add();
+		tAttr.m_tAttr.m_sName = sName;
+		tAttr.m_tAttr.m_eAttrType = eType;
+		return tAttr;
+	}
+
+	void AddField ( const CSphString & sName, DWORD uFlags = CSphColumnInfo::FIELD_INDEXED | CSphColumnInfo::FIELD_STORED )
+	{
+		CSphColumnInfo & tField = m_dFields.Add();
+		tField.m_sName = sName;
+		tField.m_uFieldFlags = uFlags;
+	}
 };
 
 bool ExpandCreateTableProfiles ( CreateTableSettings_t & tCreateTable, CSphString & sError );

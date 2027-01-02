@@ -2,7 +2,6 @@
 ––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-replace"
 ––– output –––
-Package: manticoresoftware/buddy-plugin-replace-select
 ––– input –––
 mysql -h0 -P9306 -e "DROP TABLE IF EXISTS tbl;"
 ––– output –––
@@ -66,7 +65,6 @@ mysql -h0 -P9306 -e "REPLACE INTO tbl SET price =15000.99 WHERE id = 117; select
 ––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-replace"
 ––– output –––
-Package: manticoresoftware/buddy-plugin-replace-select
 ––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-alter-rename-table"
 ––– output –––

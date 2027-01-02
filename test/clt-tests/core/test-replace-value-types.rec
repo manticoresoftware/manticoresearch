@@ -1,5 +1,5 @@
 ––– comment –––
-Values of partial replaces take the types of their columns.
+Values of partial replaces and REPLACE ... SELECT take the types of their columns, and what auto_schema does.
 ––– comment –––
 ––– block: ../base/start-searchd –––
 ––– comment –––
@@ -94,6 +94,37 @@ mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,sku FROM t WHERE id>1 ORDER B
 2
 3
 ––– comment –––
+REPLACE ... SELECT takes a column out of JSON, and quoted column names
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE s(j json, x int); INSERT INTO s VALUES (1,'{\"name\":\"abc\",\"num\":5,\"half\":2.5,\"list\":[3,4],\"o\":{\"a\":1}}',1),(2,'{}',2); CREATE TABLE d(name string, num int, fl float, m multi, o json)" 2>&1
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO d(id,name,num,fl,m,o) SELECT id,j.name,j.num,j.half,j.list,j.o FROM s" 2>&1 | cut -f1
+––– output –––
+2
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT * FROM d ORDER BY id ASC" 2>&1
+––– output –––
+1	abc	5	2.500000	3,4	{"a":1}
+2		0	0.000000		NULL
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO d(id,num) SELECT id,j.half FROM s" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: Column type mismatch: 'num' is json but target expects int
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO d(id,num) SELECT id,j.name FROM s" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: Column type mismatch: 'num' is json but target expects int
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "REPLACE INTO d('id', 'name') SELECT id, j.name FROM s" 2>&1 | cut -f1
+––– output –––
+2
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "INSERT INTO d('id', 'name') VALUES (9,'z')" 2>&1 | grep -c 'REPLACE ... SELECT only'
+––– output –––
+1
+––– comment –––
 a partial update does not cut an array at the first value which is no number
 ––– comment –––
 ––– input –––
@@ -113,6 +144,50 @@ mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(m multi, m6 multi64, j j
 	40,50	{}
 {"_index":"a","updated":1}
 	40,50	[1,"x",null]
+––– comment –––
+––– comment –––
+automatic tables over the HTTP SQL endpoints
+––– comment –––
+––– input –––
+curl -s localhost:9308/cli -d 'insert into via_cli(a) values(1)' | sed 's/ (.*//'
+––– output –––
+Query OK, 1 row affected
+––– input –––
+curl -s -w '\n' localhost:9308/cli_json -d 'insert into via_json(a) values(1)'
+––– output –––
+[{"total":1,"error":"","warning":""}]
+––– input –––
+curl -s -w '\n' 'localhost:9308/sql?mode=raw' -d 'query=insert into via_raw(a) values(1)'
+––– output –––
+[{"total":1,"error":"","warning":""}]
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SHOW TABLES LIKE 'via%'" 2>&1
+––– output –––
+via_cli	rt
+via_json	rt
+via_raw	rt
+––– comment –––
+with auto_schema=0 a missing table is an error
+––– comment –––
+––– input –––
+mkdir -p /tmp/na; printf 'searchd {\n listen = 19306:mysql\n listen = 19308:http\n data_dir = /tmp/na\n pid_file = /tmp/na.pid\n log = /tmp/na.log\n auto_schema = 0\n}\n' > /tmp/na.conf; stdbuf -oL searchd -c /tmp/na.conf >/dev/null; for i in $(seq 100); do mysql --no-defaults -h0 -P19306 -N -B -e "select 1" >/dev/null 2>&1 && break; sleep 0.1; done
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P19306 -N -B -e "INSERT INTO nothere(a) VALUES (1)" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: table 'nothere' absent
+––– input –––
+curl -s -w '\n' localhost:19308/insert -d '{"table":"nothere","doc":{"a":1}}'
+––– output –––
+{"error":{"type":"action_request_validation_exception","reason":"table 'nothere' absent","table":"nothere"},"status":409}
+––– input –––
+curl -s -w '\n' localhost:19308/nothere/_doc -H 'Content-Type: application/json' -d '{"a":1}'
+––– output –––
+{"error":{"type":"action_request_validation_exception","reason":"table 'nothere' absent","table":"nothere"},"status":409}
+––– input –––
+mysql --no-defaults -h0 -P19306 -N -B -e "SHOW TABLES" | wc -l; stdbuf -oL searchd -c /tmp/na.conf --stopwait >/dev/null
+––– output –––
+0
 ––– comment –––
 the limits of the integer types as a JSON number, a JSON string and in SQL; () and empty lists are written first
 ––– comment –––
@@ -268,6 +343,26 @@ fv [0.1,4294967295]: {"_index":"v","updated":1}
 0.100000,4294967296.000000
 fv [1,1e39]: {"error":"value of column 'fv' can't be converted to the type of the column"}
 0.100000,4294967296.000000
+––– comment –––
+a table which an SQL insert creates has infixes, so autocomplete and fuzzy search work on it; a table of /insert has none
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "INSERT INTO bysql (id,title) VALUES (1,'hello world'); CALL AUTOCOMPLETE('hel','bysql'); SELECT id FROM bysql WHERE MATCH('wrold') OPTION fuzzy=1; SHOW CREATE TABLE bysql" 2>&1
+––– output –––
+hello
+1
+bysql	CREATE TABLE bysql (\nid bigint,\ntitle text\n) min_infix_len='2'
+––– input –––
+curl -s -w '\n' localhost:9308/insert -d '{"table":"byjson","id":1,"doc":{"title":"hello world"}}'; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE byjson" 2>&1
+––– output –––
+{"table":"byjson","id":1,"created":true,"result":"created","status":201}
+byjson	CREATE TABLE byjson (\nid bigint,\ntitle text\n)
+––– input –––
+for t in shop.first shop.second; do mysql --no-defaults -h0 -P9306 -N -B -e "INSERT INTO $t (id,title) VALUES (1,'a')" 2>&1; done; mysql --no-defaults -h0 -P9306 -N -B -e "SHOW TABLES LIKE 'shop'; INSERT INTO manticore.shop (id,title) VALUES (1,'a'); SHOW TABLES LIKE 'shop'" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: table 'shop' absent
+ERROR 1064 (42000) at line 1: table 'shop' absent
+shop	rt
 ––– comment –––
 a negative id is refused in every form
 ––– comment –––

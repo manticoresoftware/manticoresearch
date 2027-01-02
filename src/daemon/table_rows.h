@@ -43,6 +43,7 @@ CSphFilterSettings MakeDocIdFilter ( DocID_t tDocId, bool bExclude );
 
 /// whether "id" in the result of a query is something the query computes, and not the document id
 enum class Docid_e { STORED, COMPUTED };
+Docid_e GetDocidKind ( const CSphQuery & tQuery );
 
 /// the value of a match as the SQL parser would pass it to the insert, for the types which a table stores;
 /// false, with tValue untouched, for any other type

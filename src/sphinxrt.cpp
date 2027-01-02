@@ -10182,7 +10182,7 @@ RtActionResult_e RtIndex_c::AddRemoveColumn ( const AlterColumn_t & tAlter, CSph
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "AddRemoveColumn" );
 
-	// the flush would wait for UNFREEZE, and UNFREEZE waits for the table locked by ALTER
+	// the flush would wait for UNFREEZE with the table locked, so nobody could read it
 	if ( !IsSaveEnabled() )
 	{
 		sError = "is frozen, ALTER is not supported for frozen tables";
@@ -12568,6 +12568,10 @@ void RtIndex_c::ProhibitSave()
 
 void RtIndex_c::EnableSave()
 {
+	// UNFREEZE of a table which is not frozen must not let OPTIMIZE run into an ALTER which has stopped it
+	if ( IsSaveEnabled() )
+		return;
+
 	m_tSaving.SetState ( SaveState_c::ENABLED );
 	m_bOptimizeStop.store ( false, std::memory_order_relaxed );
 	std::atomic_thread_fence ( std::memory_order_release );

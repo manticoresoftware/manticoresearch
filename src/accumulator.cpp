@@ -736,12 +736,15 @@ void RtAccum_t::FetchEmbeddingsSrc ( InsertDocData_c & tDoc, const CSphVector<At
 }
 
 
-static DWORD * SetupFieldLengths ( const RtIndex_i * pIndex, const CSphSchema & tSchema, CSphVector<DWORD> & dFieldLengths )
+static DWORD * SetupFieldLengths ( const CSphSchema & tSchema, CSphVector<DWORD> & dFieldLengths )
 {
-	if ( !pIndex->GetSettings().m_bIndexFieldLens )
+	// ALTER of index_field_lengths does not change the schema, so only the schema tells if there are lengths to store
+	int iFirstFieldLen = tSchema.GetAttrId_FirstFieldLen();
+	if ( iFirstFieldLen<0 )
 		return nullptr;
 
-	dFieldLengths.Resize ( tSchema.GetAttrId_LastFieldLen() - tSchema.GetAttrId_FirstFieldLen() + 1 );
+	// ALTER in an older version could leave a field without its length or a length without its field
+	dFieldLengths.Resize ( Max ( tSchema.GetAttrId_LastFieldLen() - iFirstFieldLen + 1, tSchema.GetFieldsCount() ) );
 	dFieldLengths.ZeroVec();
 	return dFieldLengths.Begin();
 }
@@ -903,7 +906,7 @@ void RtAccum_t::AddDocument ( ISphHits* pHits, const InsertDocData_c& tDoc, bool
 	}
 
 	CSphVector<DWORD> dFieldLengths;
-	DWORD * pFieldLengths = SetupFieldLengths ( m_pIndex, tSchema, dFieldLengths );
+	DWORD * pFieldLengths = SetupFieldLengths ( tSchema, dFieldLengths );
 
 	// accumulate hits
 	int iHits = 0;

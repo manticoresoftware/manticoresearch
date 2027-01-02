@@ -951,7 +951,7 @@ DWORD DetectDocidLookupVersion ( const BYTE * pData, int64_t iDataLen )
 }
 
 
-bool UpgradeDocidLookupFile ( const CSphString & sFilename, DWORD uIndexVersion, CSphString & sError )
+bool UpgradeDocidLookupFile ( const CSphString & sFilename, const CSphString & sResult, DWORD uIndexVersion, CSphString & sError )
 {
 	// current layout already, or a legacy layout we do not convert (it is read as-is, see CheckDocidLookupFormat)
 	if ( uIndexVersion>=DOCID_LOOKUP_UUID_VERSION || uIndexVersion<DOCID_LOOKUP_SPLIT_VERSION )
@@ -1002,9 +1002,9 @@ bool UpgradeDocidLookupFile ( const CSphString & sFilename, DWORD uIndexVersion,
 		return false;
 	}
 
-	if ( ::rename ( sTmp.cstr(), sFilename.cstr() ) )
+	if ( ::rename ( sTmp.cstr(), sResult.cstr() ) )
 	{
-		sError.SetSprintf ( "rename %s to %s failed: %s", sTmp.cstr(), sFilename.cstr(), strerrorm(errno) );
+		sError.SetSprintf ( "rename %s to %s failed: %s", sTmp.cstr(), sResult.cstr(), strerrorm(errno) );
 		::unlink ( sTmp.cstr() );
 		return false;
 	}

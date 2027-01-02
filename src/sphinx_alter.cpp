@@ -17,6 +17,90 @@
 #include "columnarmisc.h"
 #include "docstore.h"
 
+CSphString FieldLengthName ( const CSphString & sField )
+{
+	return SphSprintf ( "%s_len", sField.cstr() );
+}
+
+
+static CSphString GetOldName ( const CSphString & sFile )
+{
+	return SphSprintf ( "%s.old", sFile.cstr() );
+}
+
+
+void AlterFiles_c::Add ( const CSphString & sFile, const CSphString & sTmp )
+{
+	m_dFiles.Add ( sFile );
+	m_dTmp.Add ( sTmp );
+}
+
+
+void AlterFiles_c::Rollback()
+{
+	for ( const auto & sFile : m_dTmp )
+		::unlink ( sFile.cstr() );
+
+	if ( m_bSwapped )
+		for ( const auto & sFile : m_dFiles )
+		{
+			CSphString sOld = GetOldName ( sFile );
+			if ( !sphFileExists ( sOld ) )
+				::unlink ( sFile.cstr() );
+			else if ( sph::rename ( sOld.cstr(), sFile.cstr() ) )
+				sphWarning ( "ALTER rollback: failed to rename %s to %s: %s", sOld.cstr(), sFile.cstr(), strerrorm(errno) );
+		}
+
+	Reset();
+}
+
+
+void AlterFiles_c::Reset()
+{
+	m_dFiles.Reset();
+	m_dTmp.Reset();
+	m_bSwapped = false;
+}
+
+
+bool AlterFiles_c::Swap ( CSphString & sError )
+{
+	StrVec_t dCur, dOld, dTmp, dNew;
+	ARRAY_FOREACH ( i, m_dFiles )
+	{
+		CSphString sOld = GetOldName ( m_dFiles[i] );
+		::unlink ( sOld.cstr() ); // a killed searchd could leave one, and a rollback must not take it
+
+		if ( sphFileExists ( m_dFiles[i] ) )
+		{
+			dCur.Add ( m_dFiles[i] );
+			dOld.Add ( sOld );
+		}
+
+		if ( sphFileExists ( m_dTmp[i] ) )
+		{
+			dTmp.Add ( m_dTmp[i] );
+			dNew.Add ( m_dFiles[i] );
+		}
+	}
+
+	if ( !RenameWithRollback ( dCur, dOld, sError ) )
+		return false;
+
+	m_bSwapped = true;
+	return RenameWithRollback ( dTmp, dNew, sError );
+}
+
+
+void AlterFiles_c::Commit()
+{
+	for ( const auto & sFile : m_dFiles )
+		::unlink ( GetOldName ( sFile ).cstr() );
+
+	Reset();
+}
+
+
 namespace {
 
 void CreateAttrMap ( CSphVector<int> & dAttrMap, const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, int iAttrToRemove )
@@ -69,15 +153,6 @@ void AddToSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, CSphSt
 
 	bool bBlob = sphIsBlobAttr ( tCtx.m_eType );
 	bool bRebuild = false;
-	if ( bBlob && !bColumnar && !pBlobLocator )
-	{
-		bRebuild = true;
-		CSphColumnInfo tCol ( sphGetBlobLocatorName() );
-		tCol.m_eAttrType = SPH_ATTR_BIGINT;
-
-		// should be right after docid
-		tSchema.InsertAttr ( 1, tCol, false );
-	}
 
 	CSphColumnInfo tInfo ( tCtx.m_sName.cstr(), tCtx.m_eType );
 	tInfo.m_uAttrFlags			= tCtx.m_uFlags;
@@ -101,6 +176,17 @@ void AddToSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, CSphSt
 	}
 	else
 		tSchema.AddAttr ( tInfo, false );
+
+	// goes after the new column: this insert does not move the position of the field lengths used above
+	if ( bBlob && !bColumnar && !pBlobLocator )
+	{
+		bRebuild = true;
+		CSphColumnInfo tCol ( sphGetBlobLocatorName() );
+		tCol.m_eAttrType = SPH_ATTR_BIGINT;
+
+		// should be right after docid
+		tSchema.InsertAttr ( 1, tCol, false );
+	}
 
 	// rebuild locators in the schema
 	if ( bRebuild )
@@ -352,37 +438,6 @@ private:
 
 //////////////////////////////////////////////////////////////////////////
 
-template<typename T>
-class WriteWrapper_Mem_T : public WriteWrapper_c
-{
-public:
-	WriteWrapper_Mem_T ( CSphTightVector<T> & tBuffer )
-		: m_tBuffer ( tBuffer )
-	{}
-
-	void PutBytes ( const BYTE * pData, int iSize ) override
-	{
-		assert ( iSize % sizeof(T) == 0 );
-		T * pNew = m_tBuffer.AddN ( iSize/sizeof(T) );
-		memcpy ( pNew, pData, iSize );
-	}
-
-	SphOffset_t	GetPos() const override
-	{
-		return m_tBuffer.GetLength()*sizeof(T);
-	}
-
-	bool IsError() const override
-	{
-		return false;
-	}
-
-protected:
-	CSphTightVector<T> & m_tBuffer;
-};
-
-//////////////////////////////////////////////////////////////////////////
-
 bool IndexAlterHelper_c::Alter_AddRemoveRowwiseAttr ( const CSphSchema & tOldSchema, const CSphSchema & tNewSchema, const CSphRowitem * pDocinfo, DWORD uNumRows, const BYTE * pBlobPool, WriteWrapper_c & tSPAWriter,
 	WriteWrapper_c & tSPBWriter, bool bAddAttr, const CSphString & sAttrName )
 {
@@ -449,55 +504,77 @@ bool IndexAlterHelper_c::Alter_AddRemoveColumnar ( bool bAdd, const ISphSchema &
 }
 
 
-bool IndexAlterHelper_c::Alter_AddRemoveFromSchema ( CSphSchema & tSchema, const AttrAddRemoveCtx_t & tCtx, bool bAdd, CSphString & sError ) const
+bool IndexAlterHelper_c::Alter_ChangeSchema ( CSphSchema & tSchema, AlterColumn_t & tAlter, const CSphIndexSettings & tSettings, CSphString & sError )
 {
-	if ( bAdd && ( tCtx.m_uFlags & CSphColumnInfo::ATTR_COLUMNAR ) )
-	{
-		if ( !IsColumnarLibLoaded() )
-		{
-			sError.SetSprintf ( "Unable to add columnar attribute '%s': columnar library not loaded", tCtx.m_sName.cstr() );
-			return false;
-		}
-
-		if ( tCtx.m_eType==SPH_ATTR_JSON )
-		{
-			sError.SetSprintf ( "Unable to add columnar attribute '%s': JSON attribute type is not supported in columnar storage", tCtx.m_sName.cstr() );
-			return false;
-		}
-	}
-
-	if ( bAdd )
-	{
-		AddToSchema ( tSchema, tCtx, sError );
-		return true;
-	}
-
-	return RemoveFromSchema ( tSchema, tCtx.m_sName, tCtx.m_eType, sError );
-}
-
-
-bool IndexAlterHelper_c::Alter_AddRemoveFieldFromSchema ( bool bAdd, CSphSchema & tSchema, const CSphString & sFieldName, DWORD uFieldFlags, CSphString & sError )
-{
-	if ( bAdd )
+	AttrAddRemoveCtx_t & tAttr = tAlter.m_tAttr;
+	if ( tAlter.m_bField && tAlter.m_bAdd )
 	{
 		if ( tSchema.GetFieldsCount() >= SPH_MAX_FIELDS )
 		{
 			sError.SetSprintf ( "Can not alter: table can't have more than %d full-text fields.", SPH_MAX_FIELDS );
 			return false;
 		}
+
 		CSphColumnInfo tField;
-		tField.m_sName = sFieldName;
-		tField.m_uFieldFlags = uFieldFlags;
+		tField.m_sName = tAttr.m_sName;
+		tField.m_uFieldFlags = tAlter.m_uFieldFlags;
 		//tField.m_bPayload = false; // fixme? support it or not?
+
+		// ALTER of index_field_lengths does not change the schema: follow the lengths the table really has
+		const int iFirstLength = tSchema.GetAttrId_FirstFieldLen();
+		if ( iFirstLength>=0 || ( tSettings.m_bIndexFieldLens && !tSchema.GetFieldsCount() ) )
+		{
+			CSphColumnInfo tLength ( FieldLengthName ( tAttr.m_sName ).cstr(), SPH_ATTR_TOKENCOUNT );
+			if ( tSchema.GetAttr ( tLength.m_sName.cstr() ) )
+			{
+				sError.SetSprintf ( "attribute %s conflicts with index_field_lengths=1; remove it", tLength.m_sName.cstr() );
+				return false;
+			}
+
+			if ( iFirstLength>=0 )
+				tLength.m_uAttrFlags = tSchema.GetAttr ( iFirstLength ).m_uAttrFlags;
+			else if ( tSettings.m_eEngine==AttrEngine_e::COLUMNAR )
+				tLength.m_uAttrFlags = CSphColumnInfo::ATTR_COLUMNAR | CSphColumnInfo::ATTR_STORED;
+			tSchema.AddAttr ( tLength, false );	// lengths go last, in the order of the fields
+		}
 		tSchema.AddField(tField);
-		return true;
-	}
-	else
+	} else if ( tAlter.m_bField )
 	{
-		auto iIdx = tSchema.GetFieldIndex ( sFieldName.cstr () );
-		tSchema.RemoveField ( iIdx );
-		return true;
+		tSchema.RemoveField ( tAttr.m_sName.cstr() );
+		const CSphString sLength = FieldLengthName ( tAttr.m_sName );
+		const CSphColumnInfo * pLength = tSchema.GetAttr ( sLength.cstr() );
+		if ( pLength && pLength->m_eAttrType==SPH_ATTR_TOKENCOUNT )
+			tSchema.RemoveAttr ( sLength.cstr(), false );
 	}
+
+	if ( !tAlter.m_bAttr )
+		return true;
+
+	if ( !tAlter.m_bAdd )
+		return RemoveFromSchema ( tSchema, tAttr.m_sName, tAttr.m_eType, sError );
+
+	if ( CombineEngines ( tSettings.m_eEngine, tAttr.m_eEngine )==AttrEngine_e::COLUMNAR )
+		tAttr.m_uFlags |= CSphColumnInfo::ATTR_COLUMNAR;
+	else
+		tAttr.m_uFlags &= ~( CSphColumnInfo::ATTR_COLUMNAR_HASHES | CSphColumnInfo::ATTR_STORED );
+
+	if ( tAttr.m_uFlags & CSphColumnInfo::ATTR_COLUMNAR )
+	{
+		if ( !IsColumnarLibLoaded() )
+		{
+			sError.SetSprintf ( "Unable to add columnar attribute '%s': columnar library not loaded", tAttr.m_sName.cstr() );
+			return false;
+		}
+
+		if ( tAttr.m_eType==SPH_ATTR_JSON )
+		{
+			sError.SetSprintf ( "Unable to add columnar attribute '%s': JSON attribute type is not supported in columnar storage", tAttr.m_sName.cstr() );
+			return false;
+		}
+	}
+
+	AddToSchema ( tSchema, tAttr, sError );
+	return true;
 }
 
 
@@ -564,16 +641,4 @@ void IndexAlterHelper_c::Alter_AddRemoveFromDocstore ( DocstoreBuilder_i & tBuil
 std::unique_ptr<WriteWrapper_c> CreateWriteWrapperDisk ( CSphWriter & tWriter )
 {
 	return std::make_unique<WriteWrapper_Disk_c>(tWriter);
-}
-
-
-std::unique_ptr<WriteWrapper_c> CreateWriteWrapperMem ( CSphTightVector<CSphRowitem> & dSPA )
-{
-	return std::make_unique<WriteWrapper_Mem_T<CSphRowitem>>(dSPA);
-}
-
-
-std::unique_ptr<WriteWrapper_c> CreateWriteWrapperMem ( CSphTightVector<BYTE> & dSPB )
-{
-	return std::make_unique<WriteWrapper_Mem_T<BYTE>>(dSPB);
 }

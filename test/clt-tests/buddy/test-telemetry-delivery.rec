@@ -1,0 +1,5 @@
+––– input –––
+python3 test/clt-tests/buddy/telemetry_delivery.py
+––– output –––
+TELEMETRY_DELIVERY_OK
+TELEMETRY_DISABLED_OK

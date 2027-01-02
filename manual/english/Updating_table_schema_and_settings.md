@@ -40,6 +40,7 @@ This feature only supports adding one field at a time for RT tables or the expan
 * You can't delete the `id` column.
 * When dropping a field which is both a full-text field and a string attribute the first `ALTER DROP` drops the attribute, the second one drops the full-text field.
 * Adding/dropping full-text field is only supported in the [RT mode](Read_this_first.md#Real-time-mode-vs-plain-mode).
+* With [`index_field_lengths=1`](Creating_a_table/NLP_and_tokenization/Low-level_tokenization.md#index_field_lengths), adding or dropping a text field also adds or drops its generated token count attribute (`<field>_len`). The length of a newly added field is zero for existing documents.
 
 <!-- request Example -->
 ```sql

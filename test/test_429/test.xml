@@ -26,6 +26,250 @@ select @@character_set_client, @@character_set_connection, @@character_set_serve
 SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE table_schema = 'performance_schema' AND table_name = 'session_variables';
 SELECT CAST(DATABASE() AS BINARY);
 SELECT CAST(@@character_set_client AS BINARY);
+
+<!-- variables saved, changed and restored by mysqldump and other clients -->
+SET @saved_cs_client = @@character_set_client;
+SET character_set_client = utf8mb4;
+SET character_set_client = @saved_cs_client;
+SET @@session.time_zone = @@global.time_zone;
+SET SQL_SELECT_LIMIT=501;
+SET SQL_SELECT_LIMIT=DEFAULT;
+SET SESSION TRANSACTION READ ONLY;
+SET SESSION TRANSACTION READ WRITE;
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY;
+CREATE DATABASE IF NOT EXISTS db;
+CREATE DATABASE /*!32312 IF NOT EXISTS*/ db /*!40100 DEFAULT CHARACTER SET utf8mb4 */;
+CREATE DATABASE db DEFAULT CHARACTER SET = utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE DATABASE db DEFAULT CHARSET=utf8mb4;
+
+<!-- only complete statements are accepted -->
+SET autocommit = @@autocommit;
+SET @saved_cs_client = @@character_set_client extra;
+SET SESSION TRANSACTION READ;
+SET SESSION TRANSACTION READ ONLY extra;
+CREATE DATABASE;
+CREATE DATABASE IF NOT EXISTS;
+CREATE DATABASE db extra;
+
+<!-- tables of the only database can be named with its prefix -->
+CREATE TABLE manticore.t (a int);
+ALTER TABLE manticore.t ADD COLUMN b int;
+ALTER TABLE MANTICORE.t DROP COLUMN a;
+CREATE TABLE manticore.t2 LIKE manticore.t;
+CREATE TABLE IF NOT EXISTS manticore.t (a int);
+DESC t2;
+INSERT INTO manticore.t2 (id) VALUES (1);
+FLUSH RAMCHUNK manticore.t2;
+FLUSH TABLE manticore.t2;
+FREEZE manticore.t2 LIKE 'none';
+SHOW LOCKS;
+UNFREEZE `Manticore`.t2;
+FREEZE t, manticore.t2 LIKE 'none';
+SHOW LOCKS;
+UNFREEZE manticore.t, manticore.t2;
+SHOW LOCKS;
+SELECT t.id FROM t JOIN manticore.t2 ON t.id=t2.id;
+OPTIMIZE TABLE manticore.t2;
+SELECT COUNT(*) FROM manticore.t2;
+TRUNCATE TABLE manticore.t2;
+SELECT COUNT(*) FROM t2;
+TRUNCATE TABLE other.t2;
+CREATE TABLE other_engine (a int) ENGINE=innodb;
+CREATE TABLE other_engine (a int) ENGINE='innodb';
+ALTER TABLE other.t ADD COLUMN c int;
+DROP TABLE other.t;
+DROP TABLE manticore.t;
+DROP TABLE manticore.t2;
+DROP TABLE IF EXISTS manticore.t;
+SHOW TABLES;
+
+<!-- variables which only MySQL has; names keep the typed case after a scope -->
+select @@SESSION.autocommit, @@GLOBAL.collation_server, @@AutoCommit, @@version;
+select @@session.autocommit, @@character_set_results as r, @@max_allowed_packet;
+select @@isolation;
+select @@autocommit, @@no_such_variable, @@no_such_variable_2;
+
+<!-- SHOW statements of MySQL clients -->
+CREATE TABLE products (title text, price float, qty int, big bigint, name string, j json);
+CREATE TABLE users (name string);
+SHOW SCHEMAS;
+SHOW ENGINES;
+SHOW CHARSET;
+SHOW FULL TABLES;
+SHOW FULL TABLES FROM information_schema;
+SHOW FULL TABLES FROM `Manticore` LIKE 'prod%';
+SHOW FULL TABLES WHERE Tables_in_Manticore = 'users';
+SHOW FULL TABLES WHERE Tables_in_Manticore IN ('users','nothing');
+SHOW FULL TABLES WHERE other = 'users';
+SHOW FULL TABLES haha;
+SHOW OPEN TABLES LIKE 'user_';
+SHOW TABLES FROM Manticore LIKE 'u%';
+SHOW TABLES FROM information_schema;
+SHOW TABLES FROM other;
+SHOW TABLE STATUS FROM Manticore LIKE 'users';
+SHOW FULL COLUMNS FROM products;
+SHOW FULL COLUMNS FROM users FROM Manticore LIKE 'n%';
+SHOW FULL COLUMNS FROM nothing;
+SHOW VARIABLES WHERE Variable_name = 'autocommit';
+SHOW SESSION VARIABLES WHERE variable_name IN ('autocommit','query_log_format','nothing');
+SHOW VARIABLES WHERE Value = 'utf8';
+SHOW VARIABLES WHERE Variable_name = 'AUTOCOMMIT';
+SHOW VARIABLES WHERE other = 'autocommit';
+SHOW TRIGGERS FROM Manticore;
+SHOW EVENTS FROM Manticore;
+SHOW FUNCTION STATUS;
+SHOW PROCEDURE STATUS LIKE 'x';
+SHOW SESSION STATUS;
+SHOW GLOBAL STATUS LIKE 'x';
+SHOW FULL PROCESSLIST;
+SHOW PRIVILEGES;
+SHOW INDEX FROM users;
+SHOW KEYS FROM users FROM Manticore;
+
+<!-- comments before, inside and after statements which the main grammar does not know -->
+/* ApplicationName=DBeaver */ SHOW FULL TABLES;
+/* x */ SHOW SCHEMAS;
+SHOW /* a ** b */ ENGINES /* x */;
+/* x */ SHOW CHARSET;
+/* x */ SHOW FULL COLUMNS FROM users;
+SHOW FULL TABLES /* x */;
+/* x */ CREATE DATABASE x;
+/*!40101 SET NAMES utf8 */;
+/* only a comment */;
+LOCK TABLES users WRITE /* dump */, products READ;
+
+<!-- conditions and tails of SHOW statements -->
+SHOW INDEX FROM users WHERE Key_name='PRIMARY';
+SHOW INDEXES IN users;
+SHOW KEYS IN users IN Manticore;
+SHOW FUNCTION STATUS WHERE Db='x';
+SHOW PROCEDURE STATUS WHERE Db='x';
+SHOW TRIGGERS;
+SHOW TRIGGERS IN Manticore LIKE 'users';
+SHOW EVENTS;
+SHOW EVENTS FROM Manticore WHERE Db='x';
+SHOW GLOBAL STATUS WHERE Variable_name='x';
+SHOW SESSION STATUS WHERE Variable_name='x';
+SHOW ENGINES WHERE Engine='x';
+SHOW CHARSET LIKE 'utf8%';
+SHOW CHARSET LIKE 'latin%';
+SHOW CHARSET WHERE Charset='utf8mb4' AND Maxlen>=4;
+SHOW CHARACTER SET LIKE 'utf8%';
+SHOW CHARACTER SET WHERE Charset!='utf8';
+
+<!-- comparisons by number, also with a number in quotes; other operators are errors -->
+SHOW CHARSET WHERE Maxlen>=4;
+SHOW CHARSET WHERE Maxlen>'3' AND Maxlen&lt;=4;
+SHOW CHARSET WHERE Maxlen&lt;4;
+SHOW CHARSET WHERE Maxlen&lt;=>4;
+SHOW CHARSET WHERE Maxlen BETWEEN 1 AND 5;
+SHOW CHARACTER SET WHERE Maxlen&lt;4 AND Maxlen>2;
+SHOW COLLATION WHERE Id>=33 AND Sortlen&lt;2;
+SHOW COLLATION WHERE Id>33 OR Id&lt;=-1;
+SHOW TABLE STATUS FROM Manticore WHERE Rows&lt;=0 AND Version>9 AND Name='users';
+SHOW OPEN TABLES WHERE In_use&lt;=0 AND Name_locked>=0;
+SHOW VARIABLES WHERE Value>0 AND Variable_name LIKE 'auto%';
+SHOW COLUMNS FROM products WHERE Field&lt;'q' AND Field>='n';
+SHOW FULL TABLES WHERE Tables_in_Manticore>'q';
+SHOW TABLES WHERE `Table`&lt;'q';
+SHOW ENGINES WHERE Maxlen>1;
+SHOW COLLATION LIKE 'latin%';
+SHOW COLLATION WHERE Charset='utf8' AND `Default`='Yes';
+SHOW TABLE STATUS FROM Manticore WHERE Name='users';
+SHOW TABLE STATUS IN Manticore WHERE Name IN ('users','nothing');
+SHOW TABLE STATUS FROM Manticore WHERE nothing='users';
+SHOW TABLES FROM Manticore WHERE Tables_in_manticore='users';
+SHOW TABLES WHERE Type='rt' AND Tables_in_Manticore&lt;&gt;'users';
+SHOW TABLES FROM information_schema WHERE Tables_in_information_schema LIKE 'TAB%';
+SHOW FULL TABLES WHERE Table_type='BASE TABLE' AND Tables_in_Manticore NOT LIKE 'u%';
+SHOW FULL TABLES WHERE Tables_in_Manticore='users' OR Tables_in_Manticore='products';
+SHOW OPEN TABLES FROM Manticore WHERE Tables_in_Manticore='users';
+SHOW OPEN TABLES WHERE In_use>0;
+SHOW COLUMNS FROM products WHERE Field='qty';
+SHOW COLUMNS FROM products FROM Manticore WHERE Field='title' OR Type='uint';
+SHOW FULL COLUMNS FROM products WHERE Field IN ('price','name');
+SHOW FIELDS IN users IN Manticore LIKE 'n%';
+SHOW VARIABLES WHERE Variable_name="autocommit";
+SHOW VARIABLES WHERE Variable_name='autocommit' OR Variable_name='query_log_format';
+SHOW VARIABLES WHERE Variable_name NOT IN ('autocommit') AND Variable_name LIKE 'auto%';
+
+<!-- session variables which are accepted without effect -->
+SET @@session.a='', @@session.b=1;
+SET @@SESSION.sql_mode=CONCAT(@@sql_mode,',X');
+SET @@session.a=-1;
+
+<!-- CREATE DATABASE -->
+CREATE DATABASE `my-db`;
+CREATE DATABASE `my db` ENCRYPTION='N';
+CREATE DATABASE IF NOT EXISTS db CHARACTER SET utf8mb4 ENCRYPTION="N";
+
+<!-- information_schema -->
+SELECT * FROM information_schema.tables;
+SELECT table_name FROM information_schema.tables WHERE table_schema = 'manticore' ORDER BY table_name DESC;
+SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES;
+SELECT count(*) as c FROM information_schema.tables WHERE table_name = 'users';
+SELECT table_name, engine, table_rows FROM information_schema.tables WHERE table_name = 'users';
+SELECT * FROM information_schema.schemata;
+SELECT schema_name FROM information_schema.schemata WHERE schema_name != 'information_schema';
+SELECT * FROM information_schema.columns WHERE table_name = 'products';
+SELECT table_name, column_name, ordinal_position FROM information_schema.columns WHERE table_name IN ('users') ORDER BY ordinal_position ASC;
+SELECT * FROM information_schema.column_statistics;
+SELECT * FROM information_schema.files;
+SELECT trigger_name FROM information_schema.triggers;
+SELECT * FROM information_schema.no_such_table;
+
+<!-- DATABASE() as the name of the database, and standard columns which have nothing to say -->
+SELECT DATABASE(), SCHEMA();
+SELECT SCHEMA() AS s;
+SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE();
+SELECT table_name FROM information_schema.tables WHERE table_schema = schema() AND table_name='users';
+SELECT table_name FROM information_schema.tables WHERE table_schema = database() LIMIT 1;
+SELECT column_name, column_default, is_nullable, character_maximum_length, character_octet_length, numeric_precision, numeric_scale, datetime_precision, privileges, srs_id FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='users';
+SELECT character_maximum_length_x FROM information_schema.columns;
+CREATE TABLE col (a int) engine='columnar';
+CREATE TABLE row_wise (a int) engine='rowwise';
+CREATE TABLE d_users type='distributed' local='users';
+SELECT table_name, engine FROM information_schema.tables WHERE table_name IN ('col','row_wise','users') ORDER BY table_name ASC;
+SELECT engine FROM information_schema.tables WHERE table_name='col';
+SELECT column_name, data_type FROM information_schema.columns WHERE table_name='d_users';
+DROP TABLE d_users;
+DROP TABLE col;
+DROP TABLE row_wise;
+
+<!-- what mysqldump and mariadb-dump ask about tablespaces: information_schema.files is empty whatever the condition -->
+SELECT LOGFILE_GROUP_NAME, FILE_NAME, TOTAL_EXTENTS, INITIAL_SIZE, ENGINE, EXTRA FROM INFORMATION_SCHEMA.FILES WHERE ENGINE = 'ndbcluster' AND FILE_TYPE = 'UNDO LOG' AND FILE_NAME IS NOT NULL AND LOGFILE_GROUP_NAME IS NOT NULL AND LOGFILE_GROUP_NAME IN (SELECT DISTINCT LOGFILE_GROUP_NAME FROM INFORMATION_SCHEMA.FILES WHERE ENGINE = 'ndbcluster' AND FILE_TYPE = 'DATAFILE' AND TABLESPACE_NAME IN (SELECT DISTINCT TABLESPACE_NAME FROM INFORMATION_SCHEMA.PARTITIONS WHERE TABLE_SCHEMA='manticore' AND TABLE_NAME IN ('users'))) GROUP BY LOGFILE_GROUP_NAME, FILE_NAME, ENGINE, TOTAL_EXTENTS, INITIAL_SIZE ORDER BY LOGFILE_GROUP_NAME;
+SELECT LOGFILE_GROUP_NAME, FILE_NAME, TOTAL_EXTENTS, INITIAL_SIZE, ENGINE, EXTRA FROM INFORMATION_SCHEMA.FILES WHERE FILE_TYPE = 'UNDO LOG' AND FILE_NAME IS NOT NULL AND LOGFILE_GROUP_NAME IS NOT NULL AND LOGFILE_GROUP_NAME IN (SELECT DISTINCT LOGFILE_GROUP_NAME FROM INFORMATION_SCHEMA.FILES WHERE FILE_TYPE = 'DATAFILE' AND TABLESPACE_NAME IN (SELECT DISTINCT TABLESPACE_NAME FROM INFORMATION_SCHEMA.PARTITIONS WHERE TABLE_SCHEMA='manticore' AND TABLE_NAME IN ('users'))) GROUP BY LOGFILE_GROUP_NAME, FILE_NAME, ENGINE, TOTAL_EXTENTS, INITIAL_SIZE ORDER BY LOGFILE_GROUP_NAME;
+SELECT DISTINCT TABLESPACE_NAME, FILE_NAME, LOGFILE_GROUP_NAME, EXTENT_SIZE, INITIAL_SIZE, ENGINE FROM INFORMATION_SCHEMA.FILES WHERE FILE_TYPE = 'DATAFILE' AND TABLESPACE_NAME IN (SELECT DISTINCT TABLESPACE_NAME FROM INFORMATION_SCHEMA.PARTITIONS WHERE TABLE_SCHEMA='manticore' AND TABLE_NAME IN ('users')) ORDER BY TABLESPACE_NAME, LOGFILE_GROUP_NAME;
+SELECT a FROM products WHERE price IN (SELECT price FROM products);
+
+<!-- a statement is accepted only when the whole request is read: a second one is an error, not lost behind OK -->
+SET @@session.a=1; INSERT INTO users (id,name) VALUES (100,'lost');
+SHOW INDEX FROM users WHERE 1; DELETE FROM products WHERE id>0;
+SELECT a FROM INFORMATION_SCHEMA.FILES WHERE a IN (SELECT b); INSERT INTO users (id,name) VALUES (101,'lost');
+SELECT id, name FROM users WHERE id>=100;
+SET @@session.a=';';
+SHOW EVENTS WHERE Db='a;b';
+
+<!-- max_matches of a query on a system table has a limit -->
+SELECT * FROM @@system.tables WHERE id=0 OPTION max_matches=2000000000;
+
+<!-- WHERE Type of SHOW TABLES compares what the reply prints -->
+SHOW TABLES WHERE Type='rt' AND `Table`='users';
+
+<!-- WHERE of SHOW COLUMNS sees the rows as they are sent -->
+SHOW FULL COLUMNS FROM users WHERE Collation='' AND Comment='' AND Privileges='';
+SHOW FULL COLUMNS FROM users WHERE `Default`='';
+CREATE TABLE d_cols type='distributed' local='users';
+SHOW COLUMNS FROM d_cols WHERE Field='id';
+SHOW FULL COLUMNS FROM d_cols WHERE Field='name';
+DROP TABLE d_cols;
+
+<!-- escaped quotes in strings -->
+SHOW TABLES WHERE `Table`='a\'b' OR `Table`="users";
+SHOW CHARSET LIKE 'utf8\'%';
+
+DROP TABLE products;
+DROP TABLE users;
 </sphinxql>
 </queries>
 

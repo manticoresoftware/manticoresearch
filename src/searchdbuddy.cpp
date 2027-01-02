@@ -47,6 +47,9 @@ static CSphString g_sListener4Buddy;
 static CSphString g_sUrlBuddy;
 static CSphString g_sStartArgs;
 
+// plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
+static const char * g_dReplacedPlugins[] = { "drop", "empty-string", "select", "show", "test" };
+
 static const int PIPE_BUF_SIZE = 2048;
 static std::unique_ptr<boost::asio::io_context> g_pIOS;
 static std::vector<char> g_dPipeBuf ( PIPE_BUF_SIZE );
@@ -70,7 +73,7 @@ static const int g_iRestartMax = 3;
 static const int g_iStartMaxTimeout = env_long ( "MANTICORE_BUDDY_TIMEOUT" ).value_or ( 3 ); // max start timeout 3 sec
 
 static int g_iBuddyVersion = 3;
-static bool g_bBuddyVersion = false;
+static CSphString g_sBuddyVersion;
 extern CSphString g_sStatusVersion;
 static CSphString g_sContainerName;
 static const CSphString g_sBuddyTokenName ( "BUDDY_TOKEN" );
@@ -279,10 +282,10 @@ static void ReadFromPipe ( const boost::system::error_code & tGotCode, std::size
 	if ( sLinesTail.second )
 		LogPipe ( sLinesTail );
 
-	if ( !g_bBuddyVersion )
+	if ( g_sBuddyVersion.IsEmpty() )
 	{
-		g_bBuddyVersion = true;
-		g_sStatusVersion.SetSprintf ( "%s (buddy %.*s)", g_sStatusVersion.cstr(), sBuddyVer.second, sBuddyVer.first );
+		g_sBuddyVersion.SetBinary ( sBuddyVer.first, sBuddyVer.second );
+		g_sStatusVersion.SetSprintf ( "%s (buddy %s)", g_sStatusVersion.cstr(), g_sBuddyVersion.cstr() );
 	}
 }
 
@@ -513,12 +516,19 @@ void BuddyStart ( const std::optional<CSphString>& sConfigPath, const CSphString
 
 	CSphString sLogLevel = GetLogLevel();
 
-	g_sStartArgs.SetSprintf ( "%s --listen=%s %s %s --threads=%d %s",
-		g_sPath.cstr(),
-		g_sListener4Buddy.cstr(),
-		g_sBuddyBind.scstr(),
-		( bTelemetry ? "" : "--disable-telemetry" ),
-		iThreads, sLogLevel.scstr() );
+	StringBuilder_c sArgs ( " " );
+	sArgs << sPath;
+	sArgs.Appendf ( "--listen=%s", g_sListener4Buddy.cstr() );
+	if ( !g_sBuddyBind.IsEmpty() )
+		sArgs << g_sBuddyBind;
+	if ( !bTelemetry )
+		sArgs << "--disable-telemetry";
+	sArgs.Appendf ( "--threads=%d", iThreads );
+	if ( !sLogLevel.IsEmpty() )
+		sArgs << sLogLevel;
+	for ( const char * szPlugin : g_dReplacedPlugins )
+		sArgs.Appendf ( "--skip=manticoresoftware/buddy-plugin-%s", szPlugin );
+	g_sStartArgs = sArgs.cstr();
 
 	sphLogDebug ( "[BUDDY] start args: %s", g_sStartArgs.cstr() );
 
@@ -573,6 +583,11 @@ void BuddyShutdown ()
 	g_pBuddyPortList.reset();
 }
 
+
+const char * GetBuddyVersion()
+{
+	return g_sBuddyVersion.cstr();
+}
 
 bool HasBuddy()
 {

@@ -1405,6 +1405,39 @@ void HandleCommandPing ( ISphOutputBuffer & tOut, WORD uVer, InputBuffer_c & tRe
 void HandleCommandOptimize ( GenericOutputBuffer_c & tOut, WORD uVer, InputBuffer_c & tReq );
 
 void BuildStatusOneline ( StringBuilder_c& sOut );
+/// rows of DESCRIBE of a local table
+void DescribeLocalSchema ( VectorLike & dOut, const CSphSchema & tSchema, bool bShowFields );
+
+struct NamedIndexType_t
+{
+	CSphString m_sName;
+	CSphString m_sCluster;
+	IndexType_e m_eType;
+
+
+	NamedIndexType_t() = default;
+	NamedIndexType_t ( NamedIndexType_t && ) noexcept = default;
+	NamedIndexType_t & operator= ( NamedIndexType_t && ) noexcept = default;
+	NamedIndexType_t ( const NamedIndexType_t & ) noexcept = default;
+	NamedIndexType_t & operator= ( const NamedIndexType_t & ) noexcept = default;
+
+
+	NamedIndexType_t ( CSphString sName, CSphString sCluster, IndexType_e eType )
+		: m_sName { std::move (sName) }
+		, m_sCluster { std::move (sCluster) }
+		, m_eType { eType }
+	{}
+
+	NamedIndexType_t ( CSphString sName, IndexType_e eType )
+		: m_sName { std::move (sName) }
+		, m_eType { eType }
+	{}
+};
+
+/// local and distributed tables, sorted by name
+CSphVector<NamedIndexType_t> GetAllServedIndexes();
+/// true for the session of the cluster user, who sees table names with the cluster prefix
+bool ClusterFlavour() noexcept;
 
 void UpdateLastMeta ( VecTraits_T<AggrResult_t> tResults, const VecTraits_T<CSphQuery> & dQueries );
 

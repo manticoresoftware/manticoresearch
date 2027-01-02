@@ -187,6 +187,13 @@ enum SqlStmt_e : BYTE
 	STMT_REVOKE,
 	STMT_BACKUP,
 	STMT_PURGE,
+	STMT_SHOW_QUERIES,
+	STMT_SHOW_VERSION,
+	STMT_SHOW_ENGINES,
+	STMT_SHOW_CHARSET,
+	STMT_SHOW_FULL_TABLES,
+	STMT_SHOW_OPEN_TABLES,
+	STMT_SHOW_TABLE_STATUS,
 
 	STMT_TOTAL
 };
@@ -207,7 +214,8 @@ constexpr const char* SqlStmt2Str(SqlStmt_e eStmt)
 	"alter_index_settings", "alter_embeddings_api_key", "alter_embeddings_api_url", "alter_embeddings_api_timeout", "alter_embeddings_max_input_tokens", "join_cluster", "cluster_create", "cluster_delete", "cluster_exit", "cluster_index_add",
 	"cluster_index_delete", "cluster_update", "explain", "import_table", "freeze_indexes", "unfreeze_indexes",
 	"show_settings", "alter_rebuild_si", "kill", "show_locks", "show_scroll", "show_table_indexes", "alter_rebuild_knn", "alter_rebuild_embeddings", "lock_tables", "unlock_tables",
-	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge"
+	"reload_auth", "show_usage", "show_permissions", "show_users", "show_token", "set_password", "token", "create_user", "drop_user", "grant", "revoke", "backup", "purge",
+	"show_queries", "show_version", "show_engines", "show_charset", "show_full_tables", "show_open_tables", "show_table_status"
 			};
 	return dNames[eStmt];
 }
@@ -271,6 +279,17 @@ private:
 };
 
 namespace DebugCmd { struct DebugCommand_t; }
+
+/// comparisons of the columns of a SHOW reply; IN and NOT IN are EQ and NE with several values
+enum class ShowOp_e { EQ, NE, LT, GT, LTE, GTE, LIKE, NOT_LIKE };
+
+struct ShowCondition_t
+{
+	CSphString	m_sColumn;
+	ShowOp_e	m_eOp = ShowOp_e::EQ;
+	bool		m_bOr = false;	///< joined to the conditions before it by OR, not AND
+	StrVec_t	m_dValues;
+};
 
 /// parsing result
 /// one day, we will start subclassing this
@@ -353,6 +372,12 @@ public:
 	// PURGE specific
 	PurgeTarget_e			m_ePurgeTarget = PurgeTarget_e::NONE;
 
+	int						m_iSelectDistinct = -1;	///< position of DISTINCT of SELECT DISTINCT in the query
+
+	// SHOW ... [FROM db] [WHERE ...]
+	CSphString				m_sShowDb;
+	CSphVector<ShowCondition_t>	m_dShowWhere;
+
 	// SHOW THREADS specific
 	int						m_iThreadsCols = -1;
 	CSphString				m_sThreadFormat;
@@ -414,6 +439,14 @@ public:
 
 enum class Option_e : BYTE;
 
+enum class ParseResult_e
+{
+	PARSE_OK,
+	PARSE_ERROR,
+	PARSE_SYNTAX_ERROR,		///< the statement belongs to another grammar
+	PARSE_REFUSED			///< the grammar knows the statement, but refuses a part of it
+};
+
 class SqlParserTraits_c : ISphNoncopyable
 {
 public:
@@ -433,6 +466,7 @@ public:
 	float			ToFloat ( const SqlNode_t & tNode ) const { return (float) strtod ( m_pBuf+tNode.m_iStart, nullptr ); }
 	void			ProcessParsingError ( const char* szMessage );
 	bool 			IsWrongSyntaxError() const noexcept;
+	ParseResult_e	GetParseResult ( int iRes ) const noexcept;
 
 	bool			AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue );
 	bool			AddOption ( const SqlNode_t & tIdent, const SqlNode_t & tValue, const SqlNode_t & sArg );
@@ -440,7 +474,7 @@ public:
 	void			DefaultOk ( std::initializer_list<const char*> sList = {} );
 	void			SetIndex ( const SqlNode_t& tNode ) const;
 	void			SetIndex ( const CSphString& sIndex ) const;
-	void 			Comment ( const SqlNode_t& tNode ) const;
+	void			AddIndex ( const SqlNode_t& tNode ) const;
 	int				AddMvaVec () noexcept;
 	AttrValueVec_t&	GetMvaVec (int iIdx) const noexcept;
 	AttrValues_p	CloneMvaVecPtr ( int iIdx ) const noexcept;
@@ -466,12 +500,15 @@ protected:
 
 private:
 	bool m_bWrongParserSyntaxError = false;
+	bool m_bRefused = false;
 };
 
 
 bool	sphParseSqlQuery ( Str_t sQuery, CSphVector<SqlStmt_t> & dStmt, CSphString & sError, ESphCollation eCollation );
 bool	PercolateParseFilters ( const char * sFilters, ESphCollation eCollation, const CSphSchema & tSchema, CSphVector<CSphFilterSettings> & dFilters, CSphVector<FilterTreeItem_t> & dFilterTree, CSphString & sError );
 void	SqlParser_SplitClusterIndex ( CSphString & sIndex, CSphString * pCluster );
+/// whether strings of a filter on this attribute compare with numeric attributes as numbers
+bool	IsNumberStringsFilter ( const CSphQuery & tQuery, const CSphString & sAttrName );
 void	InitParserOption();
 bool	FormatScrollSettings ( const AggrResult_t & tAggrRes, const CSphQuery & tQuery, CSphString & sSettings );
 
@@ -486,8 +523,6 @@ AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphS
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sValue, int64_t iValue, SqlStmt_e eStmt, CSphString & sError );
 AddOption_e AddOption ( CSphQuery & tQuery, const CSphString & sOpt, CSphVector<CSphNamedVariant> & dNamed, SqlStmt_e eStmt, CSphString & sError );
 AddOption_e AddOptionRanker ( CSphQuery & tQuery, const CSphString & sOpt, const CSphString & sVal, const std::function<CSphString ()> & fnGetUnescaped, SqlStmt_e eStmt, CSphString & sError );
-
-enum class ParseResult_e { PARSE_OK, PARSE_ERROR, PARSE_SYNTAX_ERROR };
 
 struct ParsedOption_t
 {

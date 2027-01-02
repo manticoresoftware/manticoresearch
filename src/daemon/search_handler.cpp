@@ -22,6 +22,7 @@
 #include "minimize_aggr_result.h"
 #include "facetutils.h"
 #include "searchdsql.h"
+#include "information_schema.h"
 
 #include "std/string.h"
 
@@ -1861,7 +1862,7 @@ bool SearchHandler_c::BuildIndexList ( int & iDivideLimits, VecRefPtrsAgentConn_
 	m_dLocal.Reset ();
 	int iOrderTag = 0;
 	bool bSysVar = tQuery.m_sIndexes.Begins ( "@@" );
-//		bSysVar = bSysVar || StrEqN ( FROMS ("information_schema"), tQuery.m_sIndexes.cstr() );
+	bSysVar = bSysVar || IsMysqlSchema ( tQuery.m_sIndexes, tQuery.m_dStringSubkeys );
 	bool bAuthTbl = tQuery.m_sIndexes.Begins ( GetPrefixAuth().cstr() );
 
 	// search through specified local indexes

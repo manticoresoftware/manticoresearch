@@ -5,11 +5,24 @@ mysql -h0 -P9306 -e "CREATE TABLE t (id INT, value TEXT, value_attr STRING) min_
 ––– input –––
 curl -s "http://localhost:9308/cli_json?show%20version"
 ––– output –––
-[{"total":%{NUMBER},"error":"","warning":"","columns":[{"Component":{"type":"string"}},{"Version":{"type":"string"}}],"data":[{"Component":"Daemon","Version":"%{VERSION}"},{"Component":"Columnar","Version":"columnar %{VERSION}"},{"Component":"Secondary","Version":"secondary %{VERSION}"},{"Component":"Knn","Version":"knn %{VERSION}"},{"Component":"Embeddings","Version":"embeddings %{VERSION}"},{"Component":"Buddy","Version":"buddy %{VERSION}"}]}]
+[{
+"columns":[{"Component":{"type":"string"}},{"Version":{"type":"string"}}],
+"data":[
+{"Component":"Daemon","Version":"%{VERSION}"},
+{"Component":"Columnar","Version":"columnar %{VERSION}"},
+{"Component":"Secondary","Version":"secondary %{VERSION}"},
+{"Component":"Knn","Version":"knn %{VERSION}"},
+{"Component":"Embeddings","Version":"embeddings %{VERSION}"},
+{"Component":"Buddy","Version":"buddy %{VERSION}"}
+],
+"total":6,
+"error":"",
+"warning":""
+}]
 ––– input –––
 curl -s "http://localhost:9308/cli_json?show%20buddy%20plugins" | grep -o Package | wc -l
 ––– output –––
-32
+27
 ––– input –––
 curl -s "http://localhost:9308/cli_json?select%20*%20from%20t%20where%20match('exmaple')%20option%20fuzzy=1"
 ––– output –––

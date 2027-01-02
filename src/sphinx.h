@@ -368,6 +368,7 @@ struct CommonFilterSettings_t
 	bool				m_bOpenRight = false;
 	bool				m_bExclude = false;		///< whether this is "include" or "exclude" filter (default is "include")
 	EStrCmpDir			m_eStrCmpDir = EStrCmpDir::EQ;		///< string comparison direction
+	bool				m_bNumberStrings = true;	///< whether strings compare with numeric attributes as numbers; not for JSON requests
 };
 
 
@@ -428,6 +429,7 @@ struct CSphQueryItem
 {
 	CSphString		m_sExpr;		///< expression to compute
 	CSphString		m_sAlias;		///< alias to return
+	CSphString		m_sTypedAlias;	///< alias (or the text of the expression) in the letter case of the SQL query
 	ESphAggrFunc	m_eAggrFunc { SPH_AGGR_NONE };
 	float			m_fTdigestCompression = 200.0f; ///< optional tdigest compression for extended aggs
 	AggrSettings_t	m_tAggrSettings; ///< full settings payload for extended aggregate functions
@@ -605,6 +607,7 @@ struct CSphQuery
 	int64_t			m_iRandSeed = -1;	///< random seed for ORDER BY RAND(), -1 means do not set
 	int				m_iMaxMatches = DEFAULT_MAX_MATCHES;	///< max matches to retrieve, default is 1000. more matches use more memory and CPU time to hold and sort them
 	bool			m_bExplicitMaxMatches = false; ///< did we specify the max_matches explicitly?
+	bool			m_bExplicitLimit = false;	///< did the SQL query have LIMIT?
 
 	CSphVector<KnnSearchSettings_t> m_dKnnSettings;
 	HybridSearchSettings_t m_tHybridSettings;
@@ -704,6 +707,7 @@ struct CSphQuery
 	bool						m_bAgent = false;	///< agent mode (may need extra cols on output)
 
 	CSphString		m_sQueryTokenFilterLib;		///< token filter library name
+	CSphString		m_sContainsField;			///< full-text field of WHERE CONTAINS(), checked even when there is nothing to search
 	CSphString		m_sQueryTokenFilterName;	///< token filter name
 	CSphString		m_sQueryTokenFilterOpts;	///< token filter options
 

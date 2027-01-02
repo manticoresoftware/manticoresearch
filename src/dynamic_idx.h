@@ -18,6 +18,10 @@
 // generator, should feed given RowBuffer_i with table data (i.e., first header, then data rows)
 using TableFeeder_fn = std::function<void ( RowBuffer_i* )>;
 
+// system tables do not count their rows before they are read; this is the most which a query gets from one
+// (every column of every table is one row of information_schema.columns)
+constexpr int MAX_SCHEMA_ROWS = 100000;
+
 // serve any generic table of columns as index with possibility to filter (full-scan)
 ServedIndexRefPtr_c MakeDynamicIndex ( TableFeeder_fn fnFeed );
 
@@ -28,6 +32,9 @@ class GenericTableIndex_c : public CSphIndexStub
 {
 public:
 	GenericTableIndex_c ();
+
+	// limits max_matches of a query, which would be 1000 for an empty table
+	const CSphSourceStats & GetStats () const final;
 	bool MultiQuery ( CSphQueryResult & , const CSphQuery & , const VecTraits_T<ISphMatchSorter *> &, const CSphMultiQueryArgs & ) const final;
 
 private:

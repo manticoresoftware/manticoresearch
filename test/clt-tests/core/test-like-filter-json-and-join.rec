@@ -1,0 +1,154 @@
+––– comment –––
+LIKE on a JSON value: a row without the key is neither like a pattern nor unlike it, as for = and !=. LIKE with the name of the table in a JOIN.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+w() { for c in "$@"; do echo "$c: $(q "SELECT id FROM t WHERE $c ORDER BY id ASC" | xargs)"; done; }
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE t(s string, j json); INSERT INTO t VALUES (1,'abc','{\"k\":\"abc\"}'),(2,'b','{}'),(3,'c','{\"k\":5}'),(4,'','{\"k\":\"\"}'),(5,'x','{\"k\":[1],\"o\":{\"p\":\"abd\"}}')"
+––– output –––
+––– input –––
+. /tmp/lib.sh; w "j.k LIKE '%'" "j.k LIKE ''" "j.k LIKE 'a%'" "j.k NOT LIKE 'a%'" "j.k != 'abc'" "j.no LIKE '%'" "j.no NOT LIKE 'a%'" "j.no != 'a'" "j.o.p LIKE 'ab_'" "j.o.p NOT LIKE 'x'" "s LIKE '%'" "s LIKE ''" "s NOT LIKE 'a%'" "s LIKE 'a%' OR j.o.p LIKE '%d'"
+––– output –––
+j.k LIKE '%': 1 3 4 5
+j.k LIKE '': 3 4 5
+j.k LIKE 'a%': 1
+j.k NOT LIKE 'a%': 3 4 5
+j.k != 'abc': 3 4 5
+j.no LIKE '%':
+j.no NOT LIKE 'a%':
+j.no != 'a':
+j.o.p LIKE 'ab_': 5
+j.o.p NOT LIKE 'x': 5
+s LIKE '%': 1 2 3 4 5
+s LIKE '': 4
+s NOT LIKE 'a%': 2 3 4 5
+s LIKE 'a%' OR j.o.p LIKE '%d': 1 5
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE r(tid int, s2 string); INSERT INTO r VALUES (1,1,'xyz'),(2,3,'abc'),(3,5,'xx')"; for c in "t.s LIKE 'a%'" "t.s NOT LIKE 'a%'" "s LIKE 'a%'" "r.s2 LIKE 'x%'" "t.j.o.p LIKE 'ab%'" "t.s LIKE 'c' AND r.s2 LIKE 'a%'" "t.s LIKE 'c' OR r.s2 LIKE 'xx%'"; do echo "$c: $(q "SELECT id FROM t INNER JOIN r ON t.id=r.tid WHERE $c ORDER BY id ASC" | xargs)"; done
+––– output –––
+t.s LIKE 'a%': 1
+t.s NOT LIKE 'a%': 3 5
+s LIKE 'a%': 1
+r.s2 LIKE 'x%': 1 5
+t.j.o.p LIKE 'ab%': 5
+t.s LIKE 'c' AND r.s2 LIKE 'a%': 3
+t.s LIKE 'c' OR r.s2 LIKE 'xx%': 3 5
+––– input –––
+. /tmp/lib.sh; q "DELETE FROM t WHERE j.no LIKE '%'; SELECT count(*) FROM t; DELETE FROM t WHERE j.o.p LIKE '%'; SELECT id FROM t ORDER BY id ASC" | xargs
+––– output –––
+5 1 2 3 4
+––– comment –––
+A JSON value of the second table in an OR and in a LEFT JOIN. A row of the first table without a match has no value to be like
+––– input –––
+. /tmp/lib.sh; q "DROP TABLE r; CREATE TABLE r(tid int, j json); INSERT INTO r VALUES (1,1,'{\"k\":\"xyz\"}'),(2,3,'{}'),(3,4,'{\"k\":7}'),(4,5,'{\"k\":\"xx\",\"o\":{\"p\":\"q\"}}'); INSERT INTO t VALUES (5,'x','{}')"; for c in "r.j.k LIKE 'x%'" "id=3 OR r.j.k LIKE 'xx%'" "id=3 OR REGEX(r.j.k,'^xx$')" "id=3 OR r.j.o.p LIKE 'q' OR r.j.k LIKE 'xy%'" "id>1 AND (r.j.k LIKE 'x%' OR id=4)" "id=3 OR r.j.k LIKE 'xx' OR r.j.k LIKE 'xx'" "id=1 AND r.j.k LIKE 'x%'" "t.s LIKE 'c' OR r.j.k NOT LIKE 'x%'" "id=3 OR REGEX(t.s,'^x')"; do for j in INNER LEFT; do echo "$j $c: $(q "SELECT id FROM t $j JOIN r ON t.id=r.tid WHERE $c ORDER BY id ASC" | xargs)"; done; done
+––– output –––
+INNER r.j.k LIKE 'x%': 1 5
+LEFT r.j.k LIKE 'x%': 1 5
+INNER id=3 OR r.j.k LIKE 'xx%': 3 5
+LEFT id=3 OR r.j.k LIKE 'xx%': 3 5
+INNER id=3 OR REGEX(r.j.k,'^xx$'): 3 5
+LEFT id=3 OR REGEX(r.j.k,'^xx$'): 3 5
+INNER id=3 OR r.j.o.p LIKE 'q' OR r.j.k LIKE 'xy%': 1 3 5
+LEFT id=3 OR r.j.o.p LIKE 'q' OR r.j.k LIKE 'xy%': 1 3 5
+INNER id>1 AND (r.j.k LIKE 'x%' OR id=4): 4 5
+LEFT id>1 AND (r.j.k LIKE 'x%' OR id=4): 4 5
+INNER id=3 OR r.j.k LIKE 'xx' OR r.j.k LIKE 'xx': 3 5
+LEFT id=3 OR r.j.k LIKE 'xx' OR r.j.k LIKE 'xx': 3 5
+INNER id=1 AND r.j.k LIKE 'x%': 1
+LEFT id=1 AND r.j.k LIKE 'x%': 1
+INNER t.s LIKE 'c' OR r.j.k NOT LIKE 'x%': 3 4
+LEFT t.s LIKE 'c' OR r.j.k NOT LIKE 'x%': 2 3 4
+INNER id=3 OR REGEX(t.s,'^x'): 3 5
+LEFT id=3 OR REGEX(t.s,'^x'): 3 5
+––– input –––
+mysql --no-defaults -h0 -P9306 -B -e "SELECT * FROM t LEFT JOIN r ON t.id=r.tid WHERE id=1 OR r.j.k LIKE 'xx' ORDER BY id ASC"
+––– output –––
+id	s	j	r.id	r.tid	r.j
+1	abc	{"k":"abc"}	1	1	{"k":"xyz"}
+5	x	{}	4	5	{"k":"xx","o":{"p":"q"}}
+––– comment –––
+the filters run after the join because of the expression over both tables
+––– comment –––
+––– input –––
+. /tmp/lib.sh; for j in INNER LEFT; do q "SELECT id, r.tid, id*r.tid AS x FROM t $j JOIN r ON t.id=r.tid WHERE x>1 AND r.j.k LIKE 'x%' ORDER BY id ASC"; done
+––– output –––
+5	5	25
+5	5	25
+––– comment –––
+long patterns which differ only at the end
+––– comment –––
+––– input –––
+. /tmp/lib.sh; L=$(printf 'z%.0s' $(seq 3000)); q "INSERT INTO r VALUES (9,1,'{\"k\":\"${L}a\"}')"; for j in INNER LEFT; do for c in "r.j.k LIKE '${L}a'" "r.j.k LIKE '${L}b'" "r.j.k LIKE '${L}b' OR r.j.k LIKE '${L}a'" "(r.j.k LIKE '${L}b' OR id=3) AND r.j.k NOT LIKE '${L}a'"; do q "SELECT id, r.id FROM t $j JOIN r ON t.id=r.tid WHERE $c ORDER BY id ASC" | xargs; done; done
+––– output –––
+1 9
+1 9
+3 2
+1 9
+1 9
+3 2
+––– comment –––
+LIKE and REGEX on the second table in ON. COALESCE works in WHERE only
+––– input –––
+. /tmp/lib.sh; q "DROP TABLE r; CREATE TABLE r(tid int, s2 string, j json); INSERT INTO r VALUES (1,1,'xyz','{\"k\":\"xyz\"}'),(2,3,'abc','{}'),(3,4,'','{\"k\":7}'),(4,5,'xx','{\"k\":\"xx\"}')"; for c in "r.s2 LIKE 'x%'" "r.s2 NOT LIKE 'xx'" "r.j.k LIKE 'xx%'" "REGEX(r.j.k,'^xy')" "r.s2 LIKE 'x%' AND r.j.k NOT LIKE 'xx'" "t.s LIKE 'a%'" "COALESCE(r.s2,'')='xx'" "COALESCE(r.j.k,'')<>''"; do for j in INNER LEFT; do echo "$j $c: $(q "SELECT id, r.tid FROM t $j JOIN r ON t.id=r.tid AND $c ORDER BY id ASC" | tr '\t' ':' | xargs -d '\n')"; done; done
+––– output –––
+INNER r.s2 LIKE 'x%': 1:1 5:5
+LEFT r.s2 LIKE 'x%': 1:1 2:NULL 3:NULL 4:NULL 5:5
+INNER r.s2 NOT LIKE 'xx': 1:1 3:3 4:4
+LEFT r.s2 NOT LIKE 'xx': 1:1 2:NULL 3:3 4:4 5:NULL
+INNER r.j.k LIKE 'xx%': 5:5
+LEFT r.j.k LIKE 'xx%': 1:NULL 2:NULL 3:NULL 4:NULL 5:5
+INNER REGEX(r.j.k,'^xy'): 1:1
+LEFT REGEX(r.j.k,'^xy'): 1:1 2:NULL 3:NULL 4:NULL 5:NULL
+INNER r.s2 LIKE 'x%' AND r.j.k NOT LIKE 'xx': 1:1
+LEFT r.s2 LIKE 'x%' AND r.j.k NOT LIKE 'xx': 1:1 2:NULL 3:NULL 4:NULL 5:NULL
+INNER t.s LIKE 'a%': ERROR 1064 (42000) at line 1: table t: Only right table attributes allowed in JOIN ON clause filters
+LEFT t.s LIKE 'a%': ERROR 1064 (42000) at line 1: table t: Only right table attributes allowed in JOIN ON clause filters
+INNER COALESCE(r.s2,'')='xx': ERROR 1064 (42000) at line 1: P01: COALESCE() is not supported in ON near ''xx' ORDER BY id ASC'
+LEFT COALESCE(r.s2,'')='xx': ERROR 1064 (42000) at line 1: P01: COALESCE() is not supported in ON near ''xx' ORDER BY id ASC'
+INNER COALESCE(r.j.k,'')<>'': ERROR 1064 (42000) at line 1: P01: COALESCE() is not supported in ON near ''' ORDER BY id ASC'
+LEFT COALESCE(r.j.k,'')<>'': ERROR 1064 (42000) at line 1: P01: COALESCE() is not supported in ON near ''' ORDER BY id ASC'
+––– comment –––
+COALESCE on a string column whose name has the table, and on columnar strings
+––– input –––
+. /tmp/lib.sh; for e in rowwise columnar; do q "DROP TABLE IF EXISTS c; CREATE TABLE c(name string, j json) engine='$e'; INSERT INTO c VALUES (1,'x','{\"k\":\"x\"}'),(2,'','{}'),(3,'y','{\"k\":\"y\"}')"; for s in "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.name,'')<>'x'" "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.j.k,'')<>'x'" "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(r.s2,'')=''" "c LEFT JOIN R ON c.id=R.tid WHERE COALESCE(R.s2,'')=''"; do echo "$e $s: $(q "SELECT id FROM $s ORDER BY id ASC" | xargs)"; done; done
+––– output –––
+rowwise c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.name,'')<>'x': 2 3
+rowwise c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.j.k,'')<>'x': 2 3
+rowwise c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(r.s2,'')='': 2
+rowwise c LEFT JOIN R ON c.id=R.tid WHERE COALESCE(R.s2,'')='': 2
+columnar c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.name,'')<>'x': 2 3
+columnar c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.j.k,'')<>'x': 2 3
+columnar c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(r.s2,'')='': 2
+columnar c LEFT JOIN R ON c.id=R.tid WHERE COALESCE(R.s2,'')='': 2
+––– comment –––
+Numbers as strings: not for the second table of a join, except in BETWEEN, and not above what a number can hold
+––– input –––
+. /tmp/lib.sh; for s in "t INNER JOIN r ON t.id=r.tid WHERE r.tid='5'" "t INNER JOIN R ON t.id=R.tid WHERE R.tid='5'" "t INNER JOIN r ON t.id=r.tid AND r.tid='5'" "t INNER JOIN r ON t.id=r.tid WHERE id='5'" "t INNER JOIN r ON t.id=r.tid WHERE r.tid BETWEEN '4' AND '5'" "t INNER JOIN r ON t.id=r.tid AND r.tid BETWEEN '4' AND '5'"; do echo "$s: $(q "SELECT id FROM $s ORDER BY id ASC" | xargs -d '\n')"; done; q "CREATE TABLE f(fl float); INSERT INTO f VALUES (1,1.5),(2,2.5)"; for c in "fl>'2'" "fl<'18446744073709551614'" "fl>'18446744073709551615'" "fl<'18446744073709551615'"; do echo "$c: $(q "SELECT id FROM f WHERE $c ORDER BY id ASC" | xargs -d '\n')"; done
+––– output –––
+t INNER JOIN r ON t.id=r.tid WHERE r.tid='5': ERROR 1064 (42000) at line 1: table t: unsupported filter type 'string' on attribute 'r.tid'
+t INNER JOIN R ON t.id=R.tid WHERE R.tid='5': ERROR 1064 (42000) at line 1: table t: unsupported filter type 'string' on attribute 'r.tid'
+t INNER JOIN r ON t.id=r.tid AND r.tid='5': ERROR 1064 (42000) at line 1: table t: joined table r: unsupported filter type 'string' on attribute 'tid'
+t INNER JOIN r ON t.id=r.tid WHERE id='5': 5
+t INNER JOIN r ON t.id=r.tid WHERE r.tid BETWEEN '4' AND '5': 4 5
+t INNER JOIN r ON t.id=r.tid AND r.tid BETWEEN '4' AND '5': 4 5
+fl>'2': 2
+fl<'18446744073709551614': ERROR 1064 (42000) at line 1: table f: unsupported filter type 'string' on attribute 'fl'
+fl>'18446744073709551615': ERROR 1064 (42000) at line 1: table f: unsupported filter type 'string' on attribute 'fl'
+fl<'18446744073709551615': ERROR 1064 (42000) at line 1: table f: unsupported filter type 'string' on attribute 'fl'
+––– comment –––
+LIKE in the filters of a stored query
+––– input –––
+. /tmp/lib.sh; q "CREATE TABLE pq(f text, s string, j json) type='pq'"; for c in "s LIKE \\'ab%\\'" "s NOT LIKE \\'ab%\\'" "j.k LIKE \\'%z\\'" "nosuch LIKE \\'a\\'"; do q "INSERT INTO pq(id,query,filters) VALUES ($((++n)),'a','$c')"; done; q "SELECT id, filters FROM pq ORDER BY id ASC"; q "CALL PQ('pq', ('{\"f\":\"a\",\"s\":\"abc\",\"j\":{\"k\":\"xz\"}}','{\"f\":\"a\",\"s\":\"x\",\"j\":{}}'), 1 AS docs)"
+––– output –––
+ERROR 1064 (42000) at line 1: no such filter attribute 'nosuch'
+1	regex(s,'(?is)^ab.*$')
+2	regex(s,'(?is)^ab.*$')
+3	regex(j.k,'(?is)^.*z$')
+1	1
+2	2
+3	1

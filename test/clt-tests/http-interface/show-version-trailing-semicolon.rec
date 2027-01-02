@@ -14,8 +14,34 @@ curl -s "http://localhost:9308/cli?show%20version" | awk '!/row.*in set/'|grep -
 ––– input –––
 curl -s "http://localhost:9308/cli_json" -d "show version"; echo
 ––– output –––
-[{"total":%{NUMBER},"error":"","warning":"","columns":[{"Component":{"type":"string"}},{"Version":{"type":"string"}}],"data":[{"Component":"Daemon","Version":"%{VERSION}"},{"Component":"Columnar","Version":"columnar %{VERSION}"},{"Component":"Secondary","Version":"secondary %{VERSION}"},{"Component":"Knn","Version":"knn %{VERSION}"},{"Component":"Embeddings","Version":"embeddings %{VERSION}"},{"Component":"Buddy","Version":"buddy %{VERSION}"}]}]
+[{
+"columns":[{"Component":{"type":"string"}},{"Version":{"type":"string"}}],
+"data":[
+{"Component":"Daemon","Version":"%{VERSION}"},
+{"Component":"Columnar","Version":"columnar %{VERSION}"},
+{"Component":"Secondary","Version":"secondary %{VERSION}"},
+{"Component":"Knn","Version":"knn %{VERSION}"},
+{"Component":"Embeddings","Version":"embeddings %{VERSION}"},
+{"Component":"Buddy","Version":"buddy %{VERSION}"}
+],
+"total":6,
+"error":"",
+"warning":""
+}]
 ––– input –––
 curl -s "http://localhost:9308/sql?mode=raw" -d "show version"; echo
 ––– output –––
-[{"total":%{NUMBER},"error":"","warning":"","columns":[{"Component":{"type":"string"}},{"Version":{"type":"string"}}],"data":[{"Component":"Daemon","Version":"%{VERSION}"},{"Component":"Columnar","Version":"columnar %{VERSION}"},{"Component":"Secondary","Version":"secondary %{VERSION}"},{"Component":"Knn","Version":"knn %{VERSION}"},{"Component":"Embeddings","Version":"embeddings %{VERSION}"},{"Component":"Buddy","Version":"buddy %{VERSION}"}]}]
+[{
+"columns":[{"Component":{"type":"string"}},{"Version":{"type":"string"}}],
+"data":[
+{"Component":"Daemon","Version":"%{VERSION}"},
+{"Component":"Columnar","Version":"columnar %{VERSION}"},
+{"Component":"Secondary","Version":"secondary %{VERSION}"},
+{"Component":"Knn","Version":"knn %{VERSION}"},
+{"Component":"Embeddings","Version":"embeddings %{VERSION}"},
+{"Component":"Buddy","Version":"buddy %{VERSION}"}
+],
+"total":6,
+"error":"",
+"warning":""
+}]

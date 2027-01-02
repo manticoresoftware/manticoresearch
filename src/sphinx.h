@@ -1340,11 +1340,19 @@ class ISphMatchSorter;
 class CSphSource;
 struct CSphSourceStats;
 class DebugCheckError_i;
-struct AttrAddRemoveCtx_t;
+struct AlterColumn_t;
+class AlterFiles_c;
 class Docstore_i;
 class SIContainer_c;
 
 enum ESphExt : BYTE;
+
+enum class RtActionResult_e
+{
+	OK,
+	TABLE_UNUSABLE,		///< the caller has to drop the table
+	TABLE_USABLE		///< the operation failed, the table is valid; report the error without dropping the table
+};
 
 /// generic fulltext index interface
 class CSphIndex : public ISphKeywordsStat, public IndexSegment_c, public DocstoreReader_i, public IndexFileBase_c
@@ -1456,9 +1464,14 @@ public:
 
 	virtual DWORD				GetAttributeStatus () const = 0;
 
-	virtual bool				AddRemoveAttribute ( bool bAddAttr, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) = 0;
+	/// ALTER ADD/DROP COLUMN; the table stays as it was unless TABLE_UNUSABLE
+	virtual RtActionResult_e	AddRemoveColumn ( const AlterColumn_t & tAlter, CSphString & sError ) = 0;
 
-	virtual bool				AddRemoveField ( bool bAdd, const CSphString & sFieldName, DWORD, CSphString & sError ) = 0;
+	/// writes aside the files that change with the column; neither the table nor its files change
+	virtual bool				WriteAlteredFiles ( const AlterColumn_t & tAlter, AlterFiles_c & tFiles, CSphString & sError ) { return false; }
+
+	/// closes all the files and opens them again; they stay closed on a failure
+	virtual bool				Reopen ( FilenameBuilder_i * pFilenameBuilder, CSphString & sError ) { return false; }
 
 	virtual void				FlushDeadRowMap ( bool bWaitComplete ) const {}
 	virtual bool				LoadKillList ( CSphFixedVector<DocID_t> * pKillList, KillListTargets_c & tTargets, CSphString & sError ) const { return true; }
@@ -1610,8 +1623,7 @@ public:
 	Binlog::CheckTnxResult_t ReplayTxn ( CSphReader &, CSphString &, BYTE, Binlog::CheckTxn_fn&& ) override { return {}; }
 	bool				SaveAttributes ( CSphString & ) const override { return true; }
 	DWORD				GetAttributeStatus () const override { return 0; }
-	bool				AddRemoveAttribute ( bool, const AttrAddRemoveCtx_t & tCtx, CSphString & sError ) override { return true; }
-	bool				AddRemoveField ( bool, const CSphString &, DWORD, CSphString & ) override { return true; }
+	RtActionResult_e	AddRemoveColumn ( const AlterColumn_t &, CSphString & ) override { return RtActionResult_e::OK; }
 	void				DebugDumpHeader ( FILE *, const CSphString&, bool ) override {}
 	void				DebugDumpDocids ( FILE * ) override {}
 	void				DebugDumpHitlist ( FILE * , const char * , bool ) override {}

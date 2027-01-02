@@ -52,7 +52,7 @@ id: 2
  f: 
 v1: 0.57735032,0.57735032,0.57735032
 ––– input –––
-mysql -P9306 -v -h0 -E -e "alter table t add column v2 FLOAT_VECTOR knn_type='hnsw' knn_dims='3' hnsw_similarity='L2'; insert into t(id,v2) values(3,(1,1,1)); flush ramchunk t; select * from t"
+mysql -P9306 -v -h0 -E -e "alter table t add column v2 FLOAT_VECTOR knn_type='hnsw' knn_dims='3' hnsw_similarity='L2'; insert into t(id,v2) values(3,(1,1,1)); flush ramchunk t; select * from t order by id asc"
 ––– output –––
 --------------
 alter table t add column v2 FLOAT_VECTOR knn_type='hnsw' knn_dims='3' hnsw_similarity='L2'
@@ -64,7 +64,7 @@ insert into t(id,v2) values(3,(1,1,1))
 flush ramchunk t
 --------------
 --------------
-select * from t
+select * from t order by id asc
 --------------
 *************************** 1. row ***************************
 id: 1
@@ -72,15 +72,15 @@ id: 1
 v1: 0.000000,0.000000,0.000000
 v2: 0.000000,0.000000,0.000000
 *************************** 2. row ***************************
-id: 3
- f: 
-v1: 
-v2: 1.000000,1.000000,1.000000
-*************************** 3. row ***************************
 id: 2
  f: 
 v1: 0.57735032,0.57735032,0.57735032
 v2: 0.000000,0.000000,0.000000
+*************************** 3. row ***************************
+id: 3
+ f: 
+v1: 
+v2: 1.000000,1.000000,1.000000
 ––– input –––
 stdbuf -oL searchd --stopwait > /dev/null
 ––– output –––
@@ -125,3 +125,28 @@ select *, knn_dist() dist from t where knn(v2, 10, (0.5,0.5,0.5)) order by dist 
        v2: 1.000000,1.000000,1.000000
 @knn_dist: 0.750000
      dist: 0.750000
+––– comment –––
+ALTER that adds or drops a KNN column builds the KNN index of the remaining ones again. It must read their own vectors: the nearest rows stay the same. Few rows would not show a wrong index.
+––– input –––
+q() { mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "$1"; }; knn="float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2'"
+rows=$(seq 1 1000 | awk '{printf "%s(%d,(%d,0),\x27%d\x27,(%d,0))",(NR>1?",":""),$1,$1,$1,2000-$1}')
+for engine in rowwise columnar; do
+  t=knn_$engine; near="SELECT id, knn_dist() d FROM $t WHERE knn(y,3,(1500,0)) ORDER BY d ASC, id ASC LIMIT 3"
+  for s in "s string engine='$engine'" "s text"; do
+    q "DROP TABLE IF EXISTS $t; CREATE TABLE $t (x $knn, $s, y $knn) engine='$engine'; INSERT INTO $t (id,x,s,y) VALUES $rows; FLUSH RAMCHUNK $t"
+    for change in "ADD COLUMN z $knn" "DROP COLUMN x" "DROP COLUMN z"; do q "ALTER TABLE $t $change"; echo "$engine, ${s:0:8}, ${change:0:13}:" $(q "$near"); done
+  done
+done 2>&1
+––– output –––
+rowwise, s string, ADD COLUMN z : 500 0.000000 499 1.000000 501 1.000000
+rowwise, s string, DROP COLUMN x: 500 0.000000 499 1.000000 501 1.000000
+rowwise, s string, DROP COLUMN z: 500 0.000000 499 1.000000 501 1.000000
+rowwise, s text, ADD COLUMN z : 500 0.000000 499 1.000000 501 1.000000
+rowwise, s text, DROP COLUMN x: 500 0.000000 499 1.000000 501 1.000000
+rowwise, s text, DROP COLUMN z: 500 0.000000 499 1.000000 501 1.000000
+columnar, s string, ADD COLUMN z : 500 0.000000 499 1.000000 501 1.000000
+columnar, s string, DROP COLUMN x: 500 0.000000 499 1.000000 501 1.000000
+columnar, s string, DROP COLUMN z: 500 0.000000 499 1.000000 501 1.000000
+columnar, s text, ADD COLUMN z : 500 0.000000 499 1.000000 501 1.000000
+columnar, s text, DROP COLUMN x: 500 0.000000 499 1.000000 501 1.000000
+columnar, s text, DROP COLUMN z: 500 0.000000 499 1.000000 501 1.000000

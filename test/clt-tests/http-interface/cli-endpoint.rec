@@ -52,10 +52,10 @@ curl -s "http://localhost:9308/cli?replace%20into%20t%20(id,%20value)%20values%2
 ––– output –––
 0
 ––– input –––
-curl -s "http://localhost:9308/cli?select%20*%20from%20t%20limit%201" | grep -v 'row in set'
+curl -s "http://localhost:9308/cli?select%20*%20from%20t%20order%20by%20id%20asc%20limit%201" | grep -v 'row in set'
 ––– output –––
-+----+-------+------------+-------------+
-| id | value | value_attr | extra_field |
-+----+-------+------------+-------------+
-| %{NUMBER}  | %{PATH}  | %{PATH}       | %{NUMBER}           |
-+----+-------+------------+-------------+
++----+----------------+------------+-------------+
+| id | value          | value_attr | extra_field |
++----+----------------+------------+-------------+
+| 1  | replaced_value |            | 0           |
++----+----------------+------------+-------------+

@@ -52,7 +52,6 @@ private:
 	bool m_bVip = false;
 	bool m_bReadOnly = false;
 	bool m_bKilled = false;
-	bool m_bBuddy = false;
 
 	// session variables - doesn't participate in render, used as connection-wide globals
 public:
@@ -63,7 +62,6 @@ public:
 	int m_iWaitTimeoutS = -1;	// non-interactive (wait) timeout
 	int64_t m_iMaxStackSize = Threads::GetMaxCoroStackSize();
 	bool m_bSqlQuoteShowCreate = false;
-	bool m_bQueryDisableLog = false;
 	// set by a background writer: its writes stop waiting for a frozen table when this becomes true
 	const std::atomic<bool> * m_pStopLockWait = nullptr;
 
@@ -73,9 +71,8 @@ public:
 	RowBuffer_i * 		m_pSqlRowBuffer = nullptr;
 	void*				m_pSessionOpaque1 = nullptr;
 	void*				m_pSessionOpaque2 = nullptr;
-	static std::atomic<int> m_iClients; // ordinary clients: neither VIP nor Buddy
+	static std::atomic<int> m_iClients; // ordinary clients: not VIP
 	static std::atomic<int> m_iVips;
-	static std::atomic<int> m_iBuddy;
 
 	Dispatcher::Template_t m_tBaseDispatcherTemplate;
 	Dispatcher::Template_t m_tPseudoShardingDispatcherTemplate;
@@ -109,10 +106,6 @@ public:
 	bool GetVip() const { return m_bVip; }
 	inline static int GetVips() { return m_iVips.load ( std::memory_order_relaxed ); }
 	inline static int GetClients() { return m_iClients.load ( std::memory_order_relaxed ); }
-
-	void SetBuddy ( bool bBuddy );
-	bool GetBuddy() const { return m_bBuddy; }
-	inline static int GetBuddyCount() { return m_iBuddy.load ( std::memory_order_relaxed ); }
 
 	void SetReadOnly ( bool bReadOnly ) { m_bReadOnly = bReadOnly; }
 	bool GetReadOnly() const { return m_bReadOnly; }
@@ -201,9 +194,6 @@ namespace session {
 	inline int GetVips() { return ClientTaskInfo_t::GetVips(); }
 	inline int GetClients() { return ClientTaskInfo_t::GetClients(); }
 
-	inline bool GetBuddy() { return ClientTaskInfo_t::Info().GetBuddy(); }
-	inline int GetBuddyCount() { return ClientTaskInfo_t::GetBuddyCount(); }
-
 	inline void SetReadOnly ( bool bReadOnly ) { ClientTaskInfo_t::Info().SetReadOnly (bReadOnly); }
 	inline bool GetReadOnly() { return ClientTaskInfo_t::Info().GetReadOnly(); }
 
@@ -250,12 +240,10 @@ namespace session {
 	inline void SetMaxStackSize ( int64_t iStackSize ) { ClientTaskInfo_t::Info().m_iMaxStackSize = iStackSize; }
 	inline int64_t GetMaxStackSize() noexcept { return ClientTaskInfo_t::Info().m_iMaxStackSize; }
 	
-	inline void SetQueryDisableLog () { ClientTaskInfo_t::Info().m_bQueryDisableLog = true; }
-	inline bool IsQueryLogDisabled () { return ClientTaskInfo_t::Info().m_bQueryDisableLog; }
 } // namespace session
 
 namespace myinfo {
-	// num of client tasks, excluding both VIP and Buddy connections
+	// num of client tasks, excluding VIP connections
 	inline int CountClients ()
 	{
 		return session::GetClients();

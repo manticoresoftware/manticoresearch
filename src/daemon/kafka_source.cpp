@@ -699,7 +699,6 @@ static bool CreateView ( const CSphString & sName, const SqlStmt_t & tStmt, cons
 	if ( !SqlCheckPerms ( session::GetUser(), dStmt, sError ) )
 	{
 		eError = EMYSQL_ERR::ACCESS_DENIED_ERROR;
-		session::GetClientSession()->m_bAuthErrorSkipBuddy = true;
 		return false;
 	}
 

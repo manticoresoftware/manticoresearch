@@ -61,9 +61,9 @@ rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd --stopwait > /dev/null;
 ––– output –––
 precaching table 't_disk'
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 mysql -h0 -P9306 -e "SHOW INDEX t_disk SETTINGS;"
 ––– output –––
@@ -133,9 +133,9 @@ rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd --stopwait > /dev/null;
 ––– output –––
 precaching table 't_disk'
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 mysql -h0 -P9306 -e "SHOW INDEX t_disk SETTINGS;"
 ––– output –––
@@ -170,9 +170,9 @@ rm -f /var/log/manticore/searchd.log; stdbuf -oL searchd --stopwait > /dev/null;
 ––– output –––
 precaching table 't_disk'
 ––– input –––
-if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
+if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore/searchd.log;fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 mysql -h0 -P9306 -e "SHOW INDEX t_disk SETTINGS;"
 ––– output –––

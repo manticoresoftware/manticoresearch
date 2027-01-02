@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 apt-get install jq -y > /dev/null; echo $?
 ––– output –––
@@ -30,25 +30,8 @@ curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show version" | jq '.[0
   {
     "Component": "Embeddings",
     "Version": "embeddings %{VERSION}"
-  },
-  {
-    "Component": "Buddy",
-    "Version": "buddy %{VERSION}"
   }
 ]
-––– input –––
-curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "show buddy plugins" | jq '.[0].data | .[0:3] | .[] | {Plugin, Type, Info}'
-––– output –––
-{
-  "Plugin": "plugin",
-  "Type": "core",
-  "Info": "Core logic for plugin support and helpers. Also handles `create buddy plugin`, `delete buddy plugin`, and `show buddy plugins`"
-}
-{
-  "Plugin": "plugins-auth-permissions",
-  "Type": "core",
-  "Info": "GRANT/REVOKE plugin resource permissions"
-}
 ––– input –––
 curl -s -X POST "http://localhost:9308/sql?mode=raw" -d "select * from t where match('exmaple') option fuzzy=1" | jq '.[0].data'
 ––– output –––

@@ -13,11 +13,11 @@
 ;   manticore_installer.exe /S /D=C:\MyInstallDir
 ;
 ; Component selection:
-;   manticore_installer.exe /S /COMPONENTS=core,executor
-;   Available components: core, executor, columnar
+;   manticore_installer.exe /S /COMPONENTS=core,columnar
+;   Available components: core, columnar
 ;
 ; Exclude specific components:
-;   manticore_installer.exe /S /NOEXECUTOR /NOCOLUMNAR
+;   manticore_installer.exe /S /NOCOLUMNAR
 ;
 ; Quiet mode (suppress error dialogs, use exit codes instead):
 ;   manticore_installer.exe /QUIET
@@ -28,9 +28,9 @@
 ;   2 = Unzip error  
 ;   3 = File read error
 ;   4 = Config creation error
-;   5 = Docker not available
-;   6 = Docker pull failed
-;   7-9 = Executor file errors
+;
+; /NOEXECUTOR and "executor" in /COMPONENTS are accepted and do nothing, so that
+; install scripts written for older versions keep working.
 ;
 ; ========================================
 
@@ -70,14 +70,12 @@ InstallDirRegKey HKLM "SOFTWARE\Manticore Software LTD" "manticore"
 ; /D=<dir> = installation directory
 ; /COMPONENTS=<components> = comma-separated list of components to install
 ; /NOCORE = skip core installation (normally required)
-; /NOEXECUTOR = skip executor installation
 ; /NOCOLUMNAR = skip columnar library installation
 
 ;--------------------------------
 
 ; Initialize command-line parameter variables
 Var COMPONENT_CORE
-Var COMPONENT_EXECUTOR  
 Var COMPONENT_COLUMNAR
 Var INSTALL_QUIET
 
@@ -86,7 +84,6 @@ Var INSTALL_QUIET
 Function .onInit
     ; Initialize component variables (1 = install, 0 = skip)
     StrCpy $COMPONENT_CORE "1"
-    StrCpy $COMPONENT_EXECUTOR "1"
     StrCpy $COMPONENT_COLUMNAR "1"
     StrCpy $INSTALL_QUIET "0"
 
@@ -98,11 +95,6 @@ Function .onInit
     ${GetOptions} $R0 "/NOCORE" $R1
     IfErrors +2 0
     StrCpy $COMPONENT_CORE "0"
-    
-    ClearErrors
-    ${GetOptions} $R0 "/NOEXECUTOR" $R1
-    IfErrors +2 0
-    StrCpy $COMPONENT_EXECUTOR "0"
     
     ClearErrors
     ${GetOptions} $R0 "/NOCOLUMNAR" $R1
@@ -120,7 +112,6 @@ Function .onInit
     IfErrors skip_components
         ; Reset all components to 0 first when specific components are listed
         StrCpy $COMPONENT_CORE "0"
-        StrCpy $COMPONENT_EXECUTOR "0"
         StrCpy $COMPONENT_COLUMNAR "0"
         
         ; Check which components are specified
@@ -130,13 +121,6 @@ Function .onInit
         Pop $R2
         StrCmp $R2 "" +2
         StrCpy $COMPONENT_CORE "1"
-        
-        Push $R1
-        Push "executor" 
-        Call StrStr
-        Pop $R2
-        StrCmp $R2 "" +2
-        StrCpy $COMPONENT_EXECUTOR "1"
         
         Push $R1
         Push "columnar"
@@ -325,93 +309,6 @@ Section "Manticore Search Core"
 	WriteUninstaller "$INSTDIR\uninstall.exe"
 	
 	skip_core:
-SectionEnd
-
-Section "Manticore Executor"
-	; Skip this section if COMPONENT_EXECUTOR is 0
-	StrCmp $COMPONENT_EXECUTOR "0" skip_executor
-	
-	File "executor_src.txt"
-	; Check if Docker is installed and working
-	nsExec::ExecToStack 'docker --version'
-	Pop $0  ; Pop the exit code from the stack
-	StrCmp $0 0 docker_installed  ; Compare the exit code to 0 (success)
-	
-	; Show error message only if not in quiet mode
-	StrCmp $INSTALL_QUIET "1" +3
-	MessageBox MB_OK "Docker is not installed or not working correctly. Please ensure Docker is installed and try again."
-	Abort
-	; In quiet mode, set error level and exit
-	SetErrorLevel 5
-	Abort
-
-	docker_installed:
-	Pop $1  ; Pop the command output from the stack (and ignore it)
-
-	; Attempt to open the file
-	StrCpy $R0 "$INSTDIR\executor_src.txt"
-	FileOpen $0 $R0 r
-	IfErrors file_open_failed
-
-	; Attempt to read from the file
-	FileRead $0 $R0
-	IfErrors file_read_failed
-	StrCmp $R0 "" read_no_data
-
-	DetailPrint "Executor docker image read from file: $R0"
-
-	; Close the file handle
-	FileClose $0
-
-	; Continue with Docker pull if $R0 has data
-	nsExec::Exec '"docker" "pull" $R0'
-	Pop $0  ; Pop the exit code from the stack
-	StrCmp $0 0 docker_pull_succeed
-
-	; Show error message only if not in quiet mode
-	StrCmp $INSTALL_QUIET "1" +3
-	MessageBox MB_OK "Failed to pull Docker image from: $R0"
-	Abort
-	; In quiet mode, set error level and exit
-	SetErrorLevel 6
-	Abort
-
-	; Error handling labels
-	file_open_failed:
-	; Show error message only if not in quiet mode
-	StrCmp $INSTALL_QUIET "1" +3
-    MessageBox MB_ICONEXCLAMATION "Failed to open executor_src.txt."
-    Abort
-	; In quiet mode, set error level and exit
-	SetErrorLevel 7
-	Abort
-
-	file_read_failed:
-	; Show error message only if not in quiet mode
-	StrCmp $INSTALL_QUIET "1" +3
-    MessageBox MB_ICONEXCLAMATION "Failed to read from executor_src.txt."
-    Abort
-	; In quiet mode, set error level and exit
-	SetErrorLevel 8
-	Abort
-
-	read_no_data:
-	; Show error message only if not in quiet mode
-	StrCmp $INSTALL_QUIET "1" +3
-    MessageBox MB_ICONEXCLAMATION "No data read from executor_src.txt."
-    Abort
-	; In quiet mode, set error level and exit
-	SetErrorLevel 9
-	Abort
-
-	SetDetailsView show
-	docker_pull_succeed:
-		File "buddy_src.txt"
-		Push "buddy.zip"
-		Push "buddy_src.txt"
-		Call unpackInstall
-		
-	skip_executor:
 SectionEnd
 
 Section "Manticore Columnar Library"  

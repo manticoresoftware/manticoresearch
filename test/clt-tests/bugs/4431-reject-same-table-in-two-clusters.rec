@@ -2,23 +2,23 @@
 export INSTANCE=1
 ––– output –––
 ––– input –––
-mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
+mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export INSTANCE=2
 ––– output –––
 ––– input –––
-mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
+mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 export INSTANCE=3
 ––– output –––
 ––– input –––
-mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Buddy started!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
+mkdir -p /var/{run,lib,log}/manticore-${INSTANCE}; stdbuf -oL searchd -c test/clt-tests/base/searchd-with-flexible-ports.conf > /dev/null; if timeout 10 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-${INSTANCE}/searchd.log); then echo 'Accepting connections!'; else echo 'Timeout or failed!'; cat /var/log/manticore-${INSTANCE}/searchd.log; fi
 ––– output –––
-Buddy started!
+Accepting connections!
 ––– input –––
 mkdir -p /var/log/manticore-1/c1_4431 /var/log/manticore-2/c1_4431 /var/log/manticore-2/c2_4431 /var/log/manticore-3/c2_4431
 ––– output –––

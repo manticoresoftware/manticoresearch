@@ -19,7 +19,9 @@
 
 #include "auth_common.h"
 
-static const CSphString g_sBuddyName ( "system.buddy" );
+// an auth file of an older version may still hold this user, which the former helper process logged in as.
+// Such a user is dropped on load, so the name can not be given to a new one, which would be lost on restart
+static const CSphString g_sRemovedUser ( "system.buddy" );
 static CSphString g_sPrefixAuth ( "system.auth_" );
 static CSphString g_sIndexNameAuthUsers ( "system.auth_users" );
 static CSphString g_sIndexNameAuthPerms ( "system.auth_permissions" );
@@ -42,9 +44,9 @@ const CSphString & GetIndexNameAuthPerms()
 	return g_sIndexNameAuthPerms;
 }
 
-const CSphString & GetAuthBuddyName()
+bool IsRemovedAuthUser ( const CSphString & sUser )
 {
-	return g_sBuddyName;
+	return sUser==g_sRemovedUser;
 }
 
 static void FromString ( Str_t sSrc, CSphFixedVector<BYTE> & dBuf )
@@ -305,6 +307,9 @@ bool ReadUsers ( const CSphString & sFile, bson::Bson_c & tBson, AuthUsersMutabl
 			return;
 		}
 
+		if ( IsRemovedAuthUser ( tEntry.m_sUser ) )
+			return;
+
 		if ( !tEntry.MakeApiKey ( sError ) )
 			return;
 
@@ -386,6 +391,8 @@ bool ReadPerms ( const CSphString & sFile, bson::Bson_c & tBson, AuthUsersMutabl
 		bson::Bson_c tNode { tHandle };
 		
 		CSphString sUser = bson::String ( tNode.ChildByName ( "username" ) );
+		if ( IsRemovedAuthUser ( sUser ) )
+			return;
 
 		UserPerm_t tPerm;
 		tPerm.m_eAction = ReadAction ( bson::ToStr ( tNode.ChildByName ( "action" ) ) );
@@ -440,9 +447,6 @@ CSphString WriteJson ( const AuthUsers_t & tAuth )
 		for ( const auto & tItUser : tAuth.m_hUserToken )
 		{
 			const AuthUserCred_t & tUser = tItUser.second;
-			if ( tUser.m_sUser==GetAuthBuddyName() )
-				continue;
-
 			tWriter.StartBlock ( ",\n", "{\n", "\n}" );
 			tWriter.NamedString ( "username", tUser.m_sUser );
 			tWriter.NamedString ( "salt", BinToHex ( tUser.m_dSalt ) );
@@ -460,9 +464,6 @@ CSphString WriteJson ( const AuthUsers_t & tAuth )
 		tWriter.StartBlock ( ",\n", ",\"permissions\":[\n", "\n]" );
 		for ( const auto & dPerms : tAuth.m_hUserPerms )
 		{
-			if ( dPerms.first==GetAuthBuddyName() )
-				continue;
-
 			for ( const auto & tPerm : dPerms.second )
 			{
 				tWriter.StartBlock ( ",\n", "{\n", "\n}" );

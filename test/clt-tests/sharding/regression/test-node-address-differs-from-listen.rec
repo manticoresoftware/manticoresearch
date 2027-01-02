@@ -10,10 +10,10 @@ Both nodes run in this container: listen = 0.0.0.0, node_address = 127.0.0.1.
 for i in 1 2; do mkdir -p /var/log/manticore-$i && echo -e "searchd {\n\tlisten = 0.0.0.0:${i}306:mysql41\n\tlisten = 0.0.0.0:${i}312\n\tlisten = 0.0.0.0:${i}308:http\n\tnode_address = 127.0.0.1\n\tlog = /var/log/manticore-$i/searchd.log\n\tquery_log = /var/log/manticore-$i/query.log\n\tpid_file = /var/log/manticore-$i/searchd.pid\n\tdata_dir = /var/log/manticore-$i\n\tserver_id = $i\n}" > /tmp/node-address-$i.conf; done
 ––– output –––
 ––– input –––
-for i in 1 2; do stdbuf -oL searchd -c /tmp/node-address-$i.conf > /dev/null; if timeout 30 grep -qm1 '\[BUDDY\] started' <(tail -n 1000 -f /var/log/manticore-$i/searchd.log); then echo "Buddy $i started!"; else echo 'Timeout or failed!'; cat /var/log/manticore-$i/searchd.log; fi; done
+for i in 1 2; do stdbuf -oL searchd -c /tmp/node-address-$i.conf > /dev/null; if timeout 30 grep -qm1 'accepting connections' <(tail -n 1000 -f /var/log/manticore-$i/searchd.log); then echo "Node $i: Accepting connections!"; else echo 'Timeout or failed!'; cat /var/log/manticore-$i/searchd.log; fi; done
 ––– output –––
-Buddy 1 started!
-Buddy 2 started!
+Node 1: Accepting connections!
+Node 2: Accepting connections!
 ––– comment –––
 The test proves nothing if the container resolves its own name to node_address
 ––– input –––

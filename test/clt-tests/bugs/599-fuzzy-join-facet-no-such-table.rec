@@ -5,8 +5,8 @@ Bug: Query with LEFT JOIN, FACET, and OPTION fuzzy=1 fails with 'no such table' 
 The query works without fuzzy option but fails when fuzzy is added.
 
 ––– comment –––
-Start Manticore Search with Buddy
-––– block: ../base/start-searchd-with-buddy –––
+Start Manticore Search
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create products table with min_infix_len='2' required for fuzzy search
 ––– input –––

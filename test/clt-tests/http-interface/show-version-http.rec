@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 curl -s "http://localhost:9308/cli?show%20version" | sed 's/ *|/|/g' | awk '!/row.*in set/'|grep -v "\-\-\-"|grep -v Component
 ––– output –––
@@ -7,4 +7,3 @@ curl -s "http://localhost:9308/cli?show%20version" | sed 's/ *|/|/g' | awk '!/ro
 | Secondary| secondary %{VERSION}|
 | Knn| knn %{VERSION}|
 | Embeddings| embeddings %{VERSION}|
-| Buddy| buddy %{VERSION}|

@@ -1,7 +1,5 @@
 # Creating a Sharded Table
 
-> NOTE: Sharded tables work without any additional component, both on a single server and on a replication cluster. All nodes of a cluster must run a version which supports this.
-
 Manticore allows for the creation of **sharded tables**, a special table type (`type='shard'`) that transparently fans out reads and writes across multiple underlying physical shards. This feature proves invaluable when scaling your data. You can create both local sharded tables on a single server and replicated sharded tables on a multi-node replication cluster to optimize data distribution.
 
 Sharded tables offer several key benefits for high-performance applications:

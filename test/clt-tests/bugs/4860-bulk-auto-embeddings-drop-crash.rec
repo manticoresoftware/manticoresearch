@@ -1,7 +1,7 @@
 ––– comment –––
 Regression for issue 4860. A delayed remote auto-embedding bulk insert must not leave an RT accumulator with a dangling table pointer if DROP TABLE removes the table while PreCommit waits for embeddings.
 The test issues DROP TABLE only after the mock has observed the embeddings request, so the fixed daemon should keep searchd alive, finish the bulk insert, and then let DROP complete.
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 php /manticore/test/clt-tests/mcl/mock-embeddings-server.php --host 127.0.0.1 --port 8086 --provider openai --delay 4.0 > /tmp/mock-server-4860.log 2>&1 &
 echo "Mock server started"

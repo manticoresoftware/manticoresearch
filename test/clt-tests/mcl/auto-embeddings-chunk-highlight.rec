@@ -1,6 +1,6 @@
 ––– comment –––
 HIGHLIGHT({knn_chunk=1},'field') returns the chunk of the stored text whose vector matched the KNN query. The chunk survives RAM/disk/optimize/restart.
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Create an auto-chunked table and insert multilingual source text.
 ––– input –––

@@ -168,7 +168,7 @@ jobs:
           ref: ${{ inputs.ref }}
           tests: ${{ toJSON(matrix.chunk.tests) }}
           comment_mode: failures
-          run_args: "-e OPENAI_API_KEY -e VOYAGE_API_KEY -e JINA_API_KEY -v ${{ runner.temp }}/clt-model-cache:/var/lib/manticore/.cache"
+          run_args: "-e TELEMETRY=0 -e OPENAI_API_KEY -e VOYAGE_API_KEY -e JINA_API_KEY -v ${{ runner.temp }}/clt-model-cache:/var/lib/manticore/.cache"
           ui_host: "https://clt.manticoresearch.com"
 
       - name: Upload per-test results

@@ -18,8 +18,6 @@
 #include "networking_daemon.h"
 
 void ForceSsl();
-const CSphString & GetSslCert();
-const CSphString & GetSslKey();
 
 constexpr int GCM_NONCE_LEN = 12;
 

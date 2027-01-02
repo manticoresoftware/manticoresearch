@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– comment –––
 Buddy knows REPLACE ... SELECT by its text alone. A statement which the daemon refused must not run once more
 ––– input –––

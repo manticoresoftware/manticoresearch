@@ -1,4 +1,4 @@
-––– block: ../base/start-searchd-with-buddy –––
+––– block: ../base/start-searchd –––
 ––– input –––
 mysql -h0 -P9306 <<'SQL'
 DROP TABLE IF EXISTS rt_bulk_vectors;

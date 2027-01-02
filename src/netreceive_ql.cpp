@@ -15,7 +15,6 @@
 #include "compressed_zlib_mysql.h"
 #include "compressed_zstd_mysql.h"
 #include "daemon/logger.h"
-#include "searchdbuddy.h"
 #include "auth/auth_proto_mysql.h"
 #include "client_session.h"
 #include "indexsettings.h"
@@ -461,13 +460,9 @@ struct SqlRowBufferTraits_t : RowBuffer_i
 	GenericOutputBuffer_c & m_tOut;
 	ClientSession_c* m_pSession = nullptr;
 	size_t m_iTotalSent = 0;
-	bool m_bWasFlushed = false;
 	CSphVector<std::pair<CSphString, MysqlColumnType_e>> m_dHead;
 	LazyVector_T<BYTE> m_tBuf {0};
 	CSphString m_sTable;
-
-	int m_iStoredPosition = -1;
-	BYTE m_uStoredPacketID = 0;
 
 	bool m_bRowStarted = false;
 	bool m_bHeadFinished = false;
@@ -707,7 +702,6 @@ public:
 					m_bError = true;
 					return false;
 				}
-				m_bWasFlushed = true;
 			}
 		}
 		m_tBuf.Resize(0);
@@ -780,36 +774,6 @@ public:
 	void Add ( BYTE uVal ) override
 	{
 		m_tBuf.Add ( uVal );
-	}
-
-	[[nodiscard]] bool WasFlushed() const noexcept { return m_bWasFlushed; }
-
-
-	void StoreCurrentPositionState() noexcept override
-	{
-		// we track flushes just for current position (that is - flushing invalidates position)
-		m_bWasFlushed = false;
-		m_iStoredPosition = m_tOut.GetSentCount();
-		m_uStoredPacketID = m_uPacketID;
-	};
-
-	void RestoreLastPositionState () noexcept override
-	{
-		assert ( !m_bWasFlushed && "Can't rewind already flushed stream!");
-
-		// reset to initial state (as after ctr)
-		Reset();
-		m_tBuf.Reset();
-
-		m_pSession = session::GetClientSession();
-		m_iTotalSent = 0;
-		m_bWasFlushed = false;
-
-		// rewind stream and packetID
-		assert ( !m_bError );
-		assert ( m_iStoredPosition>=0 && "RestoreLastPosition called without previously StoreCurrentPositionState");
-		m_tOut.Rewind ( m_iStoredPosition );
-		m_uPacketID = m_uStoredPacketID;
 	}
 
 protected:
@@ -1577,19 +1541,12 @@ static bool ExecuteSqlQuery ( SqlRowBufferTraits_t * pRows, BYTE uMysqlCmd, Str_
 	tSess.SetTaskState ( TaskState_e::QUERY );
 
 	tSess.m_pSqlRowBuffer = pRows;
-	pRows->StoreCurrentPositionState();
 	bool bKeepProfile = session::Execute ( myinfo::UnsafeDescription(), *pRows );
-	if ( !pRows->IsError() )
-		return bKeepProfile;
-
-	if ( !HasBuddy() || pRows->WasFlushed() || SqlSkipBuddy() )
+	if ( pRows->IsError() )
 	{
+		// only an error is stored: after a success a second SHOW META must still find the error of the first
+		session::GetClientSession()->m_tLastMeta.m_sError = pRows->GetError();
 		LogSphinxqlError ( myinfo::UnsafeDescription().first, FromStr ( pRows->GetError() ) );
-		if ( pRows->WasFlushed() )
-			sphLogDebug ( "Can't invoke buddy, because output socket was flushed; unable to rewind/overwrite anything" );
-	} else
-	{
-		ProcessSqlQueryBuddy ( tSrcQueryReference, pRows );
 	}
 	return bKeepProfile;
 }

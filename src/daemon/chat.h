@@ -21,9 +21,6 @@ CSphString ChatHistoryTable ( const CSphString & sModel );
 /// bring the table of CALL CHAT into the form in which the search opens it, so that permissions are checked for that name
 void PrepareChatStmt ( SqlStmt_t & tStmt );
 
-/// the current request is a chat one and is not passed to Buddy when it fails
-void SkipBuddyForChat();
-
 /// CREATE, SHOW, DESCRIBE and DROP CHAT MODEL
 void HandleChatModel ( RowBuffer_i & tOut, const SqlStmt_t & tStmt );
 

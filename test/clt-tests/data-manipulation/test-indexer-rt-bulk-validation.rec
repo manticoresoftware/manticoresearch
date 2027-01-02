@@ -55,7 +55,7 @@ disk_chunks=$(mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e
 staging=$(mysql --skip-table --batch --raw --skip-column-names -h0 -P9306 -e "SELECT file FROM rt_bulk_validation_assisted.@files OPTION format='bulk_import'")
 leaked_child=$(ps -eo args= | awk '$NF == "indexer_rt_bulk_chunk" { print }')
 expected=$(printf '901\tvalid before errors\t11\n905\tvalid after errors\t55\n909\treordered columns\t77')
-if check_errors "$direct_errors" 7 0 && check_errors "$assisted_errors" 5 2 && [ "$direct_rows" = "$expected" ] && [ "$assisted_rows" = "$expected" ] && [ "$disk_chunks" = 1 ] && [ -z "$staging" ] && [ -z "$leaked_child" ]; then
+if check_errors "$direct_errors" 5 2 && check_errors "$assisted_errors" 5 2 && [ "$direct_rows" = "$expected" ] && [ "$assisted_rows" = "$expected" ] && [ "$disk_chunks" = 1 ] && [ -z "$staging" ] && [ -z "$leaked_child" ]; then
   echo ASSISTED_CSV_VALIDATION_OK
 else
   printf 'FAIL_ASSISTED_CSV_VALIDATION direct_errors=%s assisted_errors=%s direct_rows=%s assisted_rows=%s disk_chunks=%s staging=%s child=%s\n' "$direct_errors" "$assisted_errors" "$direct_rows" "$assisted_rows" "$disk_chunks" "$staging" "$leaked_child"

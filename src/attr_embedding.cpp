@@ -16,14 +16,14 @@
 #include "attr_embedding.h"
 #include "indexsettings.h"
 
-void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sError, bool bModify )
+RtActionResult_e AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sError, bool bModify )
 {
 	CSphString sAttrToAdd = tStmt.m_sAlterAttr;
 	sAttrToAdd.ToLower();
 	if ( strcmp ( sAttrToAdd.cstr(), "@id" )==0 && sphHasUuidDocid ( pIdx->GetMatchSchema() ) )
 	{
 		sError = "attribute '@id' is internal";
-		return;
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
 	bool bIndexed = tStmt.m_uFieldFlags & CSphColumnInfo::FIELD_INDEXED;
@@ -34,12 +34,18 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 	bool bHasField = pIdx->GetMatchSchema ().GetFieldIndex ( sAttrToAdd.cstr () )!=-1;
 	const bool bInt2Bigint = ( pHasAttr && pHasAttr->m_eAttrType==SPH_ATTR_INTEGER && pHasAttr->m_eEngine==AttrEngine_e::DEFAULT && tStmt.m_eAlterColType==SPH_ATTR_BIGINT && tStmt.m_eEngine==AttrEngine_e::DEFAULT );
 
+	if ( pHasAttr && pHasAttr->m_eAttrType==SPH_ATTR_TOKENCOUNT )
+	{
+		sError.SetSprintf ( "unable to alter built-in attribute '%s'", sAttrToAdd.cstr() );
+		return RtActionResult_e::TABLE_USABLE;
+	}
+
 	if ( !bIndexed && pHasAttr )
 	{
 		if ( !bModify || !bInt2Bigint )
 		{
 			sError.SetSprintf ( "'%s' attribute already in schema", sAttrToAdd.cstr () );
-			return;
+			return RtActionResult_e::TABLE_USABLE;
 		}
 	}
 
@@ -48,31 +54,36 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 		if ( !pHasAttr )
 		{
 			sError.SetSprintf ( "attribute '%s' does not exist", sAttrToAdd.cstr() );
-			return;
+			return RtActionResult_e::TABLE_USABLE;
 		}
 		if ( !bInt2Bigint )
 		{
 			sError.SetSprintf ( "attribute '%s': only alter from rowise int to bigint supported", sAttrToAdd.cstr () );
-			return;
+			return RtActionResult_e::TABLE_USABLE;
 		}
 	}
 
 	if ( bIndexed && bHasField )
 	{
 		sError.SetSprintf ( "'%s' field already in schema", sAttrToAdd.cstr() );
-		return;
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
 	if ( !bIndexed && bHasField && tStmt.m_eAlterColType!=SPH_ATTR_STRING )
 	{
 		sError.SetSprintf ( "cannot add attribute that shadows '%s' field", sAttrToAdd.cstr () );
-		return;
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
 	if ( !CheckAlterAddEmbedding ( bModify, sAttrToAdd, tStmt, pIdx->GetMatchSchema(), sError ) )
-		return;
+		return RtActionResult_e::TABLE_USABLE;
 
-	AttrAddRemoveCtx_t tCtx;
+	AlterColumn_t tAlter;
+	tAlter.m_bField = bIndexed || bStored;
+	tAlter.m_bAttr = bAttribute || !tAlter.m_bField;
+	tAlter.m_uFieldFlags = tStmt.m_uFieldFlags;
+
+	AttrAddRemoveCtx_t & tCtx = tAlter.m_tAttr;
 	tCtx.m_sName = sAttrToAdd;
 	tCtx.m_eType = tStmt.m_eAlterColType;
 	tCtx.m_iBits = tStmt.m_iBits;
@@ -83,16 +94,7 @@ void AddAttrToIndex ( const SqlStmt_t & tStmt, CSphIndex * pIdx, CSphString & sE
 	tCtx.m_sKNNFrom = tStmt.m_sAlterKnnFrom;
 	tCtx.m_tKNNChunk = tStmt.m_tAlterKNNChunk;
 
-	if ( bIndexed || bStored )
-	{
-		pIdx->AddRemoveField ( true, sAttrToAdd, tStmt.m_uFieldFlags, sError );
-		if ( bAttribute )
-			pIdx->AddRemoveAttribute ( true, tCtx, sError );
-
-	} else
-	{
-		pIdx->AddRemoveAttribute ( true, tCtx, sError );
-	}
+	return pIdx->AddRemoveColumn ( tAlter, sError );
 }
 
 static bool IsModelBackedEmbedding ( const SqlStmt_t & tStmt )
@@ -182,29 +184,28 @@ static bool RunEmbeddingPopulateLoop ( const CSphRefcountedPtr<const ServedIndex
 	return true;
 }
 
-bool HandleAlterAddColumn ( const SqlStmt_t & tStmt, const CSphRefcountedPtr<const ServedIndex_c> & pServed, CSphString & sWarning, CSphString & sError )
+RtActionResult_e HandleAlterAddColumn ( const SqlStmt_t & tStmt, const CSphRefcountedPtr<const ServedIndex_c> & pServed, CSphString & sWarning, CSphString & sError )
 {
 	sWarning = "";
 
 	if ( !pServed )
 	{
 		sError = "internal error: table descriptor is not available";
-		return false;
+		return RtActionResult_e::TABLE_USABLE;
 	}
 
 	if ( IsModelBackedEmbedding ( tStmt ) )
 	{
-		AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sError, false );
-		if ( !sError.IsEmpty() )
-			return false;
+		auto eResult = AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sError, false );
+		if ( eResult!=RtActionResult_e::OK )
+			return eResult;
 
 		CSphString sAttrLower = tStmt.m_sAlterAttr;
 		sAttrLower.ToLower();
-		return RunEmbeddingPopulateLoop ( pServed, sAttrLower, EmbeddingPopulate_e::Empty, sWarning, sError );
+		return RunEmbeddingPopulateLoop ( pServed, sAttrLower, EmbeddingPopulate_e::Empty, sWarning, sError ) ? RtActionResult_e::OK : RtActionResult_e::TABLE_USABLE;
 	}
 
-	AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sError, false );
-	return sError.IsEmpty();
+	return AddAttrToIndex ( tStmt, WIdx_c ( pServed ), sError, false );
 }
 
 bool HandleAlterRebuildEmbeddings ( const CSphString & sAttr, const CSphRefcountedPtr<const ServedIndex_c> & pServed, CSphString & sWarning, CSphString & sError )

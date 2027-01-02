@@ -1,0 +1,53 @@
+––– comment –––
+CREATE TABLE of another name goes on while a long CREATE TABLE ... WITH DATA or RENAME runs, and so do writes to the source of the copy.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/lib.sh <<'EOF'
+q() { timeout 60 mysql --no-defaults -h0 -P9306 -N -B -e "$1" 2>&1; }
+d=/var/lib/manticore
+# the wordforms file of a table becomes a pipe: whoever copies the table waits there until the file is fed
+slow_table() {
+  echo 'foo => bar' >/tmp/wf
+  q "CREATE TABLE $1(f text) wordforms='/tmp/wf'; INSERT INTO $1 VALUES (1,'foo'),(2,'baz')"
+  f=$(ls $d/$1/*.txt | head -1); cp $f /tmp/wf.keep; rm $f; mkfifo $f; chmod 666 $f; echo $f >/tmp/pipe
+}
+start() { rm -f /tmp/st.rc; ( q "$1" >/tmp/st.out; echo $? >/tmp/st.rc ) & sleep 1; }
+running() { test -e /tmp/st.rc || echo "still runs"; }
+finish() {
+  f=$(cat /tmp/pipe)
+  for i in $(seq 100); do [ -e /tmp/st.rc ] && break; [ -p $f ] && timeout 1 sh -c "cat /tmp/wf.keep >$f"; sleep 0.1; done
+  cat /tmp/st.out; echo "rc=$(cat /tmp/st.rc)"
+}
+EOF
+––– output –––
+––– input –––
+. /tmp/lib.sh; slow_table a
+––– output –––
+––– input –––
+. /tmp/lib.sh; start "CREATE TABLE b LIKE a WITH DATA"; running; q "CREATE TABLE other(f text); INSERT INTO a VALUES (3,'x')"; echo "rc=$?"; q "CREATE TABLE b(f text)" | grep -c "directory is not empty"; running
+––– output –––
+still runs
+rc=0
+1
+still runs
+––– input –––
+. /tmp/lib.sh; finish; q "SELECT id FROM b ORDER BY id ASC"; q "SELECT count(*) FROM a"
+––– output –––
+rc=0
+1
+2
+3
+––– input –––
+. /tmp/lib.sh; slow_table c; start "ALTER TABLE c RENAME e"; running; q "CREATE TABLE other2(f text)"; echo "rc=$?"; running
+––– output –––
+still runs
+rc=0
+still runs
+––– input –––
+. /tmp/lib.sh; finish; q "SELECT id FROM e ORDER BY id ASC"; ls /var/lib/manticore | grep -cx c
+––– output –––
+rc=0
+1
+2
+0

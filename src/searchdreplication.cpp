@@ -1120,7 +1120,7 @@ static bool CheckIndexesExists ( const CSphString & sIndex )
 }
 
 // set cluster name into index desc for fast rejects
-bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sCluster )
+static bool AssignClusterToIndexUnl ( const CSphString & sIndex, const CSphString & sCluster )
 {
 	TlsMsg::ResetErr();
 	cServedIndexRefPtr_c pServed = GetServed ( sIndex );
@@ -1136,7 +1136,9 @@ bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sClust
 
 		ServedIndexRefPtr_c pClone = MakeFullClone ( pServed );
 		pClone->m_sCluster = sCluster;
-		g_pLocalIndexes->Replace ( pClone, sIndex );
+		// a clone of a table which was dropped or renamed meanwhile must not take its name back
+		if ( !g_pLocalIndexes->Replace ( pClone, sIndex, pServed.Ptr() ) )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
 	} else
 	{
 		if ( pDist->m_sCluster==sCluster )
@@ -1144,10 +1146,26 @@ bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sClust
 
 		DistributedIndexRefPtr_t pNewDist ( pDist->Clone() );
 		pNewDist->m_sCluster = sCluster;
-		g_pDistIndexes->Replace ( pNewDist, sIndex );
+		if ( !g_pDistIndexes->Replace ( pNewDist, sIndex, pDist.Ptr() ) )
+			return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
 	}
 
 	return true;
+}
+
+bool AssignClusterToIndex ( const CSphString & sIndex, const CSphString & sCluster )
+{
+	// the coroutine may end on another thread, which has its own error message
+	CSphString sError;
+	bool bOk = Threads::CallCoroutineRes ( [&]
+	{
+		Threads::ScopedCoroMutex_t tLock ( g_tClusterAssignLock );
+		bool bAssigned = AssignClusterToIndexUnl ( sIndex, sCluster );
+		TlsMsg::MoveError ( sError );
+		return bAssigned;
+	});
+
+	return bOk || TlsMsg::Err ( "%s", sError.scstr() );
 }
 
 bool AssignClusterToIndexes ( const VecTraits_T<CSphString> & dIndexes, const CSphString & sCluster )
@@ -1232,7 +1250,10 @@ bool HandleCmdReplicated ( RtAccum_t & tAcc ) NO_THREAD_SAFETY_ANALYSIS
 	if ( tCmd.m_eCommand == ReplCmd_e::TRUNCATE )
 	{
 		RPL_TNX << "truncate-commit, table '" << tCmd.m_sIndex.cstr() << "'";
-		return WIdx_T<RtIndex_i*> ( pServed )->Truncate ( sError, RtIndex_i::TRUNCATE )
+		WIdx_T<RtIndex_i*> pRt { pServed };
+		if ( !IsStillServed ( tCmd.m_sIndex, pServed ) )
+			return TlsMsg::Err ( "unknown table '%s' for replication, command %d, cluster '%s'", tCmd.m_sIndex.cstr(), (int)tCmd.m_eCommand, tCmd.m_sCluster.cstr() );
+		return pRt->Truncate ( sError, RtIndex_i::TRUNCATE )
 			|| TlsMsg::Err ( "%s", sError.cstr() );
 	}
 
@@ -3221,6 +3242,18 @@ struct LoadedIndexesClusterCleanup_t
 	ReplicationClusterRefPtr_c m_pCluster;
 };
 
+// takes the mark of the cluster from the tables which an unfinished ALTER CLUSTER ADD left out of it; keeps the error
+static void UnassignNotAdded ( const VecTraits_T<CSphString> & dIndexes, const ReplicationClusterRefPtr_c & pCluster )
+{
+	CSphString sError;
+	TlsMsg::MoveError ( sError );
+	for ( const CSphString & sIndex : dIndexes )
+		if ( !pCluster->WithRlockedIndexes ( [&sIndex] ( const auto & hIndexes ) { return hIndexes[sIndex]; } ) )
+			AssignClusterToIndex ( sIndex, "" );
+
+	TlsMsg::Err ( "%s", sError.scstr() );
+}
+
 // cluster ALTER statement that adds index
 static bool ClusterAlterAdd ( const CSphString & sCluster, const VecTraits_T<CSphString> & dIndexes )
 	EXCLUDES ( g_tClustersLock )
@@ -3266,8 +3299,13 @@ static bool ClusterAlterAdd ( const CSphString & sCluster, const VecTraits_T<CSp
 	ReplicationCommand_t * pAddCmd = tAcc.AddCommand ( ReplCmd_e::CLUSTER_ALTER_ADD, Vec2Str ( dIndexes ), sCluster );
 	pAddCmd->m_bCheckIndex = false;
 	
-	bAdded = HandleCmdReplicate ( tAcc );
+	// the tables are marked before the command, as an error of the command itself is lost: RENAME and DROP refuse them from
+	// here on, and a table which is gone by now is reported before any node has it in the cluster
+	bAdded = AssignClusterToIndexes ( dIndexes, sCluster ) && HandleCmdReplicate ( tAcc );
 	sphLogDebugRpl ( "alter '%s' %s index '%s'", pCluster->m_sName.cstr(), ( bAdded ? "added" : "failed to add" ), Vec2Str ( dIndexes ).cstr() );
+	if ( !bAdded )
+		UnassignNotAdded ( dIndexes, pCluster );
+
 	return bAdded;
 }
 

@@ -803,6 +803,8 @@ public:
 	~ServedIndexWriteReservation_c();
 
 	[[nodiscard]] bool TryAcquire ( const cServedIndexRefPtr_c& pServed );
+	// refuses new writes at once and waits for the running ones to finish
+	[[nodiscard]] bool AcquireAfterWrites ( const cServedIndexRefPtr_c& pServed, int64_t tmTimeoutUs );
 	void Reset() noexcept;
 	[[nodiscard]] bool IsActive() const noexcept;
 	[[nodiscard]] bool Matches ( const cServedIndexRefPtr_c& pServed ) const noexcept;
@@ -884,6 +886,13 @@ inline CSphIndex* UnlockedHazardIdxFromServed ( const ServedIndex_c& tServed )
 	return tServed.GetInternalIndexAvoidingLocks();
 }
 
+/// Stops the saves of an RT or percolate table. Call it without a lock of that table: it waits for running updates,
+/// and an update keeps the saves enabled while it waits for the lock
+inline void ProhibitSave ( const ServedIndex_c& tServed )
+{
+	static_cast<RtIndex_i *> ( UnlockedHazardIdxFromServed ( tServed ) )->ProhibitSave();
+}
+
 void LightClone ( ServedIndexRefPtr_c& pTarget, const cServedIndexRefPtr_c& pSource );
 void FullClone ( ServedIndexRefPtr_c& pTarget, const cServedIndexRefPtr_c& pSource );
 
@@ -963,7 +972,8 @@ public:
 	void SetAddOrReplaceHook ( AddOrReplaceHookFn pHook ) { m_pHook = std::move ( pHook ); }
 	bool Add ( RefCountedRefPtr_t pEntry, const CSphString & sKey );
 	void AddOrReplace ( RefCountedRefPtr_t pValue, const CSphString & sKey );
-	bool Replace ( RefCountedRefPtr_t pValue, const CSphString & sKey );
+	// with pExpected only the entry which is still that object is replaced
+	bool Replace ( RefCountedRefPtr_t pValue, const CSphString & sKey, const ISphRefcountedMT * pExpected=nullptr );
 	void Delete ( const CSphString &sKey );
 	void ReleaseAndClear ();
 	void Hook ( const CSphString & sName ) { if ( m_pHook ) m_pHook ( sName ); }
@@ -1086,7 +1096,7 @@ void ReadOnlyHash_T<T>::AddOrReplace ( RefCountedRefPtr_t pValue, const CSphStri
 }
 
 template<typename T>
-bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& sKey )
+bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& sKey, const ISphRefcountedMT * pExpected )
 {
 	if ( !Contains ( sKey ) ) // short circuit check, will also check in clone later.
 		return false;
@@ -1095,7 +1105,7 @@ bool ReadOnlyHash_T<T>::Replace ( RefCountedRefPtr_t pValue, const CSphString& s
 	do {
 		tChanger.CopyOwnerHash();
 		auto* pEntry = ( *tChanger.m_pNewHash ) ( sKey );
-		if ( !pEntry )
+		if ( !pEntry || ( pExpected && pEntry->Ptr()!=pExpected ) )
 		{
 			tChanger.ResetChanges();
 			return false;
@@ -1135,11 +1145,22 @@ inline cServedIndexRefPtr_c GetServed ( const CSphString &sName )
 	return g_pLocalIndexes->Get ( sName );
 }
 
+// ask after taking the lock of pServed: RENAME or DROP may have removed the table while the statement waited for it
+// The index is compared, as ALTER CLUSTER serves the same one in a new object
+inline bool IsStillServed ( const CSphString &sName, const cServedIndexRefPtr_c &pServed )
+{
+	auto pCurrent = GetServed ( sName );
+	return pCurrent && pCurrent->m_pIndex.Ptr()==pServed->m_pIndex.Ptr();
+}
+
 void CanonicalizeIndexName ( CSphString & sName ) noexcept;
 
 struct SqlStmt_t;
 /// make one name of system.table, which the parser gives as a table and a subkey
 void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept;
+// FREEZE and UNFREEZE of one table; false if there is nothing to freeze or unfreeze
+bool FreezeServedIndex ( const cServedIndexRefPtr_c & pIndex, StrVec_t & dFiles, struct FileLock_t * pLock=nullptr );
+bool UnfreezeServedIndex ( const cServedIndexRefPtr_c & pIndex );
 
 class ServedClone_c: ISphNoncopyable
 {
@@ -1206,11 +1227,13 @@ struct DocstoreAndTag_t
 		const DocstoreReader_i *	m_pDocstore = nullptr;
 		const AgentConn_t *			m_pAgent;
 	};
+	cServedIndexRefPtr_c		m_pServed;		// the local table of the docstore; its read lock is needed to read the docstore
 	int							m_iTag = 0;		// real tag, but high bit is never set.
 	bool						m_bTag = false;	// boolean tag for remotes
 
 	inline void Assign ( const DocstoreAndTag_t& rhs )
 	{
+		m_pServed = rhs.m_pServed;
 		m_iTag = rhs.m_iTag;
 		m_bTag = rhs.m_bTag;
 		if ( m_bTag )
@@ -1250,6 +1273,7 @@ inline void Swap ( OneResultset_t & a, OneResultset_t & b )
 	a.m_dMatches.SwapData ( b.m_dMatches );
 	Swap ( a.m_bTagsAssigned, b.m_bTagsAssigned );
 	Swap ( a.m_pDocstore, b.m_pDocstore );
+	a.m_pServed.Swap ( b.m_pServed );
 	Swap ( a.m_iTag, b.m_iTag );
 	Swap ( a.m_bTag, b.m_bTag );
 }
@@ -1274,8 +1298,8 @@ struct AggrResult_t final: CSphQueryResultMeta
 
 	int				GetLength() const;
 	bool			IsEmpty() const { return GetLength()==0; }
-	bool			AddResultset ( ISphMatchSorter * pQueue, const DocstoreReader_i * pDocstore, int iTag, int iCutoff );
-	void			AddEmptyResultset ( const DocstoreReader_i * pDocstore, int iTag, const ISphSchema & tSchema );
+	bool			AddResultset ( ISphMatchSorter * pQueue, const DocstoreAndTag_t & tSource, int iCutoff );
+	void			AddEmptyResultset ( const DocstoreAndTag_t & tSource, const ISphSchema & tSchema );
 	void			ClampMatches ( int iLimit );
 	void			ClampAllMatches();
 };

@@ -68,7 +68,6 @@ mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plug
 ––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-alter-rename-table"
 ––– output –––
-Package: manticoresoftware/buddy-plugin-alter-rename-table
 ––– input –––
 mysql -h0 -P9306 -e "CREATE TABLE index2001(f text, s string); insert into index2001 values(01,'abc','string');"
 ––– output –––
@@ -107,14 +106,13 @@ mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plug
 ––– input –––
 mysql -h0 -P9306 -e "ALTER TABLE new_index2001 RENAME new_index2002;"
 ––– output –––
-ERROR 1064 (42000) at line 1: P03: syntax error, unexpected tablename, expecting '=' near 'new_index2002'
 ––– input –––
 mysql -h0 -P9306 -e "SHOW TABLES"
 ––– output –––
 +---------------+------+
 | Table         | Type |
 +---------------+------+
-| new_index2001 | rt   |
+| new_index2002 | rt   |
 | tbl           | rt   |
 +---------------+------+
 ––– input –––
@@ -128,10 +126,10 @@ sed -i '/buddy_path =/c\    buddy_path = manticore-executor -n /usr/share/mantic
 ––– input –––
 mysql -h0 -P9306 -e "SHOW BUDDY PLUGINS\G;" | grep "manticoresoftware/buddy-plugin-alter-rename-table"
 ––– output –––
-Package: manticoresoftware/buddy-plugin-alter-rename-table
 ––– input –––
 mysql -h0 -P9306 -e "ALTER TABLE new_index2001 RENAME new_index2002;"
 ––– output –––
+ERROR 1064 (42000) at line 1: Source table new_index2001 not exists
 ––– input –––
 mysql -h0 -P9306 -e "SHOW TABLES"
 ––– output –––

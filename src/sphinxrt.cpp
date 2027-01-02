@@ -72,6 +72,8 @@
 
 #include "secondarylib.h"
 
+#include <optional>
+
 #if WITH_RE2
 #include <string>
 #include <re2/re2.h>
@@ -1490,29 +1492,57 @@ public:
 		DISABLED,	// disabled, current stage must be completed first
 	};
 
-	void SetState ( States_e eState )
+	// returns the number of times the last lock was released, as of this change
+	int SetState ( States_e eState )
 	{
 		if ( !Threads::IsInsideCoroutine() )
 		{ // call from naked worker, typically indextool
 			auto& t = const_cast<Value_t&> ( m_tValue.GetValueRef() );
 			t.m_eValue = eState;
-			return;
+			return 0;
 		}
 
 		if ( eState!=States_e::ENABLED )
 			WaitUnlockedSetState ();
 
 		assert ( Threads::IsInsideCoroutine() );
-		m_tValue.ModifyValueAndNotifyAll ( [eState] ( Value_t& t )
+		int iFullUnlocks = 0;
+		m_tValue.ModifyValueAndNotifyAll ( [eState,&iFullUnlocks] ( Value_t& t )
 		{
 			t.m_eValue = eState;
 			if ( eState == States_e::ENABLED )
 			{
-				if ( t.m_iDisabledCounter > 0 )
-					--t.m_iDisabledCounter;
+				if ( t.m_iDisabledCounter > 0 && !--t.m_iDisabledCounter )
+					++t.m_iFullUnlocks;
 			} else
 				++t.m_iDisabledCounter;
+			iFullUnlocks = t.m_iFullUnlocks;
 		});
+		return iFullUnlocks;
+	}
+
+	// one more lock on a locked state; false if it is not locked
+	bool AddLock ( int & iFullUnlocks )
+	{
+		bool bLocked = false;
+		m_tValue.ModifyValue ( [&bLocked,&iFullUnlocks] ( Value_t& t )
+		{
+			bLocked = t.m_iDisabledCounter>0;
+			if ( bLocked )
+				++t.m_iDisabledCounter;
+			iFullUnlocks = t.m_iFullUnlocks;
+		});
+		return bLocked;
+	}
+
+	int GetFullUnlocks () const noexcept
+	{
+		return m_tValue.GetValueRef().m_iFullUnlocks;
+	}
+
+	void NotifyWaiters ()
+	{
+		m_tValue.ModifyValueAndNotifyAll ( [] ( Value_t& ) {} );
 	}
 	void SetShutdownFlag ()
 	{
@@ -1531,18 +1561,19 @@ public:
 
 	// sleep and return true when state is enabled.
 	// sleep and return false if index's shutdown happened.
+	// A discarded table is not waited for: its DROP waits until the writer lets the table go
 	bool WaitEnabledOrShutdown () const noexcept
 	{
+		auto fnGiveUp = [] ( const Value_t & tVal )
+		{
+			return tVal.m_bShutdown || tVal.m_eValue==States_e::DISCARD || sphInterrupted();
+		};
 		while (true) {
 			auto tVal = m_tValue.WaitForMs ( [&] ( const Value_t& tVal ) {
-				if ( tVal.m_bShutdown )
-					return true;
-				if ( tVal.m_eValue!=States_e::ENABLED )
-					return false;
-				return tVal.m_iDisabledCounter==0;
+				return fnGiveUp ( tVal ) || ( tVal.m_eValue==States_e::ENABLED && tVal.m_iDisabledCounter==0 );
 			}, 10000 ); // time doesn't matter, as shutdown abandons all timers
-			if ( tVal.m_bShutdown || sphInterrupted() || tVal.m_iDisabledCounter==0 )
-				return !tVal.m_bShutdown;
+			if ( fnGiveUp ( tVal ) || tVal.m_iDisabledCounter==0 )
+				return !tVal.m_bShutdown && tVal.m_iDisabledCounter==0;
 		}
 	}
 
@@ -1556,14 +1587,28 @@ public:
 		return m_tValue.GetValueRef().m_iDisabledCounter;
 	}
 
+	bool IsSetStateLocked () const noexcept
+	{
+		return Threads::IsInsideCoroutine() && m_iSetWaiter.GetValue()>0;
+	}
+
+	// sleep until nobody holds the enabled state
+	void WaitUnlockedSetState ()
+	{
+		if ( !Threads::IsInsideCoroutine () )
+			return;
+		m_iSetWaiter.Wait ( [] ( int i ) { return i<=0; } );
+	}
+
 	// need to be run from serialized executor in order to avoid race between wait and modify
 	void WaitLockEnabledState() noexcept
 	{
 		if ( !Threads::IsInsideCoroutine () )
 			return;
 
-		if ( WaitEnabledOrShutdown () )
-			m_iSetWaiter.ModifyValue ( [] ( int & iVal ) { ++iVal; } );
+		// the holder releases it also when the state is not enabled any more, so it counts then as well
+		WaitEnabledOrShutdown ();
+		m_iSetWaiter.ModifyValue ( [] ( int & iVal ) { ++iVal; } );
 	}
 
 	void UnlockEnabledState () noexcept
@@ -1574,18 +1619,11 @@ public:
 	}
 
 private:
-	void WaitUnlockedSetState ()
-	{
-		if ( !Threads::IsInsideCoroutine () )
-			return;
-		m_iSetWaiter.Wait ( [] ( int i ) { return i<=0; } );
-	}
-
-private:
 	struct Value_t
 	{
 		States_e m_eValue = SaveState_c::ENABLED;
 		int m_iDisabledCounter = 0;
+		int m_iFullUnlocks = 0;
 		bool m_bShutdown = false;
 	};
 	Coro::Waitable_T<Value_t> m_tValue;
@@ -1630,7 +1668,7 @@ public:
 	bool				Commit ( int * pDeleted, RtAccum_t * pAccExt, CSphString* pError = nullptr ) final;
 	bool				PreCommit ( RtAccum_t * pAccExt, CSphString & sError ) final;
 	void				RollBack ( RtAccum_t * pAccExt ) final;
-	bool				CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocID_t> & dAccKlist, int64_t iAddTotalBytes, int & iTotalKilled, CSphString & sError );
+	bool				CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocID_t> & dAccKlist, int64_t iAddTotalBytes, std::optional<SccRL_t> & tGate, int & iTotalKilled, CSphString & sError );
 	void				ForceRamFlush ( const char * szReason ) final;
 	bool				IsFlushNeed() const final;
 	bool				ForceDiskChunk() final;
@@ -1744,7 +1782,18 @@ public:
 	void				ProhibitSave() final;
 	void				EnableSave() final;
 	bool				IsSaveEnabled() const final;
-	void				LockFileState ( CSphVector<CSphString> & dFiles ) final;
+	bool				IsLockedForGood() const;
+	const char *		GetLockReason() const;
+	FileLock_t			LockFileState ( CSphVector<CSphString> & dFiles ) final;
+	int					GetFullUnlocks () const noexcept final { return m_tSaving.GetFullUnlocks(); }
+	int					GetRefusedSaves () const noexcept final { return m_iRefusedSaves; }
+	bool				SealFiles ( int iFullUnlocks ) final;
+	void				UnsealFiles () final { m_bFilesSealed = false; }
+	void				InterruptLockWait () noexcept final
+	{
+		m_tSaving.NotifyWaiters();
+		m_tUnLockedSegments.ModifyValueAndNotifyAll ( [] ( int & ) {} ); // a commit may wait for free segments
+	}
 
 	void				WaitLockEnabledState () noexcept final;
 	void				UnlockEnabledState () noexcept final;
@@ -1804,6 +1853,12 @@ private:
 	Coro::Waitable_T<int>		m_tBackgroundRoutines { 0 };
 
 	int64_t						m_iSavedTID = 0;
+	std::atomic<int64_t>		m_iChange { 0 };			// grows with each change of the content
+	std::atomic<int64_t>		m_iSavedChange { 0 };		// the m_iChange which the files hold
+	std::atomic<int>			m_iRefusedSaves { 0 };
+	Coro::RWLock_c				m_tCommitGate;				// shared by writes, exclusive to lock the files or to change the definition
+	Coro::Mutex_c				m_tFileLockMutex;			// one LockFileState at a time
+	std::atomic<bool>			m_bFilesSealed { false };	// see SealFiles()
 	int64_t						m_tmSaved;
 	mutable DWORD				m_uDiskAttrStatus = 0;
 	std::atomic<int64_t>		m_tmDataWriten { 0 };
@@ -1826,6 +1881,7 @@ private:
 	std::unique_ptr<DocstoreFields_i> m_pDocstoreFields;	// rt index doesn't have its own docstore, but it must keep all fields to get their ids for GetDoc
 	mutable int					m_iTrackFailedRamActions;
 	int							m_iAlterGeneration = 0;		// increased every time index altered
+	int							m_iDefinitionChanges = 0;	// only those after which rows prepared before do not fit
 
 	std::unique_ptr<TableEmbeddings_c> m_pEmbeddings;
 	CSphVector<AttrWithModel_t> m_dAttrsWithModels;
@@ -1852,7 +1908,7 @@ private:
 	LOAD_E						LoadMetaJson ( FilenameBuilder_i * pFilenameBuilder, bool bStripPath, DWORD & uVersion, bool & bRebuildInfixes, StrVec_t & dWarnings );
 	LOAD_E						LoadMetaLegacy ( FilenameBuilder_i * pFilenameBuilder, bool bStripPath, DWORD & uVersion, bool & bRebuildInfixes, StrVec_t & dWarnings );
 	bool						PreallocDiskChunks ( FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings );
-	bool						SaveMeta ( int64_t iTID, VecTraits_T<int> dChunkNames );
+	bool						SaveMeta ( int64_t iTID, VecTraits_T<int> dChunkNames, bool bLocked=false );
 	bool						SaveMeta ();
 	bool						SaveDiskHeader ( SaveDiskDataContext_t & tCtx, const ChunkStats_t & tStats, CSphString & sError ) const;
 	bool						SaveDiskData ( const char * szFilename, const ConstRtSegmentSlice_t & tSegs, ChunkStats_t & tStats, CSphString & sError, SaveDiskDataTimings_t * pTimings = nullptr ) const;
@@ -1861,7 +1917,9 @@ private:
 
 	std::unique_ptr<CSphIndex>	PreallocDiskChunk ( const CSphString& sChunk, int iChunk, FilenameBuilder_i * pFilenameBuilder, StrVec_t & dWarnings, CSphString & sError, const char * szName=nullptr ) const final;
 	bool						LoadRamChunk ( DWORD uVersion, bool bRebuildInfixes, bool bFixup = true );
-	bool						SaveRamChunk ();
+	bool						SaveRamChunk ( bool bLocked=false );
+	bool						HasUnsavedTxns () const;
+	bool						FlushRam ( const char * szReason, bool bLocked );
 
 	bool						WriteAttributes ( SaveDiskDataContext_t & tCtx, CSphString & sError ) const;
 	bool						WriteDocs ( SaveDiskDataContext_t & tCtx, CSphWriter & tWriterDict, CSphString & sError ) const;
@@ -1880,6 +1938,8 @@ private:
 
 	ConstRtSegmentRefPtf_t		AdoptSegment ( RtSegment_t * pNewSeg );
 	int							ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
+	bool						IsBlockedByFreeze ( const VecTraits_T<DocID_t> & dKlist ) const;
+	bool						WaitWriteAllowed ( bool bNewSegment, const VecTraits_T<DocID_t> & dKlist, std::optional<SccRL_t> & tGate, CSphString & sError ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 
 
 	bool						Update_DiskChunks ( AttrUpdateInc_t & tUpd, const DiskChunkSlice_t & dDiskChunks, CSphString & sError, CSphString & sWarning ) REQUIRES ( m_tWorkers.SerialChunkAccess() );
@@ -1948,8 +2008,11 @@ private:
 
 	// Manage alter state
 	void						RaiseAlterGeneration();
+	void						SetDefinitionChanged();
+	void						FinishWrites();
 	int							GetAlterGeneration() const override;
 	bool						CheckAccGeneration ( const RtAccum_t * pAcc, CSphString * pError ) const;
+	CSphString					GetAlteredError() const;
 	bool						AlterSI ( CSphString & sError ) override;
 	bool						AlterKNN ( CSphString & sError ) override;
 	bool						AlterApiKey ( const CSphString & sAttr, const CSphString & sKey, CSphString & sError ) override;
@@ -2080,6 +2143,20 @@ void RtIndex_c::RaiseAlterGeneration()
 	++m_iAlterGeneration;
 }
 
+void RtIndex_c::SetDefinitionChanged()
+{
+	++m_iDefinitionChanges;
+	RaiseAlterGeneration();
+}
+
+// for a change of the definition which may wait for UNFREEZE, so it can not hold the gate. The caller has locked the table:
+// after this no write is under way, and those which are prepared for the old definition are refused
+void RtIndex_c::FinishWrites()
+{
+	SccWL_t tGate ( m_tCommitGate );
+	SetDefinitionChanged();
+}
+
 int RtIndex_c::GetAlterGeneration() const
 {
 	return m_iAlterGeneration;
@@ -2092,8 +2169,13 @@ bool RtIndex_c::CheckAccGeneration ( const RtAccum_t * pAcc, CSphString * pError
 		return true;
 
 	if ( pError )
-		pError->SetSprintf ( "Can't commit to table '%s', table was altered during txn!", GetName() );
+		*pError = GetAlteredError();
 	return false;
+}
+
+CSphString RtIndex_c::GetAlteredError() const
+{
+	return SphSprintf ( "Can't commit to table '%s', table was altered during txn!", GetName() );
 }
 
 void RtIndex_c::UpdateUnlockedCount()
@@ -2337,13 +2419,15 @@ void RtIndex_c::ProcessDiskChunkByID ( VecTraits_T<int> dChunkIDs, VISITOR&& fnV
 			}
 }
 
-bool RtIndex_c::IsFlushNeed() const
+bool RtIndex_c::HasUnsavedTxns() const
 {
 	// m_iTID get managed by binlog that is why wo binlog there is no need to compare it 
-	if ( Binlog::IsActive () && m_iTID>=0 && m_iTID<=m_iSavedTID )
-		return false;
+	return !Binlog::IsActive () || m_iTID<0 || m_iTID>m_iSavedTID;
+}
 
-	return m_tSaving.ActiveStateIs ( SaveState_c::ENABLED );
+bool RtIndex_c::IsFlushNeed() const
+{
+	return HasUnsavedTxns() && m_tSaving.ActiveStateIs ( SaveState_c::ENABLED );
 }
 
 static int64_t SegmentsGetUsedRam ( const ConstRtSegmentSlice_t& dSegments )
@@ -2367,39 +2451,48 @@ static int64_t SegmentsGetDeadRows ( const VecTraits_T<RtSegmentRefPtf_t> & dSeg
 // save RAM chunk to .ram, flush disk chunks dead-row-maps.
 void RtIndex_c::ForceRamFlush ( const char* szReason )
 {
-	if ( !IsFlushNeed() )
-		return;
+	if ( IsFlushNeed() )
+		FlushRam ( szReason, false );
+}
 
+// bLocked: the caller has just locked the files and writes their last state
+bool RtIndex_c::FlushRam ( const char* szReason, bool bLocked )
+{
 	int64_t tmSave = sphMicroTimer();
 
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "ForceRamFlush" );
 
 	int64_t iUsedRam = SegmentsGetUsedRam ( *m_tRtChunks.RamSegs() );
-	if ( !SaveRamChunk () )
+	// taken once: txns which come while the binlog is notified are not in the files
+	const int64_t iTID = m_iTID;
+	const int64_t iChange = m_iChange;
+	if ( !SaveRamChunk ( bLocked ) )
 	{
 		sphWarning ( "rt: table %s: ramchunk save FAILED! (error=%s)", GetName(), m_sLastError.cstr() );
-		return;
+		return false;
 	}
 
-	if ( !SaveMeta() )
+	if ( !SaveMeta ( iTID, GetChunkIds ( *m_tRtChunks.DiskChunks() ), bLocked ) )
 	{
 		sphWarning ( "rt: table %s: metadata save FAILED after ramchunk save: %s; keeping binlog for recovery", GetName(), m_sLastError.cstr() );
-		return;
+		return false;
 	}
+	m_iSavedChange = iChange;
 
 	auto pChunks = m_tRtChunks.DiskChunks();
 	pChunks->for_each ( [] ( ConstDiskChunkRefPtr_t & pIdx ) { pIdx->Cidx().FlushDeadRowMap ( true ); } );
-	Binlog::NotifyIndexFlush ( m_iTID, GetName(), Binlog::NoShutdown, Binlog::NoSave );
+	Binlog::NotifyIndexFlush ( iTID, GetName(), Binlog::NoShutdown, Binlog::NoSave );
 
-	int64_t iWasTID = std::exchange ( m_iSavedTID, m_iTID );
+	int64_t iWasTID = std::exchange ( m_iSavedTID, iTID );
 	auto tmNow = sphMicroTimer ();
 	int64_t tmDelta = tmNow-std::exchange ( m_tmSaved, tmNow );
 	tmSave = tmNow-tmSave;
 	sphInfo ( "rt: table %s: ramchunk saved ok (mode=%s, last TID=" INT64_FMT ", current TID=" INT64_FMT ", "
 		"ram=%d.%03d Mb, time delta=%d sec, took=%d.%03d sec)",
-		GetName(), szReason, iWasTID, m_iTID, (int)(iUsedRam/1024/1024), (int)((iUsedRam/1024)%1000)
+		GetName(), szReason, iWasTID, iTID, (int)(iUsedRam/1024/1024), (int)((iUsedRam/1024)%1000)
 		, (int) (tmDelta/1000000), (int)(tmSave/1000000), (int)((tmSave/1000)%1000) );
+	return true;
 }
 
 
@@ -3731,6 +3824,12 @@ bool RtIndex_c::Commit ( int * pDeleted, RtAccum_t * pAcc, CSphString * pError )
 		return true;
 	}
 
+	// the table is not locked here, so an ALTER may run beside. The gate keeps it out from the check of the definition
+	// until the rows are in the table
+	std::optional<SccRL_t> tGate;
+	if ( Threads::IsInsideCoroutine() )
+		tGate.emplace ( m_tCommitGate );
+
 	if ( !CheckAccGeneration ( pAcc, pError ) || !BindAccum ( pAcc, pError ) )
 		return false;
 
@@ -3765,7 +3864,7 @@ bool RtIndex_c::Commit ( int * pDeleted, RtAccum_t * pAcc, CSphString * pError )
 	// now on to the stuff that needs locking and recovery
 	CSphString sError;
 	int iKilled = 0;
-	if ( !CommitReplayable ( pNewSeg, pAcc->m_dAccumKlist, pAcc->m_iAccumBytes, iKilled, sError ) )
+	if ( !CommitReplayable ( pNewSeg, pAcc->m_dAccumKlist, pAcc->m_iAccumBytes, tGate, iKilled, sError ) )
 	{
 		if ( pError )
 			*pError = sError;
@@ -3817,6 +3916,21 @@ ConstRtSegmentRefPtf_t RtIndex_c::AdoptSegment ( RtSegment_t * pNewSeg )
 	return tResult;
 }
 
+// rows of disk chunks are not killed until UNFREEZE
+bool RtIndex_c::IsBlockedByFreeze ( const VecTraits_T<DocID_t> & dKlist ) const
+{
+	if ( dKlist.IsEmpty() || m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
+		return false;
+
+	bool bBlocked = false;
+	auto pChunks = m_tRtChunks.DiskChunks();
+	for ( auto & pChunk : *pChunks )
+		if ( !bBlocked )
+			pChunk->CastIdx().CheckThenKillMulti ( dKlist, [&bBlocked] { bBlocked = true; return false; } ); // kills nothing
+
+	return bBlocked;
+}
+
 // CommitReplayable -> ApplyKillList
 // AttachDiskIndex -> ApplyKillList
 int RtIndex_c::ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist )
@@ -3849,6 +3963,10 @@ int RtIndex_c::ApplyKillList ( const VecTraits_T<DocID_t> & dAccKlist )
 				}
 				return bEnabled;
 			});
+
+		// shutdown while locked: nothing was killed yet, and nothing may be
+		if ( !bNeedWait && !bEnabled )
+			return -1;
 
 		// the wait left the serial fiber: a save that was in flight when the table got locked has published its chunk since
 		if ( !bNeedWait && bEnabled )
@@ -4186,33 +4304,69 @@ static void CalcFieldLengths ( const RtSegment_t * pSeg, const CSphSchema & tSch
 }
 
 
-bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocID_t> & dAccKlist, int64_t iAddTotalBytes, int & iTotalKilled, CSphString & sError ) REQUIRES_SHARED ( pNewSeg->m_tLock )
+// tGate is let go for a wait: FREEZE needs it, and an ALTER which waits for it has locked the table, so nobody could read
+bool RtIndex_c::WaitWriteAllowed ( bool bNewSegment, const VecTraits_T<DocID_t> & dKlist, std::optional<SccRL_t> & tGate, CSphString & sError )
+{
+	// a daemon which stops does not wait for UNFREEZE
+	const int iDefinitionChanges = m_iDefinitionChanges;
+	while ( true )
+	{
+		// for pure kills it is not necessary to wait, as it can't increase N of segments.
+		const bool bFull = bNewSegment && m_tUnLockedSegments.GetValue()>=MAX_SEGMENTS;
+		const bool bBlocked = IsBlockedByFreeze ( dKlist );
+		if ( !bFull && !bBlocked )
+			return true;
+
+		tGate.reset();
+
+		// a frozen table saves nothing, so its segments may stay at the limit until UNFREEZE
+		bool bGiveUp = false;
+		if ( bFull )
+			m_tUnLockedSegments.Wait ( [this,&bGiveUp] ( int iVals )
+			{
+				bGiveUp = iVals>=MAX_SEGMENTS && IsLockedForGood();
+				return iVals<MAX_SEGMENTS || bGiveUp;
+			});
+
+		if ( bGiveUp || ( bBlocked && !m_tSaving.WaitEnabledOrShutdown() ) )
+		{
+			const char * szReason = bGiveUp ? "table is frozen and its RAM segments are full" : "table is frozen";
+			sError.SetSprintf ( "%s, the transaction is not applied", IsLockedForGood() ? GetLockReason() : szReason );
+			return false;
+		}
+
+		tGate.emplace ( m_tCommitGate );
+		if ( iDefinitionChanges!=m_iDefinitionChanges )
+		{
+			sError = GetAlteredError();
+			return false;
+		}
+	}
+}
+
+// tGate is held from the check of the definition until the whole txn is applied
+bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocID_t> & dAccKlist, int64_t iAddTotalBytes, std::optional<SccRL_t> & tGate, int & iTotalKilled, CSphString & sError ) REQUIRES_SHARED ( pNewSeg->m_tLock )
 {
 	// store statistics, because pNewSeg just might get merged
 	[[maybe_unused]] const int iId = CommitID();
 	TRACE_VARID ( "rt", "CommitReplayable", iId );
 	int iNewDocs = pNewSeg ? (int)pNewSeg->m_uRows : 0;
 
-	// helpers for SPH_ATTR_TOKENCOUNT attributes
-	CSphVector<int64_t> dLengths;
-	CalcFieldLengths ( pNewSeg, m_tSchema, dLengths );
-
 	if ( pNewSeg && !CheckSegmentConsistency ( pNewSeg, false ) )
 		DumpInsert ( pNewSeg );
 
 	// We're going to modify segments, so fall into serial fiber. From here no concurrent changes may happen
 	ScopedScheduler_c tSerialFiber { m_tWorkers.SerialChunkAccess() };
-
-	// for pure kills it is not necessary to wait, as it can't increase N of segments.
-	if ( pNewSeg )
-	{
-		TRACE_VARID ( "rt", "wait_segments", iId );
-		m_tUnLockedSegments.Wait ( [] ( int iVals ) { return iVals < MAX_SEGMENTS; } );
-	}
+	if ( !WaitWriteAllowed ( pNewSeg!=nullptr, dAccKlist, tGate, sError ) )
+		return false;
 
 	TRACE_VARID ( "rt", "CommitReplayable.serial", iId );
 
 	RTLOGV << "CommitReplayable";
+
+	// helpers for SPH_ATTR_TOKENCOUNT attributes
+	CSphVector<int64_t> dLengths;
+	CalcFieldLengths ( pNewSeg, m_tSchema, dLengths );
 
 	// first of all, binlog txn data for recovery
 	if ( !BinlogCommit ( pNewSeg, dAccKlist, iAddTotalBytes, sError ) )
@@ -4220,6 +4374,13 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 
 	// 1. Apply kill-list to existing chunks/segments
 	iTotalKilled = ApplyKillList ( dAccKlist );
+	if ( iTotalKilled<0 )
+	{
+		sError.SetSprintf ( "%s, the transaction is not confirmed: it may or may not be applied after the restart", GetLockReason() );
+		return false;
+	}
+	if ( iTotalKilled || pNewSeg )
+		++m_iChange;
 
 	// 2. Add new RAM-segment (if any). As we 1-st kill, then add - whole change is *not* atomic, ACID is broken here.
 	if ( pNewSeg )
@@ -4228,6 +4389,7 @@ bool RtIndex_c::CommitReplayable ( RtSegment_t * pNewSeg, const VecTraits_T<DocI
 		tNewState.InitRamSegs ( RtWriter_c::copy );
 		tNewState.m_pNewRamSegs->Add ( AdoptSegment ( pNewSeg ) );
 	}
+	tGate.reset();
 
 	// update stats
 	m_tStats.m_iTotalDocuments += iNewDocs - iTotalKilled;
@@ -5279,10 +5441,15 @@ bool RtIndex_c::SaveDiskHeader ( SaveDiskDataContext_t & tCtx, const ChunkStats_
 	return true;
 }
 
-bool RtIndex_c::SaveMeta ( int64_t iTID, VecTraits_T<int> dChunkNames )
+bool RtIndex_c::SaveMeta ( int64_t iTID, VecTraits_T<int> dChunkNames, bool bLocked )
 {
-	if ( !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
+	if ( !bLocked && !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
+	{
+		// whoever saves the meta has changed the table: the files are behind now
+		++m_iChange;
+		++m_iRefusedSaves;
 		return false;
+	}
 
 	// sanity check
 	if ( m_iLockFD<0 )
@@ -5405,14 +5572,30 @@ int64_t RtIndex_c::GetMemCount ( PRED&& fnPred ) const
 // i.e. create new disk chunk from ram segments
 RtActionResult_e RtIndex_c::SaveDiskChunk ( bool bForced, bool bEmergent ) REQUIRES ( m_tWorkers.SerialChunkAccess() )
 {
+	// a table which stays locked is not saved, and the caller must not go on as if it were
+	auto fnNotSaved = [this]
+	{
+		if ( !IsLockedForGood() )
+			return RtActionResult_e::OK;
+		m_sLastError = GetLockReason();
+		return RtActionResult_e::TABLE_USABLE;
+	};
 	if ( !m_tSaving.WaitEnabledOrShutdown() )
-		return RtActionResult_e::OK;
+		return fnNotSaved();
 
 	assert ( Coro::CurrentScheduler() == m_tWorkers.SerialChunkAccess() );
 
 	RTSAVELOG << "SaveDiskChunk (" << ( bForced ? "forced, " : "not forced, " ) << ( bEmergent ? "emergent, " : "not emergent " ) << ")";
 
-	m_tNSavesNow.Wait ( [] ( int iVal ) { return iVal < SIMULTANEOUS_SAVE_LIMIT; } );
+	// the table may get locked while this waits for a slot
+	while ( true )
+	{
+		m_tNSavesNow.Wait ( [] ( int iVal ) { return iVal < SIMULTANEOUS_SAVE_LIMIT; } );
+		if ( m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
+			break;
+		if ( !m_tSaving.WaitEnabledOrShutdown() )
+			return fnNotSaved();
+	}
 
 	// we're in serial worker - no concurrency, no race between wait() and modify()
 	m_tNSavesNow.ModifyValue ( [] ( int& iVal ) { ++iVal; } );
@@ -5429,6 +5612,10 @@ RtActionResult_e RtIndex_c::SaveDiskChunk ( bool bForced, bool bEmergent ) REQUI
 	// that will cause another disk chunk written right after just finished, since op is forced it is ok.
 	if ( bForced )
 		WaitRAMSegmentsUnlocked ( true ); // true means to wait 1, not 0 active saves (as we already increased the counter)
+
+	// segments without alive rows are dropped by the merge; locked here with nothing to save, they would stay locked for ever
+	if ( m_tRtChunks.RamSegs()->none_of ( [] ( const auto & pSeg ) { return !pSeg->m_iLocked && pSeg->m_tAliveRows.load ( std::memory_order_relaxed )!=0; } ) )
+		return RtActionResult_e::OK;
 
 	// collect all non-occupied non-empty segments and lock them
 	int64_t iNotMyOpRAM {0};
@@ -5450,15 +5637,11 @@ RtActionResult_e RtIndex_c::SaveDiskChunk ( bool bForced, bool bEmergent ) REQUI
 			iNotMyOpRAM += pSeg->GetUsedRam();
 	}
 	AT_SCOPE_EXIT ( [&dSegments] { dSegments.for_each ( [] ( const auto& dSeg ) { dSeg->SetKillHook ( nullptr ); } ); } );
-	if ( !dSegments.IsEmpty() )
-		m_dSavingTickets.Add ( iSaveOp );
+	m_dSavingTickets.Add ( iSaveOp );
 	UpdateUnlockedCount();
 
 	RTSAVELOG << "SaveDiskChunk process " << dSegments.GetLength() << " segments. Active jobs " << m_tNSavesNow.GetValue() << ", op " << iSaveOp
 		<< " RAM visible+retired/locked/acquired " << iNotMyOpRAM + iMyOpRAM << "+" << m_iRamChunksAllocatedRAM.load ( std::memory_order_relaxed )- iNotMyOpRAM - iMyOpRAM << "/" << iNotMyOpRAM << "/" << iMyOpRAM;
-	if ( dSegments.IsEmpty() )
-		return RtActionResult_e::OK;
-
 	auto iTID = m_iTID;
 	m_tSaveTIDS.ModifyValue ( [iTID] ( CSphVector<int64_t>& dSaves ) { dSaves.Add ( iTID ); } );
 	auto tFinallyRemoveTID = AtScopeExit ( [this, iTID] { m_tSaveTIDS.ModifyValueAndNotifyAll ( [iTID] ( CSphVector<int64_t>& dSaves ) { dSaves.RemoveValue ( iTID ); } ); } );
@@ -5594,6 +5777,8 @@ RtActionResult_e RtIndex_c::SaveDiskChunk ( bool bForced, bool bEmergent ) REQUI
 	}
 
 	m_iSavedTID = iTID;
+	if ( m_tRtChunks.RamSegs()->IsEmpty() ) // then the files hold every change
+		m_iSavedChange = m_iChange.load();
 	Binlog::NotifyIndexFlush ( iTID, GetName(), Binlog::NoShutdown, Binlog::NoSave );
 
 	// abandon .ram file
@@ -6304,9 +6489,9 @@ void RtIndex_c::SaveRamFieldLengths ( CSphWriter& wrChunk ) const
 		wrChunk.PutOffset ( m_dFieldLensRam[i] );
 }
 
-bool RtIndex_c::SaveRamChunk ()
+bool RtIndex_c::SaveRamChunk ( bool bLocked )
 {
-	if ( !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
+	if ( !bLocked && !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) )
 		return false;
 
 	MEMORY ( MEM_INDEX_RT );
@@ -9823,6 +10008,17 @@ int RtIndex_c::CheckThenUpdateAttributes ( AttrUpdateInc_t& tUpd, bool& bCritica
 	// with changers themselves (merge segments, merge chunks, save disk chunks).
 	// fixme! Find another way (dedicated fiber?), as long op in serial fiber may pause another ops.
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
+	// an update waits for the unlock before it gets here; only shutdown lets it through, and it must change nothing
+	if ( sphInterrupted() && !IsSaveEnabled() )
+	{
+		sError.SetSprintf ( "%s, the update is not confirmed", GetLockReason() );
+		return -1;
+	}
+	// as a commit: the files are not locked between the changes of rows and the TID
+	std::optional<SccRL_t> tGate;
+	if ( Threads::IsInsideCoroutine() )
+		tGate.emplace ( m_tCommitGate );
+	AT_SCOPE_EXIT ( [this,&tUpd,iUpdated] { if ( tUpd.m_uAffected!=iUpdated ) ++m_iChange; } );
 	auto tGuard = RtGuard ();
 //	PauseCheck("rtpause"); // catch if something happened between RtGuard() and actual updates
 	TRACE_CORO ( "rt", "UpdateAttributes_serial" );
@@ -9851,7 +10047,14 @@ int RtIndex_c::CheckThenUpdateAttributes ( AttrUpdateInc_t& tUpd, bool& bCritica
 			break;
 	}
 
-	if ( !Update_DiskChunks ( tUpd, tGuard.m_dDiskChunks, sError, sWarning ) ) // fixme!
+	const bool bDiskUpdated = Update_DiskChunks ( tUpd, tGuard.m_dDiskChunks, sError, sWarning );
+	// not every caller waits for the unlock before: the update stops here, unwritten to the binlog
+	if ( !bDiskUpdated && IsLockedForGood() )
+	{
+		sError.SetSprintf ( "%s, the update is not confirmed", GetLockReason() );
+		return -1;
+	}
+	if ( !bDiskUpdated ) // fixme!
 		sphWarn ( "INTERNAL ERROR: table %s update failure: %s", GetName(), sError.cstr() );
 
 	// bump the counter, binlog the update!
@@ -9901,9 +10104,9 @@ void RtIndex_c::RebuildDocstoreFields ( const CSphSchema & tSchema )
 
 bool RtIndex_c::AlterSave()
 {
-	bool bMetaSaved = SaveMeta ();
+	const bool bMetaSaved = SaveMeta();
 	if ( !bMetaSaved )
-		sphWarning ( "rt: table %s: metadata save FAILED after alter: %s; keeping binlog for recovery", GetName(), m_sLastError.cstr() );
+		sphWarning ( "rt: table %s: metadata save FAILED after alter: %s; keeping binlog for recovery", GetName(), m_sLastError.scstr() );
 
 	// fixme: notify that it was ALTER that caused the flush
 	if ( bMetaSaved )
@@ -9979,7 +10182,7 @@ RtActionResult_e RtIndex_c::AddRemoveColumn ( const AlterColumn_t & tAlter, CSph
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "AddRemoveColumn" );
 
-	// the flush would wait for UNFREEZE, and UNFREEZE waits for the table locked by ALTER
+	// the flush would wait for UNFREEZE with the table locked, so nobody could read it
 	if ( !IsSaveEnabled() )
 	{
 		sError = "is frozen, ALTER is not supported for frozen tables";
@@ -9989,6 +10192,9 @@ RtActionResult_e RtIndex_c::AddRemoveColumn ( const AlterColumn_t & tAlter, CSph
 	// does not wait here; FREEZE waits for the end of ALTER, as building KNN lets it into the serial fiber
 	m_tSaving.WaitLockEnabledState();
 	AT_SCOPE_EXIT ( [this] { m_tSaving.UnlockEnabledState(); } );
+
+	// taken after the enabled state: LockFileState() waits for that one first
+	SccWL_t tGate ( m_tCommitGate );
 
 	AlterColumn_t tNewAlter = tAlter;
 	CSphSchema tNewSchema = m_tSchema;
@@ -10022,7 +10228,7 @@ RtActionResult_e RtIndex_c::AddRemoveColumn ( const AlterColumn_t & tAlter, CSph
 		return ePrepared;
 
 	// open txns have the old layout
-	RaiseAlterGeneration();
+	SetDefinitionChanged();
 
 	AlterFiles_c tFiles;
 	auto pChunks = m_tRtChunks.DiskChunks();
@@ -10122,6 +10328,14 @@ DiskAttachRes_e RtIndex_c::AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTrunc
 	if ( !CanAttach ( pIndex, true, sError ) )
 		return DiskAttachRes_e::NOT_ATTACHED;
 
+	// an empty table takes any definition, but a write may have come in before the last ones were finished
+	if ( !bKeepDefinition )
+	{
+		FinishWrites();
+		if ( !bTruncate && !CanAttach ( pIndex, true, sError ) )
+			return DiskAttachRes_e::NOT_ATTACHED;
+	}
+
 	// note: that is important. Active readers prohibited by topmost w-lock, but internal processes not!
 	// fixme! Looks like a dupe, look at few lines above
 	if ( bTruncate && !Truncate ( sError, TRUNCATE ) )
@@ -10129,7 +10343,10 @@ DiskAttachRes_e RtIndex_c::AttachDiskIndexImpl ( CSphIndex * pIndex, bool bTrunc
 
 	// attach to non-empty RT: first flush RAM segments to disk chunk, then apply upcoming index'es docs as k-list.
 	if ( !m_tRtChunks.RamSegs()->IsEmpty() && SaveDiskChunk ( true )!=RtActionResult_e::OK )
+	{
+		sError.SetSprintf ( "failed to save RAM chunk of table '%s'", GetName() );
 		return DiskAttachRes_e::NOT_ATTACHED;
+	}
 
 	if ( !AttachDiskChunkMove ( pIndex, bFatal, sError ) )
 		return DiskAttachRes_e::NOT_ATTACHED;
@@ -10228,7 +10445,7 @@ bool RtIndex_c::AttachDiskChunkMove ( CSphIndex * pIndex, bool & bFatal, CSphStr
 	default: break;
 	}
 
-	iTotalKilled = ApplyKillList ( dIndexDocs );
+	iTotalKilled = Max ( ApplyKillList ( dIndexDocs ), 0 ); // negative at shutdown of a locked table
 
 	m_tStats.m_iTotalBytes += pIndex->GetStats().m_iTotalBytes;
 	m_tStats.m_iTotalDocuments += uAliveDocuments-iTotalKilled;
@@ -10242,9 +10459,6 @@ bool RtIndex_c::AttachDiskChunkMove ( CSphIndex * pIndex, bool & bFatal, CSphStr
 
 void RtIndex_c::AttachSetSettings ( CSphIndex * pIndex )
 {
-	// the definition is replaced: open txns and loads of the old one must not commit
-	RaiseAlterGeneration();
-
 	// copy schema from new index
 	SetSchema ( pIndex->GetMatchSchema() );
 
@@ -10280,6 +10494,11 @@ bool RtIndex_c::AttachRtIndex ( AttachArgs_t & tArgs, CSphString & sError )
 	if ( !CanAttach ( pSrcIndex, !bConfigless, sError ) )
 		return false;
 
+	// an empty table takes any definition, but a write may have come in before the last ones were finished
+	FinishWrites();
+	if ( !bTruncate && !CanAttach ( pSrcIndex, !bConfigless, sError ) )
+		return false;
+
 	// note: that is important. Active readers prohibited by topmost w-lock, but internal processes not!
 	// fixme! Looks like a dupe, look at few lines above
 	if ( bTruncate && !Truncate ( sError, TRUNCATE ) )
@@ -10287,11 +10506,17 @@ bool RtIndex_c::AttachRtIndex ( AttachArgs_t & tArgs, CSphString & sError )
 
 	// attach to non-empty RT: first flush RAM segments to disk chunk, then apply upcoming index'es docs as k-list.
 	if ( !m_tRtChunks.RamSegs()->IsEmpty() && SaveDiskChunk ( true )!=RtActionResult_e::OK )
+	{
+		sError.SetSprintf ( "failed to save RAM chunk of table '%s'", GetName() );
 		return false;
+	}
 
 	auto * pSrcRtIndex = static_cast<RtIndex_c *>( pSrcIndex );
 	if ( !pSrcRtIndex->AttachSaveDiskChunk() )
+	{
+		sError.SetSprintf ( "failed to save RAM chunk of table '%s'", pSrcIndex->GetName() );
 		return false;
+	}
 
 	StrVec_t dOldSrcFiles, dNewSrcFiles, dOldDstFiles, dNewDstFiles;
 	ExtFiles_h hExtCache { 32 };
@@ -10419,10 +10644,11 @@ bool RtIndex_c::Truncate ( CSphString & sError, Truncate_e eAction )
 	// current TID will be saved, so replay will properly skip preceding txns
 	CSphSourceStats tOldStats = m_tStats;
 	m_tStats.Reset();
-	if ( eAction==TRUNCATE && !SaveMeta ( m_iTID, { nullptr, 0 } ) )
+	// a locked table is refused before SaveMeta(), which would count the change which does not happen
+	if ( eAction==TRUNCATE && ( !m_tSaving.ActiveStateIs ( SaveState_c::ENABLED ) || !SaveMeta ( m_iTID, { nullptr, 0 } ) ) )
 	{
 		m_tStats = tOldStats;
-		sError.SetSprintf ( "failed to save metadata for table '%s': %s; keeping binlog for recovery", GetName(), m_sLastError.cstr() );
+		sError.SetSprintf ( "failed to save metadata for table '%s': %s; keeping binlog for recovery", GetName(), m_sLastError.scstr() );
 		return false;
 	}
 
@@ -11087,7 +11313,10 @@ Binlog::CheckTnxResult_t RtIndex_c::ReplayCommit ( CSphReader & tReader, CSphStr
 		int iKilled = 0;
 
 //		dKlist.Sort ( Lesser ( [] ( DocID_t a, DocID_t b ) { return (uint64_t)a < (uint64_t)b; } ) ); // should already be sorted
-		CommitReplayable ( pSeg, dKlist, iAddTotalBytes, iKilled, sError );
+		std::optional<SccRL_t> tGate;
+		if ( Threads::IsInsideCoroutine() )
+			tGate.emplace ( m_tCommitGate );
+		CommitReplayable ( pSeg, dKlist, iAddTotalBytes, tGate, iKilled, sError );
 		tRes.m_bApply = true;
 	}
 	return tRes;
@@ -12160,6 +12389,11 @@ RtActionResult_e RtIndex_c::ReconfigureResult ( CSphReconfigureSetup & tSetup )
 	// strength single-fiber access (don't rely upon to upstream w-lock)
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "Reconfigure" );
+	FinishWrites();
+
+	// a new schema comes with TRUNCATE only, but a write may have come in after it
+	if ( tSetup.m_bChangeSchema && !m_tRtChunks.IsEmpty() && !Truncate ( m_sLastError, TRUNCATE ) )
+		return RtActionResult_e::TABLE_USABLE;
 
 	auto eFlushResult = ForceDiskChunkResult();
 	if ( eFlushResult!=RtActionResult_e::OK )
@@ -12193,7 +12427,6 @@ RtActionResult_e RtIndex_c::ReconfigureResult ( CSphReconfigureSetup & tSetup )
 	Tokenizer::AddBigramFilterTo ( m_pTokenizerIndexing, m_tSettings.m_eBigramIndex, m_tSettings.m_eBigramDelimiter, m_tSettings.m_sBigramWords, m_sLastError );
 
 	AlterSave();
-	RaiseAlterGeneration();
 
 	if ( bWasBinlog != bNewBinlog )
 	{
@@ -12326,12 +12559,19 @@ void RtIndex_c::ProhibitSave()
 	std::atomic_thread_fence ( std::memory_order_release );
 	// need also to wait while all disk chunk writers get out of the m_tSaving scope to make sure there will be no new disk chunks after this function
 	// might be called on daemon start from the system mock functions - no need to wait there
-	if ( Threads::IsInsideCoroutine() )
-		m_tNSavesNow.Wait ( [] ( int iVal ) { return iVal == 0; } );
+	if ( !Threads::IsInsideCoroutine() )
+		return;
+
+	InterruptLockWait();
+	m_tNSavesNow.Wait ( [] ( int iVal ) { return iVal == 0; } );
 }
 
 void RtIndex_c::EnableSave()
 {
+	// UNFREEZE of a table which is not frozen must not let OPTIMIZE run into an ALTER which has stopped it
+	if ( IsSaveEnabled() )
+		return;
+
 	m_tSaving.SetState ( SaveState_c::ENABLED );
 	m_bOptimizeStop.store ( false, std::memory_order_relaxed );
 	std::atomic_thread_fence ( std::memory_order_release );
@@ -12342,22 +12582,100 @@ bool RtIndex_c::IsSaveEnabled() const
 	return m_tSaving.ActiveStateIs ( SaveState_c::ENABLED );
 }
 
+// a write must not wait for the unlock any more
+bool RtIndex_c::IsLockedForGood() const
+{
+	return m_tSaving.ActiveStateIs ( SaveState_c::DISCARD ) || ( sphInterrupted() && !IsSaveEnabled() );
+}
+
+const char * RtIndex_c::GetLockReason() const
+{
+	return m_tSaving.ActiveStateIs ( SaveState_c::DISCARD ) ? "table is being dropped or replaced" : "table is frozen and the daemon is shutting down";
+}
+
+// after this many times that a save was still running, writes are stopped: a constant load would starve the lock
+static constexpr int FILE_LOCK_ROUNDS_WITH_WRITES = 3;
+
 // fixme! Review, if it still necessary, as SST locks everything itself.
-void RtIndex_c::LockFileState ( CSphVector<CSphString>& dFiles )
+FileLock_t RtIndex_c::LockFileState ( CSphVector<CSphString>& dFiles )
 {
 	StopOptimize();
-	ForceRamFlush ( "forced" );
-	CSphString sError;
-	SaveAttributes ( sError ); // fixme! report error, better discard whole locking
-	// that will ensure, if current txn is applying, it will be finished (especially kill pass) before we continue.
 	assert ( Threads::IsInsideCoroutine());
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
-	m_tSaving.SetState ( SaveState_c::DISABLED );
-	std::atomic_thread_fence ( std::memory_order_release );
-	// need also to wait while all disk chunk writers get out of the m_tSaving scope to make sure there will be no new disk chunks after this function
-	m_tNSavesNow.Wait ( [] ( int iVal ) { return iVal == 0; } );
+	// A second lock waits here for the first one and only adds to it. The gate must never be requested on a locked table:
+	// writes which wait for the unlock hold it shared, and a queued exclusive request stops all the writes behind them
+	ScopedCoroMutex_t tOneLock ( m_tFileLockMutex );
+	FileLock_t tLock;
+	if ( m_bFilesSealed )
+	{
+		tLock.m_bLocked = false;
+		tLock.m_bFilesCurrent = false;
+		return tLock;
+	}
+
+	int iBusyRounds = 0;
+	while ( true )
+	{
+		// the files of a locked table do not change, so this needs no gate
+		if ( m_tSaving.AddLock ( tLock.m_iFullUnlocks ) )
+		{
+			tLock.m_bFilesCurrent = m_iSavedChange==m_iChange;
+			tLock.m_iRefusedSaves = m_iRefusedSaves;
+			break;
+		}
+
+		// the holder of the enabled state may wait for the gate, so wait for it before taking the gate
+		m_tSaving.WaitUnlockedSetState();
+
+		// saving a disk chunk may take minutes: wait for the running saves while writes go on
+		const bool bStopWrites = iBusyRounds>=FILE_LOCK_ROUNDS_WITH_WRITES;
+		if ( !bStopWrites )
+		{
+			const auto iOldGen = m_iSavedGeneration;
+			m_tNSavesNow.Wait ( [this,iOldGen] ( int iVal ) { return iVal==0 || m_iSavedGeneration!=iOldGen; } );
+		}
+
+		SccWL_t tGate ( m_tCommitGate );
+		// no writes come in, so the running saves end and no new ones pile up
+		if ( bStopWrites )
+			m_tNSavesNow.Wait ( [] ( int iVal ) { return iVal == 0; } );
+
+		if ( m_tNSavesNow.GetValue() )
+		{
+			++iBusyRounds;
+			continue;
+		}
+		if ( m_tSaving.GetNumOfLocks() || m_tSaving.IsSetStateLocked() )
+			continue;
+
+		// disabled before the flush, which yields: no disk chunk may be saved from now on
+		tLock.m_iFullUnlocks = m_tSaving.SetState ( SaveState_c::DISABLED );
+		std::atomic_thread_fence ( std::memory_order_release );
+		tLock.m_iRefusedSaves = m_iRefusedSaves;
+
+		// a change may have no txn of its own, as ALTER
+		if ( HasUnsavedTxns() || m_iSavedChange!=m_iChange )
+			tLock.m_bFilesCurrent = FlushRam ( "forced", true );
+
+		CSphString sError;
+		SaveAttributes ( sError ); // fixme! report error, better discard whole locking
+		break;
+	}
 
 	GetIndexFiles ( dFiles, dFiles );
+	return tLock;
+}
+
+bool RtIndex_c::SealFiles ( int iFullUnlocks )
+{
+	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
+	// with it no LockFileState() is between its check and its lock
+	ScopedCoroMutex_t tOneLock ( m_tFileLockMutex );
+	if ( m_tSaving.GetFullUnlocks()!=iFullUnlocks || m_tSaving.GetNumOfLocks()!=1 )
+		return false;
+
+	m_bFilesSealed = true;
+	return true;
 }
 
 void RtIndex_c::WaitLockEnabledState () noexcept

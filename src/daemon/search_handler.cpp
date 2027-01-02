@@ -846,7 +846,7 @@ public:
 				SafeDelete ( j.m_pSorter );
 	}
 
-	bool StoreSorter ( int iQuery, int iIndex, ISphMatchSorter * & pSorter, const DocstoreReader_i * pDocstore, int iTag ) const
+	bool StoreSorter ( int iQuery, int iIndex, ISphMatchSorter * & pSorter, const DocstoreAndTag_t & tSource ) const
 	{
 		// FACET head is the plain query wo group sorter and can not move all result set into single sorter
 		// could be replaced with !pSorter->IspSorter->IsGroupby()
@@ -854,7 +854,7 @@ public:
 			return false;
 
 		// take ownership of the sorter
-		m_dSorters[iQuery][iIndex] = { pSorter, pDocstore, iTag };
+		m_dSorters[iQuery][iIndex] = { pSorter, tSource };
 		pSorter = nullptr;
 
 		return true;
@@ -881,7 +881,7 @@ public:
 				dValidSorters.Add ( &i );
 
 				// assign order tag here so we can link to docstore later
-				AssignTag_c tAssign ( i.m_iTag );
+				AssignTag_c tAssign ( i.m_tSource.m_iTag );
 				i.m_pSorter->Finalize ( tAssign, false, false );
 			}
 
@@ -898,7 +898,7 @@ public:
 			dResults[iQuery].m_iTotalMatches = tLastSorter.m_pSorter->GetTotalCount();
 
 			// we already assigned index/docstore tags to all matches; no need to do it again
-			if ( dResults[iQuery].AddResultset ( tLastSorter.m_pSorter, tLastSorter.m_pDocstore, tLastSorter.m_iTag, m_dQueries[iQuery].m_iCutoff ) )
+			if ( dResults[iQuery].AddResultset ( tLastSorter.m_pSorter, tLastSorter.m_tSource, m_dQueries[iQuery].m_iCutoff ) )
 				dResults[iQuery].m_dResults.Last().m_bTagsAssigned = true;
 
 			// add fake empty result sets for the other sources (for tag->docstore and tag->post-limit expressions lookup).
@@ -906,7 +906,7 @@ public:
 			for ( int iIndex = 0; iIndex<iNumIndexes-1; iIndex++ )
 			{
 				const SorterData_t & tSorter = *dValidSorters[iIndex];
-				dResults[iQuery].AddEmptyResultset ( tSorter.m_pDocstore, tSorter.m_iTag, *tSorter.m_pSorter->GetSchema() );
+				dResults[iQuery].AddEmptyResultset ( tSorter.m_tSource, *tSorter.m_pSorter->GetSchema() );
 			}
 		}
 	}
@@ -914,9 +914,8 @@ public:
 private:
 	struct SorterData_t
 	{
-		ISphMatchSorter *			m_pSorter = nullptr;
-		const DocstoreReader_i *	m_pDocstore = nullptr;
-		int							m_iTag = 0;
+		ISphMatchSorter *	m_pSorter = nullptr;
+		DocstoreAndTag_t	m_tSource;
 	};
 
 	const VecTraits_T<CSphQuery> &			m_dQueries;
@@ -970,12 +969,15 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 	const LocalIndex_t & tLocal = m_dLocal[iLocal];
 	const CSphString & sLocal = tLocal.m_sName;
 	const char * szParent = tLocal.m_sParentIndex.cstr();
-	int iOrderTag = tLocal.m_iOrderTag;
 	ISphMatchSorter * pSorter = dSorters[iQuery];
 
 	AggrResult_t & tNRes = dNAggrResults[iQuery];
 	int64_t tmQTimeForStatsUs = tNRes.GetQueryTimeUs();
-	auto pDocstore = bLocalMultiQueue ? tMqRes.m_pDocstore : dNResults[iQuery].m_pDocstore;
+
+	DocstoreAndTag_t tSource;
+	tSource.m_pDocstore = bLocalMultiQueue ? tMqRes.m_pDocstore : dNResults[iQuery].m_pDocstore;
+	tSource.m_pServed = m_dAcquired.Get ( sLocal );
+	tSource.m_iTag = tLocal.m_iOrderTag;
 
 	// multi-queue only returned one result set meta, so we need to replicate it
 	if ( bLocalMultiQueue )
@@ -1012,8 +1014,8 @@ bool SearchHandler_c::SubmitSuccess ( CSphVector<ISphMatchSorter *> & dSorters, 
 	m_dQueryIndexStats[iLocal].m_dStats[iQuery].m_uFoundRows = pSorter->GetTotalCount();
 
 	// extract matches from sorter
-	if ( !tGlobalSorters.StoreSorter ( iQuery, iLocal, dSorters[iQuery], pDocstore, iOrderTag ) )
-		tNRes.AddResultset ( pSorter, pDocstore, iOrderTag, m_dNQueries[iQuery].m_iCutoff );
+	if ( !tGlobalSorters.StoreSorter ( iQuery, iLocal, dSorters[iQuery], tSource ) )
+		tNRes.AddResultset ( pSorter, tSource, m_dNQueries[iQuery].m_iCutoff );
 
 	if ( !tNRes.m_sWarning.IsEmpty() )
 		dNFailuresSet[iQuery].Submit ( sLocal, szParent, tNRes.m_sWarning.cstr() );
@@ -2128,7 +2130,7 @@ void SearchHandler_c::SetEmptyResults()
 	for ( AggrResult_t & tRes : m_dNAggrResults )
 	{
 		tRes.m_tSchema = tSchema;
-		tRes.AddEmptyResultset ( nullptr, 0, tSchema );
+		tRes.AddEmptyResultset ( {}, tSchema );
 		tRes.m_iSuccesses = 1;
 		Debug ( tRes.m_bSingle = true; )
 	}

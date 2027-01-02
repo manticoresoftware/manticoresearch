@@ -1,0 +1,21 @@
+––– comment –––
+A table without a binlog has none after RENAME and after IMPORT TABLE.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(f text) binlog='0'; INSERT INTO a VALUES (1,'one'); ALTER TABLE a RENAME b" 2>&1
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE b" 2>&1 | grep -c "binlog='0'"
+––– output –––
+1
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "FLUSH RAMCHUNK b" 2>&1; mkdir -p /tmp/src && cp /var/lib/manticore/b/b.* /tmp/src/ && rm -f /tmp/src/b.lock
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "IMPORT TABLE c FROM '/tmp/src/b'" 2>&1
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SHOW CREATE TABLE c" 2>&1 | grep -c "binlog='0'"
+––– output –––
+1

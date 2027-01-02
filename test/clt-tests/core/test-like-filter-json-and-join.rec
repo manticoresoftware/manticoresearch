@@ -113,14 +113,22 @@ LEFT COALESCE(r.s2,'')='xx': ERROR 1064 (42000) at line 1: P01: COALESCE() is no
 INNER COALESCE(r.j.k,'')<>'': ERROR 1064 (42000) at line 1: P01: COALESCE() is not supported in ON near ''' ORDER BY id ASC'
 LEFT COALESCE(r.j.k,'')<>'': ERROR 1064 (42000) at line 1: P01: COALESCE() is not supported in ON near ''' ORDER BY id ASC'
 ––– comment –––
-COALESCE on a string column whose name has the table, and on columnar strings
+COALESCE on a string column whose name has the table or its alias, and on columnar strings
 ––– input –––
-. /tmp/lib.sh; for e in rowwise columnar; do q "DROP TABLE IF EXISTS c; CREATE TABLE c(name string, j json) engine='$e'; INSERT INTO c VALUES (1,'x','{\"k\":\"x\"}'),(2,'','{}'),(3,'y','{\"k\":\"y\"}')"; for s in "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.name,'')<>'x'" "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.j.k,'')<>'x'" "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(r.s2,'')=''" "c LEFT JOIN R ON c.id=R.tid WHERE COALESCE(R.s2,'')=''"; do echo "$e $s: $(q "SELECT id FROM $s ORDER BY id ASC" | xargs)"; done; done
+. /tmp/lib.sh; for e in rowwise columnar; do q "DROP TABLE IF EXISTS c; CREATE TABLE c(name string, j json) engine='$e'; INSERT INTO c VALUES (1,'x','{\"k\":\"x\"}'),(2,'','{}'),(3,'y','{\"k\":\"y\"}')"; for s in "c AS a WHERE COALESCE(a.name,'')<>'x'" "c AS a WHERE COALESCE(a.name,'')=''" "c AS a WHERE COALESCE(a.j.k,'')<>'x'" "c AS a LEFT JOIN r ON a.id=r.tid WHERE COALESCE(a.name,'')<>'x'" "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.name,'')<>'x'" "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.j.k,'')<>'x'" "c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(r.s2,'')=''" "c LEFT JOIN R ON c.id=R.tid WHERE COALESCE(R.s2,'')=''"; do echo "$e $s: $(q "SELECT id FROM $s ORDER BY id ASC" | xargs)"; done; done
 ––– output –––
+rowwise c AS a WHERE COALESCE(a.name,'')<>'x': 2 3
+rowwise c AS a WHERE COALESCE(a.name,'')='': 2
+rowwise c AS a WHERE COALESCE(a.j.k,'')<>'x': 2 3
+rowwise c AS a LEFT JOIN r ON a.id=r.tid WHERE COALESCE(a.name,'')<>'x': 2 3
 rowwise c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.name,'')<>'x': 2 3
 rowwise c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.j.k,'')<>'x': 2 3
 rowwise c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(r.s2,'')='': 2
 rowwise c LEFT JOIN R ON c.id=R.tid WHERE COALESCE(R.s2,'')='': 2
+columnar c AS a WHERE COALESCE(a.name,'')<>'x': 2 3
+columnar c AS a WHERE COALESCE(a.name,'')='': 2
+columnar c AS a WHERE COALESCE(a.j.k,'')<>'x': 2 3
+columnar c AS a LEFT JOIN r ON a.id=r.tid WHERE COALESCE(a.name,'')<>'x': 2 3
 columnar c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.name,'')<>'x': 2 3
 columnar c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(c.j.k,'')<>'x': 2 3
 columnar c LEFT JOIN r ON c.id=r.tid WHERE COALESCE(r.s2,'')='': 2

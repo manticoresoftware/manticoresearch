@@ -693,6 +693,7 @@ static void EvalTaggedPostlimit ( VecTraits_T<CSphMatch> dMatches, const VecTrai
 {
 	int iLastTag = -1;
 	const CSphVector<ISphExprRefPtr_c> * pExprs = nullptr;
+	std::optional<RIdx_c> tLocked;
 	for ( auto & tMatch : dMatches )
 	{
 		int iTag = tMatch.m_iTag;
@@ -704,6 +705,10 @@ static void EvalTaggedPostlimit ( VecTraits_T<CSphMatch> dMatches, const VecTrai
 
 		if ( iTag!=iLastTag )
 		{
+			tLocked.reset(); // one table at a time, as two readers of two tables can wait for each other behind writers
+			if ( tSource.m_pServed )
+				tLocked.emplace ( tSource.m_pServed );
+
 			pExprs = &dExprsByTag[iTag];
 			assert ( pExprs->GetLength()==dPostlimit.GetLength() );
 			for ( const auto & pExpr : *pExprs )
@@ -739,8 +744,13 @@ static void ProcessMultiPostlimit ( AggrResult_t & tRes, VecTraits_T<const CSphC
 static void ProcessSinglePostlimit ( OneResultset_t & tRes, VecTraits_T<const CSphColumnInfo *> & dPostlimit, const char * sQuery, int iOff, int iLim )
 {
 	auto dMatches = tRes.m_dMatches.Slice ( iOff, iLim );
-	if ( dMatches.IsEmpty() )
+	if ( dMatches.IsEmpty() || dPostlimit.IsEmpty() )
 		return;
+
+	// the search has released the table, and ALTER replaces the stored fields
+	std::optional<RIdx_c> tLocked;
+	if ( tRes.m_pServed )
+		tLocked.emplace ( tRes.m_pServed );
 
 	// generates docstore session id
 	DocstoreSession_c tSession;

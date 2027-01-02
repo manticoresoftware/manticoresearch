@@ -1,0 +1,59 @@
+––– comment –––
+A table which is changed by several clients at once: every client gets its answers and the daemon stays alive.
+Each client sends many statements over one connection; statements may fail as the table comes and goes, but none may wait for ever.
+––– block: ../base/start-searchd –––
+––– input –––
+client() { for i in $(seq $1); do echo "$2"; done | timeout 60 mysql --no-defaults -h0 -P9306 -f > /dev/null 2>&1; [ $? -eq 124 ] && echo "no answer: $2"; }; together() { for s in "$@"; do client "${s%%|*}" "${s#*|}" & done; wait; mysql --no-defaults -h0 -P9306 -N -B -e "SELECT 'alive'"; grep -c 'FATAL: CRASH' /var/log/manticore/searchd.log; }
+––– output –––
+––– comment –––
+FLUSH RAMCHUNK while all rows of the RAM chunk get deleted
+––– input –––
+mysql -h0 -P9306 -e "CREATE TABLE t (a int, s string)"; together "3000|INSERT INTO t (id,a) VALUES (1,1); DELETE FROM t WHERE id=1;" "1500|FLUSH RAMCHUNK t;" "1500|FLUSH RAMCHUNK t;"
+––– output –––
+alive
+0
+––– comment –––
+DROP TABLE while other clients update, insert and flush
+––– input –––
+together "1000|DROP TABLE IF EXISTS t; CREATE TABLE t (a int, s string);" "1000|DROP TABLE IF EXISTS t;" "2000|INSERT INTO t (id,a,s) VALUES (0,1,'one');" "2000|UPDATE t SET a=5 WHERE id>0;" "2000|UPDATE t SET s='some longer text' WHERE id>0;" "500|FLUSH RAMCHUNK t;"
+––– output –––
+alive
+0
+––– comment –––
+ALTER TABLE of a full-text field and of a string while other clients insert, delete and read
+––– input –––
+mysql -h0 -P9306 -e "DROP TABLE IF EXISTS t; CREATE TABLE t (a int, body text)"; together "10|ALTER TABLE t ADD COLUMN f text; ALTER TABLE t ADD COLUMN s string; ALTER TABLE t DROP COLUMN f; ALTER TABLE t DROP COLUMN s;" "3000|INSERT INTO t (id,a,body) VALUES (0,1,'one two');" "3000|REPLACE INTO t (id,a,body) VALUES (7,1,'three');" "500|DELETE FROM t WHERE id=7;" "2000|SELECT * FROM t;" "2000|SELECT * FROM t WHERE MATCH('two') LIMIT 100;"
+––– output –––
+alive
+0
+––– input –––
+mysql -h0 -P9306 -e "SHOW CREATE TABLE t\G" | grep -vE '^\*'
+––– output –––
+       Table: t
+Create Table: CREATE TABLE t (
+id bigint,
+body text,
+a integer
+)
+––– comment –––
+ALTER TABLE of a frozen table while a write waits for UNFREEZE is refused: the table can still be read, and the write is applied after UNFREEZE
+––– input –––
+mysql -h0 -P9306 -e "DROP TABLE IF EXISTS t; CREATE TABLE t (a int, body text); INSERT INTO t (id,a,body) VALUES (1,1,'one'),(2,2,'two'); FLUSH RAMCHUNK t; FREEZE t" > /dev/null; client 1 "REPLACE INTO t (id,a) VALUES (1,5);" & sleep 2; timeout 10 mysql -h0 -P9306 -e "ALTER TABLE t ADD COLUMN b int"; timeout 10 mysql -h0 -P9306 -e "SELECT count(*) FROM t"; mysql -h0 -P9306 -e "UNFREEZE t"; wait; grep -c 'FATAL: CRASH' /var/log/manticore/searchd.log
+––– output –––
+ERROR 1064 (42000) at line 1: table t: is frozen, ALTER is not supported for frozen tables
++----------+
+| count(*) |
++----------+
+|        2 |
++----------+
+0
+––– input –––
+timeout 10 mysql -h0 -P9306 -e "ALTER TABLE t ADD COLUMN b int; INSERT INTO t (id,a,b) VALUES (3,3,3); SELECT id, a, b FROM t ORDER BY id ASC; FLUSH RAMCHUNK t"
+––– output –––
++------+------+------+
+| id   | a    | b    |
++------+------+------+
+|    1 |    5 |    0 |
+|    2 |    2 |    0 |
+|    3 |    3 |    3 |
++------+------+------+

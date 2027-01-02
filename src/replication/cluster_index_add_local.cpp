@@ -128,8 +128,8 @@ static bool LoadIndex ( const CSphString & sIndexPath, IndexType_e eIndexType, c
 	if ( !ServedDesc_t::IsMutable ( pOldIndex ) )
 		return LoadAndReplaceIndex ( sIndexPath, eIndexType, sIndexName.cstr(), tIndexFiles );
 
+	ProhibitSave ( *pOldIndex );
 	WIdx_T<RtIndex_i*> pIndex { pOldIndex };
-	pIndex->ProhibitSave();
 	pIndex->GetIndexFiles ( tIndexFiles.m_dOld, tIndexFiles.m_dOld );
 	return LoadAndReplaceIndex ( sIndexPath, eIndexType, sIndexName.cstr(), tIndexFiles );
 }

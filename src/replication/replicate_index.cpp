@@ -145,9 +145,11 @@ bool ReplicateIndexToNodes ( const CSphString& sCluster, const CSphString& sInde
 	assert ( !dDesc.IsEmpty ());
 
 	StrVec_t dIndexFiles;
+	if ( !RIdx_T<RtIndex_i*> ( pServedIndex )->LockFileState ( dIndexFiles ).m_bLocked )
+		return TlsMsg::Err ( "unknown table '%s'", sIndex.cstr() );
+
 	IndexSaveGuard_c tIndexSaveGuard ( pServedIndex );
 	RIdx_T<RtIndex_i*> pIndex { pServedIndex };
-	pIndex->LockFileState ( dIndexFiles );
 
 	CSphString sIndexPath = pServedIndex->m_sIndexPath;
 	IndexType_e eType = pServedIndex->m_eType;

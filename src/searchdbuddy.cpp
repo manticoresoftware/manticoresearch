@@ -46,10 +46,11 @@ static CSphString g_sPath;
 static CSphString g_sListener4Buddy;
 static CSphString g_sUrlBuddy;
 static CSphString g_sStartArgs;
+static CSphString g_sLoggedArgs; // without the replaced plugins: a line of the log is limited, and the address of Buddy comes last
 
 // plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
-static const char * g_dReplacedPlugins[] = { "autocomplete", "cli-table", "drop", "empty-string", "flush", "fuzzy", "insert", "knn", "metrics", "optimize", "replace", "replace-select",
-	"select", "show", "test", "truncate", "update" };
+static const char * g_dReplacedPlugins[] = { "alias", "alter-column", "alter-distributed-table", "alter-rename-table", "autocomplete", "cli-table", "create-table", "drop", "empty-string",
+	"flush", "fuzzy", "insert", "knn", "metrics", "optimize", "replace", "replace-select", "select", "show", "test", "truncate", "update" };
 
 static const int PIPE_BUF_SIZE = 2048;
 static std::unique_ptr<boost::asio::io_context> g_pIOS;
@@ -279,7 +280,7 @@ static void ReadFromPipe ( const boost::system::error_code & tGotCode, std::size
 	g_sUrlBuddy = GetUrl( tListen );
 	g_eBuddy = BuddyState_e::WORK;
 	g_iRestartCount = 0;
-	sphInfo ( "[BUDDY] started %.*s '%s' at %s", sBuddyVer.second, sBuddyVer.first, g_sStartArgs.cstr(), g_sUrlBuddy.cstr() );
+	sphInfo ( "[BUDDY] started %.*s '%s' at %s", sBuddyVer.second, sBuddyVer.first, g_sLoggedArgs.cstr(), g_sUrlBuddy.cstr() );
 	if ( sLinesTail.second )
 		LogPipe ( sLinesTail );
 
@@ -527,6 +528,7 @@ void BuddyStart ( const std::optional<CSphString>& sConfigPath, const CSphString
 	sArgs.Appendf ( "--threads=%d", iThreads );
 	if ( !sLogLevel.IsEmpty() )
 		sArgs << sLogLevel;
+	g_sLoggedArgs = sArgs.cstr();
 	for ( const char * szPlugin : g_dReplacedPlugins )
 		sArgs.Appendf ( "--skip=manticoresoftware/buddy-plugin-%s", szPlugin );
 	g_sStartArgs = sArgs.cstr();

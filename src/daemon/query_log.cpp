@@ -814,10 +814,12 @@ void LogSphinxqlError ( const Str_t & sStmt, const Str_t & sError )
 
 	QuotationEscapedBuilder tBuf;
 
+	CSphString sBuffer;
+	const Str_t sShown = HideApiKeys ( sStmt, sBuffer );
 	tBuf << "/* ";
 	FormatTimeConnClient ( tBuf );
 	tBuf << " */ ";
-	tBuf.AppendEscaped ( sStmt.first, EscBld::eFixupSpace, sStmt.second );
+	tBuf.AppendEscaped ( sShown.first, EscBld::eFixupSpace, sShown.second );
 	tBuf << " # error=" << sError << '\n';
 
 	WriteQuery ( tBuf );

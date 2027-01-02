@@ -434,6 +434,7 @@ static void DumpHttp ( int iReqType, const CSphString & sURL, Str_t sBody, const
 	sReq += R"({"request": {)";
 	sReq.Appendf ( R"( "method": "%s")", http_method_str ( (http_method)iReqType ) );
 	sReq.Appendf ( R"(, "url": "%s")", sURL.cstr() );
+	sBody = HideKeyedData ( sBody );
 	if ( !IsEmpty ( sBody ) )
 	{
 		sReq.StartBlock ( nullptr, R"(, "postData": { "text": )", " }" );
@@ -943,6 +944,10 @@ static StrVec_t ExpandIndexes ( const CSphString & sSrcIndexes, CSphString & sRe
 					continue;
 
 				if ( !sphWildcardMatch ( tIt.first.cstr(), sName.cstr() ) )
+					continue;
+
+				// the keys of chat models are for admins only, who name such a table to read it
+				if ( IsAuthEnabled() && IsChatModelTable ( tIt.first ) )
 					continue;
 
 				dLocalIndexes.Add ( tIt.first );

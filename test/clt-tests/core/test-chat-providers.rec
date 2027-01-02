@@ -1,0 +1,397 @@
+––– comment –––
+The providers of chat models, their requests and retries, and branches of CALL CHAT. A local server plays every provider.
+––– comment –––
+Every provider which is called gets the address of a local server from its variable, so nothing leaves the machine
+––– input –––
+export OPENAI_API_URL=http://127.0.0.1:18087/env/responses OPENAI_API_KEY=openai-env-key GROQ_API_URL=http://127.0.0.1:18087/groq/chat/completions GROQ_API_KEY=groq-env-key ANTHROPIC_API_URL=http://127.0.0.1:18087/anthropic/messages ANTHROPIC_API_KEY=anthropic-env-key OLLAMA_API_URL=http://127.0.0.1:18087/ollama/chat/completions LOCAL_API_URL=http://127.0.0.1:18087/local/chat/completions META_API_URL=http://127.0.0.1:18087/meta/chat/completions MODEL_API_KEY=meta-env-key MINIMAX_API_URL=http://127.0.0.1:18087/minimax/messages MINIMAX_API_KEY=minimax-env-key XAI_API_URL=http://127.0.0.1:18087/xai/responses XAI_API_KEY=xai-env-key
+––– output –––
+––– block: ../base/start-searchd –––
+––– input –––
+cat > /tmp/llm.py <<'PY'
+import json, re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+busy = {}
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        form = 'input' if 'input' in request else 'messages'
+        prompt = request[form][0]['content']
+        question = re.findall(r'(?:<Question>\n  |<query>|<message>)(.*?)</(?:Question|query|message)>', prompt, re.S)[-1]
+        routing = 'tools' in request
+        anthropic = 'anthropic-version' in self.headers
+        kind = 'route' if routing else 'answer'
+        with open('/tmp/llm.log', 'a') as f:
+            key = self.headers.get('x-api-key') or self.headers.get('Authorization')
+            f.write('%s %s %s "%s" %s\n' % (self.path, kind, request['model'], question, key))
+        settings = {k: request[k] for k in ('temperature', 'top_p', 'tool_choice', 'max_tokens', 'max_output_tokens', 'system', 'frequency_penalty') if k in request}
+        settings.update({k: tool[k] for tool in request.get('tools', []) for k in tool if k == 'strict'})
+        with open('/tmp/llm.settings', 'a') as f:
+            f.write('%s %s %s %s\n' % (request['model'], kind, self.headers.get('anthropic-version', '-'), json.dumps(settings, sort_keys=True)))
+        with open('/tmp/llm.%s' % kind, 'w') as f:
+            f.write(prompt)
+        for tool in request.get('tools', []):
+            schema = tool.get('parameters') or tool.get('input_schema') or tool['function']['parameters']
+            with open('/tmp/llm.fields', 'w') as f:
+                f.write(' '.join(schema['properties']) + '\n')
+
+        if 'busy' in question:
+            busy[kind] = busy.get(kind, 0) + 1
+            if busy[kind] % 3:
+                return self.reply(429, {'error': {'message': 'slow down'}})
+        if 'down' in question and (not routing or 'all' in question):
+            return self.reply(503, {'error': {'message': 'overloaded'}})
+
+        if not routing:
+            answer = 'answer to ' + question
+            if anthropic:
+                return self.reply(200, {'content': [{'type': 'text', 'text': answer}], 'usage': {'input_tokens': 1, 'output_tokens': 1}})
+            if form == 'input':
+                return self.reply(200, {'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': answer}]}]})
+            return self.reply(200, {'choices': [{'message': {'content': answer}}]})
+
+        first = not prompt.startswith(('Previous tool call', 'Repair'))
+        args = {'route': 'SEARCH', 'standalone_question': question, 'exclude_query': '', 'reason': 'test'}
+        if 'lexical_terms' in json.dumps(request['tools']):
+            args['lexical_terms'] = ['vector', 'embeddings']
+            if 'escape' in question:
+                args['lexical_terms'] = ['vector("x" -y)!', 'a|b @c/2 ~^$<', 'wild*?%card']
+            if 'onlywild' in question:
+                args['lexical_terms'] = ['*?%']
+            if ('noterms' in question and first) or ('stubborn' in question and not prompt.startswith('Repair')):
+                args['lexical_terms'] = []
+        if 'exclude' in question:
+            args['exclude_query'] = 'A recipe of tomato soup'
+        if 'emptyq' in question and first:
+            args['standalone_question'] = ' '
+        if 'badroute' in question:
+            args['route'] = 'OTHER'
+        arguments = json.dumps(args)
+        if 'badargs' in question:
+            arguments = '[1]'
+        names = [] if 'nocall' in question else ['route_conversation'] * (2 if 'twocalls' in question else 1)
+        if anthropic:
+            return self.reply(200, {'content': [{'type': 'tool_use', 'name': n, 'input': json.loads(arguments)} for n in names]})
+        calls = [{'name': n, 'arguments': arguments} for n in names]
+        if form == 'input':
+            return self.reply(200, {'output': [dict(c, type='function_call') for c in calls]})
+        self.reply(200, {'choices': [{'message': {'content': None, 'tool_calls': [{'type': 'function', 'function': c} for c in calls]}}]})
+
+ThreadingHTTPServer(('127.0.0.1', 18087), Model).serve_forever()
+PY
+rm -f /tmp/llm.log /tmp/llm.settings; python3 /tmp/llm.py > /tmp/llm.out 2>&1 & for i in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/18087) 2>/dev/null && break; sleep 0.1; done; echo started
+––– output –––
+started
+––– input –––
+M="mysql --no-defaults -h0 -P9306 -N -B"
+$M -e "CREATE TABLE docs (title TEXT, content TEXT, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title,content')"
+$M -e "INSERT INTO docs (id, title, content) VALUES (1, 'Vector search', 'Vector search uses embeddings to find similar documents'), (2, 'Cooking', 'A recipe of tomato soup'), (3, 'Embeddings', 'Vector embeddings describe the meaning of a document')"
+––– output –––
+––– comment –––
+Providers, their forms of request, keys and settings. Reasoning models get no temperature and top_p
+––– input –––
+for m in openai:gpt-4o openai:gpt-5-mini openai:o3 OpenAI:gpt-4o Groq:llama anthropic:claude ollama:qwen local:qwen meta:llama minimax:m xai:grok; do n=m_$(echo $m | tr 'A-Z:.-' 'a-z___'); [ $m = OpenAI:gpt-4o ] && n=upper; $M -e "CREATE CHAT MODEL $n (model='$m')"; done
+––– output –––
+m_openai_gpt_4o
+m_openai_gpt_5_mini
+m_openai_o3
+upper
+m_groq_llama
+m_anthropic_claude
+m_ollama_qwen
+m_local_qwen
+m_meta_llama
+m_minimax_m
+m_xai_grok
+––– input –––
+ask() { > /tmp/llm.log; > /tmp/llm.settings; $M -e "CALL CHAT('$1', 'docs', '$2')" 2>&1 | cut -f4; cat /tmp/llm.log /tmp/llm.settings; }
+ask one m_openai_gpt_4o; ask two m_openai_gpt_5_mini; ask three m_openai_o3; ask four upper
+––– output –––
+answer to one
+/env/responses route gpt-4o "one" Bearer openai-env-key
+/env/responses answer gpt-4o "one" Bearer openai-env-key
+gpt-4o route - {"max_output_tokens": 1024, "strict": false, "temperature": 0.10000000149011612}
+gpt-4o answer - {"max_output_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
+answer to two
+/env/responses route gpt-5-mini "two" Bearer openai-env-key
+/env/responses answer gpt-5-mini "two" Bearer openai-env-key
+gpt-5-mini route - {"max_output_tokens": 1024, "strict": false}
+gpt-5-mini answer - {"max_output_tokens": 4096}
+answer to three
+/env/responses route o3 "three" Bearer openai-env-key
+/env/responses answer o3 "three" Bearer openai-env-key
+o3 route - {"max_output_tokens": 1024, "strict": false}
+o3 answer - {"max_output_tokens": 4096}
+answer to four
+/env/responses route gpt-4o "four" Bearer openai-env-key
+/env/responses answer gpt-4o "four" Bearer openai-env-key
+gpt-4o route - {"max_output_tokens": 1024, "strict": false, "temperature": 0.10000000149011612}
+gpt-4o answer - {"max_output_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
+––– comment –––
+Chat Completions and the Anthropic Messages format, with the tool call which routes the question
+––– input –––
+ask five m_groq_llama; ask six m_anthropic_claude
+––– output –––
+answer to five
+/groq/chat/completions route llama "five" Bearer groq-env-key
+/groq/chat/completions answer llama "five" Bearer groq-env-key
+llama route - {"max_tokens": 1024, "temperature": 0.10000000149011612, "tool_choice": "auto"}
+llama answer - {"max_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
+answer to six
+/anthropic/messages route claude "six" anthropic-env-key
+/anthropic/messages answer claude "six" anthropic-env-key
+claude route 2026-10-21 {"max_tokens": 1024, "system": "You are a helpful assistant.", "tool_choice": {"type": "auto"}}
+claude answer 2026-10-21 {"max_tokens": 4096, "system": "You are a helpful assistant."}
+––– input –––
+ask minimax m_minimax_m; ask xai m_xai_grok
+––– output –––
+answer to minimax
+/minimax/messages route m "minimax" Bearer minimax-env-key
+/minimax/messages answer m "minimax" Bearer minimax-env-key
+m route 2023-06-01 {"max_tokens": 1024, "system": "You are a helpful assistant.", "tool_choice": {"type": "auto"}}
+m answer 2023-06-01 {"max_tokens": 4096, "system": "You are a helpful assistant."}
+answer to xai
+/xai/responses route grok "xai" Bearer xai-env-key
+/xai/responses answer grok "xai" Bearer xai-env-key
+grok route - {"max_output_tokens": 1024, "strict": false}
+grok answer - {"max_output_tokens": 4096}
+––– comment –––
+A model fills the fields of the routing function in their order, so it gives the reason before it chooses the route
+––– input –––
+for m in m_openai_gpt_4o m_groq_llama m_anthropic_claude; do $M -e "CALL CHAT('order', 'docs', '$m')" > /dev/null; cat /tmp/llm.fields; done; $M -e "CALL CHAT('order', 'docs', 'm_openai_gpt_4o', '', '', 'hybrid')" > /dev/null; cat /tmp/llm.fields
+––– output –––
+exclude_query reason route standalone_question
+exclude_query reason route standalone_question
+exclude_query reason route standalone_question
+exclude_query lexical_terms reason route standalone_question
+––– comment –––
+ollama and local need no key
+––– input –––
+ask seven m_ollama_qwen; ask eight m_local_qwen; ask nine m_meta_llama
+––– output –––
+answer to seven
+/ollama/chat/completions route qwen "seven" None
+/ollama/chat/completions answer qwen "seven" None
+qwen route - {"max_tokens": 1024, "temperature": 0.10000000149011612, "tool_choice": "auto"}
+qwen answer - {"max_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
+answer to eight
+/local/chat/completions route qwen "eight" None
+/local/chat/completions answer qwen "eight" None
+qwen route - {"max_tokens": 1024, "temperature": 0.10000000149011612, "tool_choice": "auto"}
+qwen answer - {"max_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
+answer to nine
+/meta/chat/completions route llama "nine" Bearer meta-env-key
+/meta/chat/completions answer llama "nine" Bearer meta-env-key
+llama route - {"max_tokens": 1024, "temperature": 0.10000000149011612, "tool_choice": "auto"}
+llama answer - {"max_tokens": 4096, "temperature": 0.10000000149011612, "top_p": 1}
+––– input –––
+$M -e "CREATE CHAT MODEL bad (model='bogus:x')" 2>&1; $M -e "CALL CHAT('q', 'docs', 'bad')" 2>&1; $M -e "CREATE CHAT MODEL nokey (model='deepseek:x')"; $M -e "CALL CHAT('q', 'docs', 'nokey')" 2>&1
+––– output –––
+bad
+ERROR 1064 (42000) at line 1: unsupported provider 'bogus', supported: openai, openrouter, anthropic, alibaba, byteplus, cerebras, deepseek, featherless, fireworks, google-studio, groq, hetzner, inception, isoquant, kimi, local, meta, minimax, moonshot, nvidia, ollama, opencode-go, opencode-zen, reflection, tinker, together, webwright, xai, xiaomi, zai
+nokey
+ERROR 1064 (42000) at line 1: deepseek API key is not set: use api_key or the environment variable DEEPSEEK_API_KEY
+––– comment –––
+A 429 or 5xx reply is asked again up to 3 times
+––– input –––
+> /tmp/llm.log; $M -e "CALL CHAT('busy', 'docs', 'm_groq_llama')" 2>&1 | cut -f4; cut -d' ' -f2 /tmp/llm.log | uniq -c
+––– output –––
+answer to busy
+      3 route
+      3 answer
+––– input –––
+> /tmp/llm.log; $M -e "CALL CHAT('down', 'docs', 'm_groq_llama')" 2>&1; cut -d' ' -f2 /tmp/llm.log | uniq -c
+––– output –––
+ERROR 1064 (42000) at line 1: LLM response generation failed: LLM request failed: groq API error 503: overloaded
+      1 route
+      4 answer
+––– comment –––
+All of it stays within the timeout of the model: the second pause would not fit
+––– input –––
+$M -e "CREATE CHAT MODEL short (model='groq:llama', timeout=2)"; > /tmp/llm.log; $M -e "CALL CHAT('down all', 'docs', 'short')" 2>&1; cut -d' ' -f2 /tmp/llm.log | uniq -c
+––– output –––
+short
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: groq API error 503: overloaded
+      6 route
+––– comment –––
+KILL ends the pause between the tries
+––– input –––
+> /tmp/llm.log; $M -n -e "SELECT CONNECTION_ID(); CALL CHAT('down all', 'docs', 'm_groq_llama')" > /tmp/kill.out 2>&1 & for i in $(seq 100); do grep -q route /tmp/llm.log && break; sleep 0.1; done
+$M -e "KILL $(head -1 /tmp/kill.out)"; wait $!; tail -n +2 /tmp/kill.out | sed 's/request failed: .*/request failed: .../'; wc -l < /tmp/llm.log
+––– output –––
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: ...
+1
+––– comment –––
+The statements also work on /sql without mode=raw
+––– input –––
+> /tmp/llm.log; for q in "CREATE CHAT MODEL web (model='openai:gpt', api_key='web-key')" "SHOW CHAT MODELS" "DESCRIBE CHAT MODEL web" "CALL CHAT('web', 'docs', 'web', 'w1')" "DROP CHAT MODEL web"; do curl -s localhost:9308/sql --data-urlencode "query=$q" | grep -o -e '"error":"[^"]*"' -e '"response":"[^"]*"' -e 'answer to web' -e '"web"' | head -2; echo "== $q"; done
+––– output –––
+"web"
+"error":""
+== CREATE CHAT MODEL web (model='openai:gpt', api_key='web-key')
+"web"
+"error":""
+== SHOW CHAT MODELS
+"web"
+"error":""
+== DESCRIBE CHAT MODEL web
+"web"
+"web"
+== CALL CHAT('web', 'docs', 'web', 'w1')
+"error":""
+== DROP CHAT MODEL web
+––– input –––
+cat /tmp/llm.log
+––– output –––
+/env/responses route gpt "web" Bearer web-key
+/env/responses answer gpt "web" Bearer web-key
+––– comment –––
+Keywords as names
+––– input –––
+for n in cache auth drop; do $M -e "CREATE CHAT MODEL $n (model='openai:gpt')"; $M -e "DESCRIBE CHAT MODEL $n" | grep ^name; $M -e "DROP CHAT MODEL $n"; done 2>&1
+––– output –––
+cache
+name	cache
+auth
+name	auth
+drop
+name	drop
+––– comment –––
+A doubled quote stands for one, also in a key, which still gets to no log; custom_prompt is inside the prompt
+––– input –––
+$M -e "CREATE CHAT MODEL quotes (model='openai:gpt', custom_prompt='Don''t guess, say ''''no''''', description=\"say \"\"hi\"\"\", api_key='doubled''secret-key')"
+$M -e "DESCRIBE CHAT MODEL quotes" | grep -e prompt -e description -e api_key
+> /tmp/llm.log; $M -e "CALL CHAT('it''s', 'docs', 'quotes')" | cut -f2,4; head -1 /tmp/llm.log; head -c 24 /tmp/llm.answer; echo
+> /tmp/llm.log; $M -e "CALL CHAT('bare', docs, quotes)" | cut -f4; $M -e "CALL CHAT('two', 'docs', quotes)" | cut -f4; grep -c route /tmp/llm.log
+$M -e "CREATE CHAT MODEL leak (api_key='doubled''secret-key') oops" 2>&1; grep -h -c 'secret-key' /var/log/manticore/searchd.log /var/log/manticore/query.log
+––– output –––
+quotes
+description	say "hi"
+settings.custom_prompt	Don't guess, say ''no''
+settings.api_key	HIDDEN
+it's	answer to it's
+/env/responses route gpt "it's" Bearer doubled'secret-key
+Don't guess, say ''no'' 
+answer to bare
+answer to two
+2
+ERROR 1064 (42000) at line 1: P01: syntax error, unexpected identifier, expecting USER near 'CHAT MODEL leak (api_key='*******************') oops'
+0
+0
+––– comment –––
+sources has the types of the reply of /sql?mode=raw: numbers for bool, integers and floats; strings for MVA ("1,2") and JSON
+––– input –––
+$M -e "CREATE TABLE typed (title TEXT, tags MULTI, big MULTI64, meta JSON, flag BOOL, n BIGINT, price FLOAT, note STRING, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title')"
+$M -e "INSERT INTO typed (id, title, tags, big, meta, flag, n, price, note) VALUES (7, 'vector search', (2,1), (5000000000), '{\"a\":[1,\"b\"]}', 1, 5000000000, 1.5, 'x')"
+$M -e "CALL CHAT('vector search', 'typed', 'm_openai_gpt_4o')" | cut -f5 | sed 's/,"knn_dist":[^}]*//'
+curl -s 'localhost:9308/sql?mode=raw' --data-urlencode "query=SELECT id, tags, big, meta, flag, n, price, note FROM typed" | tr -d '\n' | grep -o '"data":\[.*\],"total"'
+––– output –––
+[{"id":7,"title":"vector search","tags":"1,2","big":"5000000000","meta":"{\\"a\\":[1,\\"b\\"]}","flag":1,"n":5000000000,"price":1.500000,"note":"x"}]
+"data":[{"id":7,"tags":"1,2","big":"5000000000","meta":"{\"a\":[1,\"b\"]}","flag":1,"n":5000000000,"price":1.500000,"note":"x"}],"total"
+––– comment –––
+retrieval_limit
+––– input –––
+$M -e "CREATE CHAT MODEL one (model='openai:gpt', retrieval_limit=1)"; for m in m_openai_gpt_4o one; do $M -e "CALL CHAT('Vector search uses embeddings', 'docs', '$m')" | cut -f5 | grep -o '"id":' | wc -l; done
+––– output –––
+one
+2
+1
+––– comment –––
+exclude_query removes the documents close to it
+––– input –––
+$M -e "CALL CHAT('exclude: documents about vector search or soup', 'docs', 'm_openai_gpt_4o', 'ex1')" | cut -f5 | grep -o '"id":[0-9]*'
+$M -e "SELECT message FROM system.chat_history_m_openai_gpt_4o WHERE conversation_uuid='ex1' AND role='excluded_ids:docs'"
+––– output –––
+"id":1
+"id":3
+["2"]
+––– comment –––
+A routing reply which fails the check is asked for again
+––– input –––
+route() { > /tmp/llm.log; $M -e "CALL CHAT('$1', 'docs', 'm_openai_gpt_4o', '', '', '$2')" 2>&1 | cut -f4; grep -c route /tmp/llm.log; }
+route noterms hybrid; route stubborn hybrid; route emptyq knn
+––– output –––
+answer to noterms
+2
+answer to stubborn
+3
+answer to emptyq
+2
+––– input –––
+head -c 50 /tmp/llm.route; echo; for q in badroute badargs nocall twocalls; do route $q knn; done
+––– output –––
+Previous tool call failed validation. Call the too
+ERROR 1064 (42000) at line 1: Conversation routing returned invalid route
+3
+ERROR 1064 (42000) at line 1: Conversation query generation returned invalid tool arguments
+3
+ERROR 1064 (42000) at line 1: Conversation query generation requires one tool call
+3
+ERROR 1064 (42000) at line 1: Conversation query generation requires one tool call
+3
+––– comment –––
+The terms of a hybrid search are escaped for MATCH
+––– input –––
+route escape hybrid; route onlywild hybrid
+––– output –––
+answer to escape
+1
+ERROR 1064 (42000) at line 1: Hybrid search requires non-empty lexical terms
+1
+––– comment –––
+A long custom_prompt, and a vector field without from=
+––– input –––
+{ printf "CREATE CHAT MODEL long (model='openai:gpt', custom_prompt='"; head -c 32769 /dev/zero | tr '\0' x; printf "')"; } | $M 2>&1
+$M -e "CREATE TABLE manual (title TEXT, embedding FLOAT_VECTOR knn_type='hnsw' knn_dims='4' hnsw_similarity='l2')"; $M -e "CALL CHAT('q', 'manual', 'm_openai_gpt_4o')" 2>&1
+––– output –––
+ERROR 1064 (42000) at line 1: custom_prompt must be at most 32768 bytes
+ERROR 1064 (42000) at line 1: FLOAT_VECTOR field 'embedding' has no auto-embedding source fields
+––– comment –––
+SHOW CHAT MODELS lists the newest first
+––– input –––
+for n in first second third; do $M -e "CREATE CHAT MODEL $n (model='openai:gpt')" > /dev/null; s=$(date +%s); while [ $(date +%s) = $s ]; do sleep 0.1; done; done; $M -e "SHOW CHAT MODELS" | cut -f1 | head -3
+––– output –––
+third
+second
+first
+––– comment –––
+"fields" alone and hybrid retrieval over HTTP
+––– input –––
+for b in '"fields":"embedding"' '"search_strategy":"hybrid"' '"fields":"embedding","search_strategy":"hybrid"' '"fields":"nope"'; do curl -s localhost:9308/search -d '{"chat":{"query":"vector search","table":"docs","model_name":"m_openai_gpt_4o",'"$b"'}}' | grep -o -e 'answer to [a-z ]*' -e 'hybrid_score' -e '"error":"[^"]*"' | sort -u; echo "== $b"; done
+––– output –––
+answer to vector search
+"error":""
+== "fields":"embedding"
+answer to vector search
+"error":""
+hybrid_score
+== "search_strategy":"hybrid"
+answer to vector search
+"error":""
+hybrid_score
+== "fields":"embedding","search_strategy":"hybrid"
+"error":"FLOAT_VECTOR field 'nope' not found in table 'docs'"
+== "fields":"nope"
+––– comment –––
+POST /<table>/_update/<id> does not depend on es_compat
+––– input –––
+$M -e "CREATE TABLE upd (title TEXT, a INT)"; $M -e "INSERT INTO upd VALUES (1, 'old words', 1)"; $M -e "SET GLOBAL es_compat='off'"
+curl -s localhost:9308/upd/_update/1 -d '{"doc":{"title":"new words"}}'; echo; $M -e "SELECT * FROM upd WHERE MATCH('new')"
+––– output –––
+{"_index":"upd","updated":1}
+1	new words	1
+––– input –––
+pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.fields /tmp/llm.settings /tmp/llm.route /tmp/llm.answer /tmp/llm.out /tmp/kill.out
+––– output –––

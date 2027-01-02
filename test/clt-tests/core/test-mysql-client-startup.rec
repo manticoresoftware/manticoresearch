@@ -217,11 +217,12 @@ curl -s 'localhost:9308/sql?mode=raw' -d 'SHOW COLLATION'; echo
 statements over HTTP keep their semicolons, and an expression without an alias has a column of its own
 ––– comment –––
 ––– input –––
-for q in 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;' 'SET GLOBAL TRANSACTION READ ONLY; ' 'FLUSH LOGS;;' 'SHOW SCHEMAS;;' 'SHOW TABLES;;' 'SELECT 1 AS a;;' 'CREATE TABLE sc(a int);' 'ALTER TABLE sc ADD COLUMN b int;' 'ALTER TABLE sc RENAME sc2;' 'CREATE TABLE sc3 LIKE sc2;;' 'CREATE TABLE sc4 LIKE sc2 WITH DATA;' 'SHOW CREATE TABLE sc4;' 'FREEZE sc4;' 'UNFREEZE sc4;' 'BACKUP TABLE sc4 TO /tmp;' 'KILL 999999;' 'DROP TABLE sc2;;' 'CREATE CLUSTER sc;' 'DELETE CLUSTER sc;' 'SHOW TABLES;;;x'; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"error":"[^"]*"')"; done
+for q in 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED;' 'SET GLOBAL TRANSACTION READ ONLY; ' 'FLUSH LOGS;;' 'SHOW CHAT MODELS;' 'SHOW SCHEMAS;;' 'SHOW TABLES;;' 'SELECT 1 AS a;;' 'CREATE TABLE sc(a int);' 'ALTER TABLE sc ADD COLUMN b int;' 'ALTER TABLE sc RENAME sc2;' 'CREATE TABLE sc3 LIKE sc2;;' 'CREATE TABLE sc4 LIKE sc2 WITH DATA;' 'SHOW CREATE TABLE sc4;' 'FREEZE sc4;' 'UNFREEZE sc4;' 'BACKUP TABLE sc4 TO /tmp;' 'KILL 999999;' 'DROP TABLE sc2;;' 'CREATE CLUSTER sc;' 'DELETE CLUSTER sc;' 'SHOW TABLES;;;x'; do echo "$q $(curl -s 'localhost:9308/sql?mode=raw' -d "$q" | tr -d '\n' | grep -oE '"error":"[^"]*"')"; done
 ––– output –––
 SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED; "error":""
 SET GLOBAL TRANSACTION READ ONLY;  "error":""
 FLUSH LOGS;; "error":""
+SHOW CHAT MODELS; "error":""
 SHOW SCHEMAS;; "error":""
 SHOW TABLES;; "error":""
 SELECT 1 AS a;; "error":""

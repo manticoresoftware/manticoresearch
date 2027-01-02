@@ -22,6 +22,7 @@
 #include "auth.h"
 #include "daemon/information_schema.h"
 #include "daemon/mysql_vars.h"
+#include "daemon/chat.h"
 
 static void Crypt ( BYTE * pBuf, const BYTE * pS1, const BYTE * pS2, int iLen )
 {
@@ -129,6 +130,21 @@ static CSphString GetCallPermTarget ( const SqlStmt_t & tStmt )
 }
 
 
+// CALL CHAT reads the table and the model, and writes the history of the conversation
+static bool CheckChatPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	if ( tStmt.m_dInsertValues.GetLength()<3 )
+		return true; // the statement fails without touching anything
+
+	CSphString sTable = tStmt.m_dInsertValues[1].m_sVal; // as PrepareChatStmt() left it
+	SqlParser_SplitClusterIndex ( sTable, nullptr );
+	const CSphString & sModel = tStmt.m_dInsertValues[2].m_sVal;
+	return CheckPerms ( sUser, AuthAction_e::READ, sTable, false, sError )
+		&& CheckChatModelPerms ( sUser, AuthAction_e::READ, ChatModelTable ( sModel ), sError )
+		&& CheckPerms ( sUser, AuthAction_e::WRITE, ChatHistoryTable ( sModel ), false, sError );
+}
+
+
 static bool IsMysqlCompatSelectColumn ( const CSphString & sExpr )
 {
 	// MySQL has these values fixed, nothing to protect in them
@@ -199,6 +215,28 @@ static bool IsSessionOnlySetExtra ( const SqlStmt_t & tStmt )
 }
 
 
+// the key from the environment belongs to the server, so only an admin may choose where else it is sent
+static bool CheckChatKeyTarget ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	// a repeated option keeps the last value
+	bool bOwnUrl = false;
+	bool bOwnKey = false;
+	ARRAY_FOREACH ( i, tStmt.m_dCallOptNames )
+	{
+		if ( tStmt.m_dCallOptNames[i]=="base_url" )
+			bOwnUrl = !tStmt.m_dCallStrings[i].IsEmpty();
+		else if ( tStmt.m_dCallOptNames[i]=="api_key" )
+			bOwnKey = !tStmt.m_dCallStrings[i].IsEmpty();
+	}
+
+	if ( !bOwnUrl || bOwnKey || CheckPerms ( sUser, AuthAction_e::ADMIN, "", true, sError ) )
+		return true;
+
+	sError.SetSprintf ( "Permission denied for user '%s': a model with its own base_url needs its own api_key", sUser.cstr() );
+	return false;
+}
+
+
 static bool CheckBackupPerms ( const CSphString & sUser, const CSphString & sTarget, bool bAllowEmpty, CSphString & sError )
 {
 	if ( !CheckPerms ( sUser, AuthAction_e::BACKUP, "*", false, sError ) )
@@ -233,8 +271,26 @@ static bool CheckKillListTargetPerms ( const CSphString & sUser, const SqlStmt_t
 }
 
 
+// a table made of a chat model table, or renamed from it, gives its rows under another name, so this takes the right to read them
+static bool CheckChatModelCopies ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	StrVec_t dSources;
+	dSources.Add ( tStmt.m_tCreateTable.m_sLike );
+	if ( tStmt.m_eStmt==STMT_RENAME_TABLE )
+		dSources.Add ( tStmt.m_sIndex );
+	for ( const NameValueStr_t & tOption : tStmt.m_tCreateTable.m_dOpts )
+		if ( tOption.m_sName.EqN ( "local" ) )
+			dSources.Add ( tOption.m_sValue );
+
+	return dSources.all_of ( [&] ( const CSphString & sSource ) { return !IsChatModelTable ( sSource ) || CheckPerms ( sUser, AuthAction_e::READ, sSource, false, sError ); } );
+}
+
+
 static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
 {
+	if ( !CheckChatModelCopies ( sUser, tStmt, sError ) )
+		return false;
+
 	// handle SQL query
 	switch ( tStmt.m_eStmt )
 	{
@@ -272,8 +328,28 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 		return true;
 	}
 
+	case STMT_SHOW_CHAT_MODELS:
+		return true; // only the models which the user may read are listed
+
+	case STMT_DESCRIBE_CHAT_MODEL:
+		return CheckChatModelPerms ( sUser, AuthAction_e::READ, ChatModelTable ( tStmt.m_sStringParam ), sError );
+
+	case STMT_CREATE_CHAT_MODEL:
+		return CheckChatKeyTarget ( sUser, tStmt, sError )
+			&& CheckChatModelPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), sError )
+			&& CheckChatModelPerms ( sUser, AuthAction_e::WRITE, ChatModelTable ( tStmt.m_sStringParam ), sError )
+			&& CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatHistoryTable ( tStmt.m_sStringParam ), false, sError );
+
+	case STMT_DROP_CHAT_MODEL:
+		return CheckChatModelPerms ( sUser, AuthAction_e::SCHEMA, ChatModelTable ( tStmt.m_sStringParam ), sError )
+			&& CheckPerms ( sUser, AuthAction_e::SCHEMA, ChatHistoryTable ( tStmt.m_sStringParam ), false, sError );
+
 	case STMT_CALL:
 	{
+		CSphString sProc = tStmt.m_sCallProc;
+		if ( sProc.ToUpper()=="CHAT" )
+			return CheckChatPerms ( sUser, tStmt, sError );
+
 		auto sTarget = GetCallPermTarget ( tStmt );
 		return CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError );
 	}
@@ -401,10 +477,13 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_RELOAD_INDEX:
 	case STMT_RELOAD_INDEXES:
 	case STMT_ALTER_INDEX_SETTINGS:
-	case STMT_IMPORT_TABLE:
 	case STMT_ALTER_REBUILD_SI:
 	case STMT_PURGE:
 		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError );
+
+	case STMT_IMPORT_TABLE:
+		return CheckPerms ( sUser, AuthAction_e::SCHEMA, tStmt.m_sIndex, false, sError )
+			&& GetTablesOfFiles ( tStmt.m_sStringParam ).all_of ( [&] ( const CSphString & sTable ) { return CheckPerms ( sUser, AuthAction_e::READ, sTable, false, sError ); } );
 
 	case STMT_JOIN_CLUSTER:
 	case STMT_CLUSTER_CREATE:
@@ -514,6 +593,9 @@ bool SqlSkipBuddy()
 	if ( pSession->m_bAuthAllowBuddy )
 		return false;
 
+	if ( pSession->m_bSkipBuddy )
+		return true;
+
 	if ( pSession->m_bAuthErrorSkipBuddy )
 		return true;
 
@@ -529,6 +611,10 @@ bool SqlSkipBuddy()
 	case STMT_DROP_USER:
 	case STMT_GRANT:
 	case STMT_REVOKE:
+	case STMT_CREATE_CHAT_MODEL:
+	case STMT_SHOW_CHAT_MODELS:
+	case STMT_DESCRIBE_CHAT_MODEL:
+	case STMT_DROP_CHAT_MODEL:
 		return true;
 	default:
 		return false;

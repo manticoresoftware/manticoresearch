@@ -1,0 +1,106 @@
+––– comment –––
+A failed chat statement is not run a second time by Buddy. A small server stands in for Buddy and counts what it gets
+––– comment –––
+Stand-in for Buddy
+––– input –––
+cat > /tmp/buddy.py <<'PY'
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class Buddy(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length'])).decode()
+        with open('/tmp/buddy.log', 'a') as f:
+            f.write(body + '\n')
+        self.send_response(500)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+server = ThreadingHTTPServer(('127.0.0.1', 18111), Buddy)
+print('Buddy 1.0.0 started 127.0.0.1:18111', flush=True)
+server.serve_forever()
+PY
+rm -f /tmp/buddy.log; sed -i 's|searchd {|searchd {\n    buddy_path = python3 /tmp/buddy.py|' /etc/manticoresearch/manticore.conf; echo ok
+––– output –––
+ok
+––– block: ../base/start-searchd –––
+––– input –––
+for i in $(seq 100); do grep -q 'BUDDY] started' /var/log/manticore/searchd.log && break; sleep 0.1; done; grep -c 'BUDDY] started' /var/log/manticore/searchd.log
+––– output –––
+1
+––– input –––
+cat > /tmp/llm.py <<'PY'
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        with open('/tmp/llm.log', 'a') as f:
+            f.write('request\n')
+        if 'fail' in request['input'][0]['content']:
+            status, body = 500, {'error': {'message': 'failed on purpose'}}
+        elif 'tools' in request:
+            args = {'route': 'CHAT', 'standalone_question': '', 'exclude_query': '', 'reason': 'test'}
+            status, body = 200, {'output': [{'type': 'function_call', 'name': 'route_conversation', 'arguments': json.dumps(args)}]}
+        else:
+            status, body = 200, {'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'hello'}]}]}
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+ThreadingHTTPServer(('127.0.0.1', 18087), Model).serve_forever()
+PY
+rm -f /tmp/llm.log; python3 /tmp/llm.py > /tmp/llm.out 2>&1 & for i in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/18087) 2>/dev/null && break; sleep 0.1; done; echo started
+––– output –––
+started
+––– input –––
+M="mysql --no-defaults -h0 -P9306 -N -B"
+count() { cat /tmp/buddy.log 2>/dev/null | grep -c "$1"; }
+$M -e "SELECT * FROM missing_table" > /dev/null 2>&1; echo "other failed statements reach Buddy: $(count missing_table)"
+$M -e "CREATE TABLE docs (title TEXT, embedding FLOAT_VECTOR knn_type='hnsw' hnsw_similarity='cosine' model_name='sentence-transformers/all-MiniLM-L6-v2' from='title')"
+$M -e "CREATE CHAT MODEL local (model='openai:gpt', base_url='http://127.0.0.1:18087/v1/responses')"
+––– output –––
+other failed statements reach Buddy: 1
+local
+––– input –––
+rm -f /tmp/buddy.log
+$M -e "CALL CHAT('fail over mysql', 'docs', 'local')" 2>&1
+$M -e "CREATE CHAT MODEL local (model='openai:gpt')" 2>&1
+$M -e "DESCRIBE CHAT MODEL missing" 2>&1
+$M -e "DROP CHAT MODEL missing" 2>&1
+curl -s localhost:9308/sql?mode=raw --data-urlencode "query=CALL CHAT('fail over sql', 'docs', 'local')"; echo
+curl -s localhost:9308/cli_json -d "CALL CHAT('fail over cli', 'docs', 'local')"; echo
+curl -s localhost:9308/search -d '{"chat":{"query":"fail over search","table":"docs","model_name":"local"}}'; echo
+curl -s localhost:9308/search -d '{"chat":{"table":"docs","model_name":"local"}}'; echo
+count .
+––– output –––
+ERROR 1064 (42000) at line 1: Conversation routing failed: LLM request failed: openai API error 500: failed on purpose
+ERROR 1064 (42000) at line 1: chat model 'local' already exists
+ERROR 1064 (42000) at line 1: chat model 'missing' not found
+ERROR 1064 (42000) at line 1: chat model 'missing' not found
+{"error":"Conversation routing failed: LLM request failed: openai API error 500: failed on purpose"}
+{"error":"Conversation routing failed: LLM request failed: openai API error 500: failed on purpose"}
+{"error":"Conversation routing failed: LLM request failed: openai API error 500: failed on purpose"}
+{"error":"query must be a non-empty string"}
+0
+––– comment –––
+Chat statements which do not parse do not reach Buddy either
+––– input –––
+rm -f /tmp/buddy.log
+for q in "CREATE CHAT MODEL bad (oops" "DESC CHAT MODEL a b" "SHOW CHAT MODEL" "DROP /* x */ CHAT MODEL" "CALL CHAT(("; do $M --comments -e "$q" > /dev/null 2>&1; curl -s 'localhost:9308/sql?mode=raw' --data-urlencode "query=$q" > /dev/null; curl -s localhost:9308/cli_json -d "$q" > /dev/null; curl -s localhost:9308/sql --data-urlencode "query=$q" > /dev/null; done
+count .
+––– output –––
+0
+––– input –––
+timeout 30 searchd --stopwait > /dev/null; echo $?; pkill -f /tmp/llm.py; rm -f /tmp/llm.py /tmp/llm.log /tmp/llm.out /tmp/buddy.py /tmp/buddy.log
+––– output –––
+0

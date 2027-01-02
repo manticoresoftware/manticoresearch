@@ -102,6 +102,9 @@ JsonObj_c 		sphEncodeDeleteResultJson ( const char * szIndex, DocID_t tDocId, in
 JsonObj_c		sphEncodeInsertErrorJson ( const char * szIndex, const char * szError, ResultSetFormat_e eFormat );
 JsonObj_c		sphEncodeTxnResultJson ( const char* szIndex, DocID_t tDocId, const char * szDocId, int iInserts, int iDeletes, int iUpdates, ResultSetFormat_e eFormat );
 
+/// append "szCol":value of one attribute of a match
+void			JsonObjAddAttr ( JsonEscapedBuilder & tOut, ESphAttr eAttrType, const char * szCol, const CSphMatch & tMatch, const CSphAttrLocator & tLoc );
+
 bool			sphGetResultStats ( const char * szResult, int & iAffected, int & iWarnings, bool bUpdate, CSphString & sError );
 
 bool			NonEmptyQuery ( const JsonObj_c & tQuery );

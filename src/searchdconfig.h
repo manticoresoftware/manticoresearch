@@ -136,6 +136,8 @@ bool		AddExistingIndexConfigless ( const CSphString & sIndex, IndexType_e eType,
 bool		DropIndexInt ( const CSphString & sIndex, bool bIfExists, bool bForce, CSphString & sError, CSphString * pWarning=nullptr );
 /// remove the files and the directory of a table, its meta file last
 bool		DeleteTableDirFiles ( const CSphString & sDir, CSphString & sError );
+/// local tables whose live files IMPORT TABLE would take from this path
+StrVec_t	GetTablesOfFiles ( const CSphString & sPathToIndex );
 // bLink: files that are not rewritten become hard links, not copies
 bool		CopyIndexFiles ( const CSphString & sIndex, const CSphString & sPathToIndex, bool & bPQ, StrVec_t & dWarnings, CSphString & sError, bool bLink=false );
 // copy or rename of a mutable table by its files; the source must be frozen, so that they do not change

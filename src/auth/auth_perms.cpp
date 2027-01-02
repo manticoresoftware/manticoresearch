@@ -65,7 +65,25 @@ static bool IsDenied ( const UserPerms_t * pPerms, AuthAction_e eAction, const C
 	return false;
 }
 
-static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, bool bTableList=true )
+bool IsChatModelTable ( const CSphString & sTable )
+{
+	CSphString sLower = sTable;
+	return strstr ( sLower.ToLower().scstr(), CHAT_MODEL_TABLE_PREFIX )!=nullptr;
+}
+
+// Direct access to a table with the key of a provider takes the admin permission on top. So does making such a table,
+// as a model made by hand could send the key of the server anywhere
+static bool AllowsName ( const UserPerms_t * pPerms, AuthAction_e eAction, const CSphString & sName, bool bAllowEmpty, bool bDirect )
+{
+	const bool bOnTable = eAction==AuthAction_e::READ || eAction==AuthAction_e::WRITE || eAction==AuthAction_e::SCHEMA;
+	if ( bDirect && bOnTable && IsChatModelTable ( sName )
+		&& !ProcessPerms ( pPerms, AuthAction_e::ADMIN, "", true ) )
+		return false;
+
+	return ProcessPerms ( pPerms, eAction, sName, bAllowEmpty );
+}
+
+static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTarget, bool bAllowEmpty, bool bTableList=true, bool bDirect=true )
 {
 	assert ( IsAuthEnabled() );
 
@@ -82,11 +100,11 @@ static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSp
 		ParseIndexList ( sTarget, dTargets );
 
 	if ( dTargets.IsEmpty() )
-		return ProcessPerms ( pPerms, eAction, sTarget, bAllowEmpty );
+		return AllowsName ( pPerms, eAction, sTarget, bAllowEmpty, bDirect );
 
 	for ( CSphString & sTable : dTargets )
 	{
-		if ( !ProcessPerms ( pPerms, eAction, sTable, bAllowEmpty ) )
+		if ( !AllowsName ( pPerms, eAction, sTable, bAllowEmpty, bDirect ) )
 			return false;
 
 		// the statement opens the lower-case table if there is no exact match, so a deny on either name counts
@@ -114,6 +132,20 @@ bool CheckPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphStri
 
 	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
 	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTarget );
+
+	return false;
+}
+
+
+bool CheckChatModelPerms ( const CSphString & sUser, AuthAction_e eAction, const CSphString & sTable, CSphString & sError )
+{
+	assert ( IsAuthEnabled() );
+
+	if ( HasPerms ( sUser, eAction, sTable, false, true, false ) )
+		return true;
+
+	sError.SetSprintf ( "Permission denied for user '%s'", sUser.cstr() );
+	AuthLog().AuthDenied ( sUser, session::szClientName(), eAction, sTable );
 
 	return false;
 }

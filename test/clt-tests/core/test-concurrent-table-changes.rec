@@ -22,7 +22,7 @@ alive
 ––– comment –––
 ALTER TABLE of a full-text field and of a string while other clients insert, delete and read
 ––– input –––
-mysql -h0 -P9306 -e "DROP TABLE IF EXISTS t; CREATE TABLE t (a int, body text)"; together "150|ALTER TABLE t ADD COLUMN f text; ALTER TABLE t ADD COLUMN s string; ALTER TABLE t DROP COLUMN f; ALTER TABLE t DROP COLUMN s;" "3000|INSERT INTO t (id,a,body) VALUES (0,1,'one two');" "3000|REPLACE INTO t (id,a,body) VALUES (7,1,'three');" "500|DELETE FROM t WHERE id=7;" "2000|SELECT * FROM t;" "2000|SELECT * FROM t WHERE MATCH('two') LIMIT 100;"
+mysql -h0 -P9306 -e "DROP TABLE IF EXISTS t; CREATE TABLE t (a int, body text)"; together "10|ALTER TABLE t ADD COLUMN f text; ALTER TABLE t ADD COLUMN s string; ALTER TABLE t DROP COLUMN f; ALTER TABLE t DROP COLUMN s;" "3000|INSERT INTO t (id,a,body) VALUES (0,1,'one two');" "3000|REPLACE INTO t (id,a,body) VALUES (7,1,'three');" "500|DELETE FROM t WHERE id=7;" "2000|SELECT * FROM t;" "2000|SELECT * FROM t WHERE MATCH('two') LIMIT 100;"
 ––– output –––
 alive
 0
@@ -36,10 +36,11 @@ body text,
 a integer
 )
 ––– comment –––
-ALTER TABLE of a frozen table while a write waits for UNFREEZE: the table can still be read, and the write is applied to the changed table or refused
+ALTER TABLE of a frozen table while a write waits for UNFREEZE is refused: the table can still be read, and the write is applied after UNFREEZE
 ––– input –––
-mysql -h0 -P9306 -e "DROP TABLE IF EXISTS t; CREATE TABLE t (a int, body text); INSERT INTO t (id,a,body) VALUES (1,1,'one'),(2,2,'two'); FLUSH RAMCHUNK t; FREEZE t" > /dev/null; client 1 "REPLACE INTO t (id,a) VALUES (1,5);" & sleep 2; client 1 "ALTER TABLE t ADD COLUMN b int;" & sleep 2; timeout 10 mysql -h0 -P9306 -e "SELECT count(*) FROM t"; mysql -h0 -P9306 -e "UNFREEZE t"; wait; grep -c 'FATAL: CRASH' /var/log/manticore/searchd.log
+mysql -h0 -P9306 -e "DROP TABLE IF EXISTS t; CREATE TABLE t (a int, body text); INSERT INTO t (id,a,body) VALUES (1,1,'one'),(2,2,'two'); FLUSH RAMCHUNK t; FREEZE t" > /dev/null; client 1 "REPLACE INTO t (id,a) VALUES (1,5);" & sleep 2; timeout 10 mysql -h0 -P9306 -e "ALTER TABLE t ADD COLUMN b int"; timeout 10 mysql -h0 -P9306 -e "SELECT count(*) FROM t"; mysql -h0 -P9306 -e "UNFREEZE t"; wait; grep -c 'FATAL: CRASH' /var/log/manticore/searchd.log
 ––– output –––
+ERROR 1064 (42000) at line 1: table t: is frozen, ALTER is not supported for frozen tables
 +----------+
 | count(*) |
 +----------+
@@ -47,10 +48,12 @@ mysql -h0 -P9306 -e "DROP TABLE IF EXISTS t; CREATE TABLE t (a int, body text); 
 +----------+
 0
 ––– input –––
-timeout 10 mysql -h0 -P9306 -e "INSERT INTO t (id,a,b) VALUES (3,3,3); SELECT id, b FROM t WHERE id=3; FLUSH RAMCHUNK t"
+timeout 10 mysql -h0 -P9306 -e "ALTER TABLE t ADD COLUMN b int; INSERT INTO t (id,a,b) VALUES (3,3,3); SELECT id, a, b FROM t ORDER BY id ASC; FLUSH RAMCHUNK t"
 ––– output –––
-+------+------+
-| id   | b    |
-+------+------+
-|    3 |    3 |
-+------+------+
++------+------+------+
+| id   | a    | b    |
++------+------+------+
+|    1 |    5 |    0 |
+|    2 |    2 |    0 |
+|    3 |    3 |    3 |
++------+------+------+

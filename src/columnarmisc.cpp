@@ -116,10 +116,11 @@ void SetDefaultColumnarAttr ( int iAttr, const CSphColumnInfo & tAttr, columnar:
 		{
 			dTmp.Resize ( tAttr.m_tKNN.m_iDims );
 			dTmp.ZeroVec();
-			pBuilder->SetAttr ( iAttr, dTmp.Begin(), dTmp.GetLength() );
-		}
-		else
-			pBuilder->SetAttr ( iAttr, (const uint8_t *)0, 0 );
+		} else
+			dTmp.Resize(0);
+
+		// the same call for an empty vector: the builder ignores the other SetAttr() overloads for this type
+		pBuilder->SetAttr ( iAttr, dTmp.Begin(), dTmp.GetLength() );
 		break;
 
 	case SPH_ATTR_FLOAT_VECTOR_ARRAY:

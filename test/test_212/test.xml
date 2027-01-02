@@ -153,22 +153,22 @@
 			create table a1(title1 text);
 			desc a1;
 			insert into a1 values (1,'title1_1');
-			select * from a1;
+			select * from a1 order by id asc;
 			alter table a1 add column title2 text;
 			desc a1;
-			select * from a1;
+			select * from a1 order by id asc;
 			insert into a1 values (2,'title1_2','title2_2');
-			select * from a1;
+			select * from a1 order by id asc;
 			alter table a1 add column title3 text;
 			desc a1;
 			insert into a1 values (3,'title1_3','title2_3','title3_3');
-			select * from a1;
+			select * from a1 order by id asc;
 			alter table a1 drop column title2;
 			desc a1;
-			select * from a1;
+			select * from a1 order by id asc;
 			alter table a1 drop column title1;
 			desc a1;
-			select * from a1;
+			select * from a1 order by id asc;
 			drop table a1;
 
 			create table a1(title1 text);

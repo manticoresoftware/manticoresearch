@@ -37,9 +37,10 @@ pear
 one
 2
 ––– input –––
-. /tmp/lib.sh; slow_table a; start "CREATE TABLE b LIKE a WITH DATA"; q "ALTER TABLE a ADD COLUMN n int"; echo "rc=$?"; finish | sed 's/.*: //'; ls /var/lib/manticore | grep -cx b; q "SHOW TABLES LIKE 'b'"
+. /tmp/lib.sh; slow_table a; start "CREATE TABLE b LIKE a WITH DATA"; q "ALTER TABLE a ADD COLUMN n int"; echo "rc=$?"; ln $(cat /tmp/pipe) $d/link; echo $d/link >/tmp/pipe; q "DROP TABLE a" & sleep 1; finish | sed 's/.*: //'; wait; rm $d/link; ls /var/lib/manticore | grep -cx b; q "SHOW TABLES LIKE 'b'"
 ––– output –––
-rc=0
+ERROR 1064 (42000) at line 1: table a: is frozen, ALTER is not supported for frozen tables
+rc=1
 table 'a' was dropped or changed during the copy
 rc=1
 0

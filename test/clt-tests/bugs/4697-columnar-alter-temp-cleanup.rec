@@ -45,3 +45,119 @@ BASH
 bash /tmp/issue-4697-columnar-alter-temp-cleanup.sh
 ––– output –––
 alter temp sidecars cleaned
+––– comment –––
+A columnar float_vector without KNN added by ALTER must be empty for the old rows: reading it, the next ALTER and OPTIMIZE crashed.
+––– input –––
+mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "CREATE TABLE vec (a int) engine='columnar'; INSERT INTO vec (id,a) VALUES (1,10),(2,20); FLUSH RAMCHUNK vec; ALTER TABLE vec ADD COLUMN v float_vector; SELECT * FROM vec ORDER BY id ASC; ALTER TABLE vec ADD COLUMN b int; INSERT INTO vec (id,a,v,b) VALUES (3,30,(0.5,1),3); FLUSH RAMCHUNK vec; OPTIMIZE TABLE vec OPTION sync=1, cutoff=1; SELECT * FROM vec ORDER BY id ASC; DROP TABLE vec"
+––– output –––
+1	10	
+2	20	
+1	10		0
+2	20		0
+3	30	0.500000,1.000000	3
+––– comment –––
+A failed ALTER must leave the table as it was: fail the second disk chunk, then the meta, and compare the table with itself, also after a restart. A frozen table refuses ALTER.
+––– input –––
+cat > /tmp/alter-rollback.sh <<'BASH'
+set -euo pipefail
+export MANTICORE_NO_BUDDY=1
+D=/var/lib/manticore
+q() { mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "$1"; }
+dump() { q "DESC $t; SELECT * FROM $t ORDER BY id ASC; SELECT COUNT(*) FROM $t WHERE a=5; SELECT id FROM $t WHERE MATCH('@both blue'); SELECT id FROM $t WHERE knn(v,2,(0.9,0.2)) ORDER BY id ASC"; }
+fail() { # fail <file to block> <ALTER action>
+    mkdir "$D/$t/$1"
+    if q "ALTER TABLE $t $2" > /dev/null 2>&1; then echo "Unexpected success: $1, $2"; exit 1; fi
+    rmdir "$D/$t/$1"
+    diff -u "/tmp/$t.before" <(dump)
+    left=$(find "$D/$t" -name '*.old' -o -name '*.tmp.*' -o -name '*.new')
+    test -z "$left" || { echo "Left after $1, $2: $left"; exit 1; }
+}
+case $1 in
+fail)
+    for engine in rowwise columnar; do
+        t=t_$engine
+        q "CREATE TABLE $t (title text, both string attribute indexed, a int engine='rowwise', v float_vector knn_type='hnsw' knn_dims='2' hnsw_similarity='l2') engine='$engine'"
+        q "INSERT INTO $t (id,title,both,a,v) VALUES (1,'red','blue',1,(1,0)),(2,'red','sky blue',2,(0,1)); FLUSH RAMCHUNK $t"
+        q "INSERT INTO $t (id,title,both,a,v) VALUES (3,'red','green',3,(1,1)); FLUSH RAMCHUNK $t; UPDATE $t SET a=5 WHERE id=1"
+        q "INSERT INTO $t (id,title,both,a,v) VALUES (4,'red','blue',4,(0,0))"
+        dump > "/tmp/$t.before"
+        for change in "ADD COLUMN n int engine='rowwise'" "ADD COLUMN n text indexed attribute engine='rowwise'" "DROP COLUMN a" "DROP COLUMN both"; do
+            fail "$t.1.tmp.sph" "$change"
+            fail "$t.meta.new" "$change"
+        done
+        fail "$t.1.tmp.spa" "ADD COLUMN n text indexed attribute engine='rowwise'"
+        fail "$t.1.tmp.spi" "DROP COLUMN both"
+    done
+    ;;
+check)
+    for t in t_rowwise t_columnar; do
+        diff -u "/tmp/$t.before" <(dump)
+        test -z "$(find "$D/$t" -name '*.old')"
+    done
+    ;;
+frozen)
+    for t in t_rowwise t_columnar; do
+        timeout 10 mysql -h0 -P9306 -e "FREEZE $t" > /dev/null
+        timeout 10 mysql -h0 -P9306 -e "ALTER TABLE $t ADD COLUMN n int" 2>&1 || true
+        timeout 10 mysql -h0 -P9306 -e "UNFREEZE $t"
+        diff -u "/tmp/$t.before" <(dump)
+    done
+    ;;
+alter)
+    for t in t_rowwise t_columnar; do
+        q "ALTER TABLE $t ADD COLUMN n text indexed attribute; ALTER TABLE $t DROP COLUMN both; INSERT INTO $t (id,title,a,n) VALUES (5,'red',5,'gold')"
+        q "SELECT id,a,n FROM $t ORDER BY id ASC; SELECT id FROM $t WHERE MATCH('@n gold')"
+    done
+    ;;
+flush)
+    # RAM can not be flushed: the table is not served anymore, same as after ALTER of the settings, and all the rows are back after a start
+    t=t_rowwise
+    for i in $(seq 0 30); do mkdir "$D/$t/$t.$i.spa" 2> /dev/null || true; done
+    q "ALTER TABLE $t ADD COLUMN k int" 2>&1 | sed 's/: failed to create.*//' || true
+    find "$D/$t" -type d -name '*.spa' -delete
+    q "SELECT COUNT(*) FROM $t" 2>&1 || true
+    pkill -9 searchd
+    ;;
+esac
+echo "$1: all checks passed"
+BASH
+bash /tmp/alter-rollback.sh fail
+––– output –––
+fail: all checks passed
+––– block: ../base/start-searchd –––
+––– input –––
+bash /tmp/alter-rollback.sh check && bash /tmp/alter-rollback.sh frozen && bash /tmp/alter-rollback.sh alter
+––– output –––
+check: all checks passed
+ERROR 1064 (42000) at line 1: table t_rowwise: is frozen, ALTER is not supported for frozen tables
+ERROR 1064 (42000) at line 1: table t_columnar: is frozen, ALTER is not supported for frozen tables
+frozen: all checks passed
+1	5	
+2	2	
+3	3	
+4	4	
+5	5	gold
+5
+1	5	
+2	2	
+3	3	
+4	4	
+5	5	gold
+5
+alter: all checks passed
+––– input –––
+bash /tmp/alter-rollback.sh flush
+––– output –––
+ERROR 1064 (42000) at line 1: table t_rowwise: alter failed; TABLE UNUSABLE (failed to flush RAM chunk
+ERROR 1064 (42000) at line 1: unknown local table(s) 't_rowwise' in search request
+flush: all checks passed
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 --skip-table --batch --raw --skip-column-names -e "SELECT id,a,n FROM t_rowwise ORDER BY id ASC; ALTER TABLE t_rowwise ADD COLUMN k int; SELECT COUNT(*) FROM t_rowwise WHERE k=0"
+––– output –––
+1	5	
+2	2	
+3	3	
+4	4	
+5	5	gold
+5

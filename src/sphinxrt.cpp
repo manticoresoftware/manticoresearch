@@ -1616,6 +1616,8 @@ struct RtMergeTimings_t;
 
 using ExtFiles_h = OpenHashTable_T<uint64_t, ExternalFilesCacheEntry_t, IdentityHash_fn>;
 
+class MergeGuardMulti_c;
+
 class RtIndex_c final : public RtIndex_i, public ISphNoncopyable, public ISphWordlist, public ISphWordlistSuggest, public IndexAlterHelper_c
 {
 public:
@@ -1672,6 +1674,7 @@ public:
 	bool				PublishMergedChunks ( const char * szParentAction,std::function<bool ( int, DiskChunkVec_c & )> && fnPusher) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 	bool 				RenameOptimizedChunk ( const ConstDiskChunkRefPtr_t& pChunk, const char * szParentAction );
 	bool				SkipOrDrop ( int iChunk, const CSphIndex& dChunk, bool bCheckAlive, int* pAffected = nullptr );
+	bool				ClaimChunk ( const ConstDiskChunkRefPtr_t & pChunk, MergeGuardMulti_c & tGuard ) const;
 	void				ProcessDiskChunk ( int iChunk, VisitChunk_fn&& fnVisitor ) const final;
 	void				ProcessDiskChunkEx ( int iChunk, VisitChunkEx_fn&& fnVisitor ) const final;
 	template <typename VISITOR>
@@ -10767,6 +10770,12 @@ void RtIndex_c::DropDiskChunk ( int iChunkID, int* pAffected )
 	// work in serial fiber
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "DropDiskChunk" );
+
+	// another OPTIMIZE merges this chunk: it skips the killed rows itself, and replaces the chunk with the merged one
+	auto pDropped = m_tRtChunks.DiskChunkByID ( iChunkID );
+	if ( pDropped && pDropped->m_bOptimizing.load ( std::memory_order_relaxed ) )
+		return;
+
 	auto dOldExternalFiles = CollectOwnedExternalFiles();
 	{
 		auto tChangeset = RtWriter();
@@ -11157,6 +11166,21 @@ public:
 	}
 };
 
+// one chunk is for one OPTIMIZE only: a merged chunk replaces its sources, so they all must stay in the table until then
+bool RtIndex_c::ClaimChunk ( const ConstDiskChunkRefPtr_t & pChunk, MergeGuardMulti_c & tGuard ) const
+{
+	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
+	const int iChunkID = pChunk->Cidx().m_iChunk;
+	if ( m_tRtChunks.DiskChunkByID ( iChunkID )!=pChunk || pChunk->m_bOptimizing.load ( std::memory_order_relaxed ) )
+	{
+		sphLogDebug ( "rt optimize: table %s: chunk %d is occupied or replaced by another optimize operation", GetName(), iChunkID );
+		return false;
+	}
+
+	tGuard.Add ( pChunk );
+	return true;
+}
+
 bool RtIndex_c::CompressOneChunk ( int iChunkID, int* pAffected )
 {
 	TRACE_CORO ( "rt", "RtIndex_c::CompressOneChunk" );
@@ -11173,7 +11197,8 @@ bool RtIndex_c::CompressOneChunk ( int iChunkID, int* pAffected )
 	sphLogDebug ( "compress %d (%d kb)", iChunkID, (int)( GetChunkSize ( tVictim ) / 1024 ) );
 
 	MergeGuardMulti_c tOptimizingGuard;
-	tOptimizingGuard.Add (pVictim);
+	if ( !ClaimChunk ( pVictim, tOptimizingGuard ) )
+		return false;
 
 	// merge data to disk ( data is constant during that phase )
 	RTMergeCb_c tMonitor ( &m_bOptimizeStop, this );
@@ -11320,7 +11345,8 @@ bool RtIndex_c::SplitOneChunk ( int iChunkID, const char* szUvarFilter, int* pAf
 	sphLogDebug ( "split %d (%d kb) with %s", iChunkID, (int)( GetChunkSize ( tVictim ) / 1024 ), szUvarFilter );
 
 	MergeGuardMulti_c tOptimizingGuard;
-	tOptimizingGuard.Add (pVictim);
+	if ( !ClaimChunk ( pVictim, tOptimizingGuard ) )
+		return false;
 
 	const UservarIntSet_c pUservar = Uservars ( szUvarFilter );
 	assert ( pUservar ); // detailed check already performed in splitOneChunkFast
@@ -11453,8 +11479,8 @@ bool RtIndex_c::MergeTwoChunks ( int iAID, int iBID, int* pAffected, StringBuild
 	}
 
 	MergeGuardMulti_c tOptimizingGuard;
-	tOptimizingGuard.Add (pA);
-	tOptimizingGuard.Add (pB);
+	if ( !ClaimChunk ( pA, tOptimizingGuard ) || !ClaimChunk ( pB, tOptimizingGuard ) )
+		return false;
 
 	const char * szActionName = "common merge";
 

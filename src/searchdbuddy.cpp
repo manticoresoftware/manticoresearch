@@ -48,7 +48,7 @@ static CSphString g_sUrlBuddy;
 static CSphString g_sStartArgs;
 
 // plugins whose work the daemon does itself. Buddy must not have them: it would run a statement that the daemon has refused
-static const char * g_dReplacedPlugins[] = { "drop", "empty-string", "select", "show", "test" };
+static const char * g_dReplacedPlugins[] = { "drop", "empty-string", "flush", "knn", "optimize", "replace", "select", "show", "test", "truncate", "update" };
 
 static const int PIPE_BUF_SIZE = 2048;
 static std::unique_ptr<boost::asio::io_context> g_pIOS;

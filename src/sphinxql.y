@@ -817,6 +817,16 @@ knn_item:
 			if ( !pParser->SetKNN ( $3, $6, nullptr, false ) )
 				YYERROR;
 		}
+	| TOK_KNN '(' ident ',' const_int ',' const_int ')'
+		{
+			if ( !pParser->SetKNNByDocId ( $3, $5, $7, nullptr ) )
+				YYERROR;
+		}
+	| TOK_KNN '(' ident ',' const_int ',' const_int ',' '{' named_const_list '}' ')'
+		{
+			if ( !pParser->SetKNNByDocId ( $3, $5, $7, &( pParser->GetNamedVec ( $10.GetValueInt() ) ) ) )
+				YYERROR;
+		}
 	| TOK_KNN '(' ident ',' const_int ',' TOK_QUOTED_STRING ')'
 		{
 			if ( !pParser->SetKNN ( $3, $5, $7, nullptr, true ) )
@@ -947,9 +957,13 @@ filter_item:
 			CSphFilterSettings * pFilter = pParser->AddValuesFilter ( $1 );
 			if ( !pFilter )
 				YYERROR;
-			if ( pParser->NumIsSaturated ( $3.m_uValue, $3.m_bNegative ) )
+			// a partial replace takes document ids of the whole unsigned range, as a plain one does
+			const bool bPartialReplace = pParser->m_pStmt->m_eStmt==STMT_REPLACE;
+			if ( bPartialReplace )
+				pParser->m_pStmt->m_bNegativeDocId = $3.m_bNegative;
+			else if ( pParser->NumIsSaturated ( $3.m_uValue, $3.m_bNegative ) )
 				YYERROR;
-			pFilter->m_dValues.Add ( $3.GetValueInt() );
+			pFilter->m_dValues.Add ( bPartialReplace && !$3.m_bNegative ? (int64_t)$3.m_uValue : $3.GetValueInt() );
 		}
 	| expr_ident TOK_NE bool_or_integer_value
 		{
@@ -2047,6 +2061,29 @@ start_transaction:
 
 insert_into:
 	insert_or_replace TOK_INTO one_index_opt_subindex opt_column_list TOK_VALUES insert_rows_list opt_option_clause
+	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET replace_set_list where_clause
+		{
+			if ( !pParser->SetPartialReplace ( $4 ) )
+				YYERROR;
+		}
+	| insert_or_replace TOK_INTO one_index_opt_subindex TOK_SET error
+		{
+			pParser->RejectSet ( $4 );
+			YYABORT;
+		}
+	;
+
+replace_set_list:
+	replace_set_item
+	| replace_set_list ',' replace_set_item
+	;
+
+replace_set_item:
+	column_ident '=' insert_val
+		{
+			pParser->AddSchemaItem ( &$1 );
+			pParser->AddInsval ( pParser->m_pStmt->m_dInsertValues, $3 );
+		}
 	;
 
 insert_or_replace:
@@ -2352,9 +2389,18 @@ optimize_system_tablename:
 	;
 
 optimize_tablename:
-	single_manticore_tablename
+	single_tablename
 		{
 			pParser->SetIndex ( $1 );
+			pParser->SetListPosition ( $1 );
+		}
+	| TOK_MANTICORE_DOT single_tablename
+		{
+			// agents get their own table name instead of the prefix too: it can be system.t_s0, which takes no prefix
+			pParser->SetIndex ( $2 );
+			SqlNode_t tName = $2;
+			tName.m_iStart = $1.m_iStart;
+			pParser->SetListPosition ( tName );
 		}
 	| optimize_system_tablename
 	;

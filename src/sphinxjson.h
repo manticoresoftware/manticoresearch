@@ -399,11 +399,15 @@ enum class JsonFileParse_e
 JsonFileParse_e sphJsonParse ( CSphVector<BYTE> & dData, const CSphString& sFileName, CSphString & sError );
 
 /// convert SphinxBSON blob back to JSON document
-void sphJsonFormat ( JsonEscapedBuilder & dOut, const BYTE * pData );
+/// bExactDoubles writes doubles with all of their digits, for a value which is stored again; six decimals otherwise
+void sphJsonFormat ( JsonEscapedBuilder & dOut, const BYTE * pData, bool bExactDoubles=false );
+
+/// the shortest text which reads back as the same double, or float; no exponent for numbers of usual size
+int sphPrintShortest ( char * sBuf, int iBufSize, double fVal, bool bFloat );
 
 /// convert SphinxBSON blob back to JSON document
 /// NOTE, bQuoteString==false is intended to format individual values only (and avoid quoting string values in that case)
-const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData, ESphJsonType eType, bool bQuoteString=true );
+const BYTE * sphJsonFieldFormat ( JsonEscapedBuilder & sOut, const BYTE * pData, ESphJsonType eType, bool bQuoteString=true, bool bExactDoubles=false );
 
 /// compute key mask (for Bloom filtering) from the key name
 DWORD sphJsonKeyMask ( const char * sKey, int iLen );

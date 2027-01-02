@@ -26,9 +26,11 @@ REPLACE INTO table
     SET field1=value1[, ..., fieldN=valueN]
     WHERE id = <id>
 ```
-Note, you can filter only by id in this mode.
+Note, you can filter only by id in this mode. All full-text fields of the table must be `stored`, because the values of the other columns are read from the document and written back. If there is no document with this id, it is created with the listed columns. A value of another type is converted to the type of its column: a number to a string, a string such as `'12'` to a number. A value which can't be converted, such as `'abc'` for a number, is an error, and so is a number which does not fit a whole-number column. A fraction is cut in a whole-number column, as by `INSERT`. A float column takes any number as the nearest float, unless it is too large for a float. A bool takes any number (zero is false, all others are true), and in a JSON request also `true` or `false`. Two partial replaces of one document run one after another on one node; this does not cover writes on other cluster nodes, or a full `REPLACE`, an `UPDATE` or a `DELETE` at the same time: such a change can be overwritten.
 
-> NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
+A partial replace is not part of a transaction: after `BEGIN` or with `autocommit = 0` it still takes effect at once, and `COMMIT` and `ROLLBACK` do not change it. It does not see the changes which wait for their `COMMIT`.
+
+If the statement sets a column that an [auto-embedding](Searching/KNN.md#Auto-Embeddings-%28Recommended%29) is computed from and does not set the embedding itself, the embedding is computed again. Otherwise the stored vector is kept and the model is not called.
 
 **To replace from a SELECT:**
 ```sql
@@ -76,14 +78,14 @@ See the examples for more details.
   ```
   POST /<{table | cluster:table}>/_update/<id>
   {
-    "<field1>": <value1>,
-    ...
-    "<fieldN>": <valueN>
+    "doc": {
+      "<field1>": <value1>,
+      ...
+      "<fieldN>": <valueN>
+    }
   }
   ```
   The `<table name>` can either be just the table name or in the format `cluster:table`. This allows for updates across a specific cluster if needed.
-
-  > NOTE: Partial replace requires [Manticore Buddy](Installation/Manticore_Buddy.md). If it doesn't work, make sure Buddy is installed.
 
 See the examples for more details.
 
@@ -253,7 +255,7 @@ POST /products/_update/55
 <!-- response Elasticsearch-like partial -->
 ```json
 {
-"table":"products",
+"_index":"products",
 "updated":1
 }
 ```
@@ -276,7 +278,7 @@ POST /cluster_name:products/_update/55
 <!-- response Elasticsearch-like partial in cluster -->
 ```json
 {
-"table":"products",
+"_index":"products",
 "updated":1
 }
 ```

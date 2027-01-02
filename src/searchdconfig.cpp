@@ -439,8 +439,8 @@ void IndexDesc_t::Save ( CSphConfigSection & hIndex ) const
 
 //////////////////////////////////////////////////////////////////////////
 
-// read info about cluster and indexes from manticore.json and validate data
-static bool ConfigRead ( const CSphString& sConfigPath, CSphVector<ClusterDesc_t>& dClusters, CSphVector<IndexDesc_t>& dIndexes, CSphString& sError )
+// reads and parses manticore.json; dJsonText and dBson stay empty if there is no file
+static bool ReadJsonFile ( const CSphString& sConfigPath, CSphFixedVector<char>& dJsonText, CSphVector<BYTE>& dBson, CSphString& sError )
 {
 	if ( !sphIsReadable ( sConfigPath, nullptr ) )
 		return true;
@@ -456,7 +456,7 @@ static bool ConfigRead ( const CSphString& sConfigPath, CSphVector<ClusterDesc_t
 		return false;
 	}
 
-	CSphFixedVector<char> dJsonText ( iSize + 2 );
+	dJsonText.Reset ( iSize + 2 );
 	auto iRead = (int64_t)sphReadThrottled ( tConfigFile.GetFD(), dJsonText.begin(), iSize );
 	if ( iRead != iSize )
 		return false;
@@ -467,11 +467,21 @@ static bool ConfigRead ( const CSphString& sConfigPath, CSphVector<ClusterDesc_t
 		return false;
 	}
 
-	decltype ( dJsonText )::POLICY_T::Zero ( dJsonText.begin() + iSize, 2 ); // safe gap
+	CSphFixedVector<char>::POLICY_T::Zero ( dJsonText.begin() + iSize, 2 ); // safe gap
 
+	return sphJsonParse ( dBson, dJsonText.begin(), false, false, false, sError );
+}
+
+// read info about cluster and indexes from manticore.json and validate data
+static bool ConfigRead ( const CSphString& sConfigPath, CSphVector<ClusterDesc_t>& dClusters, CSphVector<IndexDesc_t>& dIndexes, CSphString& sError )
+{
+	CSphFixedVector<char> dJsonText { 0 };
 	CSphVector<BYTE> dBson;
-	if ( !sphJsonParse ( dBson, dJsonText.begin(), false, false, false, sError ) )
+	if ( !ReadJsonFile ( sConfigPath, dJsonText, dBson, sError ) )
 		return false;
+
+	if ( dJsonText.IsEmpty() )
+		return true;
 
 	using namespace bson;
 	Bson_c tBson ( dBson );
@@ -709,6 +719,21 @@ static void CollectDistIndexesInt ( CSphVector<IndexDesc_t> & dIndexes )
 		if ( auto pShard = AsShard ( tIt.second.Ptr() ) )
 			tIndex.m_sPath = pShard->m_sIndexPath;
 	}
+}
+
+
+StrVec_t GetSavedTableNames()
+{
+	// from the file and not from the tables in memory: a table which failed to load is only there
+	CSphFixedVector<char> dJsonText { 0 };
+	CSphVector<BYTE> dBson;
+	CSphString sError;
+	StrVec_t dNames;
+	if ( !ReadJsonFile ( g_sConfigPath, dJsonText, dBson, sError ) )
+		sphWarning ( "failed to read %s: %s", g_sConfigPath.cstr(), sError.cstr() );
+	else if ( !dJsonText.IsEmpty() )
+		bson::Bson_c ( bson::Bson_c ( dBson ).ChildByName ( "indexes" ) ).ForEach ( [&dNames] ( CSphString&& sName, const bson::NodeHandle_t& ) { dNames.Add ( sName ); } );
+	return dNames;
 }
 
 

@@ -1,0 +1,55 @@
+––– comment –––
+/metrics is served by the daemon: content type, per table values of rt, percolate and distributed tables
+––– input –––
+export TELEMETRY=0; echo $TELEMETRY
+––– output –––
+0
+––– block: ../base/start-searchd –––
+––– input –––
+mysql -h0 -P9306 -e "create table t(title text); insert into t values(1,'a'); flush ramchunk t; create table p(title text) type='pq'; create table d type='distributed' local='t'; select * from t" > /dev/null
+––– output –––
+––– input –––
+curl -si 0:9308/metrics > /tmp/metrics.txt; grep -i '^content-type' /tmp/metrics.txt
+––– output –––
+Content-Type: text/plain; charset=UTF-8
+––– input –––
+grep -E '^manticore_(connect_ok|tables_count|non_served_tables_count|searchd_crashes_total)' /tmp/metrics.txt
+––– output –––
+manticore_connect_ok 1
+manticore_searchd_crashes_total 0
+manticore_tables_count 3
+manticore_non_served_tables_count 0
+––– comment –––
+The request that reads the metrics is not counted as an active thread
+––– comment –––
+––– input –––
+grep -E '^manticore_thread_count ' /tmp/metrics.txt
+––– output –––
+manticore_thread_count 0
+––– input –––
+grep -E '^manticore_(indexed_documents_count|disk_chunks_count|disk_mapped_cached_ratio_percent)\{' /tmp/metrics.txt
+––– output –––
+manticore_indexed_documents_count{table="t"} 1
+manticore_disk_chunks_count{table="t"} 1
+manticore_disk_mapped_cached_ratio_percent{table="t"} #!/[0-9.]+/!#
+––– input –––
+grep -E '^manticore_(command_search_count|table_files_count)' /tmp/metrics.txt
+––– output –––
+manticore_command_search_count #!/[0-9]+/!#
+manticore_command_search_count{table="d"} 0
+manticore_command_search_count{table="p"} 0
+manticore_command_search_count{table="t"} 1
+manticore_table_files_count{table="p"} #!/[0-9]+/!#
+manticore_table_files_count{table="t"} #!/[0-9]+/!#
+––– input –––
+grep -E '^manticore_found_rows_total\{table="t", type="(queries|max)"' /tmp/metrics.txt
+––– output –––
+manticore_found_rows_total{table="t", type="queries"} 1
+manticore_found_rows_total{table="t", type="max"} 1
+––– comment –––
+Families without a value are still listed, and Buddy process metrics are gone
+––– input –––
+grep -c '^# TYPE manticore_agent_connect_count counter' /tmp/metrics.txt; grep -c 'manticore_buddy_' /tmp/metrics.txt
+––– output –––
+1
+0

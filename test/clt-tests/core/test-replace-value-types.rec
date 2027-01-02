@@ -1,5 +1,5 @@
 ––– comment –––
-Values of partial replaces and REPLACE ... SELECT take the types of their columns, and what auto_schema does.
+Values of partial replaces and REPLACE ... SELECT take the types of their columns, table names in request paths are not case sensitive, and what auto_schema does.
 ––– comment –––
 ––– block: ../base/start-searchd –––
 ––– comment –––
@@ -145,6 +145,37 @@ mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE a(m multi, m6 multi64, j j
 {"_index":"a","updated":1}
 	40,50	[1,"x",null]
 ––– comment –––
+table names in the path of a request are not case sensitive
+––– comment –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "CREATE TABLE products(a int)" 2>&1
+––– output –––
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' localhost:9308/Products/_doc/1 -H 'Content-Type: application/json' -d '{"a":1}'
+––– output –––
+200
+––– input –––
+curl -s -o /dev/null -w '%{http_code}\n' localhost:9308/PRODUCTS/_create/2 -H 'Content-Type: application/json' -d '{"a":2}'
+––– output –––
+200
+––– input –––
+curl -s -w '\n' -X POST localhost:9308/Products/_update/1 -H 'Content-Type: application/json' -d '{"doc":{"a":10}}'
+––– output –––
+{"_index":"products","updated":1}
+––– input –––
+printf '{"index":{"_index":"Products","_id":"3"}}\n{"a":3}\n{"update":{"_index":"Products","_id":"2"}}\n{"doc":{"a":20}}\n{"delete":{"_index":"Products","_id":"3"}}\n' | curl -s -H 'Content-Type: application/x-ndjson' localhost:9308/_bulk --data-binary @- | grep -o '"errors":[a-z]*'
+––– output –––
+"errors":false
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT id,a FROM products ORDER BY id ASC" 2>&1
+––– output –––
+1	10
+2	20
+––– input –––
+curl -s localhost:9308/Products/_search -H 'Content-Type: application/json' -d '{"query":{"match_all":{}}}' | tr -d ' \n' | grep -o '"total":[0-9]*'
+––– output –––
+"total":1
+"total":2
 ––– comment –––
 automatic tables over the HTTP SQL endpoints
 ––– comment –––

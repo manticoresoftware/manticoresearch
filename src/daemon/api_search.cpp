@@ -453,6 +453,7 @@ static void ParseMatch ( CSphMatch & tMatch, MemInputBuffer_c & tReq, const CSph
 		break;
 
 		case SPH_ATTR_STRINGPTR:
+		case SPH_ATTR_TDIGEST_PTR:
 		case SPH_ATTR_JSON_PTR:
 		case SPH_ATTR_FACTORS:
 		case SPH_ATTR_FACTORS_JSON:
@@ -1735,6 +1736,7 @@ static void SendAttribute ( ISphOutputBuffer & tOut, const CSphMatch & tMatch, c
 		break;
 
 	case SPH_ATTR_STRINGPTR:
+	case SPH_ATTR_TDIGEST_PTR:
 		SendDataPtrAttr ( tOut, (const BYTE*)tMatch.GetAttr(tLoc) );
 		break;
 

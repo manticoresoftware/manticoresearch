@@ -1137,6 +1137,10 @@ inline cServedIndexRefPtr_c GetServed ( const CSphString &sName )
 
 void CanonicalizeIndexName ( CSphString & sName ) noexcept;
 
+struct SqlStmt_t;
+/// make one name of system.table, which the parser gives as a table and a subkey
+void FixupSystemTableName ( SqlStmt_t * pStmt ) noexcept;
+
 class ServedClone_c: ISphNoncopyable
 {
 	cServedIndexRefPtr_c m_pSource;
@@ -1260,6 +1264,7 @@ struct AggrResult_t final: CSphQueryResultMeta
 	int						m_iCount = 0;		///< count which will be actually served (computed from total, offset and limit)
 	int						m_iSuccesses = 0;
 	bool					m_bTagsAssigned = false; // if matches in chunk(s) have assigned tags
+	bool					m_bSharedQueue = false; // the query shared its queue with others, as with facets
 	Debug (bool 			m_bSingle = false;) // single = only one chunk. False = many chunks
 	Debug (bool				m_bOneSchema = false;) // either chunk's schemas are valid, or single result's schema in game.
 	Debug (bool				m_bTagsCompacted = false;) // whether tags range is compact or has gaps

@@ -72,7 +72,7 @@ struct IFilter_Values : virtual ISphFilter
 bool IFilter_Values::EvalValues ( SphAttr_t uValue ) const
 {
 	if ( m_tValues.IsEmpty() )
-		return true;
+		return false;
 
 	const SphAttr_t * pA = m_tValues.Begin();
 	const SphAttr_t * pB = &m_tValues.Last();

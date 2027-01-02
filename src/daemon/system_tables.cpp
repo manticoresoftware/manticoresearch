@@ -143,6 +143,16 @@ bool SearchHandler_c::ParseSysVarsAndTables ()
 
 bool SearchHandler_c::ParseIdxSubkeys ()
 {
+	// a table which has only remote parts, or a name without a letter
+	if ( m_dLocal.IsEmpty() )
+	{
+		m_sError << "no enabled tables to search";
+		return false;
+	}
+
+	// the answer is about the table as a whole, so its first part stands for all of them
+	m_dLocal.Resize ( 1 );
+
 	const char* szVar = m_dLocal.First().m_sName.cstr();
 	const auto & dSubkeys = m_dNQueries.First().m_dStringSubkeys;
 

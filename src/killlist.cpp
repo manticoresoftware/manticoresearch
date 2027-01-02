@@ -189,7 +189,17 @@ bool DeadRowMap_Disk_c::Prealloc ( DWORD uRows, const CSphString & sFilename, CS
 	// we'll reset this flag after preread
 	m_bHaveDead = true;
 	m_uRows = uRows;
-	return m_tData.Setup ( sFilename.cstr(), sError, true );
+	if ( !m_tData.Setup ( sFilename.cstr(), sError, true ) )
+		return false;
+
+	const int64_t iMapItems = ( (int64_t)uRows+31 )/32;
+	if ( m_tData.GetLength64()<iMapItems )
+	{
+		sError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT ", expected " INT64_FMT, sFilename.cstr(), m_tData.GetLengthBytes64(), iMapItems*(int64_t)sizeof(DWORD) );
+		return false;
+	}
+
+	return true;
 }
 
 

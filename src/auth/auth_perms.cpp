@@ -9,8 +9,9 @@
 //
 
 #include "sphinxstd.h"
-#include "searchdha.h"
 
+#include "searchdaemon.h"
+#include "searchdha.h"
 #include "auth_common.h"
 #include "auth_log.h"
 #include "auth.h"
@@ -75,7 +76,9 @@ static bool HasPerms ( const CSphString & sUser, AuthAction_e eAction, const CSp
 
 	// split the list the same way the statement does; a cluster name is not a table
 	StrVec_t dTargets;
-	if ( bTableList && eAction!=AuthAction_e::REPLICATION )
+	// @@system is read by its whole name. A list of tables reads it as the table 'system', so not when there is one
+	const bool bSystemVars = eAction==AuthAction_e::READ && sTarget.EqN ( "@@system" ) && !GetServed ( "system" ) && !GetDistr ( "system" );
+	if ( bTableList && eAction!=AuthAction_e::REPLICATION && !bSystemVars )
 		ParseIndexList ( sTarget, dTargets );
 
 	if ( dTargets.IsEmpty() )

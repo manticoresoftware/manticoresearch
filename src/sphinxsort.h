@@ -125,8 +125,6 @@ public:
 	virtual void		SetRandom ( bool bRandom ) = 0;
 	virtual bool		IsRandom() const = 0;
 
-	virtual int			GetMatchCapacity() const = 0;
-
 	virtual RowTagged_t					GetJustPushed() const = 0;
 	virtual VecTraits_T<RowTagged_t>	GetJustPopped() const = 0;
 

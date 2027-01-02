@@ -16,3 +16,6 @@ ISphMatchSorter * CreateScrollSorter ( ISphMatchSorter * pSorter, const ISphSche
 CSphFilterSettings CreateScrollRangeFilter ( const ScrollAttr_t & tFirst, bool bOnlyId, const CSphString & sAttrName );
 bool ParseScroll ( CSphQuery & tQuery, const CSphString & sVal, CSphString & sError );
 bool SetupScroll ( CSphQuery & tQuery, CSphString & sError );
+
+/// false with an error if the token can not be applied to the columns of the sorter
+bool CheckScroll ( bool bSharedQueue, const ISphSchema & tSchema, const ScrollSettings_t & tScroll, CSphString & sError );

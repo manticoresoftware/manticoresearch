@@ -1616,6 +1616,8 @@ struct RtMergeTimings_t;
 
 using ExtFiles_h = OpenHashTable_T<uint64_t, ExternalFilesCacheEntry_t, IdentityHash_fn>;
 
+class MergeGuardMulti_c;
+
 class RtIndex_c final : public RtIndex_i, public ISphNoncopyable, public ISphWordlist, public ISphWordlistSuggest, public IndexAlterHelper_c
 {
 public:
@@ -1672,6 +1674,7 @@ public:
 	bool				PublishMergedChunks ( const char * szParentAction,std::function<bool ( int, DiskChunkVec_c & )> && fnPusher) REQUIRES ( m_tWorkers.SerialChunkAccess() );
 	bool 				RenameOptimizedChunk ( const ConstDiskChunkRefPtr_t& pChunk, const char * szParentAction );
 	bool				SkipOrDrop ( int iChunk, const CSphIndex& dChunk, bool bCheckAlive, int* pAffected = nullptr );
+	bool				ClaimChunk ( const ConstDiskChunkRefPtr_t & pChunk, MergeGuardMulti_c & tGuard ) const;
 	void				ProcessDiskChunk ( int iChunk, VisitChunk_fn&& fnVisitor ) const final;
 	void				ProcessDiskChunkEx ( int iChunk, VisitChunkEx_fn&& fnVisitor ) const final;
 	template <typename VISITOR>
@@ -8979,7 +8982,7 @@ static void PerformFullTextSearch ( const RtSegVec_c & dRamChunks, RtQwordSetup_
 	}
 }
 
-static bool DoFullTextSearch ( const RtSegVec_c & dRamChunks, const ISphSchema & tMaxSorterSchema, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, const CSphMultiQueryArgs & tArgs, int iMatchPoolSize, int iStackNeed, RtQwordSetup_t & tTermSetup, QueryProfile_c * pProfiler, CSphQueryContext & tCtx, VecTraits_T<ISphMatchSorter*> & dSorters, XQQuery_t & tParsed, CSphQueryResultMeta & tMeta, ISphMatchSorter * pSorter, bool bCountOnly )
+static bool DoFullTextSearch ( const RtSegVec_c & dRamChunks, const ISphSchema & tMaxSorterSchema, const CSphQuery & tQuery, const QueryExecutionSettings_t & tQuerySettings, const CSphMultiQueryArgs & tArgs, int iStackNeed, RtQwordSetup_t & tTermSetup, QueryProfile_c * pProfiler, CSphQueryContext & tCtx, VecTraits_T<ISphMatchSorter*> & dSorters, XQQuery_t & tParsed, CSphQueryResultMeta & tMeta, ISphMatchSorter * pSorter, bool bCountOnly )
 {
 	// set zonespanlist settings
 	tParsed.m_bNeedSZlist = tQuery.m_bZSlist;
@@ -9000,17 +9003,6 @@ static bool DoFullTextSearch ( const RtSegVec_c & dRamChunks, const ISphSchema &
 		return false;
 
 	tCtx.SetupExtraData ( pRanker.get (), pSorter );
-
-	pRanker->ExtraData ( EXTRA_SET_POOL_CAPACITY, (void **) &iMatchPoolSize );
-
-	// check for the possible integer overflow in m_dPool.Resize
-	int64_t iPoolSize = 0;
-	if ( pRanker->ExtraData ( EXTRA_GET_POOL_SIZE, (void **) &iPoolSize ) && iPoolSize>INT_MAX )
-	{
-		tMeta.m_sError.SetSprintf ( "ranking factors pool too big (%d Mb), reduce max_matches",
-				(int) ( iPoolSize / 1024 / 1024 ) );
-		return false;
-	}
 
 	// probably redundant, but just in case
 	SwitchProfile ( pProfiler, SPH_QSTATE_INIT );
@@ -9050,28 +9042,18 @@ ConstRtData FilterReaderChunks ( ConstRtData tOrigin, const VecTraits_T<int64_t>
 	if ( dChunks.IsEmpty() )
 		return tOrigin;
 
-	CSphVector<int> dOrderedChunks;
-	dChunks.for_each ( [&dOrderedChunks] ( int64_t iVal ) { dOrderedChunks.Add ( (int) iVal ); } );
-	dOrderedChunks.Uniq(); // implies also Sort()
-
 	auto iDiskBound = tOrigin.m_pChunks->GetLength();
 	auto iAllBound = iDiskBound + tOrigin.m_pSegs->GetLength();
-	int iDiskSelected = 0;
-	int iRamSelected = 0;
-	dOrderedChunks.any_of ( [&] ( int iVal )
-	{
-		if ( iVal<iDiskBound )
-		{
-			++iDiskSelected;
-			return false;
-		}
-		if ( iVal<iAllBound )
-		{
-			++iRamSelected;
-			return false;
-		}
-		return true;
-	});
+
+	// the numbers come from the statement, so they may be of any size
+	CSphVector<int> dOrderedChunks;
+	for ( int64_t iVal : dChunks )
+		if ( iVal>=0 && iVal<iAllBound )
+			dOrderedChunks.Add ( (int) iVal );
+	dOrderedChunks.Uniq(); // implies also Sort()
+
+	const int iDiskSelected = dOrderedChunks.count_of ( [iDiskBound] ( int iVal ) { return iVal<iDiskBound; } );
+	const int iRamSelected = dOrderedChunks.GetLength() - iDiskSelected;
 
 	auto pChunks = new DiskChunkVec_c;
 	pChunks->Resize ( iDiskSelected );
@@ -9263,8 +9245,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 
 	// select the sorter with max schema
 	// uses GetAttrsCount to get working facets (was GetRowSize)
-	int iMaxSchemaIndex, iMatchPoolSize;
-	std::tie ( iMaxSchemaIndex, iMatchPoolSize ) = GetMaxSchemaIndexAndMatchCapacity ( dSorters );
+	int iMaxSchemaIndex = GetMaxSchemaIndex ( dSorters );
 
 	if ( iMaxSchemaIndex==-1 )
 		return false;
@@ -9411,7 +9392,7 @@ bool RtIndex_c::MultiQuery ( CSphQueryResult & tResult, const CSphQuery & tQuery
 		if ( pFastWord && tGuard.m_dRamSegs.all_of ( []( const auto & pSeg ) { return !pSeg->m_tDeadRowMap.HasDead(); } ) )
 			bResult = FastTermCountRam ( tGuard.m_dRamSegs, *pFastWord, pDict, dSorters, tFTArgs, tMeta );
 		else
-			bResult = DoFullTextSearch ( tGuard.m_dRamSegs, tMaxSorterSchema, tQueryToRun, tQuerySettings, tFTArgs, iMatchPoolSize, iStackNeed, tTermSetup, pProfiler, tCtx, dSorters, tParsed, tMeta, dSorters.GetLength()==1 ? dSorters[0] : nullptr, bRanklessCount && TreeAllowsRanklessCount ( tParsed ) );
+			bResult = DoFullTextSearch ( tGuard.m_dRamSegs, tMaxSorterSchema, tQueryToRun, tQuerySettings, tFTArgs, iStackNeed, tTermSetup, pProfiler, tCtx, dSorters, tParsed, tMeta, dSorters.GetLength()==1 ? dSorters[0] : nullptr, bRanklessCount && TreeAllowsRanklessCount ( tParsed ) );
 	}
 
 	if (!bResult)
@@ -10789,6 +10770,12 @@ void RtIndex_c::DropDiskChunk ( int iChunkID, int* pAffected )
 	// work in serial fiber
 	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
 	TRACE_SCHED ( "rt", "DropDiskChunk" );
+
+	// another OPTIMIZE merges this chunk: it skips the killed rows itself, and replaces the chunk with the merged one
+	auto pDropped = m_tRtChunks.DiskChunkByID ( iChunkID );
+	if ( pDropped && pDropped->m_bOptimizing.load ( std::memory_order_relaxed ) )
+		return;
+
 	auto dOldExternalFiles = CollectOwnedExternalFiles();
 	{
 		auto tChangeset = RtWriter();
@@ -11179,6 +11166,21 @@ public:
 	}
 };
 
+// one chunk is for one OPTIMIZE only: a merged chunk replaces its sources, so they all must stay in the table until then
+bool RtIndex_c::ClaimChunk ( const ConstDiskChunkRefPtr_t & pChunk, MergeGuardMulti_c & tGuard ) const
+{
+	ScopedScheduler_c tSerialFiber ( m_tWorkers.SerialChunkAccess() );
+	const int iChunkID = pChunk->Cidx().m_iChunk;
+	if ( m_tRtChunks.DiskChunkByID ( iChunkID )!=pChunk || pChunk->m_bOptimizing.load ( std::memory_order_relaxed ) )
+	{
+		sphLogDebug ( "rt optimize: table %s: chunk %d is occupied or replaced by another optimize operation", GetName(), iChunkID );
+		return false;
+	}
+
+	tGuard.Add ( pChunk );
+	return true;
+}
+
 bool RtIndex_c::CompressOneChunk ( int iChunkID, int* pAffected )
 {
 	TRACE_CORO ( "rt", "RtIndex_c::CompressOneChunk" );
@@ -11195,7 +11197,8 @@ bool RtIndex_c::CompressOneChunk ( int iChunkID, int* pAffected )
 	sphLogDebug ( "compress %d (%d kb)", iChunkID, (int)( GetChunkSize ( tVictim ) / 1024 ) );
 
 	MergeGuardMulti_c tOptimizingGuard;
-	tOptimizingGuard.Add (pVictim);
+	if ( !ClaimChunk ( pVictim, tOptimizingGuard ) )
+		return false;
 
 	// merge data to disk ( data is constant during that phase )
 	RTMergeCb_c tMonitor ( &m_bOptimizeStop, this );
@@ -11342,7 +11345,8 @@ bool RtIndex_c::SplitOneChunk ( int iChunkID, const char* szUvarFilter, int* pAf
 	sphLogDebug ( "split %d (%d kb) with %s", iChunkID, (int)( GetChunkSize ( tVictim ) / 1024 ), szUvarFilter );
 
 	MergeGuardMulti_c tOptimizingGuard;
-	tOptimizingGuard.Add (pVictim);
+	if ( !ClaimChunk ( pVictim, tOptimizingGuard ) )
+		return false;
 
 	const UservarIntSet_c pUservar = Uservars ( szUvarFilter );
 	assert ( pUservar ); // detailed check already performed in splitOneChunkFast
@@ -11475,8 +11479,8 @@ bool RtIndex_c::MergeTwoChunks ( int iAID, int iBID, int* pAffected, StringBuild
 	}
 
 	MergeGuardMulti_c tOptimizingGuard;
-	tOptimizingGuard.Add (pA);
-	tOptimizingGuard.Add (pB);
+	if ( !ClaimChunk ( pA, tOptimizingGuard ) || !ClaimChunk ( pB, tOptimizingGuard ) )
+		return false;
 
 	const char * szActionName = "common merge";
 

@@ -313,9 +313,13 @@ private:
 	CSphString &	m_sWarning;
 	int				m_iQueryItemId = 0;
 
+	bool	CheckQueryType ( const JsonObj_c & tItem );
+
 	std::pair<bool, std::unique_ptr<FilterTreeNode_t>> ConstructBoolFilters ( const JsonObj_c & tBool );
 	std::pair<bool, std::unique_ptr<FilterTreeNode_t>> ConstructPlainFilters ( const JsonObj_c & tObj );
 	std::pair<bool, std::unique_ptr<FilterTreeNode_t>> ConstructBoolNodeFilters ( const JsonObj_c & tClause, CSphVector<CSphQueryItem> & dQueryItems, bool bOr );
+
+	std::pair<bool, std::unique_ptr<FilterTreeNode_t>> ConstructBoolItemFilter ( const JsonObj_c & tObject, CSphVector<CSphQueryItem> & dQueryItems );
 
 	std::unique_ptr<FilterTreeNode_t>	ConstructInFilter ( const JsonObj_c & tJson );
 	std::unique_ptr<FilterTreeNode_t>	ConstructGeoFilter ( const JsonObj_c & tJson, CSphVector<CSphQueryItem> & dQueryItems );
@@ -383,10 +387,26 @@ FilterTreeConstructor_c::FilterTreeConstructor_c ( CSphQuery & tQuery, CSphStrin
 
 bool FilterTreeConstructor_c::Parse ( const JsonObj_c & tObj )
 {
+	if ( !CheckRootNode ( tObj, m_sError ) )
+		return false;
+
+	JsonObj_c tBool = tObj.GetItem("bool");
+	for ( const auto & tChild : tObj )
+	{
+		if ( !CheckQueryType(tChild) )
+			return false;
+
+		const CSphString sName = tChild.Name();
+		if ( tBool && sName!="bool" && sName!="match_all" )
+		{
+			m_sError.SetSprintf ( "\"%s\" stands next to \"bool\", put it into the bool node", sName.cstr() );
+			return false;
+		}
+	}
+
 	bool bOk;
 	std::unique_ptr<FilterTreeNode_t> pRoot;
 
-	JsonObj_c tBool = tObj.GetItem("bool");
 	if ( tBool )
 		std::tie ( bOk, pRoot ) = ConstructBoolFilters(tBool);
 	else
@@ -413,11 +433,20 @@ bool FilterTreeConstructor_c::Parse ( const JsonObj_c & tObj )
 }
 
 
+// a type which nobody knows would be left out, so the query would match more documents, and /delete would remove them
+bool FilterTreeConstructor_c::CheckQueryType ( const JsonObj_c & tItem )
+{
+	const CSphString sName = tItem.Name();
+	if ( IsFilter(tItem) || IsFullText(sName) || sName=="bool" )
+		return true;
+
+	m_sError.SetSprintf ( "unknown query type \"%s\"", sName.cstr() );
+	return false;
+}
+
+
 std::pair<bool, std::unique_ptr<FilterTreeNode_t>> FilterTreeConstructor_c::ConstructPlainFilters ( const JsonObj_c & tObj )
 {
-	if ( !CheckRootNode ( tObj, m_sError ) )
-		return { false, nullptr };
-
 	for ( const auto & tChild : tObj )
 		if ( IsFilter(tChild) )
 		{
@@ -556,6 +585,34 @@ static std::unique_ptr<FilterTreeNode_t> ConcatFilterTreeItems ( std::vector<std
 }
 
 
+std::pair<bool, std::unique_ptr<FilterTreeNode_t>> FilterTreeConstructor_c::ConstructBoolItemFilter ( const JsonObj_c & tObject, CSphVector<CSphQueryItem> & dQueryItems )
+{
+	if ( !tObject.Size() )
+		return { true, nullptr };
+
+	if ( tObject.Size()>1 )
+	{
+		m_sError.SetSprintf ( "\"%s\" is not the only property of its object in a bool node, put each one into its own object", tObject[1].Name() );
+		return { false, nullptr };
+	}
+
+	// in a query with full text its parser reports the unknown type, with the path to it
+	JsonObj_c tItem = tObject[0];
+	if ( !HasFullTextNode ( m_tQuery.m_sQuery ) && !CheckQueryType(tItem) )
+		return { false, nullptr };
+
+	if ( CSphString ( tItem.Name() )=="bool" )
+		return ConstructBoolFilters(tItem);
+
+	if ( !IsFilter(tItem) )
+		return { true, nullptr };
+
+	auto pFilter = ConstructFilter ( tItem, dQueryItems );
+	const bool bOk = !!pFilter;
+	return { bOk, std::move(pFilter) };
+}
+
+
 std::pair<bool, std::unique_ptr<FilterTreeNode_t>> FilterTreeConstructor_c::ConstructBoolNodeFilters ( const JsonObj_c & tClause, CSphVector<CSphQueryItem> & dQueryItems, bool bOr )
 {
 	if ( tClause.IsArray() )
@@ -570,28 +627,12 @@ std::pair<bool, std::unique_ptr<FilterTreeNode_t>> FilterTreeConstructor_c::Cons
 				return {false, nullptr};
 			}
 
-			JsonObj_c tItem = tObject[0];
-			if ( !tItem )
-				continue;
+			auto tRes = ConstructBoolItemFilter ( tObject, dQueryItems );
+			if ( !tRes.first )
+				return {false, nullptr};
 
-			CSphString sName = tItem.Name();
-			if ( sName=="bool" )
-			{
-				auto tRes = ConstructBoolFilters(tItem);
-				if ( !tRes.first )
-					return {false, nullptr};
-
-				if ( tRes.second )
-					dAdded.push_back ( std::move(tRes.second) );
-
-			} else if ( IsFilter(tItem) )
-			{
-				auto pFilter = ConstructFilter ( tItem, dQueryItems );
-				if ( !pFilter )
-					return {false, nullptr};
-
-				dAdded.push_back ( std::move(pFilter) );
-			}
+			if ( tRes.second )
+				dAdded.push_back ( std::move(tRes.second) );
 		}
 
 		if ( dAdded.empty() )
@@ -600,19 +641,7 @@ std::pair<bool, std::unique_ptr<FilterTreeNode_t>> FilterTreeConstructor_c::Cons
 		return { true, ConcatFilterTreeItems ( dAdded, 0, bOr ) };
 	}
 	else if ( tClause.IsObj() )
-	{
-		JsonObj_c tItem = tClause[0];
-		if ( IsFilter(tItem) )
-		{
-			auto pFilter = ConstructFilter ( tItem, dQueryItems );
-			if ( !pFilter )
-				return {false, nullptr};
-
-			return { true, std::move(pFilter) };
-		}
-
-		return {true, nullptr};
-	}
+		return ConstructBoolItemFilter ( tClause, dQueryItems );
 
 	m_sError.SetSprintf ( "\"%s\" value should be an object or an array", tClause.Name() );
 	return {false, nullptr};

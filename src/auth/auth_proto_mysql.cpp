@@ -11,6 +11,7 @@
 #include "sphinxutils.h"
 
 #include "searchdsql.h"
+#include "indexsettings.h"
 #include "client_session.h"
 #include "searchdssl.h"
 #include "auth_common.h"
@@ -158,6 +159,21 @@ static bool IsMysqlCompatSelect ( const SqlStmt_t & tStmt )
 }
 
 
+// the search skips what can not be in a name, so it reads the system table also for `@system`.name
+static CSphString GetSearchTarget ( const CSphString & sIndexes, const StrVec_t & dSubkeys )
+{
+	if ( dSubkeys.IsEmpty() || sIndexes.Begins ( "@@" ) )
+		return sIndexes;
+
+	StrVec_t dNames;
+	ParseIndexList ( sIndexes, dNames );
+	if ( dNames.GetLength()!=1 || !dNames[0].EqN ( "system" ) )
+		return sIndexes;
+
+	return SphSprintf ( "system%s", dSubkeys[0].cstr() );
+}
+
+
 static bool IsSessionOnlySetExtra ( const SqlStmt_t & tStmt )
 {
 	if ( tStmt.m_eSet!=SET_EXTRA )
@@ -196,6 +212,18 @@ static bool CheckBackupStmtPerms ( const CSphString & sUser, const SqlStmt_t & t
 }
 
 
+// the kill-list removes documents from its targets
+static bool CheckKillListTargetPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
+{
+	KillListTargets_c tTargets;
+	CSphString sParseError;
+	if ( !tTargets.Parse ( tStmt.m_sAlterOption, tStmt.m_sIndex.cstr(), sParseError ) )
+		return true; // the statement fails without touching anything
+
+	return tTargets.m_dTargets.all_of ( [&] ( const KillListTarget_t & tTarget ) { return CheckPerms ( sUser, AuthAction_e::WRITE, tTarget.m_sIndex, false, sError ); } );
+}
+
+
 static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStmt, CSphString & sError )
 {
 	// handle SQL query
@@ -215,21 +243,16 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_EXPLAIN:
 	case STMT_SHOW_TABLE_INDEXES:
 	{
-		CSphString sTarget = tStmt.m_sIndex.IsEmpty() ? tStmt.m_tQuery.m_sIndexes : tStmt.m_sIndex;
 		const auto & dSubkeys = tStmt.m_tQuery.m_dStringSubkeys;
-
-		// /sql gets here before the search handler puts system.name together
-		if ( sTarget=="system" && !dSubkeys.IsEmpty() )
-			sTarget.SetSprintf ( "system%s", dSubkeys.First().cstr() );
+		const CSphString sTarget = GetSearchTarget ( tStmt.m_sIndex.IsEmpty() ? tStmt.m_tQuery.m_sIndexes : tStmt.m_sIndex, dSubkeys );
 
 		// Use the same name matching as ParseSysVarsAndTables and ParseSystem.
-		const bool bSystem = StrEqN ( FROMS ( "@@system" ), sTarget.cstr() );
-		if ( bSystem && !dSubkeys.IsEmpty()
+		if ( StrEqN ( FROMS ( "@@system" ), sTarget.cstr() ) && !dSubkeys.IsEmpty()
 			&& ( StrEqN ( FROMS ( ".sessions" ), dSubkeys.First().cstr() )
 				|| StrEqN ( FROMS ( ".threads" ), dSubkeys.First().cstr() ) ) )
 			return CheckUnrestrictedPerms ( sUser, AuthAction_e::SCHEMA, sError );
 
-		if ( !CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError, !bSystem ) )
+		if ( !CheckPerms ( sUser, AuthAction_e::READ, sTarget, false, sError ) )
 			return false;
 
 		// explicit JOIN's right-hand table is not part of sTarget/m_sIndexes
@@ -265,13 +288,19 @@ static bool SqlCheckStmtPerms ( const CSphString & sUser, const SqlStmt_t & tStm
 	case STMT_REPLACE:
 	case STMT_DELETE:
 	case STMT_UPDATE:
-	case STMT_ATTACH_INDEX:
 	case STMT_FLUSH_RTINDEX:
 	case STMT_FLUSH_RAMCHUNK:
 	case STMT_TRUNCATE_RTINDEX:
 	case STMT_OPTIMIZE_INDEX:
-	case STMT_ALTER_KLIST_TARGET:
 		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError );
+
+	case STMT_ATTACH_INDEX:
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError )
+			&& CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sStringParam, false, sError );
+
+	case STMT_ALTER_KLIST_TARGET:
+		return CheckPerms ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, false, sError )
+			&& CheckKillListTargetPerms ( sUser, tStmt, sError );
 
 	case STMT_FLUSH_INDEX:
 		return CheckPermsOrBackup ( sUser, AuthAction_e::WRITE, tStmt.m_sIndex, true, sError );

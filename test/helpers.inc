@@ -2808,6 +2808,12 @@ class SphinxConfig
 						if ( $this->PostprocessDDL($create_res) )
 							$row["Create Table"] = $create_res;
 					}
+
+					// every run has its own ports
+					foreach ( $row as &$value )
+						if ( is_string ( $value ) )
+							$value = $this->FixupAgentAddress ( $value );
+					unset ( $value );
 				}
 		}
 	}

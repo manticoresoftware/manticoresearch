@@ -298,6 +298,13 @@ bool CWordlist::Preread ( const CSphString & sName, DictFormat_e eDictFormat, in
 			return false;
 
 		m_pCpReader = new CheckpointReader_c;
+		const int64_t iCheckpointsEnd = m_iDictCheckpointsOffset + m_dCheckpoints.GetLength64()*m_pCpReader->GetStride();
+		if ( m_tBuf.GetLengthBytes64()<iCheckpointsEnd )
+		{
+			sError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT ", expected at least " INT64_FMT, sName.cstr(), m_tBuf.GetLengthBytes64(), iCheckpointsEnd );
+			return false;
+		}
+
 		return true;
 	}
 
@@ -310,9 +317,17 @@ bool CWordlist::Preread ( const CSphString & sName, DictFormat_e eDictFormat, in
 
 	int64_t iFileSize = tReader.GetFilesize();
 
+	const bool bInfixBlocks = m_iInfixCodepointBytes && m_iInfixBlocksOffset;
 	int64_t iCheckpointOnlySize = iFileSize - m_iDictCheckpointsOffset;
-	if ( m_iInfixCodepointBytes && m_iInfixBlocksOffset )
+	if ( bInfixBlocks )
 		iCheckpointOnlySize = m_iInfixBlocksOffset - g_sTagInfixBlocks.second - m_iDictCheckpointsOffset;
+
+	if ( iCheckpointOnlySize<0 || ( bInfixBlocks && m_iInfixBlocksOffset>iFileSize ) )
+	{
+		sError.SetSprintf ( "'%s' is damaged: size=" INT64_FMT ", checkpoints offset=" INT64_FMT ", infix blocks offset=" INT64_FMT,
+			sName.cstr(), iFileSize, (int64_t)m_iDictCheckpointsOffset, (int64_t)m_iInfixBlocksOffset );
+		return false;
+	}
 
 	if ( m_eDictFormat!=DictFormat_e::KEYWORDS_V2 && iFileSize-m_iDictCheckpointsOffset>=UINT_MAX )
 	{
@@ -325,18 +340,13 @@ bool CWordlist::Preread ( const CSphString & sName, DictFormat_e eDictFormat, in
 
 	assert ( m_bWordDict );
 	const bool bKeywordsV2 = m_eDictFormat==DictFormat_e::KEYWORDS_V2;
-	int64_t iArenaSize = 0;
-	if ( bKeywordsV2 )
+	// a checkpoint is the length of its word, the word and the offset; the arena has a trailing zero instead of the length
+	const int64_t iNonWordBytes = bKeywordsV2 ? sizeof(SphOffset_t) : sizeof(DWORD) + sizeof(SphOffset_t) - sizeof(BYTE);
+	const int64_t iArenaSize = iCheckpointOnlySize - iNonWordBytes*m_dCheckpoints.GetLength64();
+	if ( iArenaSize<0 )
 	{
-		iArenaSize = iCheckpointOnlySize - (int64_t)sizeof(SphOffset_t)*m_dCheckpoints.GetLength64();
-		assert ( iArenaSize>=0 );
-	} else
-	{
-		int iCheckpointOnlySizeLegacy = (int)iCheckpointOnlySize;
-		iArenaSize = iCheckpointOnlySizeLegacy
-			- (sizeof(DWORD)+sizeof(SphOffset_t))*m_dCheckpoints.GetLength()
-			+ sizeof(BYTE)*m_dCheckpoints.GetLength();
-		assert ( iArenaSize>=0 );
+		sError.SetSprintf ( "'%s' is damaged: no room for " INT64_FMT " checkpoints in " INT64_FMT " bytes", sName.cstr(), m_dCheckpoints.GetLength64(), iCheckpointOnlySize );
+		return false;
 	}
 	m_dWords.Reset ( iArenaSize );
 
@@ -352,10 +362,12 @@ bool CWordlist::Preread ( const CSphString & sName, DictFormat_e eDictFormat, in
 			return false;
 		}
 
-		assert ( iLen>0 );
-
-		int64_t iNextWordOffset = iWordOffset + iLen + 1;
-		assert ( iNextWordOffset<=iArenaSize );
+		const int64_t iNextWordOffset = iWordOffset + iLen + 1;
+		if ( iLen<=0 || iNextWordOffset>iArenaSize )
+		{
+			sError.SetSprintf ( "'%s' is damaged: wrong length of a checkpoint keyword, %d", sName.cstr(), iLen );
+			return false;
+		}
 
 		BYTE * pWord = m_dWords.Begin() + iWordOffset;
 		tReader.GetBytes ( pWord, iLen );
@@ -372,17 +384,29 @@ bool CWordlist::Preread ( const CSphString & sName, DictFormat_e eDictFormat, in
 	// preload infix blocks
 	////////////////////////
 
-	if ( m_iInfixCodepointBytes && m_iInfixBlocksOffset )
+	if ( bInfixBlocks )
 	{
 		// reading to vector as old version doesn't store total infix words length
 		CSphTightVector<BYTE> dInfixWords;
 		dInfixWords.Reserve ( m_iInfixBlocksWordsSize );
 
 		tReader.SeekTo ( m_iInfixBlocksOffset, GetReaderSizeHint ( iFileSize-m_iInfixBlocksOffset ) );
-		m_dInfixBlocks.Resize ( m_eDictFormat==DictFormat_e::KEYWORDS_V2 ? (int64_t)tReader.UnzipOffset() : (int64_t)tReader.UnzipInt() );
+		const int64_t iInfixBlocks = m_eDictFormat==DictFormat_e::KEYWORDS_V2 ? (int64_t)tReader.UnzipOffset() : (int64_t)tReader.UnzipInt();
+		if ( iInfixBlocks<0 || iInfixBlocks>iFileSize-tReader.GetPos() )
+		{
+			sError.SetSprintf ( "'%s' is damaged: wrong number of infix blocks, " INT64_FMT, sName.cstr(), iInfixBlocks );
+			return false;
+		}
+
+		m_dInfixBlocks.Resize ( iInfixBlocks );
 		for ( auto & dInfixBlock : m_dInfixBlocks )
 		{
-			int iBytes = tReader.UnzipInt();
+			const int64_t iBytes = tReader.UnzipInt();
+			if ( iBytes>iFileSize-tReader.GetPos() )
+			{
+				sError.SetSprintf ( "'%s' is damaged: wrong length of an infix, " INT64_FMT, sName.cstr(), iBytes );
+				return false;
+			}
 
 			int64_t iOff = dInfixWords.GetLength64();
 			dInfixBlock.m_iInfixOffset = iOff; /// FIXME! name convention of m_iInfixOffset

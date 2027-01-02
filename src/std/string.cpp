@@ -15,7 +15,7 @@
 
 //////////////////////////////////////////////////////////////////////////
 
-char CSphString::EMPTY[] = "";
+char CSphString::EMPTY[1 + SAFETY_GAP] = "";
 
 void ToLower ( Str_t sVal )
 {

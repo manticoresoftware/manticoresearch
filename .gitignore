@@ -55,6 +55,7 @@
 # /test
 /test/test_*/report.*
 /test/test_*/Conf
+/test/backup-*
 /test/data
 /test/localsettings.inc
 /test/error_all.txt

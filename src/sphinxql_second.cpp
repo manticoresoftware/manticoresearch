@@ -43,6 +43,7 @@ public:
 	void SetStatement ( const SqlNode_t & tName, SqlSet_e eSet );
 	void SetStatement ( const SqlNode_t & tName, SqlSet_e eSet, int iValuesIdx );
 	bool SetPurge ( const SqlNode_t & tTarget, const SqlNode_t & tTable, CSphString & sError );
+	bool SetBackupOption ( const SqlNode_t & tName, const SqlNode_t & tValue, CSphString & sError );
 };
 
 void SqlSecondParser_c::SetStatement ( const SqlNode_t& tName, SqlSet_e eSet )
@@ -82,6 +83,30 @@ bool SqlSecondParser_c::SetPurge ( const SqlNode_t & tTarget, const SqlNode_t & 
 	m_pStmt->m_iIntParam = 0;
 	SetIndex ( tTable );
 	SetDefaultTableForOptions();
+	return true;
+}
+
+bool SqlSecondParser_c::SetBackupOption ( const SqlNode_t & tName, const SqlNode_t & tValue, CSphString & sError )
+{
+	CSphString sName, sValue;
+	ToString ( sName, tName ).ToLower();
+	ToString ( sValue, tValue ).ToLower();
+
+	bool * pOption = nullptr;
+	if ( sName=="async" )
+		pOption = &m_pStmt->m_bBackupAsync;
+	else if ( sName=="compress" )
+		pOption = &m_pStmt->m_bBackupCompress;
+
+	const bool bOn = sValue=="1" || sValue=="true" || sValue=="yes" || sValue=="on";
+	const bool bOff = sValue=="0" || sValue=="false" || sValue=="no" || sValue=="off";
+	if ( !pOption || ( !bOn && !bOff ) )
+	{
+		sError.SetSprintf ( "unsupported BACKUP option '%s=%s'", sName.cstr(), sValue.cstr() );
+		return false;
+	}
+
+	*pOption = bOn;
 	return true;
 }
 

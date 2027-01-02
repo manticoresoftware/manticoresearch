@@ -15,6 +15,8 @@ add_library ( daemon OBJECT
 		autoschema.h
 		table_name_reservation.cpp
 		table_name_reservation.h
+		backup.cpp
+		backup.h
 		crash_logger.cpp
 		crash_logger.h
 		daemon_log.cpp

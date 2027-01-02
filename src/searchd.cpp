@@ -71,6 +71,7 @@
 #include "daemon/daemon_ipc.h"
 #include "daemon/distr_maintenance.h"
 #include "daemon/partial_replace.h"
+#include "daemon/backup.h"
 #include "api_reply_stream.h"
 
 // services
@@ -7549,6 +7550,17 @@ static void HandleShowQueries ( RowBuffer_i & tOut )
 			return;
 	}
 
+	// a backup with async=1 has no session any more
+	for ( const auto & tBackup : GetRunningBackups() )
+	{
+		tOut.PutInt64 ( tBackup.m_iId );
+		tOut.PutString ( tBackup.m_sStatement );
+		tOut.PutTimestampAsString ( tBackup.m_tmStarted );
+		tOut.PutString ( "-" );
+		tOut.PutString ( "-" );
+		if ( !tOut.Commit() )
+			return;
+	}
 	tOut.Eof();
 }
 
@@ -13968,7 +13980,7 @@ bool ClientSession_c::Execute ( Str_t sQuery, RowBuffer_i & tOut )
 		return true;
 
 	case STMT_BACKUP:
-		tOut.Error ( "BACKUP requires Manticore Buddy" );
+		HandleMysqlBackup ( tOut, *pStmt, g_sConfigFile );
 		return true;
 
 	default:
@@ -17717,6 +17729,7 @@ int WINAPI ServiceMain ( int argc, char **argv ) EXCLUDES (MainThread)
 	searchd::AddShutdownCb ( BuddyShutdown );
 	searchd::AddShutdownCb ( ShutdownSharedBulkImport );
 	searchd::AddShutdownCb ( ShutdownShardBulkImport );
+	searchd::AddShutdownCb ( ShutdownBackups );
 	searchd::AddShutdownCb ( InterruptLockWaits );
 	// --test should not guess buddy path
 	// otherwise daemon generates warning message that counts as bad daemon restart by ubertest

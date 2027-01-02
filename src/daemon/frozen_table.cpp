@@ -22,10 +22,11 @@ static int64_t FileIdentity ( const CSphString & sFile )
 }
 
 
-FrozenTable_c::FrozenTable_c ( CSphString sName, cServedIndexRefPtr_c pIndex, const char * szOperation )
+FrozenTable_c::FrozenTable_c ( CSphString sName, cServedIndexRefPtr_c pIndex, const char * szOperation, std::function<void(bool)> fnHeld )
 	: m_sName { std::move ( sName ) }
 	, m_pIndex { std::move ( pIndex ) }
 	, m_szOperation { szOperation }
+	, m_fnHeld { std::move ( fnHeld ) }
 {}
 
 
@@ -49,6 +50,13 @@ int FrozenTable_c::CountFullUnlocks() const
 }
 
 
+void FrozenTable_c::SetHeld ( bool bHeld ) const
+{
+	if ( m_fnHeld )
+		m_fnHeld ( bHeld );
+}
+
+
 CSphString FrozenTable_c::GetFilebase() const
 {
 	return UnlockedHazardIdxFromServed ( *m_pIndex )->GetFilebase();
@@ -57,7 +65,14 @@ CSphString FrozenTable_c::GetFilebase() const
 
 bool FrozenTable_c::Freeze()
 {
+	SetHeld ( true ); // before the lock, so that whoever meets the lock finds its holder
 	m_bFrozen = FreezeServedIndex ( m_pIndex, m_dFiles, &m_tLock );
+	if ( m_bFrozen )
+	{
+		// no table lock while anything is frozen: ATTACH holds the write lock while it waits for the unlock
+		m_sDir = GetPathOnly ( GetFilebase() );
+	} else
+		SetHeld ( false );
 	for ( const CSphString & sFile : m_dFiles )
 		m_dIdentities.Add ( FileIdentity ( sFile ) );
 	return m_bFrozen;
@@ -125,5 +140,7 @@ void FrozenTable_c::Unfreeze()
 	// a user's UNFREEZE may have released the last lock, which was ours: then nothing is left to release
 	if ( m_bFrozen && CountFullUnlocks()==m_tLock.m_iFullUnlocks )
 		UnfreezeServedIndex ( m_pIndex );
+	if ( m_bFrozen )
+		SetHeld ( false );
 	m_bFrozen = false;
 }

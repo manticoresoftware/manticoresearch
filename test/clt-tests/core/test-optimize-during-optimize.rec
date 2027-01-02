@@ -1,0 +1,19 @@
+––– comment –––
+An OPTIMIZE dropped a chunk with all rows deleted while another OPTIMIZE was merging it, and the rows of the other merged
+chunks were lost. Rows 1 and 2 are never deleted here.
+––– comment –––
+––– block: ../base/start-searchd –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -e "CREATE TABLE t(f text, n int) optimize_cutoff='1'; INSERT INTO t VALUES (1,'keep',1),(2,'keep',2); FLUSH RAMCHUNK t"; echo $?
+––– output –––
+0
+––– input –––
+touch /tmp/run; for w in 1 2; do (while [ -e /tmp/run ]; do mysql --no-defaults -h0 -P9306 -e "$(for i in $(seq 20); do echo "OPTIMIZE TABLE t;"; done)" 2>&1; done) & done; for r in $(seq 10); do mysql --no-defaults -h0 -P9306 -e "$(for i in $(seq 10 29); do echo "INSERT INTO t VALUES ($i,'row',$i); FLUSH RAMCHUNK t; DELETE FROM t WHERE id=$i;"; done)" 2>&1; done; rm /tmp/run; wait
+––– output –––
+––– input –––
+mysql --no-defaults -h0 -P9306 -N -B -e "SELECT * FROM t ORDER BY id ASC; OPTIMIZE TABLE t OPTION sync=1; SELECT * FROM t ORDER BY id ASC"
+––– output –––
+1	keep	1
+2	keep	2
+1	keep	1
+2	keep	2

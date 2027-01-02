@@ -193,7 +193,7 @@ TEST_F ( UuidDocidLookupTest, FormatCheckAndUpgrade )
 		EXPECT_TRUE ( CheckDocidLookupFormat ( dLegacy, sizeof(dLegacy), DOCID_LOOKUP_SPLIT_VERSION-1, sError ) ) << sError.cstr();
 		EXPECT_TRUE ( CheckDocidLookupFormat ( dLegacy, sizeof(dLegacy), DOCID_LOOKUP_SPLIT_VERSION, sError ) ) << sError.cstr();
 		EXPECT_FALSE ( CheckDocidLookupFormat ( dLegacy, sizeof(dLegacy), DOCID_LOOKUP_SUSPECT_MIN, sError ) );
-		EXPECT_TRUE ( UpgradeDocidLookupFile ( m_sFile, DOCID_LOOKUP_SPLIT_VERSION-1, sError ) ) << sError.cstr(); // no-op below the gate
+		EXPECT_TRUE ( UpgradeDocidLookupFile ( m_sFile, m_sFile, DOCID_LOOKUP_SPLIT_VERSION-1, sError ) ) << sError.cstr(); // no-op below the gate
 		EXPECT_EQ ( DetectDocidLookupVersion ( tData.GetReadPtr(), tData.GetLengthBytes() ), UUID_INDEX_VERSION-1 ); // the file is untouched
 
 		LookupReader_c tOld;
@@ -204,7 +204,7 @@ TEST_F ( UuidDocidLookupTest, FormatCheckAndUpgrade )
 	}
 
 	CSphString sError;
-	ASSERT_TRUE ( UpgradeDocidLookupFile ( m_sFile, UUID_INDEX_VERSION-1, sError ) ) << sError.cstr();
+	ASSERT_TRUE ( UpgradeDocidLookupFile ( m_sFile, m_sFile, UUID_INDEX_VERSION-1, sError ) ) << sError.cstr();
 	{
 		CSphMappedBuffer<BYTE> tData;
 		Map ( tData );
@@ -222,7 +222,7 @@ TEST_F ( UuidDocidLookupTest, FormatCheckAndUpgrade )
 	}
 
 	// upgrading a current-format file is a no-op
-	ASSERT_TRUE ( UpgradeDocidLookupFile ( m_sFile, UUID_INDEX_VERSION, sError ) ) << sError.cstr();
+	ASSERT_TRUE ( UpgradeDocidLookupFile ( m_sFile, m_sFile, UUID_INDEX_VERSION, sError ) ) << sError.cstr();
 
 	// the fixed twins: 71->73, 72->74; already-fixed versions keep their number
 	EXPECT_EQ ( FixedIndexFormatVersion(70), 73U );

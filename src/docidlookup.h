@@ -295,7 +295,7 @@ bool	CheckDocidLookupFormat ( const BYTE * pData, int64_t iDataLen, DWORD uIndex
 DWORD	DetectDocidLookupVersion ( const BYTE * pData, int64_t iDataLen );
 
 /// rewrites a pre-v.71 .spt into the current layout (via a temporary file); no-op for current files
-bool	UpgradeDocidLookupFile ( const CSphString & sFilename, DWORD uIndexVersion, CSphString & sError );
+bool	UpgradeDocidLookupFile ( const CSphString & sFilename, const CSphString & sResult, DWORD uIndexVersion, CSphString & sError );
 
 struct CmpDocidLookup_fn
 {
